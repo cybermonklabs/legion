@@ -667,13 +667,15 @@ check "with today's pass line" "$(contains "$out" "$today_pass")"
 check "and dispatch-two-builds selected by its output" \
   "$(contains "$out" '^dispatch-two-builds: success (selected: needs.changes.outputs.dispatch_two_builds is true)$')"
 
-echo "case: a dispatch whose changes published no outputs is judged as today, and fails on changes"
+echo "case: a dispatch whose changes published no outputs fails on changes, and names no job it skipped"
 # A lost runner or a job setup that failed before the first step leaves changes with no outputs,
 # so no requested_jobs, and GitHub skips every work job of the dispatch.
 run_request "$(dispatch_needs failure '{}')"
 check "fails" "$(is "$status" 1)"
 check "names changes and why" "$(contains "$out" '^::error::changes ended failure; it selects the jobs from this head')"
-check "judging lint as a job that runs on every change" "$(contains "$out" '^lint: skipped$')"
+check "printing no row of lint, which the failed changes skipped" "$(is "$(contains "$out" '^lint:')" false)"
+check "but one line for the whole run that says why" \
+  "$(contains "$out" '^changes ended failure: a dispatch whose changes did not succeed starts no work job, so ci-ok names no job that was skipped for it$')"
 
 echo "case: control, a copy of ci-ok.sh that reads a request off the event fails the dispatch of main and the release comparison"
 control event-mode ci-ok.sh "$request_mode" '| ($event == "workflow_dispatch") as $request'
@@ -681,9 +683,6 @@ run_request "$(dispatch_needs success "$main_outputs" "${main_results[@]}")"
 check "fails the dispatch of main" "$(is "$status" 1)"
 run_request "$(dispatch_needs success "$two_builds_outputs" lint=success priority-conflicts=success dispatch-two-builds=success)"
 check "and the release comparison" "$(is "$status" 1)"
-run_request "$(dispatch_needs failure '{}')"
-check "and judges lint as no job that runs on every change where changes published nothing" \
-  "$(is "$(contains "$out" '^lint: skipped$')" false)"
 ci_ok=$script_dir/ci-ok.sh
 
 echo "case: a dispatch whose changes failed names changes' fault alone, never a job GitHub skipped because of it"
@@ -710,6 +709,68 @@ for shape in request no-outputs release; do
   check "$shape: calls no skip a disagreement between a job's if: and changes" \
     "$(is "$(contains "$out" 'a disagreement between the two the author must fix')" false)"
 done
+
+echo "case: a dispatch whose changes failed prints one line for the whole run after the changes row, and no row of a job it skipped"
+# A row of a skipped job, a line as much as an error, would point the author at the job; the one
+# line says why every work job skipped, and names none of them.
+no_work_line='changes ended failure: a dispatch whose changes did not succeed starts no work job, so ci-ok names no job that was skipped for it'
+needs_jobs_re=$(jq -r 'map(select(. != "changes")) | join("\\|")' <<<"$ci_ok_needs")
+for shape in request no-outputs release; do
+  case $shape in
+    request) run_request "$(dispatch_needs failure "$(requested text-checks)")" ;;
+    no-outputs) run_request "$(dispatch_needs failure '{}')" ;;
+    release) run_request "$(dispatch_needs failure "$two_builds_outputs")" ;;
+  esac
+  check "$shape: prints the line right after the changes row" \
+    "$(is "$(sed -n '/^changes: failure$/{n;p;}' <<<"$out")" "$no_work_line")"
+  check "$shape: and once" "$(is "$(grep -c -x -F -- "$no_work_line" <<<"$out")" 1)"
+  check "$shape: prints no row of any job ci-ok needs but changes" \
+    "$(is "$(contains "$out" "^\\($needs_jobs_re\\):")" false)"
+done
+
+echo "case: control, a copy of ci-ok.sh that judges no dispatch apart when its changes failed names a job those failed changes skipped as a fault"
+# The copy turns the dispatch-failed branch off, so each of the three runs above is judged as it
+# was before: the request names the skip of text-checks, the job it requested, and the other two
+# the skip of lint, a job that runs on every change.
+control dispatch-failed ci-ok.sh '($event == "workflow_dispatch" and $changes != "success") as $starts_nothing' \
+  'false as $starts_nothing'
+for shape in request no-outputs release; do
+  case $shape in
+    request) faulted=text-checks; run_request "$(dispatch_needs failure "$(requested text-checks)")" ;;
+    no-outputs) faulted=lint; run_request "$(dispatch_needs failure '{}')" ;;
+    release) faulted=lint; run_request "$(dispatch_needs failure "$two_builds_outputs")" ;;
+  esac
+  check "$shape: names the skip of $faulted as a fault" "$(contains "$out" "^::error::$faulted ended skipped")"
+  check "$shape: prints a row of $faulted" "$(contains "$out" "^$faulted: skipped")"
+  check "$shape: and no line for the whole run" "$(is "$(contains "$out" "^$no_work_line\$")" false)"
+done
+ci_ok=$script_dir/ci-ok.sh
+
+echo "case: a job that started on a dispatch whose changes failed fails it, naming the job"
+# The dispatch term of each job's if: holds every work job back once changes did not succeed, so
+# a job that ended anything but skipped started where it must not: lint on the dispatch of main,
+# and text-checks on a request of it.
+started_error='although changes ended failure: a dispatch whose changes did not succeed starts no work job (the dispatch term of each job.s if: in ci.yaml), so this job started where it must not$'
+for shape in main request; do
+  case $shape in
+    main) ran=lint; run_request "$(dispatch_needs failure "$main_outputs" lint=success)" ;;
+    request) ran=text-checks; run_request "$(dispatch_needs failure "$(requested text-checks)" text-checks=success)" ;;
+  esac
+  check "$shape: fails" "$(is "$status" 1)"
+  check "$shape: names $ran, its result and why" "$(contains "$out" "^::error::$ran ended success $started_error")"
+  check "$shape: prints its row" \
+    "$(contains "$out" "^$ran: success (changes ended failure, so this dispatch starts no work job)\$")"
+  check "$shape: and names changes' failure too" "$(contains "$out" '^::error::changes ended failure')"
+done
+
+echo "case: control, a copy of ci-ok.sh that logs the error of a job that started on such a dispatch names neither job"
+control dispatch-started ci-ok.sh '["error", "\($job) ended \($result) although changes ended' \
+  '["info", "\($job) ended \($result) although changes ended'
+run_request "$(dispatch_needs failure "$main_outputs" lint=success)"
+check "main: names no error of lint" "$(is "$(contains "$out" '^::error::lint ended')" false)"
+run_request "$(dispatch_needs failure "$(requested text-checks)" text-checks=success)"
+check "request: names no error of text-checks" "$(is "$(contains "$out" '^::error::text-checks ended')" false)"
+ci_ok=$script_dir/ci-ok.sh
 
 echo "case: a selected job whose runner was shut down under it"
 # GitHub reports such a job `failure`, and the runner's two ##[error] lines are the annotations

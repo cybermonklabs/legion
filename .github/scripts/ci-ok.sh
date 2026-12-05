@@ -18,17 +18,36 @@
 # every change but a request that does not name them; ALWAYS_RUN and SELECTED_BY judge nothing
 # there. A job of the list that ci-ok does not need, one CI_OK_EXEMPT names, gets no row: its own
 # check run carries its result, and the pass line says so. Every other dispatch, of main and the
-# release comparison, publishes no `requested_jobs` and is judged as every other run is, and so is
-# a dispatch whose `changes` published no outputs at all, which the `changes` row fails.
+# release comparison, publishes no `requested_jobs` and is judged as every other run is, once its
+# `changes` succeeded.
+#
+# A dispatch whose `changes` did not succeed is judged apart from both, whatever it asked for: a
+# request, a refusal, the dispatch of main, the release comparison, and a dispatch whose `changes`
+# published no outputs at all, from a lost runner or a job setup that failed. On a dispatch every
+# work job's `if:` needs `changes` to succeed: it carries the dispatch term
+# `(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success')`, or its variant
+# with the job's own id, or no status function, so GitHub's implicit `success()` holds it back
+# (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). So there
+# every work job skips by design, and its skip is the dispatch term's, not the filter's: neither a
+# fault of the job nor a disagreement between its `if:` and `changes`. The `changes` row fails the
+# verdict and says why, as on every run, and one line after it says that such a dispatch starts no
+# work job, so ci-ok names none that was skipped for it: a job skipped there gets no row at all,
+# neither a line nor an error, since any row of it would point the author at a cause the job does
+# not have. A job that ended anything else started where the dispatch term holds every job back,
+# so it gets its row and fails the verdict, naming the job. Neither the request's list nor
+# ALWAYS_RUN and SELECTED_BY judge a job there, but a job either of them names that is absent
+# from NEEDS still fails, as the defect of whatever built NEEDS.
 #
 # A selected job must succeed: skipped, cancelled or absent fails, and the error says which of
 # the three it was, because they are not one fault. A skip means the job's `if:` did not admit
 # the run although `changes` chose it — the two disagree, and whoever meets the failure has one
-# of them to fix — and a verdict that accepted it would pass with nothing tested. A cancellation
-# is the job cut off instead: its own `timeout-minutes` (a job its limit cut off reports
-# `cancelled`, measured on probe run 41869007039), a cancelled run, a force-cancel, or a runner
-# shutdown, none of them the filter's doing, so that error sends the author to the job's log and
-# its limit rather than to its `if:`.
+# of them to fix — and a verdict that accepted it would pass with nothing tested. That holds on
+# every run but a dispatch whose `changes` did not succeed (above), where every work job's `if:`
+# needs `changes` to succeed, so a skip there is the dispatch term's, not the filter's, and the
+# verdict names `changes` alone. A cancellation is the job cut off instead: its own
+# `timeout-minutes` (a job its limit cut off reports `cancelled`, measured on probe run
+# 41869007039), a cancelled run, a force-cancel, or a runner shutdown, none of them the filter's
+# doing, so that error sends the author to the job's log and its limit rather than to its `if:`.
 #
 # A runner shutdown is the one of those that GitHub reports as a `failure`: the platform takes
 # the machine away under a running job and the job's check run carries the runner's "has
@@ -96,8 +115,9 @@
 #   GITHUB_STEP_SUMMARY, optional, as Actions sets it: the job summary the not-run list goes to.
 # A job of NEEDS that neither ALWAYS_RUN nor SELECTED_BY names fails (ci-ok does not know what to
 # make of its result), and so does a job either of them names that is absent from NEEDS. It
-# prints every job's result and whether it was selected, and an `::error::` for each failure
-# naming the job, its result and why.
+# prints every job's result and whether it was selected, but for a job that a dispatch whose
+# `changes` did not succeed skipped (above), and an `::error::` for each failure naming the job,
+# its result and why.
 #
 # A job its paths selected and a pull request held back (`.github/scripts/ci-ok.jq#gated`) did not run at this
 # head, and the verdict accepts its skip as it accepts any job changes did not select. Its own
@@ -174,7 +194,12 @@ fi
 # header says how it is judged), where the classes judge nothing and only NEEDS is printed. A job
 # $shutdown names ended `failure` only because its runner was shut down, so `result` reads it as
 # cancelled. `cut_off` is why a selected or requested job that did not succeed failed: the causes
-# those results carry are not one fault, and only the skip is the filter's.
+# those results carry are not one fault, and only the skip is the filter's. On a dispatch whose
+# `changes` did not succeed ($starts_nothing, over `changes`' result as `result` reads it), every
+# work job's `if:` needs `changes` to succeed, so a skip is the dispatch term's, not the filter's:
+# such a job gets no row, the `changes` row is followed by one line that says so for the whole
+# run, and a job that ended anything else gets its row and an error, ahead of the request's
+# judgement and the classes'. An absent job is judged as on every other run.
 read -r -d '' program <<'JQ' || true
 include "ci-ok";
 (.changes.outputs // {}) as $out
@@ -202,13 +227,21 @@ include "ci-ok";
     else
       "a \($result) is no conclusion at all, so this verdict was reached before the job ended"
     end;
-  def rows($job; $raw):
+  result("changes"; .changes.result // "absent") as $changes
+  | ($event == "workflow_dispatch" and $changes != "success") as $starts_nothing
+  | def rows($job; $raw):
     result($job; $raw) as $result |
     (select($result == "success") | ["passed", $job]),
     if $job == "changes" then
       ["info", "changes: \($result)"],
+      (select($starts_nothing)
+       | ["info", "changes ended \($changes): a dispatch whose changes did not succeed starts no work job, so ci-ok names no job that was skipped for it"]),
       (select($result != "success")
        | ["error", "changes ended \($result); it selects the jobs from this head's diff, so ci-ok passes only when it succeeded"])
+    elif $starts_nothing and $result != "absent" then
+      select($result != "skipped")
+      | ["info", "\($job): \($result) (changes ended \($changes), so this dispatch starts no work job)"],
+        ["error", "\($job) ended \($result) although changes ended \($changes): a dispatch whose changes did not succeed starts no work job (the dispatch term of each job's if: in ci.yaml), so this job started where it must not"]
     elif $request then
       if $requested | any(. == $job) then
         ["info", "\($job): \($result) (requested)"],
