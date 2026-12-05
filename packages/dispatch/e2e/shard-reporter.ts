@@ -130,6 +130,10 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
   };
 }
 
+/** One line of a leg's `shard-N.units.jsonl`: a row the placement weighs, as `rowOf` builds it,
+ *  and the key of the unit `groupOf` puts it in (`unitKey`, e2e/shard-split.ts). */
+export type UnitRow = Pick<Row, "file" | "project" | "title"> & { readonly unit: string };
+
 /** Places a sharded run's rows on its legs by measured row time (`e2e/shard-split.ts` says why
  *  and how) and keeps only this leg's. A run with no `--shard` is left as it is: the hook
  *  returns before it touches anything.
@@ -168,7 +172,13 @@ export function rowOf(projectSuite: Suite, fileSuite: Suite, test: TestCase): Ro
  *  schedules on this leg after every filter. The merge job's reading one holds the legs'
  *  lists against each other (e2e/tools/leg-rows.ts): a row of the selection that no leg ran, or
  *  that two ran, fails it by name. The second list is read from Playwright and not from this
- *  hook's own choice, so a fault in the choice cannot hide in both. */
+ *  hook's own choice, so a fault in the choice cannot hide in both.
+ *
+ *  Beside them it writes `shard-N.units.jsonl`: every row the placement weighs, with the key of
+ *  the unit `groupOf` puts it in, one a line (`UnitRow`). No job reads it. A listing does not say
+ *  which `describe` runs `serial`, so e2e/__tests__/shard-split.test.ts gathers the listing's rows
+ *  into units by these keys, places them itself, and holds each leg's rows against that
+ *  placement. */
 export default class ShardReporter implements Reporter {
   /** Where this leg writes its lists, and which leg and setup projects they are of; unset where
    *  the run is not sharded or names no directory. */
@@ -230,6 +240,7 @@ export default class ShardReporter implements Reporter {
         }
       }
     }
+    if (this.lists) this.writeUnits(units.values());
     const { loads, placed } = placeUnits([...units.values()], weights, shard.total);
     const mine = placed.filter((unit) => unit.shard === shard.current);
     const kept = new Set(mine.flatMap((unit) => unit.tests));
@@ -278,5 +289,20 @@ export default class ShardReporter implements Reporter {
       .flatMap((projectSuite) => projectSuite.allTests().map((test) => rowId(test.titlePath())))
       .sort();
     writeFileSync(join(dir, `${leg}.${kind}.jsonl`), rows.length > 0 ? `${rows.join("\n")}\n` : "");
+  }
+
+  /** Writes `<dir>/shard-N.units.jsonl`: every row of `units` with its unit's key, sorted, one a
+   *  line (`UnitRow`). */
+  private writeUnits(units: Iterable<Unit>): void {
+    if (!this.lists) return;
+    const { dir, leg } = this.lists;
+    const lines = [...units]
+      .flatMap((unit) =>
+        unit.rows.map(({ file, project, title }) =>
+          JSON.stringify({ file, project, title, unit: unit.key } satisfies UnitRow)
+        )
+      )
+      .sort();
+    writeFileSync(join(dir, `${leg}.units.jsonl`), lines.length > 0 ? `${lines.join("\n")}\n` : "");
   }
 }

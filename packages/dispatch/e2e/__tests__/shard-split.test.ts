@@ -8,15 +8,21 @@
  *  one leg (`legRowFaults`, e2e/leg-rows.ts, which names each row that is on none or on two), and
  *  each leg holds exactly the rows the placement of the whole listing gives it. The first catches
  *  a reporter that drops or doubles a row whichever leg it is placed on; the second is what tells
- *  this split from Playwright's own, whose count split is a partition too. Every row of the real
- *  config is a unit of its own (`groupOf`, e2e/shard-reporter.ts), so its placement is computed
- *  here row by row; the fixture config holds the rows the reporter must keep together, which the
- *  real config has none of. That computation keys each row by its title in the listing, and the
- *  reporter by its own (`rowOf`, e2e/shard-reporter.ts, which `preprocess` places every row as),
- *  so a second fixture config holds the two keys against each other in shapes the real config has
- *  none of either: a `describe` with no title, one inside it, and a title that holds a newline.
- *  Its reporter writes each row as `rowOf` builds it, so the keys held there are the ones
- *  `preprocess` places by.
+ *  this split from Playwright's own, whose count split is a partition too. The reporter keeps some
+ *  rows together - each `serial` or `default` `describe` whole, and each file of a project that is
+ *  not fully parallel (`groupOf`, e2e/shard-reporter.ts) - and a listing does not say which
+ *  `describe` runs `serial`, so it cannot tell those units apart. Each leg's reporter writes every
+ *  row it places with the key of the unit it put the row in (`UnitRow`, through
+ *  DISPATCH_E2E_LEG_ROWS_DIR), and the placement is computed here over the listing's rows gathered
+ *  by those keys: what is read from the reporter is which rows go together, never which leg a
+ *  unit went to. Gathered by key, two `serial` `describe`s of one title in one file would be one
+ *  unit here and two in the reporter; the real config has none, and a fixture config holds that
+ *  shape and the others the reporter keeps together, each on one leg. The reporter's rows are
+ *  matched to the listing's by their keys, the listing's titles and the reporter's own (`rowOf`,
+ *  e2e/shard-reporter.ts, which `preprocess` places every row as), so a second fixture config
+ *  holds the two keys against each other in shapes the real config has none of: a `describe`
+ *  with no title, one inside it, and a title that holds a newline. Its reporter writes each row
+ *  as `rowOf` builds it, so the keys held there are the ones `preprocess` places by.
  *
  *  The listings of a selection run one after the other, and the two selections side by side, so
  *  the file holds at most two at once: a listing of the full config is a `node` of about 300 to
@@ -37,6 +43,7 @@ import { fileURLToPath } from "node:url";
 import {
   busProjectNames,
   busSpecPattern,
+  type ListedRow,
   type Listing,
   pullRequestLaneProjects,
   rowsOfListing,
@@ -44,6 +51,7 @@ import {
   titleSeparator,
 } from "../configurations";
 import { legRowFaults } from "../leg-rows";
+import type { UnitRow } from "../shard-reporter";
 import {
   dependencyProjects,
   placeUnits,
@@ -283,22 +291,54 @@ const rowKey = (row: Pick<Row, "project" | "file" | "title">) =>
   `${row.project} › ${row.file} › ${row.title}`;
 
 /** One selection of `config` listed whole and then each of its legs through the reporter, one
- *  listing after another. */
+ *  listing after another; and every row the reporter placed with the key of its unit, as the first
+ *  leg wrote them (`UnitRow`, e2e/shard-reporter.ts). The legs write into a directory of this
+ *  selection's own, each leg's files named for it, which is removed once read. */
 async function listedLegs(config: string, selection: readonly string[]) {
   const whole = await listing(import.meta.url, config, {}, selection);
-  const sharded: Listing[] = [];
-  for (let leg = 1; leg <= legs; leg += 1) {
-    sharded.push(
-      await listing(
-        import.meta.url,
-        config,
-        {},
-        [...selection, `--shard=${leg}/${legs}`],
-        ["./e2e/shard-reporter.ts"]
-      )
-    );
+  const rowsDir = mkdtempSync(join(tmpdir(), "leg-rows-"));
+  try {
+    const sharded: Listing[] = [];
+    for (let leg = 1; leg <= legs; leg += 1) {
+      sharded.push(
+        await listing(
+          import.meta.url,
+          config,
+          { DISPATCH_E2E_LEG_ROWS_DIR: rowsDir },
+          [...selection, `--shard=${leg}/${legs}`],
+          ["./e2e/shard-reporter.ts"]
+        )
+      );
+    }
+    const units = readFileSync(join(rowsDir, "shard-1.units.jsonl"), "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as UnitRow);
+    return { sharded, units, whole };
+  } finally {
+    rmSync(rowsDir, { force: true, recursive: true });
   }
-  return { sharded, whole };
+}
+
+/** The rows of `whole` as the placement weighs them, gathered into one unit for each key the
+ *  reporter put them under (`units`). A row of `whole` that `units` holds no key for is refused by
+ *  name. */
+function unitsOf(whole: readonly ListedRow[], units: readonly UnitRow[]): Unit[] {
+  const keyOf = new Map(units.map((row) => [rowKey(row), row.unit]));
+  const gathered = new Map<string, Row[]>();
+  for (const row of whole) {
+    const key = keyOf.get(rowKey(row));
+    if (key === undefined) throw new Error(`the reporter put ${rowKey(row)} in no unit`);
+    const rows = gathered.get(key) ?? [];
+    rows.push({
+      file: row.file,
+      project: row.project,
+      runs: row.expectedStatus !== "skipped",
+      title: row.title,
+    });
+    gathered.set(key, rows);
+  }
+  return [...gathered].map(([key, rows]) => ({ key, rows }));
 }
 
 /** Each leg's rows as listed, and by `rowKey`, sorted; and the faults of the legs against the
@@ -331,22 +371,18 @@ for (const [name, listed] of Object.entries(selections)) {
   test(
     `the ${legs} legs of ${name} hold each of its rows once, each leg the rows the placement gives it`,
     async () => {
-      const { faults, perLeg, whole } = legsOf(await listed);
+      const selected = await listed;
+      const { faults, perLeg, whole } = legsOf(selected);
       expect(whole.length).toBeGreaterThan(0);
       // Every row on exactly one leg, the faults naming each row that is not.
       expect(faults, `the ${legs} legs of ${name} against its whole listing`).toEqual([]);
-      const { placed } = placeUnits(
-        whole.map((row) =>
-          rowUnit({
-            file: row.file,
-            project: row.project,
-            runs: row.expectedStatus !== "skipped",
-            title: row.title,
-          })
-        ),
-        weights,
-        legs
-      );
+      // The reporter put every row of the listing in a unit, and no other row; which rows share
+      // a unit is the reporter's (the file's header says why), where each unit goes is this row's.
+      expect(
+        selected.units.map(rowKey).sort(),
+        `the rows of ${name} the reporter put in units, against its whole listing`
+      ).toEqual(whole.map(rowKey).sort());
+      const { placed } = placeUnits(unitsOf(whole, selected.units), weights, legs);
       for (let leg = 1; leg <= legs; leg += 1) {
         const expected = placed
           .filter((unit) => unit.shard === leg)
