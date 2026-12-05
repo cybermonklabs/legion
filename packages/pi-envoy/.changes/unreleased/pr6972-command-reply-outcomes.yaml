@@ -7,7 +7,7 @@ body: |-
   Restored pending slash commands report that they were not sent. Older marked receipts without an outcome settle without inventing one.
   A nameless `/` line remains the session's own user turn and records no command outcome.
   Model and thinking commands recognize aliases and colon arguments, and report only known success or refusal output.
-  Argumentless model queries report success for the captured Current model reply, including aliases and colon forms.
+  Argumentless model queries report success for the host's `Current model:` reply, including aliases and colon forms.
   Unrecognized host replies carry no outcome.
   A command that previously had no reply still has none.
 time: 2026-12-03T22:43:56Z
