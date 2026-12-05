@@ -705,12 +705,8 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	scopes, err := scopesOn(released, stored)
-	if err != nil {
-		return err
-	}
 	var holds []TaskScope
-	for _, s := range scopes {
+	for _, s := range scopesOn(released, stored) {
 		if standsHeld(s.issue) {
 			holds = append(holds, s)
 		}

@@ -410,10 +410,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		// end is written for the step of that run's plan, whichever run the issue stands in now:
 		// the walk of the run's task, read on its scope (scopeOrNoPlan).
 		stood.Generation = row.Generation
-		ran, onPlan, err := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
-		if err != nil {
-			return err
-		}
+		ran, onPlan := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
 		stood, w := ran.issue, ran.walk
 		stood.Hold = nil
 		var onWalk bool
@@ -499,10 +496,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if now.Generation != run.generation {
 		return true, nil
 	}
-	s, onPlan, err := scopeOrNoPlan(now, stored, run.place.Task)
-	if err != nil {
-		return false, err
-	}
+	s, onPlan := scopeOrNoPlan(now, stored, run.place.Task)
 	view, w := s.issue, s.walk
 	if !onPlan {
 		return true, nil

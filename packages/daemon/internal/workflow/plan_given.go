@@ -427,10 +427,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 		if recordsSteps(issue) {
 			// The node is read on the plan's first task, on its scope (scopesOn).
-			scopes, err := scopesOn(issue, stored)
-			if err != nil {
-				return err
-			}
+			scopes := scopesOn(issue, stored)
 			if err := e.writePlanOn(ctx, tx, issue, scopes[0].walk); err != nil {
 				return err
 			}

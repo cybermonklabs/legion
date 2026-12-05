@@ -193,10 +193,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	if stored == nil {
 		_, err = e.putScope(ctx, tx, &s)
 	} else {
-		at, held, standErr := tasksStandingOn(s, stored)
-		if standErr != nil {
-			return standErr
-		}
+		at, held := tasksStandingOn(s, stored)
 		_, err = e.putStanding(ctx, tx, &s, at, held, stored)
 	}
 	if err != nil {
@@ -878,12 +875,8 @@ func (e *Engine) waitingStarts(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		return []childrenBack{{back: s, held: *issue.ChildrenWait}}, nil
 	}
-	scopes, err := scopesOn(issue, stored)
-	if err != nil {
-		return nil, err
-	}
 	var backs []childrenBack
-	for _, s := range scopes {
+	for _, s := range scopesOn(issue, stored) {
 		if s.walk.HeldStart.Start != "" {
 			backs = append(backs, childrenBack{back: s, held: s.walk.HeldStart.Wait(*issue.ChildrenWait)})
 		}

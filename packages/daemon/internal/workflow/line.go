@@ -110,48 +110,40 @@ func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 // readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over
 // record.Store.Plan at the issue's generation), with the plan they were read from: nil, with
 // today's walk alone, for a run with no plan rows. WriteIssue reads it; a scope reads the walk of
-// its own task (walkOfTask). A plan any one of whose tasks is no walk of this release is refused
-// (walkOfTask).
+// its own task (walkOfTask). Its error is the store's read of the plan.
 func readWalks(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, []Walk, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return nil, nil, err
 	}
-	walks, err := walksOf(issue.Key, stored)
-	return stored, walks, err
+	return stored, walksOf(issue.Key, stored), nil
 }
 
 // walksOf is the walk of each task of stored, the plan of the run of the issue keyed key, in task
 // id order (record.StoredPlan.Tasks): today's walk alone for a run with no plan rows (todaysWalk).
-// It is what the phase of an issue of several tasks is derived from (issuePhaseOfTasks). A plan
-// any one of whose tasks is no walk of this release is an error (walkOfTask).
-func walksOf(key string, stored *record.StoredPlan) ([]Walk, error) {
+// It is what the phase of an issue of several tasks is derived from (issuePhaseOfTasks).
+func walksOf(key string, stored *record.StoredPlan) []Walk {
 	if stored == nil {
-		return []Walk{todaysWalk()}, nil
+		return []Walk{todaysWalk()}
 	}
 	merging, _ := stored.MergingTask()
 	walks := make([]Walk, len(stored.Tasks))
 	for at, task := range stored.Tasks {
-		w, err := walkOfTask(key, stored, task, merging)
-		if err != nil {
-			return nil, err
-		}
-		walks[at] = w
+		walks[at] = walkOfTask(key, stored, task, merging)
 	}
-	return walks, nil
+	return walks
 }
 
 // walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, whose task
 // that merges is merging (record.StoredPlan.MergingTask), "" for none. Each step runs as the phase
 // of its role (plan.RunsAs), so two steps of roles the deployment defines both run as step, at two
-// places of the line, and the walk of each task of a plan this release stores is its line: it
-// refuses none, and its error is nil.
-func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) (Walk, error) {
+// places of the line, and the walk of each task of a plan this release stores is its line.
+func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	steps, merges := stored.Steps[task.Task], task.Task == merging
 	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,
 		Line: record.Line(steps, merges), Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		Version: stored.Version}, nil
+		Version: stored.Version}
 }
 
 // PlaceOf is the first place of w's line that runs as p, the place of the first position of the
