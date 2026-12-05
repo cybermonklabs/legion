@@ -649,13 +649,19 @@ func (tree searchPlanTree) reads(t *testing.T, nodes []int, relation string, cat
 	return slices.ContainsFunc(nodes, func(at int) bool { return tree.relationOf(t, at, catalog) == relation })
 }
 
-// kindsArms is the arms of a meaning statement's kinds CTE: the children of the first Append
-// under the plan named `CTE kinds`, each the subtree of one select of its union, a keyword arm or
-// a meaning arm, and false where the plan holds no such plan or Append. A meaning statement reads
-// kinds twice (ranked and totals), so Postgres plans it once as a CTE of its own, which is how a
-// plan without VERBOSE, naming no output, still tells the union's arms from the rest of it.
+// kindsArms is the arms of a meaning statement's union of arms: the children of the first Append
+// under the plan that holds the union, each the subtree of one select of it, a keyword arm or a
+// meaning arm, and false where the plan holds no such plan or Append. This build's statement
+// writes the union as `arms as materialized`, which kinds reads once with the visibility join
+// (searchKindsCTE), so its plan names the union `CTE arms`; main's at 497581c7 writes it inside
+// kinds, which the statement reads twice (ranked and totals), so Postgres plans it once as a CTE of
+// its own, `CTE kinds`. Either name is how a plan without VERBOSE, naming no output, still tells
+// the union's arms from the rest of it, and the plan of each text holds only its own.
 func (tree searchPlanTree) kindsArms() ([]int, bool) {
-	cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE kinds" })
+	cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE arms" })
+	if cte < 0 {
+		cte = slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE kinds" })
+	}
 	if cte < 0 {
 		return nil, false
 	}
@@ -765,14 +771,22 @@ func (f documentSearchFixture) meaningStatementPairs() []meaningStatementPair {
 	}...)
 }
 
-// TestNoMeaningDocumentArmReadsArtifactVersions checks generic and custom plans. Search
-// kinds that exclude documents must not plan a document arm. Search and related-item
-// checks that include documents must plan that arm without reading artifact_versions.
-// The same check must see artifact_versions on the old statement's document arm,
-// including when the old statement discarded its document results after the union.
-// No request uses searchNoKind. Its statement retains all the arms to keep
-// their SQL types and excludes their rows after the union.
-func TestNoMeaningDocumentArmReadsArtifactVersions(t *testing.T) {
+// TestEveryMeaningDocumentArmJoinsNoVersionUnderItsCandidateLimit holds the meaning document arm
+// of each statement to the shape the architect set in place of #5293's ban on any read of
+// artifact_versions (dispatch://INFRA-1253/comment/6a37c725-3fb1-4ce0-839f-8674351c9dbc), read
+// from its generic and custom plans explained without ANALYZE, so it needs no rows: under the
+// arm's candidate limit no scan of artifact_versions is an input of its joins, so no version is
+// read for every window the limit's input reaches; a read of it there stands only in a SubPlan or
+// an InitPlan, the date filter's (documentVersionDateFilter), which a search with no date window
+// never runs and a dated search runs once for each window it tests, which keeps its answers those
+// of the arm that read document_search; and above the limit a scan of it dates the rows the limit
+// kept (documentArmProbes.shapeFailures). How many times each of those scans runs is held over the
+// plans of a database that holds rows (TestTheSearchSplitFindsEveryArmOfACapturedPlan). Search
+// kinds that exclude documents must not plan a document arm. The shape must tell main's statement
+// apart, whose document arm joins each window's newest version under its limit (joined), including
+// when it discarded its document results after the union. No request uses searchNoKind. Its
+// statement retains all the arms to keep their SQL types and excludes their rows after the union.
+func TestEveryMeaningDocumentArmJoinsNoVersionUnderItsCandidateLimit(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	ctx := context.Background()
@@ -787,9 +801,9 @@ func TestNoMeaningDocumentArmReadsArtifactVersions(t *testing.T) {
 	for _, statement := range fixture.meaningStatementPairs() {
 		t.Run(statement.name, func(t *testing.T) {
 			for _, side := range []struct {
-				text, whose           string
-				documentArmExcluded   bool
-				readsArtifactVersions bool
+				text, whose         string
+				documentArmExcluded bool
+				main                bool
 			}{
 				{statement.live, "this build's", statement.documentArmExcluded, false},
 				{statement.main, "main's at 497581c7", false, true},
@@ -807,13 +821,19 @@ func TestNoMeaningDocumentArmReadsArtifactVersions(t *testing.T) {
 					if side.documentArmExcluded {
 						continue
 					}
-					switch reads := tree.reads(t, arm, "artifact_versions", catalog); {
-					case reads && !side.readsArtifactVersions:
-						t.Errorf("%s, %s text's %s plan reads artifact_versions in its meaning document arm:\n%s",
-							statement.name, side.whose, plan.mode, tree.describe(arm))
-					case !reads && side.readsArtifactVersions:
-						t.Errorf("%s, %s text's %s plan reads no artifact_versions in its meaning document arm, so the control decides nothing:\n%s",
-							statement.name, side.whose, plan.mode, tree.describe(arm))
+					probes, err := documentArmProbesIn(tree.nodes, arm, func(at int) string { return tree.relationOf(t, at, catalog) })
+					if err != nil {
+						t.Fatalf("%s, %s text's %s plan: %v:\n%s", statement.name, side.whose, plan.mode, err, tree.describe(arm))
+					}
+					if side.main {
+						if len(probes.joined) == 0 {
+							t.Errorf("%s, %s text's %s plan joins no scan of artifact_versions under its meaning document arm's candidate limit, so the control decides nothing:\n%s",
+								statement.name, side.whose, plan.mode, tree.describe(arm))
+						}
+						continue
+					}
+					for _, failure := range probes.shapeFailures() {
+						t.Errorf("%s, %s text's %s plan: %s:\n%s", statement.name, side.whose, plan.mode, failure, tree.describe(arm))
 					}
 				}
 			}
@@ -829,17 +849,21 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // statements a search runs, in each of the 32 sets of kinds searchKinds.statements builds them
 // for, in the generic plan a prepared statement settles on and in the plan with the values the
 // route binds, reads every table that grows with the data through an index condition
-// (explaintest.ScansWithoutIndexCond), and its meaning arms read no artifact_versions. Every
-// table the statements read grows with the data but projects, so the reads allowed without an
-// index condition are three: an HNSW Index Scan, which orders by a distance and takes no
-// condition (its "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a keyword
-// arm's match; and a whole read of projects.
+// (explaintest.ScansWithoutIndexCond); that its meaning arms but the document arm read no
+// artifact_versions; and that its meaning document arm joins no version under its candidate limit
+// and dates the rows the limit kept above it (documentArmProbes.shapeFailures, as
+// TestEveryMeaningDocumentArmJoinsNoVersionUnderItsCandidateLimit holds it). Every table the
+// statements read grows with the data but projects, so the reads allowed without an index
+// condition are four: an HNSW Index Scan, which orders by a distance and takes no condition (its
+// "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a keyword arm's match; a
+// whole read of projects; and the keyword document arm's read of its owner set
+// (searchOwnerSetRead).
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
-// issues, comments, asks and messages and ten thousand document blocks beside them
-// (growWithTheData): a table of a few rows is cheapest read whole whatever the statement says,
-// whether as the side of a join or as the hash a subplan tests each row against, so a plan of
-// such a fixture says nothing of the statement.
+// issues, comments, asks and messages, ten thousand document blocks and two thousand
+// document_rooms rows beside them (growWithTheData): a table of a few rows is cheapest read whole
+// whatever the statement says, whether as the side of a join or as the hash a subplan tests each
+// row against, so a plan of such a fixture says nothing of the statement.
 //
 // The keyword statement is read for a search of every project and of one; each meaning statement
 // for the project form meaningStatementFor picks it for. Its meaning arms are the arms of the
@@ -891,6 +915,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 						}
 						switch {
 						case relation == "projects":
+						case searchOwnerSetRead(tree, at, relation):
 						case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 						case node.Type == "Bitmap Index Scan" && method == "gin":
 						default:
@@ -915,6 +940,16 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 							name, plan.mode, slices.Sorted(maps.Keys(arms)), missing, tree.describe(explaintest.Subtree(tree.nodes, 0)))
 					}
 					for _, kind := range slices.Sorted(maps.Keys(arms)) {
+						if kind == "document_block" {
+							probes, err := documentArmProbesIn(tree.nodes, arms[kind], func(at int) string { return tree.relationOf(t, at, catalog) })
+							if err != nil {
+								t.Fatalf("%s, %s plan: %v:\n%s", name, plan.mode, err, tree.describe(arms[kind]))
+							}
+							for _, failure := range probes.shapeFailures() {
+								t.Errorf("%s, %s plan: %s:\n%s", name, plan.mode, failure, tree.describe(arms[kind]))
+							}
+							continue
+						}
 						if tree.reads(t, arms[kind], "artifact_versions", catalog) {
 							t.Errorf("%s, %s plan: the meaning arm of %s reads artifact_versions:\n%s",
 								name, plan.mode, kind, tree.describe(arms[kind]))
@@ -945,11 +980,17 @@ var searchMeaningArmKinds = map[string]string{
 }
 
 // growWithTheData adds to fixture two thousand issues of its project and two thousand each of
-// comments, asks and messages on them, none holding documentSearchWord, and five blocks of each of
-// its two thousand documents, and analyzes the database, so each of those tables holds as many
-// rows as its documents do or more. They are written as SQL, as newDocumentSearchFixture writes
-// its documents, and the tables' own triggers fill each row's search vector. A block written so
-// names no graph node, which the ask arms' test of a block (askBlockNodeSQL) does not read.
+// comments, asks and messages on them, none holding documentSearchWord, five blocks of each of
+// its two thousand documents, and a document_rooms row for each of those documents, joined to its
+// issue's room (the issue's tree artifact, or its spec where the issue has no tree), and analyzes
+// the database, so each of those tables holds as many rows as its documents do or more. They are
+// written as SQL, as newDocumentSearchFixture writes its documents, and the tables' own triggers
+// fill each row's search vector. A block written so names no graph node, which the ask arms' test
+// of a block (askBlockNodeSQL) does not read. document_rooms (migration
+// 20261117045607_issue_tree_rooms) grows with every document converted into its issue's room, and
+// the statements read it by its key, one probe of a document's row each (refs.DocumentRoomSQL,
+// ResolvedBlockSQL, NodeSearchOwnersSQL's anti-join): with a handful of rows the planner read it
+// whole instead, and the plan said nothing of the statements.
 func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -980,6 +1021,14 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			from artifacts a cross join generate_series(1, 5) n
 			where a.project_key = $1 and a.slug like 'sheet-%'
 		`},
+		{"their documents' rooms", `
+			insert into document_rooms (artifact_id, room)
+			select a.id, coalesce(
+			         (select t.artifact_id from issue_trees t join issues i on i.key = t.issue_key where i.project_key = $1 order by t.issue_key limit 1),
+			         (select r.id from artifacts r where r.project_key = $1 and r.is_primary order by r.id limit 1))
+			from artifacts a
+			where a.project_key = $1 and a.slug like 'sheet-%'
+		`},
 	} {
 		if _, err := fixture.database.Pool.Exec(ctx, bulk.statement, fixture.project); err != nil {
 			t.Fatalf("seed %s: %v", bulk.what, err)
@@ -988,4 +1037,27 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	if _, err := fixture.database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the grown fixture: %v", err)
 	}
+}
+
+// searchOwnerSetRead reports whether the node at position at of tree, which reads relation with no
+// index condition, is the keyword document arm's read of its owner set: a read of artifacts in the
+// plan of the CTE owners (refs.NodeSearchOwnersSQL), the nearest CTE above the node. That arm reads
+// node_search (R17 of the issue-tree spec) and joins each matched node to its owner from that set,
+// which it reads whole and once, materialized: every issue room and every doc the search's project
+// scope admits, by a test of the artifact's own row, a tree test or a doc's kind and project, that
+// no index serves, so a common word's tens of thousands of matched nodes are joined by hash rather
+// than each probing artifacts by its ref_key, the trade the arm was measured to take
+// (TestStatementTimings). It is the one read of a growing table without an index condition the
+// statements make on purpose, and it reads artifacts alone: its anti-join with document_rooms
+// probes that table by its key.
+func searchOwnerSetRead(tree searchPlanTree, at int, relation string) bool {
+	if relation != "artifacts" {
+		return false
+	}
+	for node := at; node >= 0; node = tree.nodes[node].Parent {
+		if name := tree.nodes[node].SubplanName; strings.HasPrefix(name, "CTE ") {
+			return name == "CTE owners"
+		}
+	}
+	return false
 }

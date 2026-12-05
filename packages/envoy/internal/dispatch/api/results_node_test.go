@@ -139,7 +139,7 @@ func readResultNode(t *testing.T, database *store.Store, id string) resultNode {
 // record route read it (text.ParseRef): the document's ref_key.
 func screenshotAddress(t *testing.T, reference string) string {
 	t.Helper()
-	ref, ok := text.ParseRef(reference, "")
+	ref, ok := text.ParseRef(reference, text.Origins{})
 	if !ok || ref.Kind != "artifact" || ref.IssueKey == "" {
 		t.Fatalf("the stored screenshot %q names no document", reference)
 	}

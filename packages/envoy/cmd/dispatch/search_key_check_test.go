@@ -16,8 +16,9 @@ import (
 // searchKeyRootDrops is what the root's pull request drops, which this build must boot without
 // and never reach (this issue's spec R17): document_search with the
 // artifact_versions_document_search trigger and its function, document_search_term_queue() with
-// its trigger on document_search, and document_search_backfill, which Store.FillDocumentSearch
-// read at each boot.
+// its trigger on document_search, and document_search_backfill, the one-row record of the
+// document_search fill that the boots of the releases before ran, which this build neither runs
+// nor reads.
 var searchKeyRootDrops = []string{
 	`drop trigger artifact_versions_document_search on artifact_versions`,
 	`drop function artifact_versions_document_search()`,

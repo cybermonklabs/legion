@@ -383,7 +383,7 @@ func NewPullRequestLocks(t *testing.T) *PullRequestLocks {
 	for _, relation := range prior {
 		priorNames[relation.name] = true
 	}
-	if err := store.prepareVersionTable(ctx, migrations); err != nil {
+	if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 		t.Fatalf("prepare schema migrations table for the whole set: %v", err)
 	}
 	return &PullRequestLocks{

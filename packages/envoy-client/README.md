@@ -1023,10 +1023,10 @@ new identity. One change no identity sees is the broker binding another person t
 between two trades of one write; the broker does not do that today. When the write ends unsettled,
 the error says Dispatch finishes an attempt it received, and to read the write back before sending
 it again, since a new command sends it under a new key. A call that writes nothing (the markdown
-round trip, the related search, a result's dry run) never leaves "nothing sent", so it keeps its
-own answers.
+round trip, the related search, a result's dry run, a pre-mortem's dry run) never leaves "nothing
+sent", so it keeps its own answers.
 
-The write-state table (`write-outcome.ts`) uses declared answer rows (`dispatch-write-rows.ts`). Each POST or PATCH declares the row its callers read and whether it stores anything. The markdown round trip, related-item check and result dry run store nothing. A successful answer is usable only when the table settles on it (it names this call's key back, and its body, read whole, is JSON or a bodiless 204 or 205) and it matches the row; extra members from a newer server are allowed. Such a 2xx proves commitment even when its JSON is not the row, or it carries no body where the row needs one: it is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry. An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing. A non-storing route instead reports `DispatchAnswerMissingError`. A 2xx without the matching key cannot settle a storing write.
+The write-state table (`write-outcome.ts`) uses declared answer rows (`dispatch-write-rows.ts`). Each POST or PATCH declares the row its callers read and whether it stores anything. The markdown round trip, related-item check, result dry run and pre-mortem dry run store nothing. A successful answer is usable only when the table settles on it (it names this call's key back, and its body, read whole, is JSON or a bodiless 204 or 205) and it matches the row; extra members from a newer server are allowed. Such a 2xx proves commitment even when its JSON is not the row, or it carries no body where the row needs one: it is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry. An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing. A non-storing route instead reports `DispatchAnswerMissingError`. A 2xx without the matching key cannot settle a storing write.
 
 Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every `POST` and `PATCH` route
 (the deploy order below says when the client may rely on that). A retry
@@ -1071,7 +1071,7 @@ by its size in bytes; only a body with nothing in it is "an empty body". A statu
 answers the same until the Dispatch URL, or whatever
 answers in its place, is fixed. A 5xx, 408 or 429 may clear: a GET may succeed on a retry, as may
 a POST whose route stores nothing (the markdown round trip, the related search, a result's dry
-run), and so
+run, a pre-mortem's dry run), and so
 may a write answered 429, the gateway's own rate limit, which it sends before it forwards anything
 (`mayHaveReachedDispatch` false); a write answered 5xx or 408 may or may not have reached Dispatch,
 since a gateway can time a request out after it forwarded it, so the advice is to check whether it
@@ -1133,8 +1133,9 @@ gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says th
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
 reached no server, such as a refused connection or a CONNECT the airlock proxy refused
 (`AirlockTunnelRefusedError`), are thrown as they are. A GET is never unsettled. The POSTs whose
-routes store nothing (`rowStores`), the markdown round trip, the related search and a result's
-dry run, keep their key and their attempts but are no writes, so none of their endings is a
+routes store nothing (`rowStores`), the markdown round trip, the related search, a result's dry
+run and a pre-mortem's dry run, keep their key and their attempts but are no writes, so none of
+their endings is a
 `DispatchWriteUnsettledError`: a refusal or a transport failure is thrown as a read's would be,
 with none of these words; a silence cut names the request ("<request> made no progress for 20 s,
 so it was cut off."); an answer that is not their row, a `409 KEY_COMMITTED` among them, is a
@@ -1158,12 +1159,14 @@ means: a picture upload (nothing else was written: run the call again, which upl
 next version), or the closing reason of `issue-update --status done` (the close was not sent: read
 the issue's messages for the reason, then close with one that points at it). The close's own
 `PATCH` landing this way is the command's write, and exits 0. A `POST` that writes nothing
-(`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`) made nothing either, so that
+(`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`, the dry run of
+`convertPremortem`) made nothing either, so that
 replayed 2xx is no landing: the client asks the call once more under a new key, which runs it
 afresh, and a second such answer is a `DispatchAnswerNotKeptError` (`code` `ANSWER_NOT_KEPT`,
 `status`), no `DispatchServiceError`. Its message says the call wrote nothing, that Dispatch kept
-no copy of its answer, and to run the command again, which asks under a new key: `dispatch related`
-and a `dispatch result --dry-run` exit 1 on one. `dispatch artifact` refuses an upload of text
+no copy of its answer, and to run the command again, which asks under a new key:
+`dispatch related`, a `dispatch result --dry-run` and a `dispatch premortem-convert --preview`
+exit 1 on one. `dispatch artifact` refuses an upload of text
 that is not blank, given inline, read from `--content-file` or from stdin, when the check of that
 text got such an answer, saying to send it again; blank text given any of those ways and a
 Markdown `--path` file go up unchecked when their check gets no answer, as

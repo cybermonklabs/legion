@@ -8,15 +8,16 @@
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
-// writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue)
-// and the document_search fill's record (store.FillDocumentSearch, the server's own pass). A
-// Dispatch server started on the seeded database rewrites none of those; a server that rewrote
+// writes leave owed: the block index, the item blocks, the task counts, the reference excerpts
+// and the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue).
+// A Dispatch server started on the seeded database rewrites none of those; a server that rewrote
 // them would make the two sides of a before-and-after measurement two different data sets. A
 // server's first boot still runs, from their start, the boot passes the seed does not settle -
 // among them the session_titles fill, the decisions step's first phase, the embeddings
-// project_key fill, the keyword fill, the text tree fill, the refs forms index and the coverage
-// counts fill - and none of them writes a document_search or search table row.
+// project_key fill, the keyword fill, the text tree fill, the refs forms index, the coverage
+// counts fill and the graph store's backfill (graphcensus.Backfill, whose search passes find no
+// node_search row owed where the seed wrote the head rows) - and none of them writes a row of the
+// search table, search_items.
 //
 // Usage:
 //

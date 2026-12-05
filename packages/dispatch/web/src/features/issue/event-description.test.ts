@@ -752,6 +752,8 @@ test.each([
     project: "ACME",
     labels: [],
     blocked_by: [],
+    // The server writes `needs` beside `blocked_by`, the same list, on every issue event.
+    needs: [],
     external_links: [],
     claim: null,
     components: {

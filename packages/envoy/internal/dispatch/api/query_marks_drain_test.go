@@ -65,7 +65,7 @@ func newDrainProbeServer(t *testing.T) (http.Handler, *store.Store, Deps, *drain
 	sent := &storetest.SentStatements{}
 	served := storetest.SentStore(t, database, sent)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: served, Events: broker, ServerURL: testServerURL, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: served, Events: broker, Origins: testOrigins, Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)

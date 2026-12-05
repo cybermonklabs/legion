@@ -307,6 +307,77 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.writeHandoff("ACME-1", "implement", { actor, body: "{}" }),
   },
   {
+    method: "invokeLens",
+    route: "POST /api/v1/issues/{key}/lenses",
+    call: (client) =>
+      client.invokeLens("ACME-1", { on: "dispatch://ACME-1/spec", kind: "trade-off", actor }),
+  },
+  {
+    method: "addLensFinding",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/findings",
+    call: (client) => client.addLensFinding("ACME-1", "lens/lens-1", { text: "A finding.", actor }),
+  },
+  {
+    method: "writeRisk",
+    route: "POST /api/v1/issues/{key}/risks",
+    call: (client) =>
+      client.writeRisk("ACME-1", {
+        lens: "lens/lens-1",
+        heading: "A failure.",
+        early_warning: "A sign.",
+        prevention: "A guard.",
+        actor,
+      }),
+  },
+  {
+    method: "writeConstraint",
+    route: "POST /api/v1/issues/{key}/constraints",
+    call: (client) =>
+      client.writeConstraint("ACME-1", { standard: "RFC 9110", reference: "9.2.2", actor }),
+  },
+  {
+    method: "writePointer",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/pointers",
+    call: (client) =>
+      client.writePointer("ACME-1", "lens/lens-1", {
+        kind: "has_kind",
+        action: "append",
+        to: "trade-off",
+        actor,
+      }),
+  },
+  {
+    method: "writeNodeState",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/state",
+    call: (client) => client.writeNodeState("ACME-1", "lens/lens-1", { state: "proposed", actor }),
+  },
+  {
+    method: "settleNode",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/settle",
+    call: (client) => client.settleNode("ACME-1", "lens/lens-1", { actor }),
+  },
+  {
+    method: "convertPremortem",
+    route: "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    call: (client) =>
+      client.convertPremortem("ACME-1", "premortem-md", {
+        prevented_by: [{ risk: 0, checks: [], reason: "No check covers it." }],
+        dry_run: false,
+        actor,
+      }),
+  },
+  {
+    method: "convertPremortemDryRun",
+    route: "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    variant: "a dry run",
+    call: (client) =>
+      client.convertPremortem("ACME-1", "premortem-md", {
+        prevented_by: [{ risk: 0, checks: [], reason: "No check covers it." }],
+        dry_run: true,
+        actor,
+      }),
+  },
+  {
     method: "projectArtifact",
     route: "POST /api/v1/projects/{key}/artifacts",
     call: (client) => client.projectArtifact("ACME", content),
@@ -475,9 +546,10 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     expect(driven).toEqual(Object.keys(WRITE_ROWS).sort());
   });
 
-  test("the round trip, related-item check and dry-run result store nothing", () => {
+  test("the round trip, related-item check, dry-run result and pre-mortem dry run store nothing", () => {
     const stores = Object.entries(WRITE_ROWS).filter(([, row]) => !rowStores(row));
     expect(stores.map(([method]) => method).sort()).toEqual([
+      "convertPremortemDryRun",
       "dryRunResult",
       "fileRoundTrip",
       "markdownRoundTrip",

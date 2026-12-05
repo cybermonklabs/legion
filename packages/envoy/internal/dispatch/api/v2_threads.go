@@ -655,7 +655,8 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := issueOwner(key)
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	// The /api/v2 page carries no node anchor, so its basis reads no anchored node's digest.
+	basis, err := s.readCommentListBasis(r.Context(), owner, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

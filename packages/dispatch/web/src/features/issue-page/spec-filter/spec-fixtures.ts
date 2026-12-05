@@ -94,7 +94,8 @@ export function issueDetails(): IssueDetails & { artifacts: Artifact[] } {
   };
 }
 
-/** One `shaped` tie, from a decision to the node its link names. */
+/** One `shaped` tie, from a decision to the node its link names: a statement, which the store
+ *  keys as a node of kind `block` of the spec, as the server answers a tie's target. */
 export function shaped(ref: string): DecisionLink {
   return {
     changed_since_tie: false,
@@ -106,7 +107,7 @@ export function shaped(ref: string): DecisionLink {
       changed_at: null,
       changed_by: null,
       id: ref,
-      kind: "requirement",
+      kind: "block",
       made_at: null,
       made_by: null,
       parent: null,

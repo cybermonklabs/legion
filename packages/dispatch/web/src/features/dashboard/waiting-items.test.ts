@@ -33,7 +33,10 @@ import {
 const READER = "alice";
 const ISSUE: WaitingIssue = issueBody;
 const ASKS: readonly IssueAskRow[] = asksOpenBody;
-const DECISIONS: IssueDecisions = decisionsBody;
+// A JSON import types each node `kind` the server answered (`block`, `ask`) as `string`, which the
+// read's node kinds no longer take, so the captured answer is read as the read's type, as
+// `waiting-timing.test.tsx` and `waiting-walk.test.tsx` read the same file.
+const DECISIONS = decisionsBody as unknown as IssueDecisions;
 const CHANGES: readonly Comment[] = changesBody;
 const COVERAGE: IssueCoverage = coverageBody;
 // Captured from a server of the release before `resolved_priority` and `priority_from`; each row

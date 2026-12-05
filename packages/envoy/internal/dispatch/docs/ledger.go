@@ -91,7 +91,7 @@ type Ledger struct {
 	// first text, the tree it wrote and whether the seed owes the document no settlement, which
 	// credit records and registers as that actor's ask blocks once the transaction has committed.
 	seeds map[string]ledgerSeed
-	// rebuilds are the documents this transaction rebuilds (RebuildDocument), whose rooms refuse
+	// rebuilds are the rooms this transaction's rebuilds hold (holdRoomForRebuild), which refuse
 	// loads until it ends, committed or not.
 	rebuilds []string
 	// readBacks holds, per document this transaction wrote whole (SeedText, ReplaceText), the
@@ -1761,13 +1761,13 @@ func (l *Ledger) Discard() {
 	l.endRebuilds()
 }
 
-func (l *Ledger) holdRebuild(artifactID string) {
-	l.rebuilds = append(l.rebuilds, artifactID)
+func (l *Ledger) holdRebuild(room string) {
+	l.rebuilds = append(l.rebuilds, room)
 }
 
 func (l *Ledger) endRebuilds() {
-	for _, artifactID := range l.rebuilds {
-		l.service.rebuilding.Delete(artifactID)
+	for _, room := range l.rebuilds {
+		l.service.rebuilding.Delete(room)
 	}
 	l.rebuilds = nil
 }

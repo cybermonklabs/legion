@@ -169,6 +169,10 @@ export interface NamedBlock {
 
 export interface HistoryInput {
   readonly artifacts: readonly Artifact[];
+  /** The issue's query documents (`issue.queries`), whose `artifact.version` events are document
+   *  versions even where the issue read omits the query from its document list (the decisions
+   *  query, R6 and R8 of dispatch://INFRA-1253's spec). */
+  readonly queries?: readonly { readonly artifact_id: string }[];
   /** The issue's asks, which tell a reply under a question, the outline's, from one under an
    *  approval request (`agents-only.ts`): the outline's own input, the issue's open asks and the
    *  asks read (`tree-drafts.ts`). */
@@ -329,6 +333,7 @@ type HistoryLine = Pick<Extract<Dated, { kind: "event" }>, "block" | "descriptio
 /** The issue's history by day, newest first (`HistoryDay`). */
 export function buildHistory(input: HistoryInput): HistoryDay[] {
   const artifacts = new Map(input.artifacts.map((artifact) => [artifact.id, artifact]));
+  const queryIds = new Set((input.queries ?? []).map((query) => query.artifact_id));
   const history = historyIds(input.comments, input.messages, input.asks);
   const approvals = new Set(input.asks.flatMap((ask) => (ask.kind === "approval" ? [ask.id] : [])));
   const entries: Dated[] = [];
@@ -344,6 +349,9 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
       recorded.set(event.payload.handoff_id, event);
       continue;
     }
+    // The hash gate's fill of a query document's version (R14 of dispatch://INFRA-1253's spec)
+    // carries no line in Activity (`activity-model.ts`) and none here.
+    if (event.type === "artifact.digest") continue;
     const status =
       event.type === "issue.created" ||
       event.type === "issue.updated" ||
@@ -354,7 +362,7 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
     if (
       POST_WRITES.has(event.type) ||
       ofOutlineRow(event, history, approvals) ||
-      isDocumentVersion(event, artifacts)
+      isDocumentVersion(event, artifacts, queryIds)
     ) {
       if (status !== undefined) previousStatus = status;
       continue;
@@ -854,15 +862,17 @@ function ofOutlineRow(
   );
 }
 
-/** Whether `event` writes a version of a document: a version, never an upload. */
+/** Whether `event` writes a version of a document: a version of a listed document or of an issue
+ *  query (such as the decisions query, which the issue's document list omits), never an upload. */
 function isDocumentVersion(
   event: DispatchEvent,
-  artifacts: ReadonlyMap<string, Artifact>
+  artifacts: ReadonlyMap<string, Artifact>,
+  queryIds: ReadonlySet<string>
 ): boolean {
   if (event.type === "artifact.human_edited") return true;
-  return (
-    event.type === "artifact.version" && artifacts.get(event.payload.artifact_id)?.kind === "doc"
-  );
+  if (event.type !== "artifact.version") return false;
+  const id = event.payload.artifact_id;
+  return artifacts.get(id)?.kind === "doc" || queryIds.has(id);
 }
 
 /** The file `event` uploaded, where it uploaded one that is no document. */

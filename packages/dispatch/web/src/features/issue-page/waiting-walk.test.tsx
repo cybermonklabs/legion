@@ -10,10 +10,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { answerRequests } from "../../__tests__/network";
-import {
-  artifactRecordHandler,
-  decisionsAndReadMarkHandlers,
-} from "../../__tests__/proof-document";
+import { artifactRecordHandler, readMarkHandlers } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
@@ -208,7 +205,8 @@ function serve(store: Store): void {
         }),
       } satisfies GraphReferences)
     ),
-    ...decisionsAndReadMarkHandlers()
+    // The decisions are the spy of `getIssueDecisions` above; the read mark is the network's.
+    ...readMarkHandlers()
   );
 }
 

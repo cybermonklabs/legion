@@ -626,10 +626,10 @@ func TestTheGateReadsTheNamedVersion(t *testing.T) {
 	documentService := f.documents
 	fault := formFaults[0]
 	clean := createFormIssue(t, tree.handler, tree.root, "Clean version, broken live text", fault.document(fault.clean))
-	writeBrowserDocument(t, documentService, clean.PrimaryArtifactID, fault.document(fault.broken))
+	writeBrowserDocument(t, tree.handler, documentService, clean.PrimaryArtifactID, fault.document(fault.broken))
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, clean.PrimaryArtifactID, nil))
 	broken := createFormIssue(t, tree.handler, tree.root, "Broken version, clean live text", fault.document(fault.broken))
-	writeBrowserDocument(t, documentService, broken.PrimaryArtifactID, fault.document(fault.clean))
+	writeBrowserDocument(t, tree.handler, documentService, broken.PrimaryArtifactID, fault.document(fault.clean))
 	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, broken.PrimaryArtifactID, nil),
 		specform.ActRequest, fault.lines(1), fault.findings(broken, 1)...)
 }

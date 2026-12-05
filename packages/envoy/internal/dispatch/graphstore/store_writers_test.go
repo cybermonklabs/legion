@@ -93,6 +93,7 @@ func TestEveryStoreWriteCallSiteIsListed(t *testing.T) {
 		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
 			paths = append(paths, path)
 		}
+		return nil
 	})
 	reads := make([]storeWriteRead, len(paths))
 	inParallel(len(paths), func(index int) {

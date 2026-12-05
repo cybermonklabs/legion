@@ -875,14 +875,10 @@ func awaitNoSessionOn(t *testing.T, admin *pgx.Conn, name, why string) {
 // answers, it then makes the copy what production is beside that: autovacuum on embeddings as the
 // migrations leave it, which the scale test turned off on the database it copied; every session
 // committing synchronously, Postgres's default, as the copied database's did, a setting no copy
-// carries; the boot's document_search pass (store.FillDocumentSearch) recorded as done, as every
-// database a server has booted on since the release that brought document_search records it,
-// since the load writes the document versions with their triggers off, so none holds the search
-// vector its trigger writes, and the pass, which the boot runs before it serves, would refuse the
-// first one and end the boot; and the corpus's tables vacuumed and analyzed, so the server's fill
-// reads the tables with their hint bits and visibility map set, as the scale test's fill reads them
-// after rebuildWindowIndexes' vacuum and as a production table long since read and vacuumed is,
-// rather than writing every page it reads.
+// carries; and the corpus's tables vacuumed and analyzed, so the server's fill reads the tables
+// with their hint bits and visibility map set, as the scale test's fill reads them after
+// rebuildWindowIndexes' vacuum and as a production table long since read and vacuumed is, rather
+// than writing every page it reads.
 func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
 	t.Helper()
 	ctx := context.Background()
@@ -908,7 +904,6 @@ func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
 	started := time.Now()
 	mustExec(t, conn, `set statement_timeout = 0`)
 	mustExec(t, conn, `alter table embeddings reset (autovacuum_enabled)`)
-	mustExec(t, conn, `update document_search_backfill set done = true`)
 	mustExec(t, conn, "vacuum (analyze) "+coverageScaleTables)
 	t.Logf("%s copied to %s, which is vacuumed and analyzed in %v and left for the server's start", name, copied, time.Since(started).Round(time.Millisecond))
 }

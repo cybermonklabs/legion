@@ -18198,7 +18198,7 @@ describe("executeDispatchTool", () => {
   // `linked_from`, under `Referenced by:`, in the words of its kinds from the issue's side, and a
   // row of `links`, under `References:`, the issue's own link, in its kinds as written.
   describe("each end of an edge reads it from its own side", () => {
-    const nodes: Record<string, { kind: string; id: string; ref: string }> = {
+    const nodes: Record<string, FixtureNode> = {
       "dispatch://DSP-1": { kind: "issue", id: "DSP-1", ref: "dispatch://DSP-1" },
       "dispatch://DSP-2": { kind: "issue", id: "DSP-2", ref: "dispatch://DSP-2" },
       "dispatch://DSP-3": { kind: "issue", id: "DSP-3", ref: "dispatch://DSP-3" },
@@ -18347,7 +18347,7 @@ describe("executeDispatchTool", () => {
       kind: "artifact",
       id: "artifact-notes",
       ref: "dispatch://OPS/artifact/design-notes",
-    };
+    } satisfies FixtureNode;
     const toIssue: ReferenceVia = { kind: "issue", id: "DSP-42" };
     const linkRows: [string, "links" | "linked_from", ReferenceLinkRow, string][] = [
       [

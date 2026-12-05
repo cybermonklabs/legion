@@ -359,12 +359,18 @@ var searchAsOfAskProject = `coalesce(i.project_key, (
 
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
-// insert began at or before the cut (the shadow). document_search holds each document's present
-// newest version with markdown, and its created_at is that version's: trigger 20261101182454 and
-// store.FillDocumentSearch both copy it from the version, and the boot's fill gives every document
-// with markdown its row before the server serves. So a document's newest version at the cut is its
-// present newest one exactly when that row's created_at is at or before the cut, and the two arms
-// split the documents on it:
+// insert began at or before the cut (the shadow). It is the one read of document_search this build
+// makes, R17's one exception (dispatch://INFRA-1253/spec#b-r-search-key, spec version 276): every
+// search of the present reads node_search and never document_search, but no node_search row holds
+// the text of a document retired, removed or gone after the cut, and a search at that cut must
+// still find it, so this arm keeps reading document_search for this release; the root's own pull
+// request moves it off the table before it drops it, and asof.CutReadTables lists the table until
+// then. document_search holds each document's present newest version with markdown, and its
+// created_at is that version's: trigger 20261101182454 copies it from the version, and the boot
+// fill of the releases before (store.FillDocumentSearch, which this build no longer runs) gave
+// every document with markdown its row. So a document's newest version at the cut is its present
+// newest one exactly when that row's created_at is at or before the cut, and the two arms split
+// the documents on it:
 //
 //   - At or before the cut: the row's own version, matched through document_search's GIN index.
 //   - After the cut: the newest version at the cut, read through

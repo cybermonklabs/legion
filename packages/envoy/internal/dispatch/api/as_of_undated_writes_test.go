@@ -113,7 +113,7 @@ func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.
 		}, "alice")
 		// A browser edit takes the words out of the live document, and no refresh runs before
 		// the accept.
-		writeBrowserDocument(t, documentService, issue.PrimaryArtifactID, "The brown fox\n")
+		writeBrowserDocument(t, handler, documentService, issue.PrimaryArtifactID, "The brown fox\n")
 		before := takeCut()
 		beforeAccept := lastEventID(t, database)
 		accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{}, "alice")

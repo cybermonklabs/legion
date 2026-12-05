@@ -796,6 +796,8 @@ test("a resolved-priority event moves the board card to P1 with its source and s
         ...updated,
         labels: [],
         blocked_by: [],
+        // The server writes `needs` beside `blocked_by`, the same list, on every issue event.
+        needs: [],
         external_links: [],
         claim: null,
         components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },

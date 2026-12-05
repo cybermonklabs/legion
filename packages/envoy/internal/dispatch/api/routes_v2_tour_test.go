@@ -622,7 +622,7 @@ func withoutMembers(t *testing.T, body []byte, paths []string) json.RawMessage {
 		t.Fatalf("decode the answer %s: %v", body, err)
 	}
 	for _, path := range paths {
-		value = withoutMember(value, strings.Split(path, "."))
+		value = withoutMemberPath(value, strings.Split(path, "."))
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
@@ -631,20 +631,20 @@ func withoutMembers(t *testing.T, body []byte, paths []string) json.RawMessage {
 	return encoded
 }
 
-// withoutMember is value with the member path names taken out, every element of a list where a
+// withoutMemberPath is value with the member path names taken out, every element of a list where a
 // name is `*`; a path that names nothing value holds leaves it as it is.
-func withoutMember(value any, path []string) any {
+func withoutMemberPath(value any, path []string) any {
 	switch node := value.(type) {
 	case map[string]any:
 		if len(path) == 1 {
 			delete(node, path[0])
 		} else if child, held := node[path[0]]; held {
-			node[path[0]] = withoutMember(child, path[1:])
+			node[path[0]] = withoutMemberPath(child, path[1:])
 		}
 	case []any:
 		if path[0] == "*" && len(path) > 1 {
 			for index := range node {
-				node[index] = withoutMember(node[index], path[1:])
+				node[index] = withoutMemberPath(node[index], path[1:])
 			}
 		}
 	}

@@ -732,7 +732,7 @@ func TestResolvePrefixReadsAConvertedDocumentsBlocksInItsRoom(t *testing.T) {
 	blocks[3].Document = verification
 	if _, won, _, _, err := IndexBlocks(ctx, tx, tree, Versions{
 		tree: {Number: 1, At: treeAt}, spec: {Number: 1, At: specAt}, verification: {Number: 1, At: verificationAt},
-	}, markdown, blocks, nil, nil, "", TypedFacts{}); err != nil || !won {
+	}, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
 		t.Fatalf("index the room: won %t, %v", won, err)
 	}
 

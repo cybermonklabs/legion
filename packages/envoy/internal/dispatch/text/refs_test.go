@@ -851,7 +851,7 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 // the one the store keys the node by: the uuid or the slug, and a finding's `lens/<uuid>#<id>`.
 // Anything else after the kind names nothing.
 func TestParseRefReadsTheStoreAddresses(t *testing.T) {
-	const server = "https://dispatch.example"
+	server := NewOrigins("https://dispatch.example")
 	const lens = "7c1e0000-0000-4000-8000-000000000002"
 	for _, test := range []struct {
 		reference string

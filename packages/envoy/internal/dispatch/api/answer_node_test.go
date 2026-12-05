@@ -106,7 +106,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 		documents := tree.deps.Docs.(*docs.Service)
 		issue := createFormIssue(t, tree.handler, tree.root, "A request the reopen leaves resolved", fault.document(fault.clean))
 		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
-		peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
+		peer := connectBrowserPeer(t, tree.handler, documents, issue.PrimaryArtifactID)
 		closeIssueThroughPatch(t, tree.handler, tree.database, issue.Key)
 		closed := closedEditFixture{handler: tree.handler, database: tree.database, documents: documents, spec: issue.PrimaryArtifactID, peer: peer}
 		if version := settleClosedEdit(t, closed, func(document *pmdoc.Node) error {

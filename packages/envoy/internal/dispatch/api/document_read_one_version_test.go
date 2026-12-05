@@ -193,7 +193,7 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 		}
 	}
 	if spec.inItsRoom {
-		peer := connectBrowserPeer(t, f.documents, document.artifactID)
+		peer := connectBrowserPeer(t, f.handler, f.documents, document.artifactID)
 		t.Cleanup(peer.close)
 		if !slices.Contains(f.documents.ResidentRooms(), document.artifactID) {
 			t.Fatal("the browser is connected and this process holds no room of the document")
@@ -553,7 +553,7 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 			}
 			t.Run("room/edits_no_version_holds", func(t *testing.T) {
 				document := f.document(t, readDocumentSpec{})
-				peer := connectBrowserPeer(t, f.documents, document.artifactID)
+				peer := connectBrowserPeer(t, f.handler, f.documents, document.artifactID)
 				t.Cleanup(peer.close)
 				peer.appendParagraph(t, "typed line\n")
 				peer.barrier(t)

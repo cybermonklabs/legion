@@ -107,7 +107,10 @@ func RoomBlockDocumentSQL(tree, block string) string {
 	// The node's address is read first, behind a fence, and the tuples are read in a lateral keyed
 	// on it, so they are probed on the node (from_id) and never scanned by kind. An in_document
 	// always runs to an artifact (the join below reads it), so the probe names no to_kind, which
-	// would lead the planner to the inbound indexes.
+	// would lead the planner to the inbound indexes. The newest tuple is the latest by at, then by
+	// seq, the order the store reads a node's standing tuples by (graphstore's heads, the as-of
+	// reads): graph_tuples_as_of_out serves it on the node's key with no sort, where an order by
+	// seq alone has no index of a relation's tuples on that key to read.
 	return `coalesce(` + graphstore.RoomBlockRowSQL(tree, block) + `,
 		(select stood.id
 		 from (select room_tree.ref_key || '#' || ` + block + ` as address from artifacts room_tree
@@ -116,7 +119,7 @@ func RoomBlockDocumentSQL(tree, block string) string {
 		   select stood_in.to_id from graph_tuples stood_in
 		   where stood_in.from_kind = '` + BlockNodeKind + `' and stood_in.from_id = node.address
 		     and stood_in.kind = '` + TupleInDocument + `' and stood_in.asserted
-		   order by stood_in.seq desc limit 1
+		   order by stood_in.at desc, stood_in.seq desc limit 1
 		 ) stood_in
 		 join artifacts stood on stood.ref_key = stood_in.to_id))`
 }

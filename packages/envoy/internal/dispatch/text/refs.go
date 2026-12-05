@@ -3,6 +3,7 @@ package text
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -643,14 +644,14 @@ func FormatItemBlockRef(ref Ref) (string, bool) {
 
 // CanonicalItemBlockRef reads value as one of an issue's asks, comments or messages, or a block
 // of one, written exactly as FormatItemBlockRef writes it: value is the one reference text would
-// cite there (ExtractAt with no server URL, which holds the block id and the target id to the
+// cite there (ExtractAt with no origins, which holds the block id and the target id to the
 // bounds text cites by, as CanonicalBlockRef reads a block of a document), it starts at value's
 // first byte, and FormatItemBlockRef writes it back as value. That refuses what the reader alone
 // accepts: a uuid prefix or an upper-case uuid, lower-case or needless percent-encoding, a pin,
 // anything trailing the reference, a project document's item or a block of one, and a document or
 // a block of one.
 func CanonicalItemBlockRef(value string) (Ref, bool) {
-	located := ExtractAt(value, "")
+	located := ExtractAt(value, Origins{})
 	if len(located) != 1 || located[0].Offset != 0 {
 		return Ref{}, false
 	}

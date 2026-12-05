@@ -332,9 +332,9 @@ func isQueueReviewWriter(function *ast.FuncDecl) bool {
 }
 
 // docsApprovalCallee is the entry of approvalCallers that call, in the docs package, makes, or "":
-// a write of a review whose kind can be a person's (personsReview), through QueueReview, a ledger's
-// QueueReview (Ledger.QueueReview), or the queueReview both hand on to, which a carry calls with
-// its service's logger, and a call of the form gate a carry holds (gate).
+// a write of a review whose kind can be a person's (writesPersonsReview), through QueueReview, a
+// ledger's QueueReview (Ledger.QueueReview), or the queueReview both hand on to, which a carry
+// calls with its service's logger, and a call of the form gate a carry holds (gate).
 func docsApprovalCallee(call *ast.CallExpr) string {
 	var name string
 	switch function := call.Fun.(type) {
@@ -351,7 +351,7 @@ func docsApprovalCallee(call *ast.CallExpr) string {
 	case "gate":
 		return "docs: gate"
 	case "QueueReview", "queueReview":
-		if personsReview(call) {
+		if writesPersonsReview(call) {
 			return "docs: QueueReview(person)"
 		}
 	}
@@ -374,18 +374,18 @@ func approvalCallee(call *ast.CallExpr) string {
 	case "QueueReview":
 		// docs.QueueReview, or a ledger's QueueReview: the api package holds no other method of the
 		// name, so the receiver need not be read.
-		if personsReview(call) {
+		if writesPersonsReview(call) {
 			return "docs.QueueReview(person)"
 		}
 	}
 	return ""
 }
 
-// personsReview reports whether call, a write of a review (docs.QueueReview), can write a
+// writesPersonsReview reports whether call, a write of a review (docs.QueueReview), can write a
 // person's review: every write but one whose arguments name ReviewKindPlanReview, the plan
 // review's own kind. A kind passed in a variable, as the carry passes the kind of the review it
 // follows, can be a person's, so it counts.
-func personsReview(call *ast.CallExpr) bool {
+func writesPersonsReview(call *ast.CallExpr) bool {
 	planReview := false
 	for _, argument := range call.Args {
 		ast.Inspect(argument, func(node ast.Node) bool {

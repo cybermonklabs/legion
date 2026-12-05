@@ -417,7 +417,7 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := loadArtifactDetails(ctx, pool, artifactPointers(artifacts)); err != nil {
+	if err := loadArtifactDetails(ctx, pool, artifactPointers(artifacts), artifactVersionsStatement); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -731,7 +731,8 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := v2Query[artifactCommentsV2Query](r).pageQuery
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	// The /api/v2 page carries no node anchor, so its basis reads no anchored node's digest.
+	basis, err := s.readCommentListBasis(r.Context(), owner, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

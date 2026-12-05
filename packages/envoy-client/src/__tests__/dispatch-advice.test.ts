@@ -877,12 +877,15 @@ describe("the related-item check", () => {
       { outcome: "not_made", missing: "the graph read did not answer within 5s" },
       "No graph neighbourhood check was made: the graph read did not answer within 5s.",
     ],
-  ] as const)("dispatch_issue reports a graph check with no neighbours: %p", async (neighbourhood, line) => {
-    const result = await createIssue({ outcome: "none", related: [], neighbourhood });
-    expect(result.text).toBe(
-      [createdLine, "Related-item check searched and found nothing.", line].join("\n")
-    );
-  });
+  ] as const)(
+    "dispatch_issue reports a graph check with no neighbours: %p",
+    async (neighbourhood, line) => {
+      const result = await createIssue({ outcome: "none", related: [], neighbourhood });
+      expect(result.text).toBe(
+        [createdLine, "Related-item check searched and found nothing.", line].join("\n")
+      );
+    }
+  );
 
   test("a keywords-only search names why in its header", async () => {
     const result = await createIssue({

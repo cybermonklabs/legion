@@ -271,10 +271,9 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	}, Nullable: true},
 	// The artifact read's approval answers current_sha256 (applyApprovals): absent from every other
 	// read of an approval, null while the latest version owes its record's digest (digest_owed),
-	// and else that digest. artifactApprovalRead carries it from the model.ArtifactApproval it
-	// embeds, so the row is keyed by each object that carries it.
+	// and else that digest. artifactApprovalRead embeds model.ArtifactApproval, whose schema the
+	// emitter describes the field on, so the one row is keyed by that type.
 	{reflect.TypeOf(model.ArtifactApproval{}), "current_sha256"}: rawField{Fragment: openAPICurrentSHA256, Nullable: true},
-	{reflect.TypeOf(artifactApprovalRead{}), "current_sha256"}:   rawField{Fragment: openAPICurrentSHA256, Nullable: true},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},

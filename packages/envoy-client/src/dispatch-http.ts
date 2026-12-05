@@ -503,15 +503,15 @@ export class DispatchWriteLandedError extends Error {
 }
 
 /**
- * A call that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`)
- * whose repeat under its key Dispatch answered with a replayed 2xx reading
- * `IDEMPOTENCY_ANSWER_NOT_KEPT`: Dispatch kept no copy of the answer, and the call made nothing, so
- * there is nothing to read back and no landing. The client asks such a call once more under a new
- * key before it throws this (`#writingNothing`); this is what reaches the caller when that ask is
- * answered the same way. It is no refusal, so it is no `DispatchServiceError`, and no
- * `DispatchWriteLandedError`, which says a write was made. Its message is the one line a session
- * reads: the call wrote nothing, Dispatch kept no copy of its answer, and to run the command
- * again, which asks under a new key.
+ * A call that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`, `dryRunResult`,
+ * the dry run of `convertPremortem`) whose repeat under its key Dispatch answered with a replayed
+ * 2xx reading `IDEMPOTENCY_ANSWER_NOT_KEPT`: Dispatch kept no copy of the answer, and the call
+ * made nothing, so there is nothing to read back and no landing. The client asks such a call once
+ * more under a new key before it throws this (`#writingNothing`); this is what reaches the caller
+ * when that ask is answered the same way. It is no refusal, so it is no `DispatchServiceError`,
+ * and no `DispatchWriteLandedError`, which says a write was made. Its message is the one line a
+ * session reads: the call wrote nothing, Dispatch kept no copy of its answer, and to run the
+ * command again, which asks under a new key.
  */
 export class DispatchAnswerNotKeptError extends Error {
   override readonly name = "DispatchAnswerNotKeptError";
@@ -1648,10 +1648,10 @@ export type DispatchLandedCode = IdempotencyLandedCode | typeof DISPATCH_ANSWER_
 
 /**
  * An answer of a POST that stores nothing (`rowStores`: Dispatch's parse of a text, the
- * related-item check, a result's dry run) that is not this call's answer: a 2xx with no JSON, an
- * empty body, JSON that is not its row, or an answer naming another request's key back, and a
- * `409 IDEMPOTENCY_KEY_COMMITTED`; a replay whose first answer Dispatch did not keep is a
- * `DispatchAnswerNotKeptError` instead (`#writingNothing`). A bodiless 204
+ * related-item check, a result's dry run, a pre-mortem's dry run) that is not this call's answer:
+ * a 2xx with no JSON, an empty body, JSON that is not its row, or an answer naming another
+ * request's key back, and a `409 IDEMPOTENCY_KEY_COMMITTED`; a replay whose first answer Dispatch
+ * did not keep is a `DispatchAnswerNotKeptError` instead (`#writingNothing`). A bodiless 204
  * or 205 the write table settled on is its answer, "" (`#writePayload`). The call made nothing,
  * so this is no landing and leaves no outcome unknown, and asking again is safe. `code` is
  * `DISPATCH_ANSWER_LOST`.
@@ -3387,9 +3387,10 @@ export class DispatchClient {
   /** `POST /api/v1/issues/{key}/lenses`: one lens invoked on a node of the issue, with the
    *  findings it was written with; the answer names the lens's address and each finding's. */
   async invokeLens(issue: string, input: LensInvocationInput): Promise<LensInvoked> {
-    return this.#json(
+    return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "lenses"],
+      WRITE_ROWS.invokeLens,
       input
     );
   }
@@ -3397,27 +3398,30 @@ export class DispatchClient {
   /** `POST /api/v1/issues/{key}/nodes/{id}/findings`: one finding added to the lens `lens`
    *  addresses, sent whole as the one path segment `{id}` is. */
   async addLensFinding(issue: string, lens: string, input: LensFindingInput): Promise<LensFinding> {
-    return this.#json(
+    return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", lens, "findings"],
+      WRITE_ROWS.addLensFinding,
       input
     );
   }
 
   /** `POST /api/v1/issues/{key}/risks`: one risk under a pre-mortem lens of the issue. */
   async writeRisk(issue: string, input: RiskInput): Promise<RiskWritten> {
-    return this.#json(
+    return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "risks"],
+      WRITE_ROWS.writeRisk,
       input
     );
   }
 
   /** `POST /api/v1/issues/{key}/constraints`: one constraint under the issue. */
   async writeConstraint(issue: string, input: ConstraintInput): Promise<ConstraintRead> {
-    return this.#json(
+    return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
+      WRITE_ROWS.writeConstraint,
       input
     );
   }
@@ -3436,9 +3440,10 @@ export class DispatchClient {
   /** `POST /api/v1/issues/{key}/nodes/{id}/pointers`: one pointer tuple out of the node `node`
    *  addresses, sent whole as the one path segment `{id}` is, appended, retracted or retargeted. */
   async writePointer(issue: string, node: string, input: PointerInput): Promise<PointerWritten> {
-    return this.#json(
+    return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "pointers"],
+      WRITE_ROWS.writePointer,
       input
     );
   }
@@ -3456,9 +3461,10 @@ export class DispatchClient {
     node: string,
     input: NodeStateInput
   ): Promise<NodeStateWritten> {
-    return this.#json(
+    return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "state"],
+      WRITE_ROWS.writeNodeState,
       input
     );
   }
@@ -3466,9 +3472,10 @@ export class DispatchClient {
   /** `POST /api/v1/issues/{key}/nodes/{id}/settle`: the settle of the proposed node `node`
    *  addresses, sent whole as the one path segment `{id}` is. */
   async settleNode(issue: string, node: string, input: ActorInput): Promise<NodeStateWritten> {
-    return this.#json(
+    return this.#write(
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "settle"],
+      WRITE_ROWS.settleNode,
       input
     );
   }
@@ -3480,25 +3487,26 @@ export class DispatchClient {
 
   /** `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`: the conversion of the
    *  issue's pre-mortem document `slug` into a lens and its risks, once; with `dry_run`, what it
-   *  would write, writing nothing. */
+   *  would write, writing nothing, so it is sent as a call that stores nothing (`#writingNothing`)
+   *  and an answer that is not its row is no landing. */
   async convertPremortem(
     issue: string,
     slug: string,
     input: PremortemConvertInput
   ): Promise<PremortemReport> {
-    return this.#json(
-      "POST",
-      [
-        "api",
-        "v1",
-        "issues",
-        await this.#resolveIssue(issue),
-        "artifacts",
-        slug,
-        "premortem-convert",
-      ],
-      input
-    );
+    const path = [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "artifacts",
+      slug,
+      "premortem-convert",
+    ];
+    if (input.dry_run === true) {
+      return this.#writingNothing(path, WRITE_ROWS.convertPremortemDryRun, input);
+    }
+    return this.#write("POST", path, WRITE_ROWS.convertPremortem, input);
   }
 
   /** `GET /api/v1/issues/{key}/steps`: the tasks of the issue's newest plan, each with its needs
@@ -3658,10 +3666,10 @@ export class DispatchClient {
    * members the method's callers read (`#writePayload`). The row is required, so a keyed write
    * that names none does not compile; a read, a PUT or a DELETE goes through `#json`, which takes
    * none. A POST whose row stores nothing (`rowStores`: a conversion, the related-item check, a
-   * result's dry run) is sent as every write is, under one key with its retries, never read as a
-   * write that may have landed, and its failure is told as a read's. `options.key` is the caller's
-   * own `Idempotency-Key`, where it has one intent across calls; `options.via` sends the write
-   * through Cipher's proxy (`#throughProxy`).
+   * result's dry run, a pre-mortem's dry run) is sent as every write is, under one key with its
+   * retries, never read as a write that may have landed, and its failure is told as a read's.
+   * `options.key` is the caller's own `Idempotency-Key`, where it has one intent across calls;
+   * `options.via` sends the write through Cipher's proxy (`#throughProxy`).
    */
   async #writeAnswer<T>(
     method: WriteMethod,
@@ -3953,14 +3961,14 @@ export class DispatchClient {
 
   /**
    * A `POST` of JSON to a route that writes nothing (`markdownRoundTrip`, `fileRoundTrip`, `related`,
-   * `dryRunResult`), `row` its row of the write table, which stores nothing (`rowStores`). It is
-   * sent as a write is, under a key of its own, so an attempt with no definitive answer is asked
-   * again under that key (`#writeAnswer`). Such a repeat can come back as a replayed 2xx reading
-   * `IDEMPOTENCY_ANSWER_NOT_KEPT`: an earlier attempt ran, and Dispatch kept no copy of its
-   * answer. `#writePayload` reads that replay of a route that stores nothing as a
-   * `DispatchAnswerNotKeptError`, no landing, since this request wrote nothing: it is asked once
-   * more under a new key, which `#writeCall` mints, and which runs it afresh and can double
-   * nothing. That ask's answer is the call's, and a second such replay is thrown as it came
+   * `dryRunResult`, the dry run of `convertPremortem`), `row` its row of the write table, which
+   * stores nothing (`rowStores`). It is sent as a write is, under a key of its own, so an attempt
+   * with no definitive answer is asked again under that key (`#writeAnswer`). Such a repeat can
+   * come back as a replayed 2xx reading `IDEMPOTENCY_ANSWER_NOT_KEPT`: an earlier attempt ran, and
+   * Dispatch kept no copy of its answer. `#writePayload` reads that replay of a route that stores
+   * nothing as a `DispatchAnswerNotKeptError`, no landing, since this request wrote nothing: it is
+   * asked once more under a new key, which `#writeCall` mints, and which runs it afresh and can
+   * double nothing. That ask's answer is the call's, and a second such replay is thrown as it came
    * rather than asked again, so the call is asked under at most two keys. Every other error, a
    * `DispatchAnswerMissingError` among them, is thrown as it came.
    */

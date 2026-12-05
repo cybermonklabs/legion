@@ -86,7 +86,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	// commits, reads the rebuilt head: versions only increase, so its room holds the rebuilt update
 	// and none it would mistake for it. For the same reason a member that does not answer cannot
 	// be serving this history, so the check goes on past it.
-	cause, err := s.holdRoomForRebuild(ctx, tx, room, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
+	cause, err := s.holdRoomForRebuild(ctx, tx, room, artifactID, func(room string) bool { return s.srv.GetDoc(room) != nil }, false)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
@@ -405,16 +405,17 @@ func readBackVersion(markdown string) (tree, stored *pmdoc.Node, err error) {
 	return tree, parsed, err
 }
 
-// holdRoomForRebuild marks artifactID as rebuilding for the transaction ctx joined, so every load
-// of its room in this process is refused until that transaction ends (Ledger.holdRebuild,
-// refuseIfRebuilding), and answers the cause that a room of the document may be open, or "" for
-// none: roomOpenHere where open finds one in this process, roomOpenElsewhere where another
-// envoy-dispatch process answers that it holds one, resident or loading (roomQueries.query), and,
+// holdRoomForRebuild marks room, the room artifactID is edited in, as rebuilding for the
+// transaction ctx joined, so every load of room in this process is refused until that transaction
+// ends (Ledger.holdRebuild, refuseIfRebuilding), and answers the cause that room may be open, or
+// "" for none: roomOpenHere where open finds it in this process, roomOpenElsewhere where another
+// envoy-dispatch process answers that it holds it, resident or loading (roomQueries.query), and,
 // where every process must be heard from (every), roomUnanswered where a member did not answer or
 // where the live processes (server_processes) outnumber the members that can be asked, and
-// roomOtherBuild where a live process serves another build. A document another rebuild holds is
-// refused, ErrDocumentLive, and leaves that rebuild's mark in place; a failed read of the members
-// or of the live processes is ErrServiceUnavailable.
+// roomOtherBuild where a live process serves another build. A room another rebuild holds is
+// refused, ErrDocumentLive, whose words name artifactID, the document the caller asked to rebuild,
+// and leaves that rebuild's mark in place; a failed read of the members or of the live processes
+// is ErrServiceUnavailable.
 //
 // Both rebuilds take it, and their checks differ. A person's (RebuildDocument) rebuilds a history
 // that cannot load, so no room anywhere can serve it: it tests this process by resident rooms
@@ -441,15 +442,15 @@ func readBackVersion(markdown string) (tree, stored *pmdoc.Node, err error) {
 // until then its settlement and its browser's append are refused (ErrRoomBehindHead) and lead to
 // the same close, and the reload reads the rebuilt document. An edit such a room takes from that
 // process's answer until the close is not stored.
-func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID string, open func(room string) bool, every bool) (string, error) {
-	if _, loaded := s.rebuilding.LoadOrStore(artifactID, struct{}{}); loaded {
+func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, room, artifactID string, open func(room string) bool, every bool) (string, error) {
+	if _, loaded := s.rebuilding.LoadOrStore(room, struct{}{}); loaded {
 		return "", fmt.Errorf("%w: document %s is already being rebuilt", ErrDocumentLive, artifactID)
 	}
-	ledgerFrom(ctx).holdRebuild(artifactID)
-	if open(artifactID) {
+	ledgerFrom(ctx).holdRebuild(room)
+	if open(room) {
 		return roomOpenHere, nil
 	}
-	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, artifactID, roomQueryHolds)
+	answers, members, unanswered, err := s.roomQueries.askMembers(ctx, tx, room, roomQueryHolds)
 	if err != nil {
 		return "", fmt.Errorf("%w: ask the other processes whether they hold the document: %v", ErrServiceUnavailable, err)
 	}

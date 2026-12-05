@@ -139,7 +139,7 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 			if reference == nil {
 				continue
 			}
-			if item, ok := text.ParseRef(*reference, ""); ok {
+			if item, ok := text.ParseRef(*reference, text.Origins{}); ok {
 				targets = append(targets, refs.Target{Kind: item.Kind, ID: item.ID})
 			}
 		}

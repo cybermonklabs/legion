@@ -115,7 +115,8 @@ test("only a tie to a block is a statement the decision shaped, with the tie's o
           created_version: 1,
           from_block: "store-why",
           stale: false,
-          to: graphNode({ id: "CORE-1/spec", kind: "document" }),
+          // A tie to the document itself, a node of kind `artifact`, names no block.
+          to: graphNode({ id: "CORE-1/spec", kind: "artifact" }),
         },
       ],
     })

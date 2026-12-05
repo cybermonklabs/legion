@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // twoReadsLoadBlockNodesStatement is loadBlockNodes' statement as it read before its one read by
@@ -364,7 +365,7 @@ func requireBlockNodesAndRows(t *testing.T, read string, q Queryer, who model.Ac
 			t.Errorf("%s: the block %s's row is %+v (held %t) in the one read and %+v in the tree read's row read", read, id, got, held, wanted)
 		}
 	}
-	excerpted, err := ExcerptedNodes(ctx, q, who, targetsOfBlocks(ids), "")
+	excerpted, err := ExcerptedNodes(ctx, q, who, targetsOfBlocks(ids), text.Origins{})
 	if err != nil {
 		t.Fatalf("%s: read the blocks through the registry: %v", read, err)
 	}

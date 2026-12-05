@@ -36,8 +36,8 @@ type WriteBatch struct {
 	run    string
 }
 
-// runKey is the context key WithRun carries a run under.
-type runKey struct{}
+// runContextKey is the context key WithRun carries a run under.
+type runContextKey struct{}
 
 // WithRun is ctx carrying run, the uuid of a run of the command bar - its interaction node's id,
 // in the lowercase form Postgres writes a uuid as text - for which every write made on that
@@ -46,12 +46,12 @@ type runKey struct{}
 // a write. Its caller has proved the run live and the caller's own (api's withinGoingRun); nothing
 // here asks either again. The empty run is no run, so WithRun(ctx, "") takes a run off ctx.
 func WithRun(ctx context.Context, run string) context.Context {
-	return context.WithValue(ctx, runKey{}, run)
+	return context.WithValue(ctx, runContextKey{}, run)
 }
 
 // RunOf is the run ctx carries (WithRun), and the empty string where it carries none.
 func RunOf(ctx context.Context) string {
-	run, _ := ctx.Value(runKey{}).(string)
+	run, _ := ctx.Value(runContextKey{}).(string)
 	return run
 }
 

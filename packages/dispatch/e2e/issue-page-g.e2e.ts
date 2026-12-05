@@ -1,6 +1,7 @@
+import type { IssueTreeRead } from "@legion/contracts";
 import type { Locator, Page } from "@playwright/test";
 
-import type { Actor, IssueDecisions } from "../web/src/api/types";
+import type { Actor } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
@@ -491,8 +492,10 @@ async function seedDeletedComment() {
 // line, each cut to a chip's 32 characters, and in a narrow row the deleted line moves to the next
 // line inside the chip, so the chip stays inside its row (the layout rule, `web/src/AGENTS.md`).
 // No edge of the tree names a comment today: a decision's shaped links name blocks of the spec
-// alone. So the row answers the page's decisions read with one more shaped link than the server
-// sends, from a decision to the deleted comment, in the shape of the link the decision has.
+// alone. So the row answers the page's decisions read, the tree's Decisions view
+// (`GET /api/v1/issues/{key}/tree?view=decisions`, which `getIssueDecisions` reads, page by page),
+// with one more shaped link than the server sends, from a decision to the deleted comment, in the
+// shape of the link the decision has.
 // SLOW(>=2s): a seeded issue with a comment written and deleted, the outline loaded at 360 px on a
 // faked decisions read, and the chip measured against its row.
 test("a decision's chip naming a deleted comment stays inside its row at 360 px, on a decisions read the row fakes", async ({
@@ -501,22 +504,34 @@ test("a decision's chip naming a deleted comment stays inside its row at 360 px,
   test.setTimeout(60_000);
   await phase(browser, seedDeletedComment, async (page, seeded) => {
     const decision = blockNodeId(seeded.specSlug, seeded.tiedOlder);
+    // Whether a page of the view has held the decision, so the last page fails where none did.
+    let found = false;
     await page.route(
-      new RegExp(`/api/v1/issues/${seeded.key}/decisions(?:\\?|$)`, "u"),
+      (url) =>
+        url.pathname === `/api/v1/issues/${seeded.key}/tree` &&
+        url.searchParams.get("view") === "decisions",
       async (route) => {
         const response = await route.fetch();
-        const read = (await response.json()) as IssueDecisions;
-        const tied = (read.entries ?? []).find(
-          (entry) => entry.document?.block_id === seeded.tiedOlder
-        );
-        const link = tied?.shaped?.[0];
-        if (tied === undefined || link === undefined) {
+        const read: IssueTreeRead = await response.json();
+        const tied = (read.nodes ?? []).find(
+          (node) => node.decision?.block_id === seeded.tiedOlder
+        )?.decision;
+        const link = tied?.links?.[0];
+        if (tied !== undefined && link !== undefined) {
+          found = true;
+          const id = seeded.comment.slice(seeded.comment.lastIndexOf("/") + 1);
+          // A comment is no block, so the link's target names none.
+          const to = {
+            ...link.to,
+            block_id: undefined,
+            id,
+            kind: "comment" as const,
+            ref: seeded.comment,
+          };
+          tied.links = [...(tied.links ?? []), { ...link, to }];
+        } else if (read.cursor === null && !found) {
           throw new Error(`the decisions read answers no shaped link of ${seeded.tiedOlder}`);
         }
-        const id = seeded.comment.slice(seeded.comment.lastIndexOf("/") + 1);
-        // A comment is no block, so the link's target names none.
-        const to = { ...link.to, block_id: undefined, id, kind: "comment", ref: seeded.comment };
-        tied.shaped = [...(tied.shaped ?? []), { ...link, to }];
         await route.fulfill({ json: read, response });
       }
     );

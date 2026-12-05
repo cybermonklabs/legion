@@ -388,7 +388,7 @@ func writeResultBatch(ctx context.Context, database *store.Store, batch []result
 func screenshotRefKeys(references []string) []string {
 	refKeys := make([]string, 0, len(references))
 	for _, reference := range references {
-		ref, ok := text.ParseRef(reference, "")
+		ref, ok := text.ParseRef(reference, text.Origins{})
 		if !ok || ref.Kind != "artifact" || ref.IssueKey == "" {
 			continue
 		}

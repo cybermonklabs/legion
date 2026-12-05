@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The project, the issue and the nodes the pointer rules are tried over. The lenses are named
@@ -458,12 +459,7 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("commit the first write of the lens's kind: %v", err)
 		}
-		select {
-		case err := <-done:
-			requireAlreadyAsserted(t, err, ErrLensKindAsserted)
-		case <-time.After(unblockedWait):
-			t.Fatalf("the second write did not answer within %s of the first committing", unblockedWait)
-		}
+		requireAlreadyAsserted(t, testwait.Receive(t, "the second write of the lens's kind to answer once the first committed", done), ErrLensKindAsserted)
 		requireKinds(t, ctx, database, lensKindless, kindInversion)
 	})
 }

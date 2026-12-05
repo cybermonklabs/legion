@@ -175,8 +175,10 @@ const actor = InboundActorSchema;
  *  `postFileRoundTrip`, parse and render the text and answer it, and call no store), the
  *  related-item check (`related`, `POST /api/v1/projects/{key}/related`: its
  *  handler's `answerRelated` runs `relatedCheck` with `record` unset, so no related_checks record
- *  is written), and a result's dry run (`dryRunResult`, a validation-only preview, which records
- *  nothing). */
+ *  is written), a result's dry run (`dryRunResult`, a validation-only preview, which records
+ *  nothing), and a pre-mortem's dry run (`convertPremortemDryRun`,
+ *  `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` with `dry_run`: its
+ *  `ConvertPremortem` runs every write in a savepoint it rolls back, so nothing is written). */
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
 /** `row`, marked as the row of a route that stores nothing (`rowStores`). */
@@ -216,6 +218,56 @@ const updatedIssue = z.looseObject({
   external_links: z.array(externalLink).nullish(),
   advice,
 });
+
+/** Who wrote a node of the reasoning writes (`dispatch-commands/reasoning.ts`), as `authorText`
+ *  reads it: the person or the session, or null where the write named neither. Those routes answer
+ *  an author's `kind`, a node's `state` and `visibility` and a pointer's `action` from closed sets
+ *  of words, which a caller prints or tells one of apart from the rest; each row reads them as any
+ *  string, so a word a newer Dispatch adds does not turn its answer into `ANSWER_LOST`. */
+const reasoningAuthor = z.looseObject({ kind: z.string(), id: z.string() }).nullable();
+
+/** One finding of an invoked lens, as `lensCommand` reads each. */
+const lensFinding = z.looseObject({
+  address: z.string(),
+  text: z.string(),
+  visibility: z.string(),
+});
+
+/** One end of a written pointer, as `pointerCommand` reads it. */
+const pointerEnd = z.looseObject({ address: z.string() });
+
+/** The answer of a write of a node's state and of its settle, as `stateResult` reads both. */
+const nodeStateWritten = z.looseObject({
+  node: z.looseObject({
+    address: z.string(),
+    kind: z.string(),
+    state: z.string(),
+    visibility: z.string(),
+  }),
+  previous: z.string(),
+});
+
+/** One risk of a pre-mortem's conversion, as `premortemConvertCommand` reads each: its checks
+ *  behind a `?? []` of its own. A dry run's risk has no address yet. */
+const premortemRisk = z.looseObject({
+  number: z.number().int(),
+  address: z.string().nullable(),
+  heading: z.string(),
+  prevented_by: z.array(z.string()).nullish(),
+});
+
+/** A pre-mortem's conversion as `premortemConvertCommand` reads its answer, the conversion's and
+ *  the dry run's alike: the summary and each risk, the risks behind a `?? []` of its own, and the
+ *  document, the lens (with no address yet on a dry run) and the two flags. Each row builds its
+ *  own object of it, since `storesNothing` marks the row object. */
+const premortemReport = {
+  summary: z.string(),
+  document: z.looseObject({ address: z.string() }),
+  lens: z.looseObject({ address: z.string().nullable() }),
+  dry_run: z.boolean(),
+  already_converted: z.boolean(),
+  risks: z.array(premortemRisk).nullish(),
+};
 
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
@@ -396,6 +448,48 @@ export const WRITE_ROWS = {
     phase: z.string(),
     version: z.number().int(),
   }),
+  /** `lensCommand` reads the lens's findings behind a `?? []` of its own. */
+  invokeLens: z.looseObject({
+    address: z.string(),
+    kind: z.string(),
+    on: z.string(),
+    verdict: z.string().nullable(),
+    triggered_by: z.string().nullable(),
+    author: reasoningAuthor,
+    visibility: z.string(),
+    findings: z.array(lensFinding).nullish(),
+  }),
+  addLensFinding: z.looseObject({ address: z.string(), lens: z.string(), visibility: z.string() }),
+  /** `riskCommand` reads the checks that prevent the risk behind a `?? []` of its own. */
+  writeRisk: z.looseObject({
+    address: z.string(),
+    lens: z.string(),
+    visibility: z.string(),
+    prevented_by: z.array(z.string()).nullish(),
+  }),
+  /** `constraintFields` tells a standard from a measurement by `standard`, and reads each other
+   *  field behind a `?? ""` of its own. */
+  writeConstraint: z.looseObject({
+    address: z.string(),
+    visibility: z.string(),
+    standard: z.string().nullable(),
+    reference: z.string().nullish(),
+    measurement: z.string().nullish(),
+    value: z.string().nullish(),
+    taken_where: z.string().nullish(),
+  }),
+  writePointer: z.looseObject({
+    kind: z.string(),
+    action: z.string(),
+    node: pointerEnd,
+    to: pointerEnd,
+    from: pointerEnd.nullable(),
+  }),
+  writeNodeState: nodeStateWritten,
+  settleNode: nodeStateWritten,
+  convertPremortem: z.looseObject(premortemReport),
+  /** Its dry run, which writes nothing (`DispatchClient.convertPremortem` picks the row). */
+  convertPremortemDryRun: storesNothing(z.looseObject(premortemReport)),
   projectArtifact: z.looseObject({
     artifact: z.looseObject({ ...uploadedDocument, project: artifactFields.project }),
     version: pictureUpload.version,

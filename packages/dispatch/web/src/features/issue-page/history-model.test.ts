@@ -190,6 +190,46 @@ test("the history leaves out every event of a row the outline draws, and a docum
   expect(kept).toEqual(["issue.closed", "issue.claimed", "issue.updated"]);
 });
 
+// R6, R8 and R14 of dispatch://INFRA-1253's spec: a converted issue's decisions query is no listed
+// document of `issue.artifacts`, and each query drain appends an `artifact.version` for it and an
+// `artifact.digest`. Neither is a line of the history, so drains never push older entries past
+// `HISTORY_PAGE`.
+test("the history leaves out query-document versions and artifact.digest events", () => {
+  seq = 0;
+  const decisionsId = "decisions-query-id";
+  const events = [
+    event("issue.created", "2026-11-15T09:00:00Z", { status: "todo" }),
+    event("artifact.version", "2026-11-15T09:01:00Z", {
+      artifact_id: decisionsId,
+      name: "decisions",
+      version: { number: 2 },
+    }),
+    event("artifact.digest", "2026-11-15T09:01:01Z", {
+      approval_current: false,
+      artifact_id: decisionsId,
+      content_sha256: "a".repeat(64),
+      name: "decisions",
+      version: 2,
+    }),
+  ];
+  const kept = flat(
+    buildHistory({
+      artifacts: [],
+      asks: [],
+      blocks: new Map(),
+      comments: [],
+      events,
+      ...NO_RUNS_READ,
+      lastReadSeq: 0,
+      messages: [],
+      queries: [{ artifact_id: decisionsId }],
+      today: "2026-11-15",
+    })
+  ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
+
+  expect(kept).toEqual(["issue.created"]);
+});
+
 // An approval request is no row of the outline: the identity block draws its step. So where the
 // history leaves a question's asking, answer and hand-back to the outline, it keeps a request's.
 test("the history keeps the events of an approval request, which the outline draws no row for", () => {

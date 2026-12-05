@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -426,7 +427,7 @@ func passDrives(t *testing.T) []StoreDrive {
 			censusVersion(t, database, document, 1, "Cites "+drivenTarget+".", drivenAuthor)
 		},
 		Drive: func(t *testing.T) {
-			rebuilt, err := refs.RebuildAll(ctx, database.Pool, sizedServerURL)
+			rebuilt, err := refs.RebuildAll(ctx, database.Pool, text.NewOrigins(sizedServerURL))
 			if err != nil {
 				t.Fatalf("rebuild the references: %v", err)
 			}

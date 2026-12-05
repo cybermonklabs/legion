@@ -447,7 +447,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -482,7 +483,8 @@
           "path": "/api/v1/issues/DSP-1/constraints",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1003,7 +1005,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1399,7 +1402,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1438,7 +1442,8 @@
           "path": "/api/v1/lenses?on=dispatch://DSP-1/spec",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -1726,7 +1731,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "action": "retarget",
@@ -1780,7 +1786,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -1954,7 +1961,8 @@
           "path": "/api/v1/issues/DSP-1/proposed",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }
@@ -2518,7 +2526,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -2620,7 +2629,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {
@@ -2729,7 +2739,8 @@
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
             "actor": {

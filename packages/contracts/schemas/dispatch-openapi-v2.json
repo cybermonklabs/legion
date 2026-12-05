@@ -645,6 +645,94 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/holds/neighbourhood-read": {
+      "put": {
+        "description": "Test hook: hold this process's next graph neighbourhood read for a Go duration.",
+        "operationId": "putApiV2TestHoldsNeighbourhoodRead",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelatedReadHoldInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v2/_test/holds/related-search": {
+      "put": {
+        "description": "Test hook: hold this process's next related search's keyword stage for a Go duration.",
+        "operationId": "putApiV2TestHoldsRelatedSearch",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RelatedReadHoldInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v2/_test/live/disconnect": {
       "post": {
         "description": "Test hook: close every open live socket on every process with 1012, as a restart does.",
@@ -8795,7 +8883,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_project_update and dispatch_spec_source, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_settle, dispatch_state, dispatch_premortem_convert, dispatch_project_update and dispatch_spec_source, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, a settle written by a person's credential records that the person settled a proposal, a state write moves a node out of settled (which undoes a settle) or into gone (which is final), the pre-mortem conversion retires a document once and moves its address to the lens it writes in its place, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -23604,7 +23692,13 @@
           "artifact": {
             "type": "string"
           },
+          "block_id": {
+            "type": "string"
+          },
           "mark_id": {
+            "type": "string"
+          },
+          "node": {
             "type": "string"
           },
           "occurrence": {
@@ -23614,9 +23708,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "artifact"
-        ],
         "type": "object"
       },
       "AnswerAskStateInput": {
@@ -24414,11 +24505,31 @@
           "by": {
             "$ref": "#/components/schemas/Actor"
           },
+          "carried_from_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "content_sha256": {
             "type": "string"
           },
           "content_sha256_source": {
             "type": "string"
+          },
+          "current_sha256": {
+            "anyOf": [
+              {
+                "description": "the digest of the document's latest version in lower-case hex, the one an approval stands against; null while digest_owed is true",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "digest_owed": {
+            "type": "boolean"
           },
           "documents": {
             "items": {
@@ -24493,6 +24604,19 @@
           },
           "table": {
             "$ref": "#/components/schemas/BlockTable"
+          },
+          "text_tree": {
+            "additionalProperties": true,
+            "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+            "properties": {
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
           },
           "to": {
             "type": "integer"
@@ -24671,6 +24795,12 @@
               "string"
             ]
           },
+          "carried_from_version": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "content_sha256": {
             "type": [
               "null",
@@ -24734,6 +24864,12 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "carried_from_version": {
+            "type": [
+              "null",
+              "integer"
             ]
           },
           "content_sha256": {
@@ -25084,6 +25220,9 @@
           },
           "created_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "digest": {
             "type": "string"
           },
           "markdown": {
@@ -27618,6 +27757,12 @@
               "string"
             ]
           },
+          "duplicate_of": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "external_links": {
             "items": {
               "$ref": "#/components/schemas/ExternalLink"
@@ -27625,6 +27770,12 @@
             "type": [
               "array",
               "null"
+            ]
+          },
+          "filed_from": {
+            "type": [
+              "null",
+              "string"
             ]
           },
           "key": {
@@ -27644,6 +27795,15 @@
           },
           "legion_managed_status": {
             "type": "boolean"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "number": {
             "type": "integer"
@@ -29172,6 +29332,13 @@
               "null",
               "string"
             ]
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -29335,13 +29502,44 @@
               }
             ]
           },
+          "duplicate_of": {
+            "anyOf": [
+              {
+                "description": "an issue key, such as CORE-123",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "external": {
             "type": "string"
+          },
+          "filed_from": {
+            "anyOf": [
+              {
+                "description": "the canonical reference of an ask, a comment or a message, dispatch://\u003cKEY\u003e/\u003cask|comment|message\u003e/\u003cuuid\u003e or dispatch://\u003cPROJECT\u003e/artifact/\u003cslug\u003e/\u003cask|comment\u003e/\u003cuuid\u003e",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "force": {
             "type": "boolean"
           },
           "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "needs": {
             "items": {
               "type": "string"
             },
@@ -32705,6 +32903,30 @@
         ],
         "type": "object"
       },
+      "GraphFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": {},
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sequence",
+          "name",
+          "data"
+        ],
+        "type": "object"
+      },
       "GraphNode": {
         "additionalProperties": false,
         "properties": {
@@ -32744,6 +32966,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/GraphFrame"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -32751,6 +32979,28 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "artifact",
+              "ask",
+              "ask_block",
+              "block",
+              "comment",
+              "comment_block",
+              "component",
+              "constraint",
+              "interaction",
+              "issue",
+              "lens",
+              "lens_block",
+              "lens_kind",
+              "message",
+              "message_block",
+              "page",
+              "person",
+              "risk",
+              "role",
+              "session"
+            ],
             "type": "string"
           },
           "made_at": {
@@ -32794,7 +33044,24 @@
           "ref": {
             "type": "string"
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "text": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
             "type": "string"
           }
         },
@@ -32868,6 +33135,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/GraphFrame"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -32875,6 +33148,28 @@
             "type": "string"
           },
           "kind": {
+            "enum": [
+              "artifact",
+              "ask",
+              "ask_block",
+              "block",
+              "comment",
+              "comment_block",
+              "component",
+              "constraint",
+              "interaction",
+              "issue",
+              "lens",
+              "lens_block",
+              "lens_kind",
+              "message",
+              "message_block",
+              "page",
+              "person",
+              "risk",
+              "role",
+              "session"
+            ],
             "type": "string"
           },
           "made_at": {
@@ -32918,6 +33213,16 @@
           "ref": {
             "type": "string"
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "text": {
             "type": "string"
           },
@@ -32933,6 +33238,13 @@
               "type"
             ],
             "type": "object"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -33260,6 +33572,12 @@
               "string"
             ]
           },
+          "duplicate_of": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "external_links": {
             "items": {
               "$ref": "#/components/schemas/ExternalLink"
@@ -33267,6 +33585,12 @@
             "type": [
               "array",
               "null"
+            ]
+          },
+          "filed_from": {
+            "type": [
+              "null",
+              "string"
             ]
           },
           "key": {
@@ -33283,6 +33607,15 @@
           },
           "last_seq": {
             "type": "integer"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "number": {
             "type": "integer"
@@ -33709,6 +34042,12 @@
           "issue": {
             "type": "string"
           },
+          "owed_documents": {
+            "items": {
+              "$ref": "#/components/schemas/OwedDocument"
+            },
+            "type": "array"
+          },
           "requirements": {
             "items": {
               "$ref": "#/components/schemas/RequirementCoverage"
@@ -33894,6 +34233,40 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "IssueNeighbour": {
+        "additionalProperties": false,
+        "properties": {
+          "href": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "shares": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "status",
+          "title",
+          "shares",
+          "href"
+        ],
         "type": "object"
       },
       "IssueProgress": {
@@ -34109,6 +34482,12 @@
               "string"
             ]
           },
+          "duplicate_of": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "external_links": {
             "items": {
               "$ref": "#/components/schemas/ExternalLink"
@@ -34116,6 +34495,12 @@
             "type": [
               "array",
               "null"
+            ]
+          },
+          "filed_from": {
+            "type": [
+              "null",
+              "string"
             ]
           },
           "key": {
@@ -34135,6 +34520,15 @@
           },
           "legion": {
             "$ref": "#/components/schemas/LegionIssueResponse"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "number": {
             "type": "integer"
@@ -34437,6 +34831,15 @@
           "moved_by": {
             "$ref": "#/components/schemas/Actor"
           },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "open_asks": {
             "type": "integer"
           },
@@ -34631,6 +35034,12 @@
               "string"
             ]
           },
+          "duplicate_of": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "external_links": {
             "items": {
               "$ref": "#/components/schemas/ExternalLink"
@@ -34638,6 +35047,12 @@
             "type": [
               "array",
               "null"
+            ]
+          },
+          "filed_from": {
+            "type": [
+              "null",
+              "string"
             ]
           },
           "key": {
@@ -34654,6 +35069,15 @@
           },
           "last_seq": {
             "type": "integer"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "number": {
             "type": "integer"
@@ -34845,6 +35269,12 @@
               "string"
             ]
           },
+          "duplicate_of": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "external_links": {
             "items": {
               "$ref": "#/components/schemas/ExternalLink"
@@ -34852,6 +35282,12 @@
             "type": [
               "array",
               "null"
+            ]
+          },
+          "filed_from": {
+            "type": [
+              "null",
+              "string"
             ]
           },
           "key": {
@@ -34868,6 +35304,15 @@
           },
           "last_seq": {
             "type": "integer"
+          },
+          "needs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "number": {
             "type": "integer"
@@ -37784,6 +38229,26 @@
         ],
         "type": "object"
       },
+      "NeighbourhoodCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "missing": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "made",
+              "none",
+              "not_made"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "type": "object"
+      },
       "NewIssueSettings": {
         "additionalProperties": false,
         "properties": {
@@ -37861,6 +38326,22 @@
             "$ref": "#/components/schemas/OpenAskIssue"
           }
         },
+        "type": "object"
+      },
+      "OwedDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "version"
+        ],
         "type": "object"
       },
       "PageOfAgentMessageV2": {
@@ -39253,6 +39734,17 @@
               }
             ]
           },
+          "duplicate_of": {
+            "anyOf": [
+              {
+                "description": "an issue key, such as CORE-123",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expected_sequence": {
             "type": [
               "null",
@@ -39266,6 +39758,17 @@
             "type": [
               "null",
               "array"
+            ]
+          },
+          "filed_from": {
+            "anyOf": [
+              {
+                "description": "the canonical reference of an ask, a comment or a message, dispatch://\u003cKEY\u003e/\u003cask|comment|message\u003e/\u003cuuid\u003e or dispatch://\u003cPROJECT\u003e/artifact/\u003cslug\u003e/\u003cask|comment\u003e/\u003cuuid\u003e",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "include_children": {
@@ -39284,6 +39787,15 @@
             ]
           },
           "labels_add": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "needs": {
             "items": {
               "type": "string"
             },
@@ -39554,7 +40066,24 @@
               "null"
             ]
           },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
+            "type": "string"
+          },
           "title": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "project",
+              "author"
+            ],
             "type": "string"
           }
         },
@@ -41091,6 +41620,17 @@
         ],
         "type": "object"
       },
+      "RelatedReadHoldInput": {
+        "properties": {
+          "duration": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "duration"
+        ],
+        "type": "object"
+      },
       "RelayedAwarenessChanges": {
         "additionalProperties": false,
         "properties": {
@@ -41235,6 +41775,16 @@
           "checks": {
             "type": "integer"
           },
+          "coverage": {
+            "enum": [
+              "gap",
+              "unproven",
+              "proved",
+              "proposed",
+              "closed"
+            ],
+            "type": "string"
+          },
           "gaps": {
             "items": {
               "type": "string"
@@ -41247,7 +41797,23 @@
           "plan_tasks": {
             "type": "integer"
           },
+          "proof": {
+            "items": {
+              "$ref": "#/components/schemas/RequirementProof"
+            },
+            "type": "array"
+          },
           "ref": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "live",
+              "gone",
+              "proposed",
+              "settled",
+              "overtaken"
+            ],
             "type": "string"
           },
           "text": {
@@ -41274,6 +41840,32 @@
           "checks",
           "plan_tasks",
           "gaps"
+        ],
+        "type": "object"
+      },
+      "RequirementProof": {
+        "additionalProperties": false,
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "proves": {
+            "enum": [
+              "none",
+              "fail",
+              "reworded",
+              "pass"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "check",
+          "issue",
+          "proves"
         ],
         "type": "object"
       },
@@ -43601,6 +44193,15 @@
           "near_copy_check": {
             "type": "string"
           },
+          "neighbourhood": {
+            "$ref": "#/components/schemas/NeighbourhoodCheck"
+          },
+          "neighbours": {
+            "items": {
+              "$ref": "#/components/schemas/IssueNeighbour"
+            },
+            "type": "array"
+          },
           "other_projects": {
             "items": {
               "$ref": "#/components/schemas/WriteSuggestion"
@@ -44052,6 +44653,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "digest": {
+            "type": "string"
+          },
           "mime": {
             "type": "string"
           },
@@ -44263,6 +44867,7 @@
       "ASK_APPROVAL_REVIEW": 409,
       "ASK_BLOCK_TEXT": 400,
       "ASK_EDITED": 409,
+      "ASK_HOLDS_STATE": 409,
       "ASK_ID_INPUT": 400,
       "ASK_KIND_FIXED": 409,
       "ASK_KIND_INPUT": 400,
@@ -44275,6 +44880,7 @@
       "ASSIGNEE_NOT_ALLOWED": 400,
       "AS_OF_NOT_SERVED": 400,
       "AS_OF_TOKEN_NOT_SERVED": 403,
+      "AUTHOR_NAMES_NOBODY": 403,
       "AUTHOR_SESSION_OR_PROJECT_CONFLICT": 400,
       "AUTHOR_SESSION_OR_PROJECT_REQUIRED": 400,
       "BLOCKED_BY_INPUT": 400,
@@ -44299,15 +44905,20 @@
       "COMMENT_ID_INPUT": 400,
       "COMMENT_NOT_FOUND": 404,
       "COMPONENTS_INPUT": 400,
+      "CONSTRAINT_INPUT": 400,
+      "CONTAINER_WOULD_EMPTY": 409,
       "CREDENTIAL_GRANT_NOT_FOUND": 404,
       "CREDENTIAL_ID_INPUT": 400,
       "CREDENTIAL_REQUEST_NOT_FOUND": 404,
       "DATABASE_UNAVAILABLE": 503,
       "DECIDE_ON_BROKER_PAGE": 403,
       "DECISIONS_ARE_NODES": 409,
+      "DECISIONS_QUERY": 409,
       "DECISION_BLOCK_IN_BODY": 400,
       "DECISION_CHANGED": 409,
       "DELETE_CONTENDED": 409,
+      "DELETE_COUNT_MOVED": 409,
+      "DELETE_INPUT": 400,
       "DELIVERY_NOT_CONFIGURED": 404,
       "DELIVERY_NOT_FOUND": 404,
       "DELIVERY_SETTINGS_ACCESS": 409,
@@ -44326,6 +44937,7 @@
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
       "DUE_DATE_INPUT": 400,
+      "DUPLICATE_OF_INPUT": 400,
       "DURATION_INPUT": 400,
       "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
       "EDIT_QUEUE_FULL": 429,
@@ -44336,9 +44948,11 @@
       "EXTERNAL_LINK_TAKEN": 409,
       "EXTERNAL_PROJECT_MISMATCH": 400,
       "FEATURE_OFF": 404,
+      "FILED_FROM_INPUT": 400,
       "FILE_MISSING": 500,
       "FILE_STORE_UNAVAILABLE": 502,
       "FILE_STORE_UNCONFIGURED": 503,
+      "FINDING_INPUT": 400,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "FOLLOWER_NOT_FOUND": 404,
@@ -44368,6 +44982,7 @@
       "INVALID_ASK_BLOCK": 400,
       "INVALID_ASK_STATE": 400,
       "INVALID_ASK_THREAD": 400,
+      "INVALID_ATTRIBUTE_VALUE": 400,
       "INVALID_AUTHOR": 400,
       "INVALID_BODY": 400,
       "INVALID_CI_CHECK": 400,
@@ -44377,6 +44992,7 @@
       "INVALID_COMMENT": 400,
       "INVALID_DECISION": 400,
       "INVALID_DISMISSAL": 400,
+      "INVALID_HOLD": 400,
       "INVALID_ISSUE": 400,
       "INVALID_ISSUE_REF": 400,
       "INVALID_JSON": 400,
@@ -44390,6 +45006,7 @@
       "INVALID_NUMBER_PROJECT": 400,
       "INVALID_OFFSET": 400,
       "INVALID_OP": 400,
+      "INVALID_POINTER": 400,
       "INVALID_PRECONDITION": 400,
       "INVALID_PRIORITY": 400,
       "INVALID_PROJECT": 400,
@@ -44427,6 +45044,8 @@
       "LEGION_NOT_CONFIGURED": 404,
       "LEGION_SETTING_INPUT": 400,
       "LEGION_STATUS_SCOPE_REQUIRED": 403,
+      "LENS_INPUT": 400,
+      "LENS_KIND_REQUIRED": 400,
       "LOGIN_CHANGED": 409,
       "MACHINE_LOGIN_NOT_FOUND": 404,
       "MEMBER_KIND_UNCHECKABLE": 503,
@@ -44435,8 +45054,18 @@
       "MESSAGE_INPUT": 400,
       "MESSAGE_NOT_FOUND": 404,
       "MESSAGE_TARGET_CHANGED": 409,
+      "MOVE_INPUT": 400,
       "NEAR_COPY_CHECK_ID_INPUT": 400,
       "NEAR_COPY_CHECK_NOT_FOUND": 404,
+      "NEEDS_INPUT": 400,
+      "NEGATIVE_CONTROL_REQUIRED": 400,
+      "NODE_GONE": 409,
+      "NODE_HOLDS_RESULT": 409,
+      "NODE_IN_OTHER_ISSUE": 409,
+      "NODE_NOT_DELETABLE": 400,
+      "NODE_NOT_MOVABLE": 400,
+      "NODE_NOT_PROPOSED": 409,
+      "NODE_STATE_NOT_WRITABLE": 409,
       "NOT_ANSWERER": 403,
       "NOT_AN_ISSUE_MESSAGE": 409,
       "NOT_APPROVER": 403,
@@ -44459,7 +45088,9 @@
       "ORIGIN_REFUSED": 403,
       "OWNER_INVALID": 400,
       "PARENT_CONTENDED": 409,
+      "PARENT_DOCUMENT_REMOVABLE": 409,
       "PARENT_INPUT": 400,
+      "PARENT_NOT_REACHED": 409,
       "PARENT_STATUS_CONFLICT": 409,
       "PARENT_TOO_DEEP": 409,
       "PAUSE_ARMED": 409,
@@ -44469,10 +45100,13 @@
       "PLAN_APPROVED_BY_REVIEW": 409,
       "PLAN_INPUT": 400,
       "PLAN_OTHER_ISSUE": 409,
+      "POINTER_ALREADY_ASSERTED": 409,
+      "POINTER_INPUT": 400,
       "POSITION_INVALID": 400,
       "POSSIBLE_DUPLICATE": 409,
       "POST_DELETED": 409,
       "PRECONDITION_FAILED": 409,
+      "PRECONDITION_REQUIRED": 428,
       "PRIORITY_CHANGED": 409,
       "PRIORITY_EXISTS": 409,
       "PRIORITY_INPUT": 400,
@@ -44483,6 +45117,8 @@
       "PROJECT_SCOPE": 403,
       "PROJECT_SCOPE_DEPLOYMENT": 403,
       "QUERY_KEY_UNKNOWN": 400,
+      "QUERY_VERSION_NOT_FOUND": 404,
+      "QUERY_VERSION_NOT_RECORDED": 404,
       "QUEUED_ON_BUS": 404,
       "RANK_INPUT": 400,
       "RATE_LIMITED": 503,
@@ -44497,6 +45133,7 @@
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_ENDED": 503,
       "REQUEST_TOO_LARGE": 413,
+      "REQUIREMENT_BELONGS_TO_ANCESTOR": 409,
       "RESULTS_ONLY_TOKEN": 403,
       "RESULT_COMMIT_UNKNOWN": 400,
       "RESULT_CONTRADICTS": 400,
@@ -44507,6 +45144,7 @@
       "RETRACTION_FORBIDDEN": 403,
       "RETRACTION_INPUT": 400,
       "REVIEW_VERSION_MOVED": 409,
+      "RISK_INPUT": 400,
       "ROLE_HOLDER_FORBIDDEN": 403,
       "ROLE_HOLDER_NOT_PROVEN": 403,
       "ROUTE_CHANGED": 409,
@@ -44534,6 +45172,7 @@
       "SESSION_IN_GROUP": 409,
       "SESSION_REQUIRED": 400,
       "SESSION_SCOPE": 403,
+      "SETTLE_NOT_PERMITTED": 403,
       "SHUTTING_DOWN": 503,
       "SIGNIN_ID_INPUT": 400,
       "SIGNIN_NOT_FOUND": 404,
@@ -44547,6 +45186,7 @@
       "SPEC_FORM": 409,
       "STATE_INPUT": 400,
       "STATE_INVALID": 400,
+      "STATE_NOT_PERMITTED": 403,
       "STATE_STALE": 409,
       "STATUS_CHANGE_INPUT": 400,
       "STEP_INPUT": 400,
@@ -44556,6 +45196,7 @@
       "STREAM_UNAVAILABLE": 503,
       "SUBSCRIBER_NOT_FOUND": 404,
       "SUMMARY_INPUT": 400,
+      "SUPERTAG_NOT_HELD": 409,
       "TABLE_WIDTH": 400,
       "TARGET_AMBIGUOUS": 409,
       "TARGET_NOT_FOUND": 404,
@@ -44568,10 +45209,13 @@
       "TOKEN_ID_INPUT": 400,
       "TOKEN_REVOKED": 401,
       "TOKEN_SCOPES_INPUT": 400,
+      "TREE_CURSOR_STALE": 409,
       "TURN_REQUIRES_ASK": 400,
       "UNAUTHORIZED": 401,
       "UNKNOWN_CHECK": 400,
       "VERSION_NOT_FOUND": 404,
+      "VISIBILITY_NOT_ADMITTED": 400,
+      "VISIBILITY_WIDER_THAN_PARENT": 400,
       "WAIT_INPUT": 400
     }
   }

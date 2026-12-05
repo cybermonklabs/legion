@@ -371,7 +371,7 @@ func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 	tree := seedSpecFormTree(t, handler, database, deps)
 	issue := createFormIssue(t, tree.handler, tree.root, "A spec that a browser edits", "# Spec\n\n"+
 		formRequirement("clean", "Dispatch shows each record.")+"\n- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Gone.\n  :::\n")
-	peer := connectBrowserPeer(t, deps.Docs.(*docs.Service), issue.PrimaryArtifactID)
+	peer := connectBrowserPeer(t, tree.handler, deps.Docs.(*docs.Service), issue.PrimaryArtifactID)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			if node.Type != "callout" {

@@ -8,8 +8,9 @@ it, with no change.
 
 All eight files have these facts in common:
 
-- Commit: `03eed5aedacc90732a610da00ee4dd4c669f4e83`, whose statements the files are the plans of.
-  `search_split_test.go` was in the working copy on top of it and changed no statement.
+- Commit: the commit that records these eight files, on top of the merge of #4173's head into
+  #4180 (`02f779ce910431c64d0c33e0b206a9456ff9cb01`): the files are the plans of its statements,
+  captured from its working copy before it was committed.
 - `select version()`: `PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit`,
   the pod's test Postgres (`$LEGION_TEST_PG_DSN`).
 - Database: a database of its own on that server, seeded with

@@ -291,29 +291,30 @@ type searchSplitSQL struct{ ranked, rankFree string }
 // ts_rank_cd (buildSearchKeywordLegs takes the rank expression), its document arm search's own.
 var searchSplitRankFreeLegs = buildSearchKeywordLegs(func(string) string { return "0::real" }, searchOneProject, searchSince, 0)
 
+// searchSplitMainRankFreeLegs is main's frozen keyword legs (mainAt4975SearchKeywordLegs,
+// search_oracle_test.go) with the constant rank `0::real` in place of each arm's
+// ts_rank_cd(<column>, q.tsq, 32), searchKeywordRank's text: main's own legs built rank-free, as
+// buildSearchKeywordLegs built them while the head's legs were main's, byte for byte. The head's
+// legs read node_search in their document arm since (R17 of the issue-tree spec), so they are no
+// longer main's, and main's rank-free legs are built from main's own text.
+var searchSplitMainRankFreeLegs = regexp.MustCompile(`ts_rank_cd\(\w+\.search, q\.tsq, 32\)`).
+	ReplaceAllString(mainAt4975SearchKeywordLegs, "0::real")
+
 // searchSplitStatements is every statement the split can run, by side and then by shape. The
 // head's rank-free statements are built from the head's own builders over the rank-free legs.
-// Main's are main's frozen texts with their keyword legs replaced by those same rank-free legs,
-// which are main's own legs built rank-free once the head's ranked legs are main's: that is held
-// first, against main's frozen legs (mainAt4975SearchKeywordLegs, search_oracle_test.go) byte
-// for byte, so a later change of the head's legs fails here instead of measuring main with the
-// head's text.
+// Main's are main's frozen texts with their keyword legs replaced by main's own legs built
+// rank-free (searchSplitMainRankFreeLegs), so neither side is measured with the other's text.
 func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 	t.Helper()
-	if searchKeywordLegsSQL != mainAt4975SearchKeywordLegs {
-		at := 0
-		for at < min(len(searchKeywordLegsSQL), len(mainAt4975SearchKeywordLegs)) && searchKeywordLegsSQL[at] == mainAt4975SearchKeywordLegs[at] {
-			at++
-		}
-		excerpt := func(legs string) string { return legs[max(0, at-40):min(len(legs), at+80)] }
-		t.Fatalf("the head's keyword legs (searchKeywordLegsSQL) are not main's frozen legs (mainAt4975SearchKeywordLegs), so they are not main's own legs: they first differ at byte %d, the head's legs reading %q there and main's %q",
-			at, excerpt(searchKeywordLegsSQL), excerpt(mainAt4975SearchKeywordLegs))
+	if count := strings.Count(searchSplitMainRankFreeLegs, "0::real"); count != strings.Count(mainAt4975SearchKeywordLegs, "ts_rank_cd(") {
+		t.Fatalf("main's rank-free legs hold the constant rank %d times, and main's frozen legs rank %d times; want one constant for each rank",
+			count, strings.Count(mainAt4975SearchKeywordLegs, "ts_rank_cd("))
 	}
 	mainRankFree := func(statement string) string {
 		if count := strings.Count(statement, mainAt4975SearchKeywordLegs); count != 1 {
 			t.Fatalf("main's statement holds its keyword legs %d times; want once", count)
 		}
-		return strings.Replace(statement, mainAt4975SearchKeywordLegs, searchSplitRankFreeLegs, 1)
+		return strings.Replace(statement, mainAt4975SearchKeywordLegs, searchSplitMainRankFreeLegs, 1)
 	}
 	headMeaning := func(scope meaningProjectScope) string {
 		return searchQOpener(12) + searchQueryMeaningBody(searchSplitRankFreeLegs, searchFusedSQL, "", searchMeaningSeenParam, scope)
@@ -985,6 +986,130 @@ func (p searchSplitPlan) armReads(list, kind, relation string) bool {
 	return false
 }
 
+// documentArmProbes is a meaning document arm's reads of artifact_versions as the rule on them is
+// judged (dispatch://INFRA-1253/comment/6a37c725-3fb1-4ce0-839f-8674351c9dbc): kept, the rows its
+// candidate limit kept - the arm's one Limit over the windows of embeddings, nearest first - and
+// its scans of artifact_versions: under, those under that limit, which run for each window the
+// limit's input reached where they run at all, of which joined are those that are an input of the
+// scan's joins, with no SubPlan or InitPlan between them and the limit, and so run for every
+// window whatever the search's dates; and above, those above the limit, which run for no window
+// the limit did not keep.
+type documentArmProbes struct {
+	kept                 float64
+	under, joined, above []explaintest.Node
+}
+
+// documentArmProbesIn reads the probes of arm, the nodes of a meaning document arm's subtree in
+// nodes (explaintest.Nodes), relation naming the table each node reads. An arm that holds no Limit
+// over embeddings, or more than one, is refused: the arm is written with one candidate limit
+// (searchWindowLimit), and the rule is judged against it.
+func documentArmProbesIn(nodes []explaintest.Node, arm []int, relation func(at int) string) (documentArmProbes, error) {
+	var probes documentArmProbes
+	limit := -1
+	for _, node := range arm {
+		if nodes[node].Type != "Limit" || !slices.ContainsFunc(explaintest.Subtree(nodes, node), func(at int) bool {
+			return relation(at) == "embeddings"
+		}) {
+			continue
+		}
+		if limit >= 0 {
+			return probes, fmt.Errorf("the meaning document arm holds two limits over embeddings, nodes %d and %d; want its one candidate limit", limit, node)
+		}
+		limit = node
+	}
+	if limit < 0 {
+		return probes, errors.New("the meaning document arm holds no limit over embeddings, its candidate limit")
+	}
+	probes.kept = nodes[limit].Rows * nodes[limit].Loops
+	for _, node := range arm {
+		if relation(node) != "artifact_versions" {
+			continue
+		}
+		under, subplan := false, false
+		for at := node; at >= 0 && !under; at = nodes[at].Parent {
+			if at == limit {
+				under = true
+				break
+			}
+			name := nodes[at].SubplanName
+			subplan = subplan || strings.Contains(name, "SubPlan") || strings.Contains(name, "InitPlan")
+		}
+		switch {
+		case !under:
+			probes.above = append(probes.above, nodes[node])
+		case subplan:
+			probes.under = append(probes.under, nodes[node])
+		default:
+			probes.under = append(probes.under, nodes[node])
+			probes.joined = append(probes.joined, nodes[node])
+		}
+	}
+	return probes, nil
+}
+
+// shapeFailures is each way probes, read from a plan explained without ANALYZE, break the shape
+// of the arm the rule asks for, one line each, and none for an arm of that shape: a scan of
+// artifact_versions under the candidate limit that is an input of its joins (joined), which reads
+// a version for every window the limit's input reaches whatever the search's dates, where the arm
+// may read one there only in its date filter's subplan, which a search with no date window never
+// runs (documentVersionDateFilter); and no scan of it above the limit, an arm that dates none of
+// the rows it keeps. It needs no rows: TestTheSearchSplitFindsEveryArmOfACapturedPlan holds the
+// plans of a database that holds them to how many times each scan ran (failures).
+func (probes documentArmProbes) shapeFailures() []string {
+	var failed []string
+	for _, scan := range probes.joined {
+		failed = append(failed, fmt.Sprintf("the meaning document arm joins %s under its candidate limit, which reads a version for every window the limit's input reaches; want a read of it there only in its date filter's subplan", scan))
+	}
+	if len(probes.above) == 0 {
+		failed = append(failed, "the meaning document arm reads artifact_versions in no scan above its candidate limit; want the date probe of each candidate the limit kept")
+	}
+	return failed
+}
+
+// failures is each way probes, read from the plan of a search with no date window run and
+// measured (EXPLAIN ANALYZE), break the bound such a search's meaning document arm is held to, one
+// line each, and none for an arm within it: a scan of artifact_versions under the candidate limit
+// that ran, once for each window the limit's input reached, where a search with no date window
+// dates only the candidates the limit kept; no scan of it above the limit, an arm that dates no
+// candidate; and a scan above the limit that ran more times than the limit kept rows. A scan under
+// the limit that never ran - a probe only a date window reaches - keeps the bound.
+func (probes documentArmProbes) failures() []string {
+	var failed []string
+	for _, scan := range probes.under {
+		if scan.Loops > 0 {
+			failed = append(failed, fmt.Sprintf("the meaning document arm runs %s under its candidate limit, %.0f times: once for each window the limit's input reached, where a search with no date window may probe only the %.0f candidates the limit kept",
+				scan, scan.Loops, probes.kept))
+		}
+	}
+	if len(probes.above) == 0 {
+		failed = append(failed, "the meaning document arm reads artifact_versions in no scan above its candidate limit; want the date probe of each candidate the limit kept")
+	}
+	for _, scan := range probes.above {
+		if scan.Loops > probes.kept {
+			failed = append(failed, fmt.Sprintf("the meaning document arm runs %s %.0f times above its candidate limit, which kept %.0f candidates; want at most once a candidate",
+				scan, scan.Loops, probes.kept))
+		}
+	}
+	return failed
+}
+
+// probesEveryWindow reports whether a scan of artifact_versions under the candidate limit ran, in
+// a plan run and measured: the form that dates every window the limit's input reached, main's
+// arm's, which the bound must tell apart (failures).
+func (probes documentArmProbes) probesEveryWindow() bool {
+	return slices.ContainsFunc(probes.under, func(scan explaintest.Node) bool { return scan.Loops > 0 })
+}
+
+// meaningDocumentProbes reads the plan's meaning document arm's probes (documentArmProbesIn).
+func (p searchSplitPlan) meaningDocumentProbes() (documentArmProbes, error) {
+	for _, arm := range p.arms {
+		if arm.list == searchSplitMeaning && arm.kind == "document" {
+			return documentArmProbesIn(p.nodes, explaintest.Subtree(p.nodes, arm.node), func(at int) string { return p.nodes[at].Relation })
+		}
+	}
+	return documentArmProbes{}, errors.New("the plan holds no meaning document arm")
+}
+
 // searchSplitParts is one run's split (D8, "The parts" and "The ranking"): the ranked run's parts,
 // with its keyword arms split into the ranking, their blocks less the rank-free run's, and the
 // reads of their matches, the rank-free run's keyword arms.
@@ -1264,7 +1389,7 @@ func reportSearchSplit(t *testing.T, in string, runs int, files map[searchSplitK
 // searchSplitFixtures are the captured plans (testdata/search_split, its README.md says how each
 // was captured): the medium word's plan of each of the head's statements, the keyword statement
 // built with rank-free legs, and main's three meaning statements, whose document arm reads
-// artifact_versions.
+// artifact_versions under its candidate limit, once for each window that limit's input reached.
 var searchSplitFixtures = []struct {
 	file          string
 	meaning, main bool
@@ -1294,8 +1419,13 @@ func readSearchSplitFixture(t *testing.T, name string) searchSplitPlan {
 }
 
 // The split finds every arm of each captured plan, and its parts sum to the plan's total with no
-// block in two parts or in none (searchSplitPlan.parts). Each meaning arm is the arm of its kind:
-// main's meaning document arm reads artifact_versions for its date, and the head's reads none.
+// block in two parts or in none (searchSplitPlan.parts). Each meaning arm is the arm of its kind.
+// Every captured plan is of a search with no date window. The head's meaning document arm reads no
+// row of document_search (R17 of the issue-tree spec), and dates only the candidates its limit
+// kept: no scan of artifact_versions under that limit ran, and each scan above it ran no more
+// times than the limit kept rows (documentArmProbes.failures). Main's arm, which dates each window
+// ahead of its limit whatever the search's dates, ran a scan under it, so the bound tells the two
+// forms apart in plans of one database whichever count of windows the limit's input reached.
 func TestTheSearchSplitFindsEveryArmOfACapturedPlan(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range searchSplitFixtures {
@@ -1321,8 +1451,21 @@ func TestTheSearchSplitFindsEveryArmOfACapturedPlan(t *testing.T) {
 					t.Errorf("the meaning %s arm reads no block", kind)
 				}
 			}
-			if reads := plan.armReads(searchSplitMeaning, "document", "artifact_versions"); reads != fixture.main {
-				t.Errorf("the meaning document arm reads artifact_versions: %t; want %t", reads, fixture.main)
+			probes, err := plan.meaningDocumentProbes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fixture.main {
+				if !probes.probesEveryWindow() {
+					t.Errorf("main's meaning document arm ran no scan of artifact_versions under its candidate limit; want its probe of each window the limit's input reached")
+				}
+				return
+			}
+			if plan.armReads(searchSplitMeaning, "document", "document_search") {
+				t.Errorf("the meaning document arm reads document_search, which this build reads no row of")
+			}
+			for _, failure := range probes.failures() {
+				t.Error(failure)
 			}
 		})
 	}

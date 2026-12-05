@@ -168,11 +168,11 @@ Its message is the one line that a session reads.
 It says that the method and URL were made, and why the answer is gone.
 It then says to read back what it made with `dispatch read` or the matching list.
 
-Three routes store nothing: the round trip of a text, the related-item check and the dry run of a result.
+Four kinds of call store nothing: the round trip of a text, the related-item check, the dry run of a result and the dry run of a pre-mortem (`POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` with `dry_run`).
 An answer of any of them that is not its answer made nothing, so it is never a landing.
 That holds for a 2xx with no row, a 2xx that names no key back, a 2xx whose body is empty or not JSON, a replay whose first answer Dispatch did not keep, and a `409 KEY_COMMITTED`.
 Each is a `DispatchAnswerMissingError` (`ANSWER_LOST`), which says that nothing was made and that asking again is safe.
-A 204 or a 205 that names the call's key back is the answer of such a route: an empty text, since no row was to be lost.
+A 204 or a 205 that names the call's key back is the answer of such a call: an empty text, since no row was to be lost.
 
 ## A 2xx that names no key back
 

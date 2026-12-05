@@ -251,7 +251,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	}
 	want := nodeGone(graphstore.KindArtifact, d.RefKey).(*apiError)
 	refusal := decodeBody[refusalAnswer](t, response)
-	if response.Code != want.status || refusal.Code != want.code || refusal.Error != want.message {
+	if response.Code != want.code.V1Status() || refusal.Code != want.code.V1Name() || refusal.Error != want.message {
 		t.Errorf("the lens write on %s that waited behind its removal answers %d %s, want 409 NODE_GONE naming %s", dAddress, response.Code, response.Body.String(), d.RefKey)
 	}
 	if lenses, partOfs := placements(); lenses != lensesBefore || partOfs != partOfsBefore {

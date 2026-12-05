@@ -119,7 +119,7 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 // part that is wrong.
 func checkLensKind(kind LensKind) error {
 	var problems []string
-	if ref, ok := text.ParseRef("dispatch://"+KindLensKind+"/"+kind.ID, ""); !ok || ref.Kind != KindLensKind || ref.ID != kind.ID {
+	if ref, ok := text.ParseRef("dispatch://"+KindLensKind+"/"+kind.ID, text.Origins{}); !ok || ref.Kind != KindLensKind || ref.ID != kind.ID {
 		problems = append(problems, fmt.Sprintf("the id %q is no lens kind's address: it is a lowercase slug, "+
 			"letters and digits in words joined by single hyphens, as dispatch://lens_kind/<id> spells it", kind.ID))
 	}

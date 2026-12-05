@@ -310,15 +310,27 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 // (updated_since), and /api/v2 its start and its end (from, to); the end is read under
 // searchUntil alone, so a statement that binds none is the text it was measured as.
 func searchRowFilters(status, author, written string, window searchWindow) string {
-	filters := `
+	return searchOwnerFilters(status, author) + searchDateFilter(written, window)
+}
+
+// searchOwnerFilters is searchRowFilters' status and author filters alone, for an arm whose date
+// filter is written over a read of its own (buildSearchMeaningBody's document arm, whose date is
+// documentVersionDateFilter's).
+func searchOwnerFilters(status, author string) string {
+	return `
      and (q.status_filter = '' or ` + status + ` = q.status_filter)
-     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)
+     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)`
+}
+
+// searchDateFilter is searchRowFilters' date window alone, over written.
+func searchDateFilter(written string, window searchWindow) string {
+	filter := `
      and (q.updated_since is null or ` + written + ` >= q.updated_since)`
 	if window == searchUntil {
-		filters += `
+		filter += `
      and (q.updated_to is null or ` + written + ` < q.updated_to)`
 	}
-	return filters
+	return filter
 }
 
 // searchDocumentKeywordLeg is searchKeywordLegs' document arm, written apart from the four arms
@@ -339,8 +351,11 @@ func searchRowFilters(status, author, written string, window searchWindow) strin
 // takes among the other kinds is the one it took before. node_search's index is what finds the
 // words: artifact_versions.search has no index and can have none (0010 left it out, and its
 // 5.2 GiB is above what the pre-deploy census lets a migration touch), so the version is read
-// only for the documents a node matched, one probe of its unique key each. This build reads no
-// row of document_search, which its trigger keeps for a process of the release before.
+// only for the documents a node matched, one probe of its unique key each. No statement of a
+// search at the present reads a row of document_search, which its trigger keeps for a process of
+// the release before: this arm reads node_search, and the meaning document arm dates a document by
+// the same probe (buildSearchMeaningBody). A search at a past cut still reads it, in its keyword
+// document arm alone, R17's one exception for this release (searchAsOfDocumentLegs).
 //
 // The join to artifacts decides the arm's project, kind and issue, as it did over
 // document_search: a block of an issue room's own fragment is the tree artifact's, no doc, and
@@ -448,18 +463,41 @@ func relatedDocumentKeywordLegSQL(rank func(searchColumn string) string) string 
 // a long document that holds a common word.
 const searchKeywordBlocks = 10
 
-// documentLatestVersionSQL is a lateral's body over the artifacts row aliased alias answering its
-// latest version that holds markdown, as search and created_at: the version
-// 20261101182454's trigger holds document_search at for that document (`when (new.markdown is not
-// null)`, and the guard that keeps the highest number), read off artifact_versions' unique key, one
-// probe a document. Every reader of a document's own vector reads it here, where the release
-// before read document_search: search's document arm ranks by it, the related-item check counts a
-// document's words from it (searchTermItemsSQL, searchTermQueuedItemSQL), and the near-copy gate
-// compares a spec's lexemes with it (duplicateEqualLexemesQuery).
+// documentLatestVersionSQL is a lateral's body over the artifacts row aliased alias - or any row
+// whose id column is the document's id - answering its latest version that holds markdown, as
+// search and created_at: the version 20261101182454's trigger holds document_search at for that
+// document (`when (new.markdown is not null)`, and the guard that keeps the highest number), read
+// off artifact_versions' unique key, one probe a document. Every reader of a document's own vector
+// or date reads it here, where the release before read document_search: search's document arm
+// ranks by it, the meaning document arm dates each window by it (buildSearchMeaningBody,
+// documentVersionDateFilter), the related-item check counts a document's words from it
+// (searchTermItemsSQL, searchTermQueuedItemSQL), and the near-copy gate compares a spec's lexemes
+// with it (duplicateEqualLexemesQuery).
 func documentLatestVersionSQL(alias string) string {
 	return `select v.search, v.created_at from artifact_versions v
 		where v.artifact_id = ` + alias + `.id and v.markdown is not null
 		order by v.number desc limit 1`
+}
+
+// documentVersionDateFilter is the date window of searchRowFilters over the document aliased
+// alias, dated by the created_at of its newest version that holds markdown, read by
+// artifact_versions' unique key (documentLatestVersionSQL): the meaning document arm's date filter,
+// ahead of its candidate limit (buildSearchMeaningBody). The read is a scalar subquery behind the
+// test that q names no date window, and OR evaluates its arms in the order they are written and
+// stops at the first true, so a search with no date window reads no version here, and a dated one
+// reads it once for each window the filter tests. One read answers both ends of the window under
+// searchUntil. A document with no such version has no date, so a dated search keeps none of its
+// windows, as one held no document_search row. The test of each end is searchRowFilters' own, an
+// absent end testing nothing.
+func documentVersionDateFilter(alias string, window searchWindow) string {
+	latest := `from (` + documentLatestVersionSQL(alias) + `) latest`
+	if window == searchUntil {
+		return `
+     and ((q.updated_since is null and q.updated_to is null)
+          or (select latest.created_at >= coalesce(q.updated_since, '-infinity') and latest.created_at < coalesce(q.updated_to, 'infinity') ` + latest + `))`
+	}
+	return `
+     and (q.updated_since is null or (select latest.created_at >= q.updated_since ` + latest + `))`
 }
 
 // searchKeywordLegsSQL is search's own keyword legs, each arm ranked by ts_rank_cd with length
@@ -1481,11 +1519,20 @@ func (scope meaningProjectScope) joined() bool {
 // downstream filters it, so a node the acting person may not see would otherwise take a place
 // in that cut and hide a node they may.
 //
-// The document arm probes document_search by its key once for each candidate artifact (the
-// lateral join), because a plain join let the planner read all of document_search and probe
-// artifacts once for each embedding row. The probe's `limit 1` keeps Postgres from pulling the
-// subquery up into that join, and it changes no answer, since artifact_id is document_search's
-// key.
+// The document arm reads no row of document_search, and dates a document as document_search dated
+// it: by the created_at of its newest version that holds markdown, one probe of artifact_versions'
+// unique key (documentLatestVersionSQL). Its inner select w takes the windows nearest first under
+// every filter, the date window among them, and carries the arm's limit. A search with no date
+// window reads no window's date there (documentVersionDateFilter tests that q names no window
+// first), and dates only the rows the limit kept, after it (the lateral v), which the limit keeps
+// Postgres from pulling up into the scan; a dated search reads the date of each window the filter
+// tests, ahead of the limit, so it keeps the nearest searchWindowCandidates windows whose
+// document's date falls in the window, as the arm did when document_search held that date. Every
+// window is cut from its document's stored newest markdown (refs.WriteDocumentWindows), so every
+// window's document holds the version the lateral reads, as it held a document_search row, and the
+// arm answers the rows it answered over that table. TestTheSearchSplitFindsEveryArmOfACapturedPlan
+// holds its plans to reading no window's date under the limit with no date window, and
+// TestEveryMeaningDocumentArmJoinsNoVersionUnderItsCandidateLimit to joining no version under it.
 func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
 	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
 }
@@ -1506,19 +1553,23 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 ),
 ` + searchMeaningIssueProjection
 	document := `meaning_document_candidates as (
-  select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, ds.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join artifacts a on a.id = ` + windowDocumentUUID + `
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
-   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
-     and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
-		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
-   order by distance
-   ` + searchWindowLimit + `
+  select w.issue_key, w.id, w.window_id, w.covers, w.issue_title, w.issue_status, w.owner_project, w.owner_slug, w.owner_name,
+         coalesce(w.issue_updated_at, v.created_at) as updated_at, w.distance
+    from (
+      select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at as issue_updated_at,
+             p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
+             e.embedding <=> $9::vector as distance
+        from embeddings e
+        join artifacts a on a.id = ` + windowDocumentUUID + `
+        left join issues i on i.key = a.issue_key
+        join projects p on p.key = a.project_key, q
+       where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
+         and ` + refs.VisibleKind("artifact", "a.ref_key", searchParam(seen)) +
+		searchOwnerFilters("i.status", "a.created_by") + documentVersionDateFilter("a", window) + `
+       order by distance
+       ` + searchWindowLimit + `
+    ) w
+    join lateral (` + documentLatestVersionSQL("w") + `) v on true
 ),
 ` + searchMeaningDocumentProjection
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"

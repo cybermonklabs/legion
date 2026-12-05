@@ -1086,7 +1086,11 @@ function priorityWriteTargets(
  *   carries it.
  * - `access`: a change of who may see a project can change every map the reader holds, and which
  *   document a source's text belongs to for that reader.
- * - `none`: every other event moves no question block.
+ * - `none`: every other event moves no question block. Among them `artifact.indexed`, the block
+ *   index catching up on versions whose own `artifact.version` already read their maps (a map is
+ *   their latest text's `:::ask{#id}` blocks, the asks settled on them, which their ask events
+ *   read, and a copy's source, read from its opening line where no `copied_from` tuple stands
+ *   yet), and `artifact.digest`, a query version's approval digest.
  */
 export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | "access"> = {
   "architecture.sync_failed": "none",
@@ -1094,7 +1098,9 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "artifact.approved": "none",
   "artifact.changes_requested": "none",
   "artifact.created": "none",
+  "artifact.digest": "none",
   "artifact.human_edited": "none",
+  "artifact.indexed": "none",
   "artifact.removed": "none",
   "artifact.renamed": "none",
   "artifact.version": "version",

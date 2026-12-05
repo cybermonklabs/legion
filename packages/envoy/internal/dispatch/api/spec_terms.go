@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -182,7 +181,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 			from (
 				select artifact_reviews.version from artifact_reviews
 				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
-				order by `+docs.ReviewOrder+`
+				order by `+model.ReviewOrder+`
 				limit 1
 			) latest
 			left join artifact_versions stored on stored.artifact_id = covered.id and stored.number = latest.version
@@ -395,16 +394,16 @@ type definitionOf struct {
 }
 
 // definitionJoinsQuery reads each approval of each document that $1 names, newest first in the
-// order the approvals' events committed (docs.ReviewOrder): its version, its event (events.id, 0
+// order the approvals' events committed (model.ReviewOrder): its version, its event (events.id, 0
 // for an approval from before reviews kept their event, migration 0120) and its time. The newest
 // approval of each version other than the one $2 names for its document also carries that
 // version's markdown, so one query reads every older approved version. The approvals are read from
-// artifact_reviews alone, under that name, since docs.ReviewOrder names its columns so.
+// artifact_reviews alone, under that name, since model.ReviewOrder names its columns so.
 const definitionJoinsQuery = `
 	with approved as (
 		select artifact_id, version, event_seq, created_at,
-			row_number() over (partition by artifact_id order by ` + docs.ReviewOrder + `) as newest,
-			row_number() over (partition by artifact_id, version order by ` + docs.ReviewOrder + `) as of_version
+			row_number() over (partition by artifact_id order by ` + model.ReviewOrder + `) as newest,
+			row_number() over (partition by artifact_id, version order by ` + model.ReviewOrder + `) as of_version
 		from artifact_reviews
 		where artifact_id = any($1::uuid[]) and state = 'approved'
 	)

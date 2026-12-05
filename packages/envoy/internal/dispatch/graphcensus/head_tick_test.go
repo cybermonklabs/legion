@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // unmarkedHeads is each issue of keys no mark of issue_head_marks names, in keys' order.
@@ -68,7 +69,7 @@ func TestTheTickRefillsAnIssueWhoseMarkWasTakenAway(t *testing.T) {
 
 	people := store.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker(),
-		Identity: identity.HeaderIdentity{Header: "X-Dispatch-User", People: people}, ServerURL: "https://dispatch.head.invalid", Settle: time.Hour})
+		Identity: identity.HeaderIdentity{People: people}, Origins: text.NewOrigins("https://dispatch.head.invalid"), Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)

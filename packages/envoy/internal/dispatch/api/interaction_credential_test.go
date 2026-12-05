@@ -16,12 +16,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // interactionCredential is one credential a run is written or read with: how a failure names it,
@@ -281,7 +283,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	// reads the run there at all.
 	target := refs.Target{Kind: graphstore.KindInteraction, ID: run}
 	for _, reader := range []interactionCredential{alice, bob, cookie, shared} {
-		excerpted, err := refs.ExcerptedNodes(ctx, pool, reader.actor, []refs.Target{target}, "")
+		excerpted, err := refs.ExcerptedNodes(ctx, pool, reader.actor, []refs.Target{target}, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the run's words as %s: %v", reader.name, err)
 		}
@@ -348,8 +350,8 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 				bob.name, refused.Code, refused.Body.String(), stream.Code, stream.Body.String(), name)
 		}
 	}
-	if refused.Code != http.StatusNotFound || decodeBody[errorBody](t, refused).Code != codeGoingRequestNotFound {
-		t.Errorf("%s's comment under alice's run answers %d %s, want 404 %s", bob.name, refused.Code, refused.Body.String(), codeGoingRequestNotFound)
+	if refused.Code != http.StatusNotFound || decodeBody[errorBody](t, refused).Code != apicode.GoingRequestNotFound.V1Name() {
+		t.Errorf("%s's comment under alice's run answers %d %s, want 404 %s", bob.name, refused.Code, refused.Body.String(), apicode.GoingRequestNotFound.V1Name())
 	}
 	if count := comments(); count != heldComments {
 		t.Errorf("%s's refused comment left the issue with %d comments, want the %d it held", bob.name, count, heldComments)
@@ -421,9 +423,9 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	fresh := alice.request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "A comment written for the run once it ended.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
-	if fresh.Code != http.StatusNotFound || decodeBody[errorBody](t, fresh).Code != codeGoingRequestNotFound {
+	if fresh.Code != http.StatusNotFound || decodeBody[errorBody](t, fresh).Code != apicode.GoingRequestNotFound.V1Name() {
 		t.Fatalf("a fresh comment under the ended run answers %d %s, want 404 %s: the run check must refuse the run before its replay is read",
-			fresh.Code, fresh.Body.String(), codeGoingRequestNotFound)
+			fresh.Code, fresh.Body.String(), apicode.GoingRequestNotFound.V1Name())
 	}
 
 	repeated := keyed(run)

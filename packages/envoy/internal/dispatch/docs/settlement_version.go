@@ -222,7 +222,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if versioning && len(st.layout) > 0 {
 		versions, writeErr := st.commitRoomVersions(ctx, fragments, documents, keptEditor, refused)
 		if writeErr != nil {
-			if len(st.slots) == 0 && errors.Is(writeErr, ErrDocNewerContent) && skipUnreadableSettlement(room, writeErr) {
+			if len(st.slots) == 0 && errors.Is(writeErr, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, writeErr) {
 				return settleDone, settleOutcome{}
 			}
 			return settleDone, st.abandon(writeErr)

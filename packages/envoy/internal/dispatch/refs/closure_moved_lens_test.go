@@ -102,7 +102,7 @@ func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 
 	referencesOf := func(key string) References {
 		t.Helper()
-		references, err := Closure(ctx, database.Pool, model.Actor{}, key, "")
+		references, err := Closure(ctx, database.Pool, model.Actor{}, key, text.Origins{})
 		if err != nil {
 			t.Fatalf("read the references of %s: %v", key, err)
 		}
@@ -165,7 +165,7 @@ func TestAFindingIsNamedByItsTextCutAsABlockExcerpt(t *testing.T) {
 
 	// 476 runes and a space, so the key runs from rune 477 to 486, across the bound.
 	body := strings.Repeat("x", 476) + " CORE-1234 decides it."
-	want := BlockExcerpt(body, "")
+	want := BlockExcerpt(body, text.Origins{})
 	if plain := text.HeadRunes(body, BlockExcerptRunes); want == body || want == plain {
 		t.Fatalf("BlockExcerpt(%d runes) = %q, the whole text or the plain cut %q: the fixture no longer tells the three apart", len(body), want, plain)
 	}
@@ -196,14 +196,14 @@ func TestAFindingIsNamedByItsTextCutAsABlockExcerpt(t *testing.T) {
 	}
 
 	target := Target{Kind: graphstore.KindLensBlock, ID: finding}
-	names, err := TargetNames(ctx, database.Pool, alice, []Target{target}, "")
+	names, err := TargetNames(ctx, database.Pool, alice, []Target{target}, text.Origins{})
 	if err != nil {
 		t.Fatalf("name the finding: %v", err)
 	}
 	if got := names[target].Name; got != want {
 		t.Errorf("TargetNames names the finding %q (%d runes); want its text cut as a block excerpt, %q", got, len([]rune(got)), want)
 	}
-	excerpted, err := ExcerptedNodes(ctx, database.Pool, alice, []Target{target}, "")
+	excerpted, err := ExcerptedNodes(ctx, database.Pool, alice, []Target{target}, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the finding with its excerpt: %v", err)
 	}

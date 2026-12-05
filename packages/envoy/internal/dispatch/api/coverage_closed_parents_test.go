@@ -77,7 +77,7 @@ func TestTheCoverageReadClosesARequirementUnderAnOvertakenNodeOfAnyKind(t *testi
 			}
 			movePartOf(t, database, key, refs.BlockNodeKind, spec.address("rn"), graphstore.KindLens, lens.ID, false)
 
-			parsed, parsedOK := text.ParseRef(blockRef, "")
+			parsed, parsedOK := text.ParseRef(blockRef, text.Origins{})
 			block, targeted := refs.TargetOf(parsed)
 			if !parsedOK || !targeted {
 				t.Fatalf("B's first block %s names no node", blockRef)
@@ -250,7 +250,7 @@ func TestTheCoverageReadClimbsTheTreeOfTheIssueAbove(t *testing.T) {
 		succeeded(t, "set p2 overtaken", writeStateAs(t, handler, parent.Key, spec.address("p2"), graphstore.StateOvertaken, "alice"))
 		childSpec := readDecisionDocument(t, database, child, "spec")
 
-		parsed, parsedOK := text.ParseRef(replyBlock, "")
+		parsed, parsedOK := text.ParseRef(replyBlock, text.Origins{})
 		block, targeted := refs.TargetOf(parsed)
 		if !parsedOK || !targeted {
 			t.Fatalf("R's first block %s names no node", replyBlock)

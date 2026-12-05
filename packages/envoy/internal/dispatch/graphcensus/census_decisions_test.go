@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -535,7 +536,7 @@ func requireTheDeferredWriteLeavesNoRow(t *testing.T) {
 		}
 		var stated graphstore.Uncaused
 		if whole {
-			if _, _, stated, _, err = refs.IndexBlocks(ctx, tx, document.artifactID, versions, version.markdown, version.blocks, nil, nil, "", facts); err != nil {
+			if _, _, stated, _, err = refs.IndexBlocks(ctx, tx, document.artifactID, versions, version.markdown, version.blocks, nil, nil, text.Origins{}, facts); err != nil {
 				t.Fatalf("index version %d: %v", number, err)
 			}
 		} else {

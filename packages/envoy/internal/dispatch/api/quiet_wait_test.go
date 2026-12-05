@@ -249,7 +249,7 @@ func quietWaitRoomUpdate(t *testing.T) {
 		t.Fatalf("settle the spec: %v", err)
 	}
 	awaitDocumentSettled(t, database, issue.PrimaryArtifactID)
-	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
+	peer := connectBrowserPeer(t, handler, documentService, issue.PrimaryArtifactID)
 	peer.appendParagraph(t, "Typed while the room's append is held.")
 	testwait.Receive(t, "the room's append of the browser's edit to start", appends.started)
 	run := startQuietWait(t, database, false, func() error {

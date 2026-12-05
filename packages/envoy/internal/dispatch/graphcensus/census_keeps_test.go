@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // keptDecision is one decision seedShapedDecisions wrote: its block id, its node's address, the sum
@@ -71,7 +72,7 @@ func seedShapedDecisions(t *testing.T, database *store.Store, artifactID, pointe
 		if err != nil {
 			return err
 		}
-		_, _, stated, _, err := refs.IndexBlocks(ctx, tx, artifactID, versions, rendered, blocks, nil, nil, "", facts)
+		_, _, stated, _, err := refs.IndexBlocks(ctx, tx, artifactID, versions, rendered, blocks, nil, nil, text.Origins{}, facts)
 		if err != nil {
 			return err
 		}

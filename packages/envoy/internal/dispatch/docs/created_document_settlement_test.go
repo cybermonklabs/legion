@@ -149,7 +149,7 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 	}
 	// What the store holds is what the decision read: a settlement would stamp no id into it and
 	// index no ask.
-	if stored, err := service.storedTree(ctx, plain.ID); err != nil {
+	if stored, err := service.storedTree(ctx, roomTarget(plain.ID)); err != nil {
 		t.Errorf("read the plain document's stored tree: %v", err)
 	} else if repairs := pmdoc.BlockIDRepairCount(stored); repairs != 0 || pmdoc.HoldsAskBlock(stored) {
 		t.Errorf("the plain document's stored tree lacks %d block ids or holds an ask block (%t), so a settlement owed it something",

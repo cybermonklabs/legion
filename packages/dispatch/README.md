@@ -1080,6 +1080,8 @@ is one file that sources nothing (below). `with-harness.sh` is no driver
 and sources none of it, and `lib-baseline.sh`, `lib-processes.sh`, `lib-tree.sh`,
 `seed-decisions.sh`, `node-visibility-census-lib.sh` and `node-visibility-census-stages.sh`
 (which `node-visibility-census.sh` sources) are files the drivers source, not drivers.
+`e2e/acceptance/node-projects.sh`, the driver of the check `c-a-node-projects`, sources `lib.sh`
+itself.
 `lib.sh` also holds the steps the two looks at production (`priority-list-production.sh` and
 `priorities-production.sh`) share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;

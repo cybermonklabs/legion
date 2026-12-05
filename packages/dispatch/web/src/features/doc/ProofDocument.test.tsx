@@ -347,8 +347,15 @@ function heldTextRead(): { release(): void; requested(): boolean } {
   const { promise, resolve } = Promise.withResolvers<ArtifactText>();
   const getArtifactText = spyOn(api, "getArtifactText").mockImplementation(() => promise);
   return {
+    // No stored version holds the live text, as the harness's own answer says
+    // (`answerTextReadsWithTheSeededText`).
     release: () =>
-      resolve({ markdown: "The live document", token: "sha256:spec-text", version: null }),
+      resolve({
+        markdown: "The live document",
+        token: "sha256:spec-text",
+        unsettled: true,
+        version: null,
+      }),
     requested: () => getArtifactText.mock.calls.length > 0,
   };
 }

@@ -2221,8 +2221,6 @@ The load ran with its tables' triggers off, so the copy holds the corpus with ev
 `done_at` is unset, as the first deploy of the counts finds production.
 On a connection of its own, closed before the test goes on, it makes the copy what a production database is beside that:
 autovacuum on `embeddings` as the migrations leave it, every session committing synchronously,
-the boot's `document_search` pass (`store.FillDocumentSearch`) recorded as done, as on every database a server has booted on since that table's release
-(the load writes the document versions with their triggers off, so none holds the search vector the pass copies, and the pass would end the boot),
 and the corpus's tables vacuumed and analyzed, so the server's fill reads pages whose hint bits and visibility map are set, as the scale test's own fill does.
 It prints the copy's name on a line that starts `coverage-scale-database:` and leaves the copy.
 

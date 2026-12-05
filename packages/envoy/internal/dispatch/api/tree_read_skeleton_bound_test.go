@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1088,9 +1089,9 @@ func measureSkeletonRead(t *testing.T, statements *skeletonStatements, s *readCo
 		}
 	})
 	slices.Sort(runs)
-	reading.p50 = percentileOfDismissedScale(runs, 0.50)
-	reading.p90 = percentileOfDismissedScale(runs, 0.90)
-	reading.p99 = percentileOfDismissedScale(runs, 0.99)
+	reading.p50 = skeletonPercentile(runs, 0.50)
+	reading.p90 = skeletonPercentile(runs, 0.90)
+	reading.p99 = skeletonPercentile(runs, 0.99)
 	t.Logf("c-tree-read-bound: %s, %s: p50 %.1f ms, p90 %.1f ms, p99 %.1f ms over %d readings after %d warm-ups, %d bytes; %s; show jit = %s",
 		s.name, what, msOf(reading.p50), msOf(reading.p90), msOf(reading.p99), skeletonReadings, skeletonWarmUps, reading.bytes,
 		reading.database.line(reading.idle), statements.jit(t))
@@ -1916,4 +1917,13 @@ func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 			t.Errorf("the statement of %s is not in pg_stat_statements", loader)
 		}
 	}
+}
+
+// skeletonPercentile is the nearest-rank percentile of sorted readings: the ceil(q*n)th, so p50 of
+// 20 is the tenth and p90 the eighteenth. No interpolation, so every number printed is a run that
+// happened. The dismissed-scale test this read its percentiles through counts work now, so the
+// skeleton test keeps the percentile it reads by.
+func skeletonPercentile(sorted []time.Duration, quantile float64) time.Duration {
+	rank := int(math.Ceil(quantile*float64(len(sorted)))) - 1
+	return sorted[max(rank, 0)]
 }

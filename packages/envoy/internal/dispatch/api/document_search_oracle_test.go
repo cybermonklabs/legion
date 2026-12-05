@@ -793,15 +793,18 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 }
 
 // TestTheMeaningDocumentArmAnswersMainsRowsAndDates holds R2a and R2c: the meaning document arm
-// reads each document's date from document_search.created_at and answers the rows main's arm
-// does, which read the newest version's created_at through a lateral over artifact_versions. Over
-// documents of three versions with different dates, owned by issues and by projects, it runs the
-// arm alone (meaningDocumentArmRows) from this build's statement and from main's at 497581c7,
-// and compares each row's document, window, date and cosine, for every project scope and with
-// an updated_since between two versions' dates. Then it runs each whole statement, this build's
-// and main's, under the settings the route runs meaning statements under
-// (searchScanSettings with searchMeaningScan and the statement bound), and compares the answers row
-// for row.
+// answers the rows main's arm does, dating each document by its newest version's created_at, as
+// main's arm read through a lateral over artifact_versions. Over documents of three versions with
+// different dates, owned by issues and by projects, it runs the arm alone (meaningDocumentArmRows)
+// from this build's statement and from main's at 497581c7, and compares each row's document,
+// window, date and cosine, for every project scope and with an updated_since between two versions'
+// dates. Then it runs each whole statement under the settings the route runs meaning statements
+// under (searchScanSettings with searchMeaningScan and the statement bound), and compares the
+// answers row for row: this build's statement, and the same statement with main's arm in place of
+// its own (withMainsDocumentArm). The keyword legs are this build's in both, since R17 of the
+// issue-tree spec reads a document's words from node_search's rows of its nodes where main read
+// document_search, so main's whole statement answers other keyword rows and other fused scores;
+// with every other part of the statement the same, the two answers differ only where the arm does.
 //
 // The statements are search's three meaning statements and the related-item check's six, which
 // share searchQueryMeaningBody and so the arm. For search's three, the arm cut from main's
@@ -834,17 +837,43 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
 			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
-			wantAnswer := documentSearchRows(t, ctx, fixture.database, statement.main, statement.arguments, settings)
+			wantAnswer := documentSearchRows(t, ctx, fixture.database, withMainsDocumentArm(t, statement.live, statement.main), statement.arguments, settings)
 			gotAnswer := documentSearchRows(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if !slices.Equal(gotAnswer, wantAnswer) {
-				t.Errorf("this build's statement answered\n%s\nwant main's\n%s", strings.Join(gotAnswer, "\n"), strings.Join(wantAnswer, "\n"))
+				t.Errorf("this build's statement answered\n%s\nwant the same statement with main's meaning document arm\n%s", strings.Join(gotAnswer, "\n"), strings.Join(wantAnswer, "\n"))
 			}
 			answer := strings.Join(wantAnswer, "\n")
 			if !slices.ContainsFunc(fixture.documents, func(document meaningDocumentDateDocument) bool {
 				return strings.Contains(answer, document.id)
 			}) {
-				t.Errorf("main's statement named no document of the fixture, so the comparison decided nothing:\n%s", answer)
+				t.Errorf("the statement with main's meaning document arm named no document of the fixture, so the comparison decided nothing:\n%s", answer)
 			}
 		})
 	}
+}
+
+// mainsArmSimilarity is the cosine main's meaning document arm writes as r, and mainsArmDistance
+// the distance this build's arm writes in its place, which its projection turns into r
+// (searchMeaningSimilarity).
+const (
+	mainsArmSimilarity = "1 - (e.embedding <=> $9::vector) as r"
+	mainsArmDistance   = "e.embedding <=> $9::vector as distance"
+)
+
+// withMainsDocumentArm is live, this build's meaning statement, with the meaning document arm cut
+// from main, main's statement of the same parameters, in place of its own (meaningDocumentArmOf
+// cuts both): main's rows, filters, date and order, writing the distance this build's projection
+// reads where main's wrote the cosine its own projection read. So the statement differs from live
+// in the arm alone, and its answer is live's exactly where main's arm answers what live's does.
+func withMainsDocumentArm(t *testing.T, live, main string) string {
+	t.Helper()
+	_, liveArm := meaningDocumentArmOf(t, live)
+	_, mainArm := meaningDocumentArmOf(t, main)
+	if count := strings.Count(mainArm, mainsArmSimilarity); count != 1 {
+		t.Fatalf("main's meaning document arm writes %q %d times; want once:\n%s", mainsArmSimilarity, count, mainArm)
+	}
+	if count := strings.Count(live, liveArm); count != 1 {
+		t.Fatalf("this build's statement holds its meaning document arm %d times; want once", count)
+	}
+	return strings.Replace(live, liveArm, strings.Replace(mainArm, mainsArmSimilarity, mainsArmDistance, 1), 1)
 }

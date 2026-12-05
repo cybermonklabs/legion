@@ -183,7 +183,7 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 	var messageNode graphstore.Uncaused
 	if previousBody != message.Body {
 		if messageNode, err = planMessageChangedForRun(r.Context(), tx, message, editedAt, actor); err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
@@ -281,7 +281,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	// (planMessageChangedForRun), planned here in the read phase.
 	messageNode, err := planMessageChangedForRun(r.Context(), tx, message, deletedAt, actor)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	message.Body = ""

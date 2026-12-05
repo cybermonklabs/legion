@@ -1172,7 +1172,7 @@ func (s *server) seedBornRoom(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	if err != nil {
 		return fmt.Errorf("write the issue tree's first version: %w", err)
 	}
-	if err := recordDocumentTaskProgress(ctx, tx, room.tree.ID, nil, ""); err != nil {
+	if err := docs.RecordWrittenTaskProgress(ctx, tx, room.tree.ID, nil, ""); err != nil {
 		return err
 	}
 	treeVersionNode, err := docs.WriteVersionNode(ctx, tx, graphstore.VersionOwner{

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -484,8 +485,8 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 		response := requestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": "A comment written for " + refused.name + "."}, "alice", refused.run)
 		t.Logf("a comment written for %s: status=%d body=%s", refused.name, response.Code, response.Body.String())
-		if response.Code != http.StatusNotFound || decodeBody[errorBody](t, response).Code != codeGoingRequestNotFound {
-			t.Errorf("a comment written for %s answers %d %s, want 404 %s", refused.name, response.Code, response.Body.String(), codeGoingRequestNotFound)
+		if response.Code != http.StatusNotFound || decodeBody[errorBody](t, response).Code != apicode.GoingRequestNotFound.V1Name() {
+			t.Errorf("a comment written for %s answers %d %s, want 404 %s", refused.name, response.Code, response.Body.String(), apicode.GoingRequestNotFound.V1Name())
 		}
 		if count := comments(); count != held {
 			t.Errorf("a comment written for %s left the issue with %d comments, want the %d it held", refused.name, count, held)
@@ -572,7 +573,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 		return attempt
 	}
 
-	refusedAs("a refused run under a key that holds nothing", send("released", true), http.StatusNotFound, codeGoingRequestNotFound)
+	refusedAs("a refused run under a key that holds nothing", send("released", true), http.StatusNotFound, apicode.GoingRequestNotFound.V1Name())
 	if rows := rig.rows(t); rows != 0 {
 		t.Errorf("a refused run under a key that holds nothing left %d request_keys rows, want none: it claims no key", rows)
 	}
@@ -584,7 +585,7 @@ func TestTheKeyLayerNeverRunsTheHandlerOfARefusedRun(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(context.Background(), `update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
 		t.Fatalf("lapse the lease: %v", err)
 	}
-	refusedAs("a refused run under a key whose holder's lease lapsed with nothing committed", send("held", true), http.StatusNotFound, codeGoingRequestNotFound)
+	refusedAs("a refused run under a key whose holder's lease lapsed with nothing committed", send("held", true), http.StatusNotFound, apicode.GoingRequestNotFound.V1Name())
 	if held := attempt("held"); held != 1 {
 		t.Errorf("a refused run took over the key its holder's lapsed lease left: it holds attempt %d, want the holder's 1", held)
 	}

@@ -419,7 +419,9 @@ const MET = ["r1", "r4"] as const;
 /** The statement of `DashboardSeed.twoCommits` and its two checks. */
 const TWO_COMMITS = { newer: "c7", older: "c6", statement: "r5" } as const;
 const VERIFICATION_LEAD = "How the Dashboard is proved.";
-const VERIFICATION_LEAD_AGAIN = "How the Dashboard is proved, check by check.";
+/** The check whose words the planner changes after the reader approved the Verification document,
+ *  c4, which holds no result, and its words after the change. */
+const STALE_CHECK = { again: "The list draws five and then the next five.", id: "c4" } as const;
 const RUN = "bun run e2e -- e2e/issue-dashboard-today.e2e.ts";
 
 function verificationText(key: string): string {
@@ -741,7 +743,10 @@ export async function seedDashboard(
   await awaitApproval(key, specArtifactId, "awaiting");
 
   // The Verification document the reader approved, a result recorded after her approval, and a
-  // change of its text, which makes her approval stale.
+  // change of the words of a check, which makes her approval stale: the approval covers the digest
+  // of the document's query, which reads its checks alone (R14 of dispatch://INFRA-1253's spec,
+  // R28 of dispatch://INFRA-1098's), so a change of its lead paragraph would leave it standing.
+  // The check changed holds no result, so no check's state moves.
   const verification = await createIssueArtifact(
     key,
     { content: verificationText(key), name: "verification.md" },
@@ -774,9 +779,11 @@ export async function seedDashboard(
     );
   }
   await awaitCheckStates(key);
+  const staleWords = CHECKS.find((check) => check.id === STALE_CHECK.id)?.words;
+  if (staleWords === undefined) throw new Error(`the seed holds no check ${STALE_CHECK.id}`);
   await editArtifact(
     verificationArtifactId,
-    { ops: [{ find: VERIFICATION_LEAD, op: "replace", with: VERIFICATION_LEAD_AGAIN }] },
+    { ops: [{ find: staleWords, op: "replace", with: STALE_CHECK.again }] },
     asPlanner
   );
   await awaitApproval(key, verificationArtifactId, "stale", READER);

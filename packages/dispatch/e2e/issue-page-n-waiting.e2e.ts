@@ -133,9 +133,12 @@ async function seedWaitingWalk(): Promise<WaitingWalkSeed> {
   await requestApproval(specArtifactId, {}, asPlanner);
   await awaitApprovalState(key, specArtifactId, "awaiting");
 
+  // The approval covers the digest of the Verification document's query, which reads its checks
+  // alone (R14 of dispatch://INFRA-1253's spec), so the edit that makes it stale changes the words
+  // of the document's one check.
   const verification = await createIssueArtifact(
     key,
-    { content: "# Verification\n\nOne check.\n", name: "verification.md" },
+    { content: "# Verification\n\n:::check{#c1}\nOne check.\n:::\n", name: "verification.md" },
     asPlanner
   );
   await reviewArtifact(verification.artifact.id, { state: "approved" }, { login: COUNT_READER });

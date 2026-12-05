@@ -432,7 +432,7 @@ type referenceRowV2 struct {
 // version but the newest: each document's newest version and its count are read over the
 // (artifact_id, number) index of artifact_versions. A document with no version is absent, as it is
 // from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
-const referenceRowsV2Statement = `
+var referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
 	from artifacts
 	join lateral (
@@ -917,7 +917,7 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	coverage, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, trees)
+	coverage, _, err := s.issueCoverage(r.Context(), s.deps.Store.Pool, s.requestReader(r), key, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

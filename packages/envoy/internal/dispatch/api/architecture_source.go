@@ -297,16 +297,16 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 	}
 	rows, err := tx.Query(r.Context(), `select id from components where project_key = $1 and source_id = $2 order by id`, key, sourceID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	removed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := architecture.RetireComponents(r.Context(), tx, key, removed, actor, time.Now().UTC()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	source, err := architecture.ScanSource(tx.QueryRow(r.Context(), `
@@ -314,7 +314,7 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		returning `+architecture.SourceColumns,
 		key, sourceID))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := architecture.DeleteOrphanComponentFacts(r.Context(), tx, source.Project); err != nil {

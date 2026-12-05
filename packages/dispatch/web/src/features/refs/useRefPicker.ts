@@ -44,6 +44,7 @@ import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   documentRoute,
+  nodeRouteFromHref,
   parseNodeReference,
   searchHitRoute,
   shortForm,

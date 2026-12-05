@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -133,7 +134,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		stream := routes.stream(t, run, login, "")
 		return fmt.Sprintf("%d %s", address.Code, responseCode(t, address)), fmt.Sprintf("%d %s", stream.Code, responseCode(t, stream))
 	}
-	addressGone, streamGone := "404 NOT_FOUND", "404 "+codeGoingRequestNotFound
+	addressGone, streamGone := "404 NOT_FOUND", "404 "+apicode.GoingRequestNotFound.V1Name()
 	// namesRun reports whether login's references out of ref name the run.
 	namesRun := func(ref, login, run string) bool {
 		t.Helper()

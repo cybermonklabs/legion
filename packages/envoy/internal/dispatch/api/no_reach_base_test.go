@@ -50,7 +50,8 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
 	base := decodeServedDocument(t, "the fork point's document", []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath)))
-	now := decodeServedDocument(t, "this build's render", renderOpenAPI(t, apiV1))
+	rendered := renderOpenAPI(t, apiV1)
+	now := decodeServedDocument(t, "this build's render", rendered)
 	t.Logf("the fork point is %s: %d paths and %d schemas, against %d paths and %d schemas now",
 		commit, len(base.paths), len(base.schemas), len(now.paths), len(now.schemas))
 	if len(base.paths) < 100 || len(base.schemas) < 100 {
@@ -99,7 +100,7 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 			}
 		}
 	}
-	failures, narrowings := compareSchemas(t, base, now, requestSchemas(t, rendered.Bytes()))
+	failures, narrowings := compareSchemas(t, base, now, requestSchemas(t, rendered))
 	for _, narrowing := range narrowings {
 		t.Log(narrowing)
 	}
@@ -140,7 +141,7 @@ func compareAnswer(name, status, served, current string) (failure, narrowing str
 // tag is given.
 func TestAnAnswerTheForkPointLeftOpaqueNarrowsAndNoOtherAnswerMoves(t *testing.T) {
 	t.Parallel()
-	rendered := renderOpenAPI(t)
+	rendered := renderOpenAPI(t, apiV1)
 	answerOf := func(document map[string]any, path string) map[string]any {
 		operation := document["paths"].(map[string]any)[path].(map[string]any)["get"].(map[string]any)
 		return operation["responses"].(map[string]any)["200"].(map[string]any)
@@ -197,7 +198,7 @@ func TestAnAnswerTheForkPointLeftOpaqueNarrowsAndNoOtherAnswerMoves(t *testing.T
 // reads no history, so it runs wherever the tag is given.
 func TestAnEnumNarrowsAnAnsweredFieldAndFailsARequestedOne(t *testing.T) {
 	t.Parallel()
-	rendered := renderOpenAPI(t)
+	rendered := renderOpenAPI(t, apiV1)
 	requested := requestSchemas(t, rendered)
 	if len(requested) == 0 {
 		t.Fatal("no schema is reachable from a request body or a parameter, so the walk read nothing")

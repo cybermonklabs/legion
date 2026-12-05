@@ -1453,7 +1453,7 @@ func BlockNodesAndRows(ctx context.Context, q Queryer, who model.Actor, ids []st
 		blocks[row.node.ID] = row.block
 		if row.seen {
 			// A block's excerpt is its stored one, which no deployment's URLs cut again (name).
-			nodes[row.node.ID] = ExcerptedNode{Node: row.node.GraphNode, Excerpt: excerptOf(row.node, "")}
+			nodes[row.node.ID] = ExcerptedNode{Node: row.node.GraphNode, Excerpt: excerptOf(row.node, text.Origins{})}
 		}
 	})
 	if err != nil {

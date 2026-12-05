@@ -252,7 +252,7 @@ func censusPass(t *testing.T, database *store.Store, what string, pass func(ctx 
 // blocks write.
 func blockIndex(artifact string, versions refs.Versions, markdown string, blocks []model.ArtifactBlock, pointers []refs.Pointer) func(context.Context, pgx.Tx) (graphstore.Uncaused, error) {
 	return func(ctx context.Context, tx pgx.Tx) (graphstore.Uncaused, error) {
-		_, won, write, _, err := refs.IndexBlocks(ctx, tx, artifact, versions, markdown, blocks, nil, pointers, "", refs.TypedFacts{})
+		_, won, write, _, err := refs.IndexBlocks(ctx, tx, artifact, versions, markdown, blocks, nil, pointers, text.Origins{}, refs.TypedFacts{})
 		if err == nil && !won {
 			err = errLostFence
 		}
@@ -282,7 +282,7 @@ func renderVersion(t *testing.T, tree *pmdoc.Node) renderedVersion {
 	if err != nil {
 		t.Fatalf("render the version: %v", err)
 	}
-	version := renderedVersion{tree: tree, markdown: markdown, located: text.ExtractAt(markdown, "https://dispatch.example")}
+	version := renderedVersion{tree: tree, markdown: markdown, located: text.ExtractAt(markdown, text.NewOrigins("https://dispatch.example"))}
 	for _, offset := range offsets {
 		version.blocks = append(version.blocks, model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
 	}
@@ -319,7 +319,7 @@ func typedIndex(artifact string, number int, at time.Time, version renderedVersi
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		_, won, write, _, err := refs.IndexBlocks(ctx, tx, artifact, versions, version.markdown, version.blocks, version.located, version.pointers, "https://dispatch.example", facts)
+		_, won, write, _, err := refs.IndexBlocks(ctx, tx, artifact, versions, version.markdown, version.blocks, version.located, version.pointers, text.NewOrigins("https://dispatch.example"), facts)
 		if err == nil && !won {
 			err = errLostFence
 		}

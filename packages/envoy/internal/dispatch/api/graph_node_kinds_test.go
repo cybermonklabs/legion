@@ -36,7 +36,7 @@ func TestTheGraphNodeKindEnumIsTheRegistrysKinds(t *testing.T) {
 		"visibility": {graphstore.VisibilityProject, graphstore.VisibilityAuthor},
 	}
 	added := []string{"state", "visibility"}
-	rendered, _ := readOpenAPI(t)
+	rendered, _ := readOpenAPI(t, apiV1)
 	for name, document := range map[string][]byte{"the emitted document": rendered, "the committed document": committedOpenAPI(t)} {
 		var read struct {
 			Components struct {

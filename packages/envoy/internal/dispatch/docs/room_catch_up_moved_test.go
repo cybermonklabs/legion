@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -39,7 +40,7 @@ func TestACatchUpThatReadsItsDocumentMovedClosesTheRoomOnce(t *testing.T) {
 	notes := watchCatchUps(t, service)
 	lane := newRoomSyncLane(roomSyncHandler{})
 	service.catchUps.attach(lane)
-	service.catchUps.request(document)
+	service.catchUps.request(document, catchUpAsked)
 	for range 3 {
 		work := lane.pop()
 		if work == nil {
@@ -66,11 +67,14 @@ func TestACatchUpThatReadsItsDocumentMovedClosesTheRoomOnce(t *testing.T) {
 // (ErrRoomBehindHead), and closes the room for a reload (reloadRefused, reloadReplacedRoom), whose
 // log line names that refusal. Task A's room stands behind the head, so the settlement's gate runs
 // the catch-up, and the move lands once the settlement has resolved the document's room (roomOf)
-// and before it reads the store.
+// and before it reads the store. Both processes write to the test's own logger (Deps.Logger),
+// read from the mark taken once task A stands behind.
 func TestASettlementWhoseCatchUpReadsItsDocumentMovedRefusesItAsMoved(t *testing.T) {
-	pair := newProcessPair(t)
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
+	pair := newProcessPairTo(t, logger)
 	pair.leaveTaskABehind(t, 2, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
-	logs := captureLogs(t)
+	mark := logs.Len()
 	var moved atomic.Bool
 	pair.taskA.beforeSettleStart = func(room string) {
 		if room == pair.artifactID && moved.CompareAndSwap(false, true) {
@@ -81,7 +85,7 @@ func TestASettlementWhoseCatchUpReadsItsDocumentMovedRefusesItAsMoved(t *testing
 	if !moved.Load() {
 		t.Fatal("no settlement of task A's room started, so nothing here is tested")
 	}
-	refusals := logs.Lines("its settlement found replaced")
+	refusals := linesHolding(logs.String()[mark:], "its settlement found replaced")
 	if !strings.Contains(refusals, "the document was moved into its issue's room") || strings.Contains(refusals, "the stored history was replaced") {
 		t.Fatalf("the settlement whose catch-up read its document moved logged %q, want its refusal ErrRoomMoved's and no replaced history's", refusals)
 	}

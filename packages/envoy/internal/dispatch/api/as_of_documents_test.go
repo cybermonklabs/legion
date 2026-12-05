@@ -99,7 +99,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	editIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "end", "markdown": "A version made after the cut.\n"}})
 	// The browser's peer joins after the version, so the room it opens holds the version, and what
 	// it types is held in the room for the hour the service waits before it settles anything.
-	peer := connectBrowserPeer(t, documentService, notes.ID)
+	peer := connectBrowserPeer(t, handler, documentService, notes.ID)
 	t.Cleanup(peer.close)
 	peer.appendParagraph(t, "Typed after the cut and versioned by nobody.")
 	waitForLiveText(t, documentService, notes.ID, "versioned by nobody")

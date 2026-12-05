@@ -601,8 +601,8 @@ type Service struct {
 	// write's (liveWriteOrigin), is a connected peer.
 	serviceOrigins   sync.Map
 	conditionalGates sync.Map
-	// rebuilding names the documents a rebuild holds (RebuildDocument): their rooms refuse
-	// loads and injections until the rebuild's transaction ends (Ledger.endRebuilds).
+	// rebuilding names the rooms a rebuild holds (holdRoomForRebuild): they refuse loads and
+	// injections until the rebuild's transaction ends (Ledger.endRebuilds).
 	rebuilding sync.Map
 	// preloads holds, per room, the durable state a document socket's admission check decoded
 	// (*preloadedDocument), for the room load that socket makes next (takePreload).
@@ -714,6 +714,16 @@ type Service struct {
 	// through log, which reads the default at the line when it is nil, and whatever writes later
 	// on the service's behalf keeps this and never log's answer.
 	logger *slog.Logger
+}
+
+// log is the logger a line of the service is written to (logTo of Deps.Logger). A nil service is
+// a ledger's that queueWrites made, which belongs to no service, and writes where the default
+// points.
+func (s *Service) log() *slog.Logger {
+	if s == nil {
+		return logTo(nil)
+	}
+	return logTo(s.logger)
 }
 
 // logTo is the logger a line of this package is written to: logger, or the default logger as it

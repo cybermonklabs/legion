@@ -69,11 +69,7 @@ import {
   progressText,
   routeText,
 } from "./render-issue";
-import {
-  formatCheckResults,
-  formatNoVerificationDocument,
-  recorderPhrase,
-} from "./render-results";
+import { formatCheckResults, formatNoVerificationDocument, recorderPhrase } from "./render-results";
 import { notSubscribed } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";

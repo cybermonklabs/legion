@@ -124,7 +124,7 @@ func TestARecordedOrRetractedResultLeavesNoDocumentOwedItsBlockIndex(t *testing.
 	createReferenceAPIProject(t, handler, "OWED")
 	issue := createDigestIssue(t, handler, database, "OWED", "A result on a converted issue", owedIndexSpec, false)
 	checks := owedIndexChecks(issue.Key)
-	if !refs.HoldsQuestionCandidate(checks, testServerURL) {
+	if !refs.HoldsQuestionCandidate(checks, testOrigins) {
 		t.Fatalf("the Verification document %q writes no `#id` candidate, so its scope row owes it nothing and this case proves nothing", checks)
 	}
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", checks)
@@ -312,7 +312,7 @@ func queueKindsOf(t *testing.T, database *store.Store, queue refs.OwedQueue, art
 func TestTheDecisionsQueryOwesNoReindexQueueOnCreateOrConversion(t *testing.T) {
 	t.Parallel()
 	const decisionSpec = fenceSpec + "\n:::decision{#d1}\nFollow #q1 for the store choice.\n:::\n"
-	if !refs.HoldsQuestionCandidate(decisionSpec, testServerURL) {
+	if !refs.HoldsQuestionCandidate(decisionSpec, testOrigins) {
 		t.Fatalf("the spec %q writes no `#id` candidate, so a standing scope row would owe nothing and this case proves nothing", decisionSpec)
 	}
 
@@ -341,7 +341,7 @@ func TestTheDecisionsQueryOwesNoReindexQueueOnCreateOrConversion(t *testing.T) {
 		if decisions == "" || newest != 1 {
 			t.Fatalf("%s holds decisions query %q at version %d, want version 1 right after create", issue.Key, decisions, newest)
 		}
-		if v1 := newestQueryVersion(t, database, decisions); !refs.HoldsQuestionCandidate(v1.markdown, testServerURL) {
+		if v1 := newestQueryVersion(t, database, decisions); !refs.HoldsQuestionCandidate(v1.markdown, testOrigins) {
 			t.Fatalf("version 1 of the decisions query %s stores %q, want a bare `#id` candidate so a left scope row would owe its block index", decisions, v1.markdown)
 		}
 		// The spec's own text also writes `#q1`, so its own scope row owes the spec an index at the
@@ -368,7 +368,7 @@ func TestTheDecisionsQueryOwesNoReindexQueueOnCreateOrConversion(t *testing.T) {
 			fmt.Sprintf(":::check{#c1 serves=\"dispatch://%s/spec#b-r1\" surface=\"cli\"}\nCheck one.\n:::\n", issue.Key))
 		settleIssue(t, documents, issue.Key)
 		recordResultAsSession(t, handler, issue.Key, "ses-recorder", resultBody("c1", "pass", headCommit, map[string]any{"passed": 1}))
-		if v := newestQueryVersion(t, database, decisions); v.number <= 1 || !strings.Contains(v.markdown, question) || !refs.HoldsQuestionCandidate(v.markdown, testServerURL) {
+		if v := newestQueryVersion(t, database, decisions); v.number <= 1 || !strings.Contains(v.markdown, question) || !refs.HoldsQuestionCandidate(v.markdown, testOrigins) {
 			t.Fatalf("after the drain the decisions query %s stands at version %d holding %q, want a drained version past 1 holding both %q and `#q1`",
 				decisions, v.number, v.markdown, question)
 		}

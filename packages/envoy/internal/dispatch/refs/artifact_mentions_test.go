@@ -100,7 +100,7 @@ func writeMentionsVersion(t *testing.T, database *store.Store, document string, 
 		`, document, number, markdown).Scan(&at); err != nil {
 			return err
 		}
-		replacement, err := refs.PlanReplace(ctx, tx, "artifact", document, text.Extract(markdown, mentionsServer), &at)
+		replacement, err := refs.PlanReplace(ctx, tx, "artifact", document, text.Extract(markdown, text.NewOrigins(mentionsServer)), &at)
 		if err != nil {
 			return err
 		}
@@ -299,7 +299,7 @@ func TestTheReferencesAnArtifactMakesAreTuples(t *testing.T) {
 		`, remark).Scan(&comment); err != nil {
 			return err
 		}
-		reader := refs.NewReader(ctx, tx, mentionsAuthor, graphstore.KindComment, comment, mentionsServer)
+		reader := refs.NewReader(ctx, tx, mentionsAuthor, graphstore.KindComment, comment, text.NewOrigins(mentionsServer))
 		replacement, err := refs.PlanReplace(ctx, tx, graphstore.KindComment, comment, text.Refs(reader.Mentions(remark)), nil)
 		if err != nil {
 			return err
@@ -442,7 +442,7 @@ func TestTheReferencesAnArtifactMakesAreTuples(t *testing.T) {
 	`, plan); err != nil {
 		t.Fatalf("write the plan's first version: %v", err)
 	}
-	if _, err := refs.RebuildAll(ctx, database.Pool, mentionsServer); err != nil {
+	if _, err := refs.RebuildAll(ctx, database.Pool, text.NewOrigins(mentionsServer)); err != nil {
 		t.Fatalf("rebuild the references: %v", err)
 	}
 	var rebuilt time.Time
@@ -515,7 +515,7 @@ func TestARebuildOfADocumentsReferencesTakesTheStoreLockOrder(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := refs.RebuildAll(ctx, rebuilder.Pool, mentionsServer)
+		_, err := refs.RebuildAll(ctx, rebuilder.Pool, text.NewOrigins(mentionsServer))
 		done <- err
 	}()
 	lockstep.Follow(t, database, "replaceInTx", pid, done, []*lockstep.Hold{owner, row})
