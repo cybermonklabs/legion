@@ -2008,7 +2008,7 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, issue
 }
 
 // SessionClaimsTree reads the claims that record session, through claims_session (the digest
-// md5(session) is its key, and `session <> ''` its predicate), and asks whether one stands in tree;
+// md5(session) is its key, and `session <> ”` its predicate), and asks whether one stands in tree;
 // `session = $2` keeps the answer exact where two sessions shared a digest.
 func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {
 	var claims bool
