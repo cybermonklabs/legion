@@ -705,11 +705,15 @@ html:has([data-issue-page]) {
    16 px mark's own box, and the press square around it is its `::after` at every pointer: the
    short row it stands in opens on a press anywhere else, so a pointer that misses the box by a
    little takes the mark rather than the row. The square is the design language's own 44 px touch
-   target (Part 3, 15.1), so a press up to 22 px from the mark's centre lands on it. A 48 px
-   square reached 10 px above the row, into the press square the shell's Open navigation keeps
-   over the phone list's first row, and a press in the band they shared opened the navigation
-   (the 390 px press-square audit; the list's own words must stay within 56 px of the window's
-   top, `table-controls.ts`'s `PHONE_WORDS_TOP`, so the list cannot start lower instead). */
+   target (Part 3, 15.1), and it starts at the row's own top edge: a mark's press square never
+   reaches above its row, where a press belongs to whatever the shell draws there. A square
+   centred on the mark reached 8 px above the row, into the square the shell's Open navigation
+   keeps over the phone list's first row, and a press in the band they shared opened the
+   navigation (the 390 px press-square audit; the list's own words must stay within 56 px of the
+   window's top, `table-controls.ts`'s `PHONE_WORDS_TOP`, so the list cannot start lower
+   instead). The label is as tall as the row's line one (`self-stretch`), so the square lifts by
+   the row's own lead above that line alone - the 4 px of the column every row layout draws its
+   lines in (`py-1`, `InboxRowShell`'s children) - whatever height the line takes. */
 label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) {
   position: relative;
 }
@@ -718,10 +722,10 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"]))::after {
   content: "";
   position: absolute;
   left: 50%;
-  top: 50%;
+  top: -4px;
   width: 44px;
   height: 44px;
-  transform: translate(-50%, -50%);
+  transform: translateX(-50%);
 }
 
 /* The mark itself stands above that square, as a design control's field does above its label's:

@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { issueSidebar, sidebarFold } from "./issue-page";
+import { settledState } from "./settled";
 
 /**
  * `main`'s issue header carried a Details panel of the properties a reader does not act on in
@@ -24,21 +25,29 @@ export function issueDetailsButton(page: Page): Locator {
 }
 
 /** Opens the sidebar as a reader does, unless its groups are drawn already: by the fold's own
- *  control where the width folds them away, and by the key that opened Details (`Shift+M`)
- *  where the page carries no fold. Answers the box the groups stand in. */
+ *  control where the width folds them away. Answers the box the groups stand in. */
 export async function openIssueDetails(page: Page): Promise<Locator> {
   const sidebar = issueSidebar(page);
   const fold = sidebarFold(page);
-  // The fold is read by its own state, never by whether the groups are drawn in the frame this
-  // is called in: a caller that has just resized the window finds the page still drawing what it
-  // drew at the width before, and a press made on that reading would shut the fold rather than
-  // open it. A probe of 2026-12-05 read the fold at 1024x768 `aria-expanded="false"` with its
-  // groups hidden before the press and `"true"` with them drawn after it, and at 390 px no fold
-  // at all, with the groups drawn.
-  if ((await fold.count()) > 0) {
-    if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
-  } else if (!(await sidebar.isVisible())) {
-    await page.keyboard.press("Shift+M");
+  // Which of the two shapes the page draws is read once it has drawn one of them
+  // (`settledState`): the page draws the groups themselves at every width but the fold's band,
+  // 761 to 1279 px, where it draws the line and hides them behind it (`IssuePage`,
+  // `SidebarFold`). A read taken in the frame a load or a resize lands in finds neither - the
+  // page is still drawing - and a helper that acted on that answer would press nothing and
+  // leave the row waiting out its whole timeout on groups nobody opened
+  // (`table-controls.e2e.ts`'s R8 rows, which call this straight after a `page.goto`).
+  const shape = await settledState("the issue page's sidebar", [
+    ["its groups", sidebar],
+    ["the fold over them", fold],
+  ]);
+  if (shape === "the fold over them") {
+    // The fold draws its own state with the page, and no read of this helper's changes it, so
+    // one answer says whether the groups already stand open behind the line. A probe of
+    // 2026-12-05 read the fold at 1024x768 `aria-expanded="false"` with its slot hidden, after
+    // a resize from 1440 px and after a load at that width alike, and the groups drawn with
+    // `"true"` once it was pressed.
+    const expanded = await fold.getAttribute("aria-expanded");
+    if (expanded !== "true") await fold.click();
   }
   await expect(sidebar, "the sidebar's groups did not open").toBeVisible();
   return sidebar;

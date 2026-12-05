@@ -302,6 +302,8 @@ async function earlierAnswerShown(page: Page): Promise<void> {
     .getByRole("button", { name: ASK_RECORD_WORDS.earlier_answer, exact: true })
     .first();
   await expect(open, "the card draws no control for its earlier answer").toBeVisible();
+  // The control is drawn with the card and its state is the card's own, which no read of this
+  // helper's changes, so one answer says whether the earlier answer already stands open.
   if ((await open.getAttribute("aria-expanded")) !== "true") await open.click();
   await expect(
     page

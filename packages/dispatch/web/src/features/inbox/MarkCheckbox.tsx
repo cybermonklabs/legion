@@ -12,11 +12,12 @@ import { useControlName } from "./useControlName";
  *  threads. A shift-click takes the range from the anchor to this row (`onMark`'s `range`).
  *  An opened item draws none (`PhoneReadingView`, `ReadingPane`): `x` marks it there.
  *  On a short row (`pressSquare`), which opens on a press anywhere else, the box is the design
- *  language's 16 px mark in a label of its own size, a design control whose `::after` takes a
- *  press anywhere in a 44 px square centred on it and takes no room in the row (`ds-control`,
- *  `styles.css`), at every pointer: no padding and no margin of its own, so the mark stands on
- *  the row's grid (the design's Part 5, 21.2 rules 2 and 3). The label names the box
- *  (`htmlFor`), so a press on the square outside the box marks the row too. */
+ *  language's 16 px mark in a label as tall as the row's line one (`self-stretch`), a design
+ *  control whose `::after` takes a press anywhere in a 44 px square that starts at the row's
+ *  own top edge and takes no room in the row (`ds-control`, `styles.css`), at every pointer:
+ *  no padding and no margin of its own, so the mark stands on the row's grid (the design's
+ *  Part 5, 21.2 rules 2 and 3). The label names the box (`htmlFor`), so a press on the square
+ *  outside the box marks the row too. */
 export function MarkCheckbox({
   id,
   marked,
@@ -55,7 +56,7 @@ export function MarkCheckbox({
   );
   if (!pressSquare) return box;
   return (
-    <label className="ds-control flex shrink-0" htmlFor={inputId}>
+    <label className="ds-control flex shrink-0 items-center self-stretch" htmlFor={inputId}>
       {box}
     </label>
   );

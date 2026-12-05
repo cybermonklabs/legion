@@ -320,9 +320,14 @@ async function rootWords(page: Page, id: string, what: string): Promise<string> 
 }
 
 /** Reads row `id` as the item in hand where the reading pane is shown: the one row the list draws
- *  that reads `aria-current`, and the pane showing its thread, whose subject line is the root's
+ *  that reads `aria-current`, and the pane showing its thread, whose first message is the root's
  *  words the row draws. `what` names the row for a failure. The mark is read once, as the landing
- *  left it; the pane's subject, which is no part of the landing, is waited for. */
+ *  left it; the pane's first message, which is no part of the landing, is waited for.
+ *
+ *  `main` read the bold subject line the pane drew over the thread. This part draws no such
+ *  line: the root's own words stood there and again as the thread's first message, so a reader
+ *  read them twice (`ThreadBody.tsx`'s `ThreadBodyContent`, c-fixes row 19). The words are read
+ *  where the thread draws them now. */
 async function expectSelected(page: Page, id: string, what: string): Promise<void> {
   const current = await inboxList(page)
     .locator('[data-inbox-row][aria-current="true"]')
@@ -332,9 +337,9 @@ async function expectSelected(page: Page, id: string, what: string): Promise<voi
   ]);
   const words = await rootWords(page, id, what);
   await expect(
-    inboxPane(page).locator("[data-inbox-thread-subject]"),
+    inboxPane(page).locator("[data-inbox-thread-turn]").first().getByText(words, { exact: true }),
     `the reading pane shows ${what}'s thread`
-  ).toHaveText(words);
+  ).toBeVisible();
 }
 
 /** What each press `watchDismisses` recorded asked for: whether it put its threads back in the
@@ -1740,10 +1745,15 @@ test("at 390 px a range action that takes the row the reading view shows hands t
       await holdsFocus(paneScroller(page)),
       `the focus is on the reading view's scroll area; it is on ${await focusWords(page, drawn)}`
     ).toBe(true);
+    // The view draws no subject line over the thread either: the root's own words are its first
+    // message (`ThreadBody.tsx`'s `ThreadBodyContent`, c-fixes row 19).
     await expect(
-      readingView(page).locator("[data-inbox-thread-subject]"),
+      readingView(page)
+        .locator("[data-inbox-thread-turn]")
+        .first()
+        .getByText(thirdWords, { exact: true }),
       "the reading view shows row 3's thread"
-    ).toHaveText(thirdWords);
+    ).toBeVisible();
   } finally {
     await alice.close();
   }

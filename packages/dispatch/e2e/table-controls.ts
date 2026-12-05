@@ -558,10 +558,23 @@ export async function expectPhoneInboxOneRow(
   // names it (`AskFrameHead`'s `UrgencyWord`; `AskCard`'s doc: the head replaces the urgency tab
   // the card hung over its edge, which the strip carried). The strip carries Back and the issue.
   await expect(card.locator("[data-ask-urgency]")).toHaveText("High");
+  // The strip's own controls. More stands only where its panel holds something: this part's
+  // card carries every control of the item in its own frame head, so the panel is empty over
+  // an open question and a control that opens nothing is not drawn (`PhoneReadingView`'s
+  // `menuHolds`; step 9's review, fix 5). The bar that replaces the strip below does draw it,
+  // since the selection's Snooze and Dismiss go in its panel.
   const readingButtons = ["Next item", "Previous item", "Back to the Inbox list", "More"];
-  for (const name of readingButtons) {
+  for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
+  await expect(
+    strip.getByRole("button", { exact: true, name: "More" }),
+    `${where}: the strip draws More over a card whose head holds the item's controls`
+  ).toHaveCount(0);
+  await expect(
+    card.locator("[data-ask-card-head]"),
+    `${where}: the card's own frame head, which holds the controls the strip's More would`
+  ).toBeVisible();
   await expectPhoneAskBody(card, scene.question, `${where}: opened question`);
   await expectPhoneFixedPart(page, `${where}: opened question`);
   await expect(view.getByRole("checkbox")).toHaveCount(0);

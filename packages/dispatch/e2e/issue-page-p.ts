@@ -1017,6 +1017,8 @@ export async function makeThePageScroll(page: Page): Promise<void> {
  *  times, until the page holds the place it was given. */
 export async function scrollThePageTo(page: Page, y: number): Promise<void> {
   for (let tries = 0; tries < 4; tries += 1) {
+    // The scroll is asked for and two frames are waited inside this read, so the answer is
+    // where the page settled and not a place it is still being pulled away from.
     const at = await page.evaluate(async (top) => {
       window.scrollTo(0, top);
       await new Promise<void>((settle) => {

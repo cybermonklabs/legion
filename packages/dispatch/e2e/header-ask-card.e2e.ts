@@ -8457,6 +8457,8 @@ test("row 29: j and k do in the Inbox what they do on main @phone", async ({
     const named = `${width} px, ${state.openId === undefined ? "with no item open" : "with an item open"}, the reader on ${state.start}`;
     const steps = await inboxKeys(keysPage, width, state, named);
     const standsOn = (reading: KeyReading) => {
+      // `reading` is a step already taken from the page by `inboxKeys`, so this reads a record
+      // in hand and no live state: nothing here can be waiting on a frame.
       const id = landed(reading);
       return id === null ? -1 : steps.order.indexOf(id);
     };
@@ -10299,6 +10301,8 @@ test("row 59: the Review group keeps Request changes on a gated issue whose spec
       // Where the width folds the groups to one line, the line is opened first (the design's
       // 11.2), as rows 34 and 44 do.
       const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      // The fold is the width's own control, drawn with the page and by no read of this row's,
+      // so one answer says whether it stands and whether the groups are open behind it.
       if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
         await fold.click();
       }
@@ -10344,6 +10348,8 @@ test("row 60: the sidebar says where an inherited repository comes from, on both
       await page.goto(address);
       await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
       const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      // The fold is the width's own control, drawn with the page and by no read of this row's,
+      // so one answer says whether it stands and whether the groups are open behind it.
       if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
         await fold.click();
       }
@@ -10419,6 +10425,8 @@ test("row 62: at 390 px every phone Inbox row's key starts on one column and eve
   await expect(page.locator("[data-inbox-row]").first(), "the Inbox's rows").toBeVisible();
   await page.waitForLoadState("networkidle");
   await nextFrames(page);
+  // The list has drawn, the network is quiet and two frames have passed, so one instant's
+  // boxes are the layout this row reads rather than a frame the page is still placing.
   const read = await page.evaluate(() => {
     const ages: number[] = [];
     const keys: Record<string, number[]> = {};
@@ -10468,6 +10476,8 @@ test("row 63: a byline cuts an agent's name in its words and never inside its ke
   const readName = async (card: Locator, named: string) => {
     const name = card.locator("[data-ask-byline] [data-agent-name]").first();
     await expect(name, `${named}: the byline's name`).toBeVisible();
+    // The name has drawn and the card above it is still, so one instant's boxes are the layout
+    // this row reads: nothing under the name is waiting on a read of its own.
     const read = await name.evaluate((node) => {
       const key = node.querySelector("[data-name-key]");
       const lead = node.querySelector("[data-name-cut]");
@@ -10626,6 +10636,8 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
   // The phone's margin is a sheet at the foot of the screen, opened by its own control.
   const sheet = page.getByTestId("margin-sheet");
   const opener = sheet.getByRole("button", { name: /^Open review panel/ });
+  // The sheet's own control is drawn with the page's width and by no read of this row's: the
+  // heading above has landed, so one answer says whether the phone draws an opener at all.
   if ((await opener.count()) > 0) await opener.first().click();
   const card = page.locator(`[data-margin-item="${seed.askId}"]`).first();
   await expect(card, "the margin's card").toBeVisible();
@@ -11019,6 +11031,8 @@ test("row 70: the Review group names each gated document of an issue that is not
       // Where the width folds the groups to one line, the line is opened first (the design's
       // 11.2), as rows 34 and 44 do.
       const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+      // The fold is the width's own control, drawn with the page and by no read of this row's,
+      // so one answer says whether it stands and whether the groups are open behind it.
       if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
         await fold.click();
       }

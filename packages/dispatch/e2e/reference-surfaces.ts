@@ -538,6 +538,8 @@ export async function openInboxReplies(page: Page): Promise<void> {
 export async function openInboxReplyRow(page: Page, threadId: string): Promise<void> {
   const row = page.locator(`[data-inbox-row="${replyRowId(threadId)}"]`).first();
   await expect(row, `the drawer's reply row for ${threadId}`).toBeVisible();
+  // The row has drawn, and its turns are drawn with it or not at all: a closed row shows its
+  // one-line preview, so this one answer says which of the two the drawer holds.
   if ((await row.locator("[data-inbox-thread-turn]").count()) === 0) {
     await row.locator("time").first().click();
   }

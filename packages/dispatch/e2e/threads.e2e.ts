@@ -97,8 +97,11 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   const threadAfterAnswer = margin.getByTestId(`thread-${ask.id}`);
   await expect(threadAfterAnswer.getByLabel("Reply")).toBeVisible();
   await threadAfterAnswer.getByLabel("Reply").fill("Shipping now.");
-  await expect(threadAfterAnswer.getByRole("button", { name: "Reply" })).toBeEnabled();
-  await threadAfterAnswer.getByRole("button", { name: "Reply" }).click();
+  // The send stands in the foot under the whole thread, inside the card and outside the thread
+  // section, so a settled ask draws one box with one line under it, as an open ask's does
+  // (`AskThread.tsx`'s `sendInto` and `answerFoot`; c-fixes row 12, CR-8).
+  await expect(card.getByRole("button", { name: "Reply" })).toBeEnabled();
+  await card.getByRole("button", { name: "Reply" }).click();
   await expect(threadAfterAnswer.getByText("Shipping now.")).toBeVisible();
 
   // The thread reads oldest first, the order every surface shares (INFRA-450).
@@ -179,7 +182,8 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
     releaseAsks();
     await expect(margin.getByRole("heading", { name: "Needs you" })).toHaveCount(0);
     await expect(thread.getByLabel("Reply")).toHaveValue("Shipping now.");
-    await thread.getByRole("button", { name: "Reply" }).click();
+    // The send stands in the card's foot under the whole thread (`AskThread.tsx`'s `sendInto`).
+    await card.getByRole("button", { name: "Reply" }).click();
     await expect(thread.getByText("Shipping now.")).toBeVisible();
   } finally {
     await alice.close();
@@ -476,12 +480,15 @@ test("a session retraction leaves its reason on the card and removes the human's
   await margin.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
   // The sentence names who retracted it and when, and the reason stands under it as text,
   // with no dash between the two (CR-7 of
-  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
-  await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText("Retracted by session:e2e-sess…");
+  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be). A session with no
+  // title is named by the card's own word for one, as its byline names it, and never by its
+  // short address, which names nobody (`ask-agent.tsx`'s `AskResolutionActor`; the design's
+  // Part 2, 9.2 rows 4 and 12, root R22; step 9's review, fix 25).
+  await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText("Retracted by An agent");
   await expect(margin.getByTestId(`ask-${ask.id}`)).toContainText(
     "A newer question supersedes this one."
   );
-  await expect(margin.getByTestId(`ask-${ask.id}`)).not.toContainText("… - A newer question");
+  await expect(margin.getByTestId(`ask-${ask.id}`)).not.toContainText("- A newer question");
   // The conversation under it goes on: its thread keeps the reply composer (`takesReply`).
   await expect(
     margin.locator(`[data-margin-item="${ask.id}"]`).getByRole("textbox", { name: "Reply" })

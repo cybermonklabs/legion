@@ -408,9 +408,12 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     // (row 27); and the filter trigger from 1280 px, where the Inbox's search box stands in its
     // header line above the row (R8).
     const boxInRow = control(row, CONTROL.searchBox);
+    // The bar has drawn for this width, and no read of this row's changes which controls it
+    // holds, so one answer says whether the row itself carries the search box.
+    const rowHoldsTheBox = (await boxInRow.count()) > 0;
     await (!hasReadingPane(page)
       ? row.getByRole("button", { exact: true, name: "Inbox search" })
-      : (await boxInRow.count()) > 0
+      : rowHoldsTheBox
         ? boxInRow
         : control(row, CONTROL.panelTrigger).first()
     ).focus();

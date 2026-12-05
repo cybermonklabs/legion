@@ -96,7 +96,15 @@ import {
   inboxSearchBox,
   pickAssignee,
 } from "./inbox-filter";
-import { askCard, inboxList, inboxPane, inboxRow, paneScroller, readingView } from "./inbox-pane";
+import {
+  askCard,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  readingViewOf,
+} from "./inbox-pane";
 import { isThreadRow, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import {
   bandHeadings,
@@ -115,6 +123,7 @@ import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
@@ -1260,8 +1269,12 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // Below the reading column's width, the short rows have no answer or action controls.
   // These keys must still reach those controls by opening the item first.
   // `l` checks the reading column where it is available, and `g i` checks the global binding.
+  // This part draws that column from 1024 px (`SPLIT_WIDTH`, `e2e/reading-pane.ts`), where
+  // `main` drew it from 1280, so the walk runs at the phone layout's widest window,
+  // `PHONE_LAYOUT_WIDTH`: at 1024 a row is always selected and Enter goes straight into the
+  // column's answer box, which is not the claim these keys are read for.
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -1278,12 +1291,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(search, "the f key").toBeFocused();
   await page.keyboard.press("Escape");
   await expect(rowOf(order[0] ?? ""), "the Escape key, out of the search box").toBeFocused();
-  // Beside the reading column the Inbox's keys move the row the column shows and leave the
-  // focus where the reader put it (`Inbox.tsx`'s `move`, and `j onto a row the window's bottom
-  // edge cuts, beside the reading column` in `Inbox.test.tsx`), so each key below is read on
-  // the row it takes the reader to.
-  const onRow = (id: string, message: string) =>
-    expect(rowOf(id), message).toHaveAttribute("aria-current", "true");
+  // Below the split width no row is selected and the list's keys carry the focus itself
+  // (`Inbox.tsx`'s `move`), so each key below is read on the row it takes the reader to.
+  // Beside the reading column, which the `l` key reads at 1440 px, those same keys move the
+  // row the column shows and leave the focus where the reader put it.
+  const onRow = (id: string, message: string) => expect(rowOf(id), message).toBeFocused();
   await page.keyboard.press("j");
   await onRow(order[1] ?? "", "the j key");
   await page.keyboard.press("k");
@@ -1303,14 +1315,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   };
   await ask.focus();
   await page.keyboard.press("Enter");
-  // At 1440 px the open item is the reading column beside the list (`inbox-pane`): the reading
-  // view that stands in the list's place is the phone layout's (`inbox-phone.e2e.ts`). The
-  // column says which row it shows by the card it draws for it.
-  const openItem = inboxPane(page);
-  await expect(
-    openItem.getByTestId(`ask-${ledger.id}`),
-    "the Enter key, which opens the row"
-  ).toBeVisible();
+  // Below the split width the open item is the reading view that stands in the list's place
+  // (`inbox-reading-view`), which says by its own mark which row it reads; the reading column
+  // beside the list is what the window at 1440 px draws, which the `l` key below reads.
+  const openItem = readingViewOf(page, ledger.id);
+  await expect(openItem, "the Enter key, which opens the row").toBeVisible();
   await expect(
     paneScroller(page),
     "the Enter key, which leaves the focus on the view"
@@ -1329,14 +1338,14 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect
     .poll(async () => (await copied()).join(" "), { message: "the y key" })
     .toContain(ledger.issueKey ?? "");
-  await expect(openItem.getByTestId(`ask-${ledger.id}`), "the y key opens the row").toBeVisible();
+  await expect(openItem, "the y key opens the row").toBeVisible();
   await escapeToRow(ask);
   const decisionRow = seeded((row) => row.type === "decision");
   const decision = rowOf(decisionRow.id);
   await decision.focus();
   await page.keyboard.press("1");
   await expect(
-    openItem.getByTestId(`ask-${decisionRow.id}`).locator("[data-ask-option]").first(),
+    readingViewOf(page, decisionRow.id).locator("[data-ask-option]").first(),
     "the 1 key"
   ).toBeChecked();
   await escapeToRow(decision);
@@ -1358,8 +1367,8 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page, "the g i keys").toHaveURL(/\/$/);
-  // `l` takes the focus into the reading column, which the Inbox draws from 1280 px for the row
-  // it has selected.
+  // `l` takes the focus into the reading column, which this part's Inbox draws from the split
+  // width, 1024 px, for the row it has selected.
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
   await rowOf(order[0] ?? "")

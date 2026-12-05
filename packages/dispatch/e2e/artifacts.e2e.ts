@@ -523,11 +523,15 @@ test.describe("with touch on, as on a phone", () => {
       "Decisions",
       "Collaborators",
     ]);
-    // At 390 px the eleven tabs take more than one line.
-    const tops = await tabs.evaluateAll((nodes) =>
-      nodes.map((node) => Math.round(node.getBoundingClientRect().top))
-    );
-    expect(new Set(tops).size).toBeGreaterThan(1);
+    // At 390 px the eleven tabs wrap rather than scroll sideways, which is the rule the layout
+    // gives them (dispatch://INFRA-5200, the layout rule's 4). `main` read that rule by the
+    // lines the tabs took, more than one; this part's tabs are the design language's own size
+    // and take one line at 390 px, so the rule is read where it is made: the list carries no
+    // sideways scroll, and every tab lies whole inside it (`wholeInTablist`, below).
+    expect(
+      await tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
+      "the tablist scrolls sideways at 390 px instead of wrapping its tabs"
+    ).toBe(false);
     const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
     await expect(conversationTab).toHaveAttribute("aria-selected", "true");
     await wholeInTablist(conversationTab);

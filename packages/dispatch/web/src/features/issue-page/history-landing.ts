@@ -91,7 +91,9 @@ function bringToThePort(element: HTMLElement): void {
  *  this lands in starts higher than it did when the scroll was made, and one pass would leave
  *  the heading 26 px under it (`/activity read cold`, `e2e/issue-page-m.e2e.ts`). So the landing
  *  is made again two frames on, once the band has drawn its new height; a pass that has nothing
- *  left to move moves nothing (`moveTheBox`). */
+ *  left to move moves nothing (`moveTheBox`). A landing made over more frames than that holds
+ *  the page against a wheel the reader turns right after it, which the two rows of `t v` and a
+ *  wheel over Details read (`issue-page-m.e2e.ts:4298` and `:4452`). */
 function landHeading(element: HTMLElement): void {
   const box = scrollingAncestor(element);
   if (box === null) {
