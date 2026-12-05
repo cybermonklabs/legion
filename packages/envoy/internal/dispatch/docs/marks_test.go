@@ -727,6 +727,7 @@ func commentMarkInFragment(t *testing.T, service *Service, room, fragment, id st
 // anchored on the room's own tree artifact records either: the sweep reads what every document of
 // the room records before it touches any fragment (T12b of the issue-tree plan).
 func TestAnIssueRoomsSettlementSweepsEachDocumentsFragmentAndKeepsWhatItsDocumentRecords(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	room := createIssueRoom(t, database, 1)
 	service, age := newHeldClockMarkService(t, database)

@@ -625,6 +625,7 @@ func TestBacklinkCountsCountEachCitingBlock(t *testing.T) {
 // is referenced by its spec alone, as an issue was before its documents shared a room. A document
 // uploaded to it later is attached to it as any document is, and raises both by one.
 func TestAnIssuesBacklinksLeaveOutItsTreeAndItsDecisionsQuery(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
@@ -707,6 +708,7 @@ func TestArtifactReferencesKeepADocumentThatCitesOnlyABlock(t *testing.T) {
 // read resolves the address to that node (refs.Outgoing, refs.ResolvedBlockSQL) and takes the
 // block's document from the room (refs.BlockDocumentSQL), never the tree.
 func TestAnOutgoingMentionOfABlockOfAnIssueRoomCarriesItsDocument(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
@@ -730,6 +732,7 @@ func TestAnOutgoingMentionOfABlockOfAnIssueRoomCarriesItsDocument(t *testing.T) 
 // The control is the read of the room's own references: the cited spec lists the citing room's
 // tree as its citer, and the citing spec lists no outgoing reference, its room's being its tree's.
 func TestAConvertedDocumentsReferencesAreItsBlocksNotItsRoomsTree(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	cited, blockRef := createShipItSpec(t, handler, "CORE")

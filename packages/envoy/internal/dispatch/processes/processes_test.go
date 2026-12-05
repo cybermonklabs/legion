@@ -332,6 +332,8 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 // null there and lists nothing (decision 7 of the issue-tree plan), so an issue is born
 // converted only while every live row lists issue_room.
 func TestRegisterWritesTheBuildsCapabilitiesAndARowWithoutThemListsNone(t *testing.T) {
+	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
+	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")

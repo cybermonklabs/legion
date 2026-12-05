@@ -301,6 +301,7 @@ func requireUnder(t *testing.T, what string, tree docs.IssueTree, address, paren
 // converted issue, through a moved address, and on one that has not converted. The test refuses to
 // run where select 'a' < 'B' is false.
 func TestApprovalCoversTheDigestOfOneQuerysRecord(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	var collated bool
@@ -1075,6 +1076,7 @@ const pinnedDigest = "3a9e0148761490e37d1e31ebd7166196392a8f1dec3f1ac79b972e400f
 // digest apart: moving its text_parent from the document to the criterion's block leaves every
 // node of the walk where it stood, and the record differs only in that relation's far end.
 func TestTheRecordOfOneNodeIsItsLayoutByteForByte(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	rig := &digestRig{database: database}

@@ -66,6 +66,7 @@ func TestAnAuthorIsProvenOnlyWhenEveryWriteMergedIntoItWas(t *testing.T) {
 // both writes stays proven on both versions, so the mark is kept where it is earned and not merely
 // dropped.
 func TestAnIssueRoomListsAnAuthorProvenOnlyWhenEveryWriteMergedIntoItWas(t *testing.T) {
+	t.Parallel()
 	claimed := model.Actor{Kind: "session", ID: "judge-session"}
 	proven := model.Actor{Kind: "session", ID: "judge-session", Proven: true}
 	for _, tc := range []struct {

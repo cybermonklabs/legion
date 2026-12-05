@@ -264,6 +264,7 @@ const asOfUnkeyedRead = `
 // table but a type migration's insert (store.TypeMigrations) and R8's trigger
 // graph_tuples_head_marks, which 20261205010001_issue_tree_head creates.
 func TestEveryAsOfReadOfThisChildUsesAnIndexOfTheStore(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	var collated bool

@@ -16,6 +16,8 @@ import (
 // in ordinary use, and no fault. So refuseRetiredFragment logs it at Info naming the document, as
 // retiredWriteRefusal logs that one, and logs no warning.
 func TestARefusedWriteIntoARetiredDocumentOfAnIssueRoomLogsAtInfo(t *testing.T) {
+	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the refusal's
+	// line and its level.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	database := storetest.Open(t)

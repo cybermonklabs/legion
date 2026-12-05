@@ -41,6 +41,7 @@ import (
 // issue that holds it, in the order of their addresses, one at a time past a cursor as it answers
 // them whole, and the criterion no longer once its part_of names its issue.
 func TestNoMessageOfADaemonThreadIsAConversationNode(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)

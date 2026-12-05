@@ -406,12 +406,16 @@ func (r headRig) releaseBefore(class, key string, write func(ctx context.Context
 // backendWaits says whether the backend whose pid $1 binds waits for a lock.
 const backendWaits = `select exists (select 1 from pg_locks where pid = $1 and not granted)`
 
-// issueLockWaited says whether some backend waits for an advisory lock whose first key is one of
-// $1: an advisory lock of two int4 keys holds the first in classid. The fill takes the issue's owner
-// lock and then its head-fill lock (store.OwnerLockNamespace, store.HeadFillLockNamespace), so a
-// fill that waits for a write waits on one of them.
+// issueLockWaited says whether some backend of the test's own database waits for an advisory lock
+// whose first key is one of $1: an advisory lock of two int4 keys holds the first in classid. The
+// fill takes the issue's owner lock and then its head-fill lock (store.OwnerLockNamespace,
+// store.HeadFillLockNamespace), so a fill that waits for a write waits on one of them. pg_locks
+// spans the whole server, and the databases of the tests beside it hold the same lock keys, so the
+// read names its own database.
 const issueLockWaited = `select exists (
-	select 1 from pg_locks where locktype = 'advisory' and not granted and classid = any($1::int4[]::oid[]) and objsubid = 2)`
+	select 1 from pg_locks
+	where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())
+	  and not granted and classid = any($1::int4[]::oid[]) and objsubid = 2)`
 
 // awaitWaiting waits until waiting, one of the reads of pg_locks above over arg, answers that a lock
 // is waited for, or the work done reports has ended, and answers whether it ended, with its error.
@@ -576,6 +580,9 @@ func (r headRig) begin() (pgx.Tx, int32) {
 // update while a write of the release before holds it for share and appends a part_of into the
 // tree.
 func TestTheHeadProjectionAnswersAsTheWalk(t *testing.T) {
+	// Not parallel: it holds its writes' lock waits to deadlines (twoReleaseBeforeWrites' 2 s
+	// lock_timeout, awaitWaiting's and awaitDone's 30 s), which the parallel tests' load could make it
+	// miss.
 	watch := newHeadProjectionWatch()
 	requireHeadProjectionStates(t, watch.observe)
 	watch.requireSeen(t)

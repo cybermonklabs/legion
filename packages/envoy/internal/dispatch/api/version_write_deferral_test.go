@@ -379,6 +379,7 @@ func (d *deferralDocument) inlineWrites(t *testing.T) {
 // and a settlement's version and the decisions step's each index the spec in their own
 // transaction, the step's moved_to resolving through its rows.
 func TestAnEditAboveTheBoundDefersItsIndex(t *testing.T) {
+	t.Parallel()
 	for _, path := range deferralPaths {
 		for _, above := range []bool{true, false} {
 			side := "under the bound"

@@ -225,6 +225,7 @@ func moveIntoIssueRoom(t *testing.T, database *store.Store, document string) str
 // alone, and none of the tree artifact, whose own fragment holds nothing; the room's blocks name
 // their own documents in issue_room_blocks.
 func TestTwoSocketsThroughTwoDocumentsOfAnIssueEditOneRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -330,6 +331,7 @@ func TestTwoSocketsThroughTwoDocumentsOfAnIssueEditOneRoom(t *testing.T) {
 // its next write (ErrRoomMoved): nothing more is stored in the old room's rows, the socket's room
 // is closed, and the browser's next socket on the same uuid is admitted to the issue's room.
 func TestAHeldSocketOnAnOldRoomIsRefusedOnceItsDocumentMoves(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -372,6 +374,9 @@ func TestAHeldSocketOnAnOldRoomIsRefusedOnceItsDocumentMoves(t *testing.T) {
 // the code a browser reads as "the schema moved", each client connects again and is admitted to the
 // issue's room at the installed version, and no editor of the room is left read-only.
 func TestASchemaSwitchClosesEverySocketOfTheIssueRoom(t *testing.T) {
+	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
+	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and installs the store's schema in
+	// the process (schemanodes.InstallFromStore).
 	ctx := context.Background()
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
@@ -452,6 +457,7 @@ func TestASchemaSwitchClosesEverySocketOfTheIssueRoom(t *testing.T) {
 // writes the document's document_rooms row and announces it commits, and the rows that room
 // stored stay as they were.
 func TestAMoveAnnouncedAtItsCommitClosesTheOldRoomOnEveryProcess(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	second := storetest.SecondProcess(t, database)
@@ -695,6 +701,7 @@ func requireRoomCensus(t *testing.T, database *store.Store, what string) {
 // marks of the room and states it at the version it leaves it at, so neither the backfill nor a
 // tick marks it again.
 func TestARoomBlockKnowsItsDocumentAndAReconciliationReadsTheRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -860,6 +867,7 @@ func requireStatedByThisRule(t *testing.T, database *store.Store, artifactID str
 // old room, a live write, a seed: nothing of it lands in the issue room's history, nor in the old
 // room's. An append addressed to the issue room by its tree artifact's own id is stored there.
 func TestAnUpdateBuiltOnAMovedDocumentsOwnRoomIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	room := createIssueRoom(t, database, 1)
@@ -903,6 +911,7 @@ func TestAnUpdateBuiltOnAMovedDocumentsOwnRoomIsRefused(t *testing.T) {
 // settlement owed, and the next settlement, of the room loaded over the new layout, versions the
 // joined document's fragment and indexes its block as that document's, at its own version.
 func TestARoomSettlementOverAStaleLayoutClosesTheRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -1001,6 +1010,7 @@ func seedJoinedDocument(t *testing.T, service *Service, room issueRoom, slug, ma
 // notice of the join reaches this process here (the join announces nothing), so the close is the
 // commit's own.
 func TestADocumentSeededIntoAResidentIssueRoomClosesTheRoomAtItsCommit(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	room := createIssueRoom(t, database, 1)
@@ -1031,6 +1041,7 @@ func TestADocumentSeededIntoAResidentIssueRoomClosesTheRoomAtItsCommit(t *testin
 // closes that instance itself, waits such a reservation out before the writer answers, so the
 // writer's next write is not refused.
 func TestAJoinsCommitWaitsOutACloseReservedOnItsRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -1108,6 +1119,7 @@ func TestAJoinsCommitWaitsOutACloseReservedOnItsRoom(t *testing.T) {
 // while the write comes. The close is let go once the write has answered, as the refusal answers
 // it, or waits on an owner lock (storetest.AwaitOwnerLockWaiter).
 func TestAWriteWaitsOutTheCloseASettlementMakesOfAnIssueRoomLoadedBeforeAJoin(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	// No settlement timer of the room fires during the test: the settlement is the test's own.
@@ -1177,6 +1189,7 @@ func TestAWriteWaitsOutTheCloseASettlementMakesOfAnIssueRoomLoadedBeforeAJoin(t 
 // stored documents differ from the layout its instance loaded is closed, so its next load reads
 // them, and a resident issue room whose documents stand as it loaded them stays open.
 func TestARecheckClosesAResidentIssueRoomWhoseDocumentsChanged(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -1212,6 +1225,7 @@ func TestARecheckClosesAResidentIssueRoomWhoseDocumentsChanged(t *testing.T) {
 // is closed, so its next load reads the new layout, and one loaded over the layout the move wrote -
 // the room a socket the move's own closes ended reconnects to - stays open, its socket with it.
 func TestAMoveNoticeClosesOnlyAnIssueRoomLoadedBeforeTheMove(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -1262,6 +1276,7 @@ func TestAMoveNoticeClosesOnlyAnIssueRoomLoadedBeforeTheMove(t *testing.T) {
 // stated, has nothing to index: the tick clears its marks and states it at version 0, so it is no
 // longer owed and neither the backfill nor a tick marks it again.
 func TestAnIssuesTreeNoDocumentJoinedReconcilesAsItsOwnDocument(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)
@@ -1326,6 +1341,7 @@ func TestAnIssuesTreeNoDocumentJoinedReconcilesAsItsOwnDocument(t *testing.T) {
 // entry and folds none of the rows its own room left, which stay as they stood, due or not. The
 // issue room's own appends name the tree artifact in the list, which is the room's to fold.
 func TestTheCompactionSweepDropsTheEntryOfAMovedDocument(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
@@ -1359,6 +1375,7 @@ func TestTheCompactionSweepDropsTheEntryOfAMovedDocument(t *testing.T) {
 // marked invalid by a block.invalid at the spec's version the settlement writes (its 3), never at
 // a number of the tree artifact's history (its 1), whose own fragment the settlement left alone.
 func TestARoomSettlementNamesABlockEventWithItsOwnDocumentsVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -1400,6 +1417,7 @@ func TestARoomSettlementNamesABlockEventWithItsOwnDocumentsVersion(t *testing.T)
 // document, is credited on that document's version; and the plan's fragment, which only the
 // conversion's seed wrote, credits nobody.
 func TestARoomSettlementCreditsEachVersionWithItsOwnFragmentsAuthors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -1453,6 +1471,7 @@ func TestARoomSettlementCreditsEachVersionWithItsOwnFragmentsAuthors(t *testing.
 // from the document in version" the spec's version it writes (its 4), never at a number of the
 // tree artifact's history (its 1), whose own fragment no settlement changed.
 func TestARoomSettlementRetractsAnAskAtItsOwnDocumentsVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -1508,6 +1527,7 @@ func TestARoomSettlementRetractsAnAskAtItsOwnDocumentsVersion(t *testing.T) {
 // run that names none at all, as every update of a room that is its own document, writes every
 // row under the room.
 func TestAnIssueRoomUpdatesPendingAuthorsAreWrittenUnderItsDocuments(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	room := createIssueRoom(t, database, 1)
@@ -1562,6 +1582,7 @@ func TestAnIssueRoomUpdatesPendingAuthorsAreWrittenUnderItsDocuments(t *testing.
 // was forgotten while the room still held it and stayed in the service's map, and every later
 // lookup of the room - the next version's read, the room's persistence - spun on it forever.
 func TestAVersionOfADocumentOfAnIssueRoomLeavesTheRoomsRecordToTheRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)
@@ -1636,6 +1657,7 @@ func TestAVersionOfADocumentOfAnIssueRoomLeavesTheRoomsRecordToTheRoom(t *testin
 // conversion's seed, its version 2 says other words, so the room is left owed to the block-index
 // reconciliation and no block of the plan is indexed at version 2.
 func TestAVersionNoWriteRenderedIsIndexedOnlyWhereItsFragmentReadsAsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)
@@ -1685,6 +1707,7 @@ func TestAVersionNoWriteRenderedIsIndexedOnlyWhereItsFragmentReadsAsIt(t *testin
 // types into the retired Verification document's fragment is versioned under no document by the
 // room's settlement, while the spec's fragment it changed beside it is.
 func TestARetiredDocumentOfAnIssueRoomClosesTheRoomAndTakesNoVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -1729,6 +1752,7 @@ func TestARetiredDocumentOfAnIssueRoomClosesTheRoomAndTakesNoVersion(t *testing.
 // recorded of the retired document's blocks before the retirement - their rows, their record in the
 // room, their texts and their nodes - as they stood (refs.PlanBlocks).
 func TestARetiredDocumentLeavesItsIssueRoomAndKeepsItsIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)

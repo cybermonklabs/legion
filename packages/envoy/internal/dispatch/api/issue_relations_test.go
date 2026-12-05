@@ -94,6 +94,7 @@ func issueLinkMarker(t *testing.T, database *store.Store, issue, target string) 
 // project that it does not name: the answer of a target that does not exist, 400 under the member
 // the request used, which the refusal names, and the issue keeps no wait.
 func TestNeedsCrossesAProjectAndRefusesAProjectScopedCaller(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	core := createListedIssues(t, handler, "CORE", 4)
 	other := createListedIssues(t, handler, "CORE2", 1)
@@ -272,6 +273,7 @@ func TestNeedsCrossesAProjectAndRefusesAProjectScopedCaller(t *testing.T) {
 // though the parent does not move, dated at the row's created_at and caused by issue.updated. The
 // census reads zero differences for both projections.
 func TestAnIssueRelationAndItsProjectionCommitTogether(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	keys := createListedIssues(t, handler, "REL", 5)
@@ -467,6 +469,7 @@ func graphstoreWrite(ctx context.Context, database *store.Store, tuple graphstor
 // each refused 400 DUPLICATE_OF_INPUT naming the field and the value, and the issue keeps what it
 // held.
 func TestDuplicateOfTakesAnIssueOfTheProjectAlone(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	core := createListedIssues(t, handler, "DUP", 2)
 	other := createListedIssues(t, handler, "OTHERDUP", 1)
@@ -529,6 +532,7 @@ func TestDuplicateOfTakesAnIssueOfTheProjectAlone(t *testing.T) {
 // writer does; and they hold the read of a comment to reading its comment.created event only where
 // the comment has no node, and then within its owner, through that owner's index.
 func TestFiledFromTakesAPublicItemOfTheIssuesProjectAlone(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	source := createInteractionIssue(t, handler, "FILE", "Where the words were", "# Spec\n\n:::requirement{#r-one}\nR1. One.\n:::\n")

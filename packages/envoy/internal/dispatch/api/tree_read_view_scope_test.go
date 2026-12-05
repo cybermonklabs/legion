@@ -25,6 +25,7 @@ import (
 // carries to a paragraph of a list of the spec, so the comment stands with the issue's node, which
 // the plan view answers.
 func TestAViewReadsTheRowsThatPlaceItsNodes(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}

@@ -4146,6 +4146,7 @@ func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 // wrote at once (R8 of the issue tree's spec) and is answered the same: its derived result names
 // the room its document is edited in.
 func TestCIResultNamesTheArtifactItsChecksRowIsKeyedBy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database, fake := resultsGitHubCheckRuns(t)
 	issue := issueInRepository(t, handler, "RESCA", "acme/widgets", "Keyed by the tree")

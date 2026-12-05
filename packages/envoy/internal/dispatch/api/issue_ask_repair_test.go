@@ -611,6 +611,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 // fleetServesIssueRoom), and a process of the release before then joins it, so the close and the
 // sweep write block states (docs.WriteIssueAskStates).
 func TestRepairSweepsAClosedConvertedIssueWhoseRoomOwesASettlement(t *testing.T) {
+	t.Parallel()
 	f := newRepairFixture(t)
 	issue := createInteractionIssue(t, f.handler, "ROOM", "Converted and written after its close", "Context\n")
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)

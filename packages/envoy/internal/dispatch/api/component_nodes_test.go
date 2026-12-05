@@ -85,6 +85,7 @@ func readComponentStore(t *testing.T, database *store.Store, issue string) compo
 // component it held gone, with each part_of and depends_on retracted. At each step graph_edges
 // answers each standing relation once, from the store, and no dropped one.
 func TestAComponentIsANodeWithItsThreeTupleKinds(t *testing.T) {
+	t.Parallel()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: componentNodeFiles()}},

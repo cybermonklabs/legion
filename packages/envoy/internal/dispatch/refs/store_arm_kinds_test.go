@@ -19,6 +19,7 @@ import (
 // The negative control is a placement rule of a new kind added to pointerRules alone, which this
 // test names.
 func TestTheStoreArmReadsEveryKindThePointerRulesHold(t *testing.T) {
+	t.Parallel()
 	for _, kind := range graphstore.PlacementKinds() {
 		if !slices.Contains(storeArmPlacements, kind) {
 			t.Errorf("pointerRules holds %s as a placement, which keyedStoreArm does not name among its placements (storeArmPlacements)", kind)

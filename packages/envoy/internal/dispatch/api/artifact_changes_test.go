@@ -804,6 +804,7 @@ func TestTheChangeSetRefusesAnUnreadableVersion(t *testing.T) {
 // stores no markdown (docs.NoBytes) is compared as the empty text, as the read of the stored
 // column, a null coalesced to the empty string, compared it.
 func TestTheChangeSetReadsEachVersionAsTheOneRendererAnswersIt(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createArtifactIssue(t, handler)
 	plan := uploadVersionsTo(t, handler, issue.Key, "plan.md",

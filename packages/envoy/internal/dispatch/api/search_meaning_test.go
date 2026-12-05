@@ -956,6 +956,7 @@ func TestMeaningSearchFindsACommentByItsBestBlock(t *testing.T) {
 // own text ranks highest for the query, its text read where the index keeps it
 // (refs.DocumentRoomTextsSQL), not the window's first paragraph.
 func TestMeaningSearchFindsADocumentOfAnIssueRoomByItsBestBlock(t *testing.T) {
+	t.Parallel()
 	const query = "theodolite recalibration"
 	const best = "The theodolite needs recalibration before the survey."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}

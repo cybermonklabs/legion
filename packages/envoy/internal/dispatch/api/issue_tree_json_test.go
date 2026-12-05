@@ -236,6 +236,7 @@ func randomTreeRead(random *rand.Rand) model.IssueTreeRead {
 // answers encoding/json refuses or reformats - a time whose year has five digits, a zone of 25
 // hours, a display tree that is no JSON - which writeIssueTreeRead leaves to WriteJSON.
 func TestTheTreeReadWritesItsAnswerAsWriteJSONWritesIt(t *testing.T) {
+	t.Parallel()
 	for c := range 256 {
 		alone := string([]byte{byte(c)})
 		requireTreeReadWrittenAsWriteJSON(t, fmt.Sprintf("byte %#02x alone", c), treeStringsOf(alone))

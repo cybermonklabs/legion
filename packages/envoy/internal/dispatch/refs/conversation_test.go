@@ -99,6 +99,7 @@ func itemBlockReference(nodeID string) string {
 // message is refused, through the resolver the document service calls (BlockTargets), while one at
 // the person's comment, itself or its block, is taken.
 func TestAConversationNodeIsWhatRTwoSaysItIs(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)

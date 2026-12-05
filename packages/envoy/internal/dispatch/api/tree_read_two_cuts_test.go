@@ -72,6 +72,9 @@ type twoCutsReplay struct {
 // documents, and a time within the pair's reads (twoCutsSameCursor). Else the test prints the
 // state, the read, the page and the first byte where the two answers differ.
 func TestTheTwoCutsAnswerAsTheUncutWalk(t *testing.T) {
+	// Not parallel: it builds TestTheHeadProjectionAnswersAsTheWalk's states
+	// (requireHeadProjectionStates), whose two writes of the release before run under a lock_timeout
+	// of 2s.
 	replay := &twoCutsReplay{t: t}
 	requireHeadProjectionStates(t, replay.observe)
 	t.Logf("c-tree-read-bound: the replay held %d states of the store: %d reads of the route at its default node limit and %d pages at a node limit of %d, "+

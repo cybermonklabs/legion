@@ -22,6 +22,7 @@ import (
 // spec, so an approval of that version still reads approved. An edit that stays is still
 // versioned.
 func TestAnIssueRoomsSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfAFragment(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	room := createIssueRoom(t, database, 1)
 	service := newTestServiceOn(t, database)

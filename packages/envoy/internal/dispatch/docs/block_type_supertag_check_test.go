@@ -244,6 +244,7 @@ func blockTypeSupertagDifferences(kind graphcensus.KindReport, address string) (
 // block batch, the reconciliation and the conversion of R6. The node of a paragraph, a heading, a
 // list and a code block, and of the reading in an ask nobody has answered, carries block.
 func TestEveryTypedBlockNodeCarriesItsTypesSupertag(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `

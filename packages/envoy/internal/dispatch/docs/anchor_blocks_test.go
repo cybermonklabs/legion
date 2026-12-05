@@ -284,6 +284,7 @@ func TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned(t *testing.T) {
 // no lock on the store's tables, and never behind the project's row. The comment's node then
 // states one anchored_in to the pinned block's node, so the run followed is the one that committed.
 func TestTheAnchorBlockBackfillTakesTheRowThenTheTuple(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
@@ -352,6 +353,7 @@ func TestTheAnchorBlockBackfillTakesTheRowThenTheTuple(t *testing.T) {
 // the block's node under the comment's own comment.anchor_refreshed, which only an append after
 // that event can carry.
 func TestTheAnchorRefreshTakesTheOwnerRowTheRowTheEventThenTheTuple(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour

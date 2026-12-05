@@ -446,6 +446,7 @@ func requireTheMove(t *testing.T, database *store.Store, artifactID, address, fr
 // created_at by at least the wait, with that version's writer and event; parent_block_id projects
 // the new holder, and the block and its new siblings stand in increasing rank.
 func TestTheIssueTreeHoldsTheParentAndRankOfEveryBlockOfTheVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -711,6 +712,7 @@ func renderedVersion(t *testing.T, markdown string) (string, []model.ArtifactBlo
 // reconciliation is what indexes it, after clock_timestamp() is read; the request's tuples are
 // then one time, at or after its version's created_at.
 func TestTheReconciliationDatesItsTuplesAtItsOwnTime(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	document := createOwedDocument(t, database, service, "CORE-1", "", "dated", raceVersion2, "")
 	settle(t, database, document)
@@ -922,6 +924,7 @@ func holdPassAtCommit(t *testing.T, service *Service, document string) (release 
 // and a plan node whose size value is retracted are each one difference of their kind, named by
 // the block.
 func TestTheBackfillMarksEachUnstatedDocumentOnceAndTheCensusReadsZeroAfterIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	spec, _ := treeDocument(t, database, service, "CORE-1", "spec", true, "", treeVersion1)
@@ -1072,6 +1075,7 @@ func censusKind(t *testing.T, report *graphcensus.StoreReport, name string) grap
 // (requireAPassThatWaitedDatesItsTuplesAfter, which TestTheIssueTreeHoldsTheParentAndRankOfEveryBlockOfTheVersion
 // runs too, as its last case).
 func TestAPassThatWaitedForTheOwnerRowDatesItsTuplesAfterThePassItWaitedFor(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	requireAPassThatWaitedDatesItsTuplesAfter(t, database, service)
 }

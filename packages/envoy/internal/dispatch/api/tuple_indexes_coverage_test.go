@@ -123,6 +123,7 @@ func tupleIndexesUnkeyed(t *testing.T, keys *explaintest.IndexKeys, plan json.Ra
 // walk answers every requirement with the checks the seed wrote. The walk with its kind left out is
 // written in as the control the test must judge unkeyed.
 func TestEveryAsOfReadOfThisChildUsesAnIndexOfTheStore(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seq, requirements := seedTupleIndexesCoverage(t, database)

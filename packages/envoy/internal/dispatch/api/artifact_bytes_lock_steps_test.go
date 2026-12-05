@@ -38,6 +38,7 @@ import (
 // Without that lock the conversation's upload reads no node, states nothing, and the node
 // holds no bytes for good.
 func TestALaterVersionStatesItsBytesInTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
 	t.Run("statedVersionBytes on an issue's image", func(t *testing.T) {
@@ -154,6 +155,7 @@ func TestALaterVersionStatesItsBytesInTheStoreLockOrder(t *testing.T) {
 // lock the removal takes after the issue's owner lock is an advisory lock, which no table step
 // shows.
 func TestARemovalStatesItsDocumentGoneInTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
 	writer := rig.documentRemoval()

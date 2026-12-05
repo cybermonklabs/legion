@@ -25,6 +25,7 @@ type specQueryWrites struct {
 // run is written with a settle delay of an hour, so no settlement runs between its comments, as
 // none runs between the comments c-tree-read-bound writes eight at a time.
 func TestACommentAnchoredInASpecsTextWritesNoVersionDigestOrReviewOfTheSpec(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")

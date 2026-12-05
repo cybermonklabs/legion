@@ -114,6 +114,7 @@ func (f removalHoldFixture) browserReplace(t *testing.T, markdown string, actor 
 // on the spec with a room of its own: no removal a person made is lost because the document
 // moved into its issue's room.
 func TestARemovalHoldStandsOnADocumentConvertedIntoAnIssueRoom(t *testing.T) {
+	t.Parallel()
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	agent := model.Actor{Kind: "session", ID: "session-unsettled-removal"}
 	alice := model.Actor{Kind: "user", ID: "alice"}

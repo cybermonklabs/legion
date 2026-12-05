@@ -34,6 +34,7 @@ func openQuestionIDs(t *testing.T, handler http.Handler, key string) []string {
 // person can see is never dropped for an index that is owed. Once the reconciliation has indexed
 // the spec, they hold it exactly once.
 func TestTheOpenQuestionsOfASpecThatOwesItsIndexHoldItsNewAsk(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "OWED")

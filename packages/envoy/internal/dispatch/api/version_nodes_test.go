@@ -40,6 +40,7 @@ import (
 // a `query version` holding none. The store census reads zero differences after every write and
 // after the backfill.
 func TestEveryVersionRowIsTheProjectionOfAVersionNode(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	createTestProject(t, handler, "VER")

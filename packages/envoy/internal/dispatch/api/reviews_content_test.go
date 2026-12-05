@@ -185,6 +185,7 @@ func TestACarriedApprovalPinsTheVersionItCarriesTo(t *testing.T) {
 // document's node is no query node: it answers the sha256 of its stored markdown, which a person's
 // approval of it pins. The version read's sha256 names the bytes it answers in every case.
 func TestAVersionAnswersTheDigestAnApprovalCovers(t *testing.T) {
+	t.Parallel()
 	handler, database, documents := settlingCarryDocuments(t, 20*time.Millisecond)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "DGST", "A version's digest", revisedSpec)

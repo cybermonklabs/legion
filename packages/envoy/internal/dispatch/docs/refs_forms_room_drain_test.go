@@ -189,6 +189,7 @@ func requireFormsRoomDrained(t *testing.T, database *store.Store, service *Servi
 // of a document the pass covers instead (roomPassDebt): the pass wins, and every row of the room is
 // settled all the same.
 func TestTheFormsDrainIndexesADocumentOfAnIssueRoomThroughItsRoom(t *testing.T) {
+	t.Parallel()
 	t.Run("the tree artifact holds a version", func(t *testing.T) {
 		database, service, room, notes := formsOwedRoom(t, false)
 

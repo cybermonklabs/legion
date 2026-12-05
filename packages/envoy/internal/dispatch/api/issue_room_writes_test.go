@@ -119,6 +119,7 @@ func documentRoomOf(t *testing.T, q queryer, artifactID string) (room, fragment 
 // itself and whose fragment is the room's own, and the issue read's documents name no tree
 // artifact (R8 of the issue-tree spec).
 func TestACriterionWrittenThroughEditsOnTheTreeArtifactReadsBackInTheTreeRead(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createRoomProject(t, handler, "TREE")
 	issue, tree := createRoomIssue(t, handler, database, "TREE", "An issue with a tree", "The spec's words.\n", "")
@@ -178,6 +179,7 @@ func TestACriterionWrittenThroughEditsOnTheTreeArtifactReadsBackInTheTreeRead(t 
 // while a process of the release before is live is created as today, with no tree and no
 // document_rooms row (decision 7 of the issue-tree plan).
 func TestAnIssueIsBornConvertedOnlyWhileEveryLiveProcessListsTheIssueRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createRoomProject(t, handler, "BORN")
@@ -255,6 +257,7 @@ func TestAnIssueIsBornConvertedOnlyWhileEveryLiveProcessListsTheIssueRoom(t *tes
 // nothing of the spec's blocks under the upload's event: an unchanged sibling fragment's facts
 // append nothing.
 func TestAPlanUploadedToAConvertedIssueLandsInItsFragment(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createRoomProject(t, handler, "PLAN")
@@ -360,6 +363,7 @@ func childCriterionUnderParent(t *testing.T, project string) (handler http.Handl
 // its child issue - a criterion written into the child's own room - is refused 409
 // NODE_IN_OTHER_ISSUE naming the child, and writes nothing (D3 of the issue-tree plan).
 func TestAWriteThroughTheParentNamingAChildsNodeIsRefused(t *testing.T) {
+	t.Parallel()
 	handler, parent, child, parentTree, childTree, address := childCriterionUnderParent(t, "FAM")
 	before := artifactTextOf(t, handler, parentTree)
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+parentTree+"/edits", map[string]any{
@@ -384,6 +388,7 @@ func TestAWriteThroughTheParentNamingAChildsNodeIsRefused(t *testing.T) {
 // untouched one goes with its own room's history, and the issue's room takes no update of the
 // removal and keeps its documents and their text.
 func TestARemovalOfAConvertedIssuesDocumentLeavesTheIssueRoomAsItStood(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// Settlement is held back, so the typed edit is still unsettled when the removal reads it.
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -449,6 +454,7 @@ func TestARemovalOfAConvertedIssuesDocumentLeavesTheIssueRoomAsItStood(t *testin
 // other fragment shares its room, so the removal of the cited document is refused at once for the
 // citation, as on an unconverted issue, and never as one the issue room's settlement owes.
 func TestARemovalOfADocumentCitedWhileTheIssueRoomHoldsAnUnsettledEditIsRefusedForTheCitation(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	createRoomProject(t, handler, "CITE")
 	issue, tree := createRoomIssue(t, handler, database, "CITE", "A converted issue", "The spec's words.\n", "")
@@ -477,6 +483,7 @@ func TestARemovalOfADocumentCitedWhileTheIssueRoomHoldsAnUnsettledEditIsRefusedF
 // no settlement owed under any document of the room, whose settlement is keyed by, and clears, the
 // room's own row.
 func TestAConvertedDocumentsAskIsItsOwnAndItsAnswerOwesNoCopy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database := blockAskHandler(t)
 	issue := createInteractionIssue(t, handler, "OWN", "A converted ask",
@@ -522,6 +529,7 @@ func TestAConvertedDocumentsAskIsItsOwnAndItsAnswerOwesNoCopy(t *testing.T) {
 // its source's (TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks reads the states), while the
 // issue's room holds the spec alone.
 func TestACopyOfASpecUploadedIntoItsConvertedIssueIsARoomOfItsOwnAndOpensNoAsk(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database := blockAskHandler(t)
 	spec := "Context\n\n:::ask{#rec-open urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
@@ -566,6 +574,7 @@ func TestACopyOfASpecUploadedIntoItsConvertedIssueIsARoomOfItsOwnAndOpensNoAsk(t
 // artifact read answers it no fragment, and a socket on it is refused 409 DECISIONS_QUERY before
 // any room opens.
 func TestTheDecisionsQueryTakesNoUploadNoEditAndNoSocket(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps := newTestServer(t, testServerOptions{browserPeers: true})
 	createRoomProject(t, handler, "QRY")

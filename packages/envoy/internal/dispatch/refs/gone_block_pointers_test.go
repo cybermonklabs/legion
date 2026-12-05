@@ -22,6 +22,7 @@ import (
 // keeps, and the constrained_by of a requirement it keeps, stand as they stood, and the pass
 // retracts nothing else.
 func TestTheIndexPassRetractsThePointersOfABlockItMarksGone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}
@@ -163,6 +164,7 @@ func lineBlocks(blocks ...[2]string) blockDoc {
 // keeps r-new and holds neither dropped block. The store then states r-new's authored_by once, and
 // each dropped pointer's retraction once, under version 2's event.
 func TestTwoIndexingsOfOneDocumentInOneTransactionStateEachFactOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}

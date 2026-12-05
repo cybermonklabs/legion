@@ -473,6 +473,7 @@ func (rig *nodeWriterRig) requireAgreed(t *testing.T, query string, record docs.
 // order, each record digesting to its approval's content_sha256 and the head's to another digest
 // (requireAgreed), and the Verification answer's c1 holds the strong control version 1 agreed.
 func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
+	t.Parallel()
 	rig := newNodeWriterRig(t)
 	specPin := rig.requireApproved(t, rig.spec.id)
 	verificationPin := rig.requireApproved(t, rig.verification.id)

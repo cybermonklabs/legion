@@ -91,6 +91,7 @@ func storedCheckResultRow(t *testing.T, database *store.Store, id string) string
 // runs: the backfill's passes leave that row as it was stored, and so does every migration this
 // branch adds, run over a row stored before it (requireNoMigrationRewritesAPassStoredBeforeTheRule).
 func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "RESNC", "Negative controls", "A spec\n")
@@ -294,6 +295,7 @@ func requireNoMigrationRewritesAPassStoredBeforeTheRule(t *testing.T) {
 // nothing is stored. The closed issue still takes a pass of its after_merge and default_branch
 // checks with the field empty.
 func TestAClosedIssueRefusesABeforeMergeResultFirst(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESNX", "Closed negative controls", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key

@@ -28,6 +28,7 @@ func requireAddressOrder(t *testing.T, left, right Target) {
 // three of them, so one kind is a prefix of the other, a kind or an id holds ':', and the byte
 // after a shorter kind is above ':' or below it.
 func TestCompareAddressesOrdersAsTheWrittenAddresses(t *testing.T) {
+	t.Parallel()
 	for _, leftKind := range addressParts {
 		for _, leftID := range addressParts {
 			for _, rightKind := range addressParts {

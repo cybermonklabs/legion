@@ -382,6 +382,7 @@ func writeRoomQueryNodes(t *testing.T, database *store.Store, room issueRoom) {
 // paragraph is committed and not classified, states and marks nothing of the document's or of the
 // issue room's version it reads as live ahead (renderStepRaceOfADocument, renderStepRaceOfARoom).
 func TestTheTreeRendersAPostCutoverVersionFromItsTuples(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	var collated bool
@@ -901,6 +902,7 @@ func hiddenOf(ids ...string) map[refs.Target]struct{} {
 // parent that is no member also holds, and one under a member that holds no text_rank, rather than
 // print bytes it cannot prove it left out.
 func TestLeaveOutHiddenCutsOnlyTheHiddenBytesOfEveryTextAroundIt(t *testing.T) {
+	t.Parallel()
 	const same, deep, top = "Same words.", "Deep words.", "Top words."
 	l2 := ":::callout{#l2 kind=\"note\" title=\"\"}\nL2 opens.\n\n" + deep + "\n\nL2 closes.\n:::"
 	l1 := "::::callout{#l1 kind=\"note\" title=\"\"}\nL1 opens.\n\n" + same + "\n\nMiddle.\n\n" + same + "\n\n" + l2 + "\n\nL1 closes.\n::::"
@@ -988,6 +990,7 @@ func TestLeaveOutHiddenCutsOnlyTheHiddenBytesOfEveryTextAroundIt(t *testing.T) {
 // reader may not see inside a reading is cut out of the reading's entry and out of the decision's
 // alike.
 func TestADecisionsEntryLeavesOutTheReadingItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
 	const words, reads = "We ship.", "The agent reads it as shipping."
 	reading := ":::reading{#g1}\n" + reads + "\n:::"
 	decision := "::::decision{#d1 replaced=\"false\"}\n" + words + "\n\n" + reading + "\n::::"
@@ -1620,6 +1623,7 @@ func renderStepTextColumns(t *testing.T, rig *renderRig) {
 // (queryDefinitions; R14 gives the decisions query definition_version 1, and each of its versions
 // holds its record's digest, R15).
 func TestTheDecisionsQueryTakesItsNodes(t *testing.T) {
+	t.Parallel()
 	issue := refs.Target{Kind: graphstore.KindIssue, ID: "CORE-1"}
 	ask := refs.Target{Kind: graphstore.KindAsk, ID: "5d1f6a3e-0c4b-4f7e-9b1a-2c3d4e5f6a7b"}
 	open := refs.Target{Kind: graphstore.KindAsk, ID: "6e2a7b4f-1d5c-4a8f-8c2b-3d4e5f6a7b8c"}
@@ -1673,6 +1677,7 @@ func TestTheDecisionsQueryTakesItsNodes(t *testing.T) {
 // version. The version takes no version_renders row, and RenderVersion answers its stored bytes
 // from the source stored: only a version this build's writer wrote renders from the tree.
 func TestAVersionWrittenBeforeTheCutoverKeepsItsStoredBytes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)

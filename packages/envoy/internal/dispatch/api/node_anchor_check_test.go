@@ -343,6 +343,7 @@ func (page activityCommentPage) first(id string) (map[string]json.RawMessage, bo
 // Last, bob's read answers r2 as the container of the comment in its paragraph until r2 is
 // reserved for its author, alice; then it answers none there, and n2 still on the comment in n2.
 func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	rig := reasoningRigOn(t, handler, database)

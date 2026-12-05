@@ -181,6 +181,7 @@ func countedTreeRead(t *testing.T, handler http.Handler, issue string) *httptest
 // cost that a shared machine's clock cannot blur; TestTheTreeReadAnswersTheSkeletonWithinItsBounds
 // times the read.
 func TestTheTreeReadSendsNoRepeatedStatement(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}

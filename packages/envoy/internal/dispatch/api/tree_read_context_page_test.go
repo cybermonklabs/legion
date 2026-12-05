@@ -180,6 +180,7 @@ func placeContextPages(t *testing.T, label string, pages []treeAnswer, sizes []i
 // appears exactly once. Reads that answer the constraint as context put it on r1's page. The
 // other reads keep it at its walk place on a later page.
 func TestAKindFilterPutsEachContextNodeOnTheFirstPageThatNamesIt(t *testing.T) {
+	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{issueTreePageSize: contextPageNodes})
 	whole, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database})
 	ctx := context.Background()
@@ -307,6 +308,7 @@ func TestAKindFilterPutsEachContextNodeOnTheFirstPageThatNamesIt(t *testing.T) {
 // remaining the read's 7 after the page and the two nodes and the context node the cut leaves out.
 // A page within its bound, and a page of one node, are left whole.
 func TestATreePageEndsAtItsBoundOfBytes(t *testing.T) {
+	t.Parallel()
 	words := strings.Repeat("w", 500_000)
 	read := func() model.IssueTreeRead {
 		read := model.IssueTreeRead{Issue: "BYTES-1", Nodes: []model.IssueTreeNode{}, Tuples: []model.IssueTreeTuple{}}

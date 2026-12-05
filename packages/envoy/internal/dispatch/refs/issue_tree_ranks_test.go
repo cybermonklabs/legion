@@ -196,6 +196,7 @@ func statedOutOf(stated []graphstore.Tuple, document parentDocument, kinds ...st
 // blocks and before the Verification document's others, and that pass states nothing of the
 // spec's blocks.
 func TestTheSpecsFirstTopLevelBlockIsTheIssuesFirstChild(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	issue := newIssueDocuments(t, database, "BAND")
 	indexed(t, issue.verification, 1, lines("check-one", "check-two"))
@@ -247,6 +248,7 @@ func TestTheSpecsFirstTopLevelBlockIsTheIssuesFirstChild(t *testing.T) {
 // one the pass keeps (D15). The rank stated before is planted as another document's pass would
 // leave it: of band 3, the Verification document's, on a block of the plan, band 4.
 func TestABlockHoldingAnotherDocumentsBandTakesARankOfItsOwn(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	issue := newIssueDocuments(t, database, "MOVE")
 	indexed(t, issue.plan, 1, lines("task-one", "task-two"))
@@ -272,6 +274,7 @@ func TestABlockHoldingAnotherDocumentsBandTakesARankOfItsOwn(t *testing.T) {
 // ranks the spec's three blocks in increasing order with one new rank, the tied block's, and
 // states nothing of the Verification document, whose tie stands for its own pass to repair.
 func TestATieIsRepairedInsideOneDocumentsBandAlone(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	issue := newIssueDocuments(t, database, "TIE")
 	indexed(t, issue.spec, 1, lines("requirement-one", "requirement-two", "requirement-three"))
@@ -357,6 +360,7 @@ func (d parentDocument) requireTextsProjected(t *testing.T, after string, doc bl
 // value - one an earlier build indexed, whose text tuples are taken out here as that build left
 // them - takes one at the next pass, its text unchanged.
 func TestEveryBlocksTextValueIsItsDocumentBlockTextsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "TEXT", "texts-md")
@@ -407,6 +411,7 @@ func TestEveryBlocksTextValueIsItsDocumentBlockTextsRow(t *testing.T) {
 // text and its new rank; an overtaken one stays overtaken; and a requirement the version drops is
 // gone, and live again where a version restores it, each state in the log once (decision 4).
 func TestAReindexKeepsTheStateANodeWasGiven(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}
@@ -534,6 +539,7 @@ func textPlaceDocument(paragraphs ...string) blockDoc {
 // as a build before this one leaves a block, takes both again at the next pass, and no other block
 // takes either.
 func TestEveryBlockHoldsItsPlaceInItsDocumentsText(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	issue := newIssueDocuments(t, database, "PLACE")

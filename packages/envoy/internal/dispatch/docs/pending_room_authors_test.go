@@ -18,6 +18,7 @@ import (
 // (holdRoomRemovals), so a person whose only pending edit was in the spec, read among them, would
 // be recorded as the remover of an answered ask whose block the plan's upload took out.
 func TestPendingRoomAuthorsOfADocumentTakeOnlyTheCreditsOfItsFragment(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	spec, plan := uuid.NewString(), uuid.NewString()

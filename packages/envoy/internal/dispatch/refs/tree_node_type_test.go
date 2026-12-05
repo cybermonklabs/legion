@@ -11,6 +11,7 @@ import "testing"
 // with the markers it is written after, and whatever its id holds. An opening naming no id, or a
 // type the schema does not declare, types nothing either.
 func TestABlockIsTypedOnlyByTheTypedBlockItsTextOpensAsItsOwn(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, address, opening, want string
 	}{

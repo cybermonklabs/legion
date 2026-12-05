@@ -19,6 +19,7 @@ import (
 // ledger (seedBornRoom) and its commit runs after the row; a second tree of the same issue is
 // refused by that row's key.
 func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The issue is created as before the issue room, holding no tree yet: an issue born converted

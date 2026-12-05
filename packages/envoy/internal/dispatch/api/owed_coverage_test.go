@@ -66,6 +66,7 @@ func coverageSurfaces(t *testing.T, handler http.Handler, url, key, specID strin
 // read --issue` its missing plan task too, the approval request's answer no missing plan task,
 // and the owed line is gone (spec requirement r-owed-coverage).
 func TestAnOwedDocumentDrawsNoCheckGap(t *testing.T) {
+	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "OWED")
 	issue := createSpecIssue(t, handler, "OWED", owedRequirement)

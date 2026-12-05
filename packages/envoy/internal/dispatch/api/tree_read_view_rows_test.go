@@ -40,6 +40,7 @@ import (
 // of the prose of a document of no role and none of the comments it did not choose, which the rows
 // of the whole issue hold.
 func TestAViewReadOfItsRowsAnswersAsTheWalk(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
@@ -225,6 +226,7 @@ func TestAViewReadOfItsRowsAnswersAsTheWalk(t *testing.T) {
 // node in the room: the rows of the whole issue hold those blocks, and the spec view's rows hold
 // none of them (refs.HeadView), which no walk takes.
 func TestAViewReadOfAConvertedIssueAnswersAsTheWalk(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}

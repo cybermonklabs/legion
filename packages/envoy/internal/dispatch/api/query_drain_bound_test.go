@@ -164,9 +164,8 @@ func requireEditAnswersPastItsDrainsBound(t *testing.T, rig *digestRig, logs int
 //     issue and the bound (requireEditAnswersPastItsDrainsBound); the tick then writes the version.
 //   - let go inside the bound, once the drain waits on it: the drain writes the Spec query's version
 //     and clears the mark before the edit answers, as it does with no lock held.
-//
-// Not parallel: it reads what the default logger writes (captureLogs).
 func TestTheDrainAfterAnEditsCommitWaitsForTheOwnerLockOnlyUpToItsBound(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	logs := captureLogs(t)
 	rig := newQueryMarkRig(t)
 

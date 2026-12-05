@@ -712,5 +712,6 @@ func requireIssueTreePageSizeUnset(t *testing.T) {
 // TestNoFileOutsideTheTestsWritesIssueTreePageSize is c-tree-read-bound's search for a write of
 // Deps.IssueTreePageSize (requireIssueTreePageSizeUnset), in every build of this package's tests.
 func TestNoFileOutsideTheTestsWritesIssueTreePageSize(t *testing.T) {
+	t.Parallel()
 	requireIssueTreePageSizeUnset(t)
 }

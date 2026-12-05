@@ -386,6 +386,7 @@ func blockedStatement(t *testing.T, database *store.Store, holderPID int, what s
 // (graphstore.InQueryRecord). A requirement's constrained_by, which the spec query's record holds,
 // leaves the issue's mark.
 func TestOnlyAPointerOutOfANodeAQueryTakesMarksTheIssuesQueries(t *testing.T) {
+	t.Parallel()
 	handler, database, _, probe, _ := newDrainProbeServer(t)
 	rig := reasoningRigOn(t, handler, database)
 	lens := rig.invoke(rig.spec, "trade-off", "alice", nil)

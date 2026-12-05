@@ -22,6 +22,7 @@ import (
 // log of its state agree, the log holding one value for each pass that moved the state and none
 // for the pass that kept it, and its visibility is the project's throughout.
 func TestAReindexLeavesAProposedRequirementProposed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := parentDatabase(t)
 	writer := model.Actor{Kind: "user", ID: "alice"}

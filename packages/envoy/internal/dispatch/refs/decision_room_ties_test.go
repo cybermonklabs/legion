@@ -159,6 +159,7 @@ func requirementMarkdown(id string) string {
 // whose row the room's own pass wrote, keeps its ties, which a pass reaching every block of the
 // room's index would drop.
 func TestALeftOwedPassOverOneFragmentLeavesTheTiesOfAnotherFragmentsDecision(t *testing.T) {
+	t.Parallel()
 	tx := windowFixture(t)
 	spec, _, verification, tree, _ := roomFixture(t, tx)
 	treeAt := writeStoredVersion(t, tx, tree, 1, "")
@@ -187,6 +188,7 @@ func TestALeftOwedPassOverOneFragmentLeavesTheTiesOfAnotherFragmentsDecision(t *
 // Verification document, and its reconcile of the ties of the blocks the version no longer holds as
 // decisions leaves the retired fragment's decision d1 its ties.
 func TestADeferredRoomPassKeepsTheTiesOfARetiredFragmentsDecision(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, _, verification, tree, treeRef := roomFixture(t, tx)
@@ -228,6 +230,7 @@ func TestADeferredRoomPassKeepsTheTiesOfARetiredFragmentsDecision(t *testing.T) 
 // (BlockIndexing.versionOf over the document d1's row names), as a pass that drops a block dates
 // its rows (planGone): neither the spec's version, the newest, nor the tree's own.
 func TestADeferredRoomPassDatesARemovedDecisionsTiesAtItsFragmentsVersion(t *testing.T) {
+	t.Parallel()
 	tx := windowFixture(t)
 	spec, _, verification, tree, treeRef := roomFixture(t, tx)
 	treeAt := writeStoredVersion(t, tx, tree, 1, "")
@@ -278,6 +281,7 @@ func TestADeferredRoomPassDatesARemovedDecisionsTiesAtItsFragmentsVersion(t *tes
 // no longer holds as decisions reaches d1, whose fragment the room's record names
 // (unrowedTieBlocks), and drops its ties, which would stand until the room's own pass otherwise.
 func TestALeftOwedRetypeOfADecisionAnEarlierPassOfItsFragmentPlacedDropsItsTies(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, _, verification, tree, _ := roomFixture(t, tx)

@@ -187,6 +187,7 @@ func sessionTitleStampedOnlyOn(t *testing.T, database *store.Store, session, key
 // collaborators read gives bob for that session. bob's answers carry neither the third session's
 // node, nor a tuple naming it, nor its title.
 func TestASessionDecidersNodeCarriesItsTitle(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "TITLE")
 	issue := createDigestIssue(t, handler, database, "TITLE", "Titled deciders",
@@ -292,6 +293,7 @@ func TestASessionDecidersNodeCarriesItsTitle(t *testing.T) {
 // the tree read with no view and its ?view=decisions answer that session's node with no title
 // member in the JSON, as the Decisions read's decided_by holds none.
 func TestASessionThatStampedNoTitleCarriesNoTitle(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "NOTITLE")
 	issue := createDigestIssue(t, handler, database, "NOTITLE", "An untitled decider",

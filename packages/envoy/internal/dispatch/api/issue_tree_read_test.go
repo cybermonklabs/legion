@@ -134,6 +134,7 @@ func treeEnd(kind, id string) model.IssueTreeEnd { return model.IssueTreeEnd{Kin
 // Verification document and the plan, each read through its text read with one word of ra, h1 or
 // t1 changed - leaves every parent and every serves tuple as it read.
 func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
@@ -407,6 +408,7 @@ func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
 // issue's node holds no changed_by_run of its own for that run; bob's read answers the comment and
 // neither the interaction nor any tuple naming it.
 func TestTheTreeReadAnswersARunThatChangedANodeOnceAsItsAuthorsContext(t *testing.T) {
+	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	issue := createTestIssue(t, handler, "TRUN", "The issue a run comments on")
@@ -459,6 +461,7 @@ func TestTheTreeReadAnswersARunThatChangedANodeOnceAsItsAuthorsContext(t *testin
 // edge in GET /api/v1/references still shows the head of the question, cut. Else it prints
 // `alice's tree read answers the run's text <text>, want its whole question <words>`.
 func TestTheTreeReadAnswersARunsWholeQuestion(t *testing.T) {
+	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	issue := createTestIssue(t, handler, "TRUNW", "The issue a long question comments on")
@@ -511,6 +514,7 @@ func TestTheTreeReadAnswersARunsWholeQuestion(t *testing.T) {
 // values). Else it prints `<case>: the tree read answers the <comment> comment's marks
 // edited_at <a>, deleted_at <b>, deleted_by <c>, want <...>`.
 func TestTheTreeReadAnswersAPostsEditAndDeleteMarks(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "MARK")
 	for _, unconverted := range []bool{false, true} {
@@ -573,6 +577,7 @@ func TestTheTreeReadAnswersAPostsEditAndDeleteMarks(t *testing.T) {
 // comment on d1's text in, since neither holds d1. Else it prints `<query> of <key> answers no
 // Change <id>, which the read with no view answers`.
 func TestTheKindReadAnswersAChangeOnADecisionTheSkeletonDoesNotOpen(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "CHNG")
 	issue := createDigestIssue(t, handler, database, "CHNG", "A decision in notes", ":::requirement{#r1}\nThe list shows urgent asks first.\n:::\n", false)
@@ -605,6 +610,7 @@ func TestTheKindReadAnswersAChangeOnADecisionTheSkeletonDoesNotOpen(t *testing.T
 // constraint, which only that context node names, is answered nowhere, and neither is a constraint
 // nothing the tree holds names.
 func TestTheTreeReadAnswersTheCatalogueNodesItsTuplesNameAsContext(t *testing.T) {
+	t.Parallel()
 	rig := newReasoningRig(t)
 	ctx := context.Background()
 	lens := rig.invoke(rig.requirement, graphstore.LensKindPreMortem, "alice", nil)
@@ -678,6 +684,7 @@ func TestTheTreeReadAnswersTheCatalogueNodesItsTuplesNameAsContext(t *testing.T)
 // document and its position in the blocks read's list; no prose block of either document is
 // answered, and the issue answers converted false, no tree and its documents' ids.
 func TestTheTreeReadAnswersEachTypedBlockOnceWithItsDocument(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
@@ -767,6 +774,7 @@ const (
 // places P under the requirement through PATCH, the read answers P under the requirement and still
 // no node of the requirement's own paragraph, and the dry run of the requirement counts 2.
 func TestATypedBlocksOwnTextIsNoNodeOfTheTreeRead(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "TOWN")
 	issue := createDigestIssue(t, handler, database, "TOWN", "A typed block's own text", ":::criterion{#k1}\nThe board answers each reader.\n:::\n", false)
@@ -903,6 +911,7 @@ func requireDecisionAsRead(t *testing.T, what string, handler http.Handler, key,
 // not stale, and after the decision's own words change, stale, each as the decisions read's does;
 // and the read answers the decision's decided_by person as context with the tuple.
 func TestTheTreeReadAnswersEveryDecisionMemberAsTheDecisionsReadDoes(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createDigestIssue(t, handler, database, "CORE", "Decided", ":::requirement{#r1}\nAn urgent ask comes first.\n:::\n\n## Decisions\n\n"+
@@ -953,6 +962,7 @@ func resultsFixture(t *testing.T, handler http.Handler, project string) (issue s
 // and a reference answers, under `Dispatch-Trees: 1`, a text_tree equal byte for byte to the
 // observed_tree the results read answers for it, a reading that keeps the link.
 func TestTheTreeReadAnswersAResultsObservedTextAsItsReading(t *testing.T) {
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue, _ := resultsFixture(t, handler, "TOBS")
 	observed := "The run printed [the log](https://example.com/log) and named dispatch://" + issue + "/spec#b-r1."
@@ -982,6 +992,7 @@ func TestTheTreeReadAnswersAResultsObservedTextAsItsReading(t *testing.T) {
 // the check node's move with the read's while the result's check_sha256 stays; a retraction is read
 // with its reason.
 func TestTheTreeReadAnswersAResultAgainstTheWordsItWasRecordedFor(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue, slug := resultsFixture(t, handler, "TWRD")
 	recorded := recordResult(t, handler, issue, resultBody("c1", "pass", headCommit, nil))
@@ -1046,6 +1057,7 @@ func TestTheTreeReadAnswersAResultAgainstTheWordsItWasRecordedFor(t *testing.T) 
 // (TestAnIssueCreateRefusesARequirementOnAView), so no converted child holding one can be created
 // at this head.
 func TestTheTreeReadNamesTheAncestorAnIssueIsAViewOf(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "VIEW")
 	parent := createDigestIssue(t, handler, database, "VIEW", "The parent", ":::requirement{#r1}\nThe parent states it.\n:::\n", false)
@@ -1104,6 +1116,7 @@ func TestTheTreeReadNamesTheAncestorAnIssueIsAViewOf(t *testing.T) {
 // tree read answered; the tree read and the decisions read then answer each kept by the person who
 // kept it, and a sum the decision no longer holds is refused 409 DECISION_CHANGED.
 func TestAKeepReachesADecisionOfAnIssueRoom(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "KEEP")
 	issue := createDigestIssue(t, handler, database, "KEEP", "Kept", "## Decisions\n\n:::decision{#d1}\nWe keep the list short.\n:::\n", false)
@@ -1154,6 +1167,7 @@ func TestAKeepReachesADecisionOfAnIssueRoom(t *testing.T) {
 // through their routes, moves the requirement under the second through its route, and then
 // reserves each of the two for alice by SQL, the shape the spec names.
 func TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
 	rig := newReasoningRig(t)
 	ctx := context.Background()
 	const verdict = "The cutover holds only if the index builds first, alice thinks."
@@ -1266,6 +1280,7 @@ func TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee(t *testing.T
 // since no removal takes a file - stands in its view under the issue, the move seen: the view
 // names no node of the file, neither as a node nor as the parent a node of it stands under.
 func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "ROLE")
@@ -1476,6 +1491,7 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 // its requirements as context and the child's check, marked with the child, and the child's own
 // ?view=verification answers the parent's r1, which its check serves, and not r2.
 func TestTheVerificationViewAnswersEveryRequirementOfTheIssue(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "GAPS")
 	answered := func(read treeAnswer, kind, id string) (model.IssueTreeNode, bool) {

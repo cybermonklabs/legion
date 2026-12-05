@@ -32,6 +32,7 @@ import (
 // tree nor the tree read with no view answers the step, the plan, the handoff or the lens under
 // the step, or a tuple that names one, and both answer the requirement.
 func TestTheTreeWalkLeavesOutTheWorkflowsRecords(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "WALK")

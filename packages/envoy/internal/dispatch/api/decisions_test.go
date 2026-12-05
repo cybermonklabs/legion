@@ -924,6 +924,7 @@ func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want i
 // block of the spec on screen that a link reaches, draws one beside each paragraph. The release
 // before's decisions member answers the same.
 func TestAConvertedIssuesDecisionAnswersAsAnUnconvertedIssuesDecisionDoes(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "Notices arrive late.\n\nReaders poll for them.\n")

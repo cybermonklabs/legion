@@ -515,6 +515,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 // E: each row stands at its version, stated at it by rule 2 with no mark, and each block of D's
 // version holds its node; and the owed count then reads 0.
 func TestAVersionWrittenAfterTheTickListedItsDocumentStaysOwed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	awaitedBlockIndexTick(t, service)

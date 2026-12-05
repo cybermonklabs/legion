@@ -454,6 +454,7 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 // joins the issue's room (documentJoinsIssueRoom, R5 of the issue-tree spec): what keeps a document
 // out of the room is the part it plays, never the length of its name.
 func TestALongNamedDocumentStaysItsOwnRoomWhileARoleDocumentJoinsTheIssues(t *testing.T) {
+	t.Parallel()
 	_, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Long and short names", "Context paragraph.\n")
 	tree, err := issueTreeOf(context.Background(), database.Pool, issue.Key)

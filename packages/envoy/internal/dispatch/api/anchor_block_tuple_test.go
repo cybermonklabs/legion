@@ -207,6 +207,7 @@ func createBlockAnchoredComment(t *testing.T, handler http.Handler, issue string
 // comment.anchor_refreshed. After each, the anchored_in names the block comments.anchor names, or
 // none.
 func TestAnAnchorBlockIsATupleEveryAnchorWriteKeeps(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	documentService := deps.Docs.(*docs.Service)
@@ -349,6 +350,7 @@ const blockScopedSpec = "The tide turns at noon.\n\n:::callout{#tide}\nThe tide 
 // spec's fragment of the issue room, where the spec's own mark read finds it, inside that block,
 // and its anchored_in names the block's node under the issue's tree.
 func TestAnAnchorByBlockFindsTheQuoteInThatBlockAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("on a document that is its own room", func(t *testing.T) {
 		handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 		holdIssuesUnconverted(t, database)

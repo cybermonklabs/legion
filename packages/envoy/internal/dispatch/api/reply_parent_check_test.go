@@ -228,6 +228,7 @@ func TestAMessageReplyThatNamesABlockHangsUnderItsMessage(t *testing.T) {
 // under that decision: the read returns no prose block of a role document, so the comment stands
 // under the nearest ancestor of its anchor's block that the read returns.
 func TestAnAnchoredCommentStillHangsUnderItsTypedBlock(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "CORE")
 	const words = "We ship the urgent list first."

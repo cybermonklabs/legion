@@ -94,6 +94,7 @@ func TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore(t *testing.T
 // one every version write states: dated at its own row, made by its writer, its facts stated once,
 // under the event that recorded it.
 func TestAVersionWriteThatDrainsTheMarkGivesThePreviousReleasesVersionItsNode(t *testing.T) {
+	t.Parallel()
 	link := writePreviousReleaseLink(t)
 	database, document, refKey := link.database, link.document, link.refKey
 	ctx := context.Background()
@@ -121,6 +122,7 @@ func TestAVersionWriteThatDrainsTheMarkGivesThePreviousReleasesVersionItsNode(t 
 // the previous release writing missingVersionNodesBound more versions after its version 2, each
 // with no node, so one more version than the bound holds none when this build writes its own.
 func TestAVersionWriteLeavesMoreMissingVersionNodesThanItsBoundToTheTick(t *testing.T) {
+	t.Parallel()
 	link := writePreviousReleaseLink(t)
 	database, service, document, refKey := link.database, link.service, link.document, link.refKey
 	ctx := context.Background()
@@ -192,6 +194,7 @@ func TestAVersionWriteLeavesMoreMissingVersionNodesThanItsBoundToTheTick(t *test
 // marks, so that version leaves the null version alone; in the settlement's case with the marks
 // standing, and a browser's paragraph in the spec's fragment is what the settlement saves.
 func TestAVersionThePreviousReleaseWritesInAnIssueRoomHasItsNodeAtTheRoomsNextDrain(t *testing.T) {
+	t.Parallel()
 	for _, through := range []string{"the tick", "a settlement of the room"} {
 		t.Run(through, func(t *testing.T) {
 			ctx := context.Background()

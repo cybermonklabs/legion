@@ -20,6 +20,7 @@ import (
 // ask for another catch-up, which would read the move again, for as long as the room stayed
 // resident.
 func TestACatchUpThatReadsItsDocumentMovedClosesTheRoomOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)

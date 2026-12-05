@@ -15,6 +15,7 @@ import (
 // room's tree among them, not each document of it. Once the room no longer shuts down, the same
 // join is taken.
 func TestAJoinOnADocumentOfAnIssueRoomThatShutsDownIsRefused(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)
 	room := createIssueRoom(t, database, 1)

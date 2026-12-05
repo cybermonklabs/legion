@@ -19,6 +19,7 @@ import (
 // parent. The same spec is created as a root issue, as a child the release before writes, which
 // is not converted, and under the parent once it is done; none of those is a view.
 func TestAnIssueCreateRefusesARequirementOnAView(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "BORN")

@@ -22,6 +22,7 @@ import (
 // rows it writes are there to hold. After it each row names its node, store's node is gone, and
 // the store states api's part_of to server alone.
 func TestTheImportTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)

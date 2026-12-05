@@ -59,9 +59,10 @@ func readBackFootnote(callout *pmdoc.Node) (string, bool) {
 // line naming the document and the parser's error, and the stored document keeps the edit; the
 // browser then moves the text back out and changes a word of it, and the next settlement writes
 // the version, which reads back holding that word. Where the renderer renders the edited tree as
-// markdown that reads back, the settlement writes that version instead. Serial: it swaps the
-// default logger.
+// markdown that reads back, the settlement writes that version instead.
 func TestASettlementWritesNoVersionThatTheParserRefusesAndTheNextOneThatReadsBack(t *testing.T) {
+	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the
+	// settlement's line.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)

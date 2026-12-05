@@ -62,6 +62,7 @@ func writeLensNode(t *testing.T, database *store.Store, state string) {
 // reaches the document itself. Once the lens is gone the move reaches nothing that stands
 // (block_moved_to), and the link to the address reaches the document again.
 func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -149,6 +150,7 @@ func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 // an already cut block excerpt would answer, nor the plain cut at 480, which leaves half the key,
 // `CO`, at the end of the words.
 func TestAFindingIsNamedByItsTextCutAsABlockExcerpt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)

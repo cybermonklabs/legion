@@ -195,6 +195,7 @@ func seedFactsStore(t *testing.T, database *store.Store) factsSeed {
 // relations in the order it grouped them, byte for byte, fails here naming the first relation out
 // of place.
 func TestTheOneFactsReadAnswersAsTheTwo(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	var collated bool

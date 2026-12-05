@@ -266,6 +266,7 @@ func requireRollAnchorCensus(t *testing.T, binary, databaseURL string) {
 // anchor names, which is r1 or a block of r1's text; the comment on the lens holds both to the lens;
 // and `envoy-dispatch census --store` reads comment_anchor_block with rows and at zero differences.
 func TestANodeAnchorOutlivesARollAndARollback(t *testing.T) {
+	t.Parallel()
 	baseCommit := skeletonBaseCommit(t)
 	databaseURL := skeletonDatabase(t)
 	headCommit := gitOutput(t, ".", "rev-parse", "HEAD")

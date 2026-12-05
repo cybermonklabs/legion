@@ -39,6 +39,7 @@ func treeReadViewsRecorded(t *testing.T, database *store.Store, id string, numbe
 // writes a version, answers the same refusal naming version 2. `&v=99`, a version the node does not
 // have, answers 404 QUERY_VERSION_NOT_FOUND.
 func TestAQueryVersionWithNoRecordedRevisionAnswersNotRecorded(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "UNREC")
@@ -103,6 +104,7 @@ func TestAQueryVersionWithNoRecordedRevisionAnswersNotRecorded(t *testing.T) {
 // record of every query follows (R14). Else the test fails, printing `<read> answers the issue's
 // children <got>, want <want>: <node> stands at <index>, where <node> belongs`.
 func TestTheTreeReadAnswersTheConversationBeforeTheRankedSiblings(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "SIBS")

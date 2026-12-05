@@ -292,6 +292,7 @@ func requireTheResultCensusAgrees(t *testing.T, what string, database *store.Sto
 // Last, a ci_check given to the recorded check of the converted issue is refused INVALID_CI_CHECK:
 // the results are found through the Verification document's room.
 func TestARecordedResultIsANodeWithItsTuples(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RNODE", "A result is a node", resultNodeSpec)
@@ -800,6 +801,7 @@ func issueVersionCounts(t *testing.T, q queryer, issueKey string) map[string]int
 // An issue that has not converted takes no version from a result recorded on its check, and the
 // drain of its queries answers nothing for it and writes nothing.
 func TestEveryWriteThatMovesAQuerysRecordAppendsAVersionOfIt(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
 	ctx := context.Background()
@@ -1111,6 +1113,7 @@ func requireTheRevisionAlone(t *testing.T, what string, before, after revisionSn
 // them, and every tuple out of it, and requires each to stand as it stood. Recording the result
 // adds its node; retracting it changes its evidence. Neither write moves a query's record.
 func TestARecordedResultAndItsRetractionChangeNoRequirementCriterionOrCheck(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createDigestIssue(t, handler, database, "CORE", "The revised issue", digestSpec, false)

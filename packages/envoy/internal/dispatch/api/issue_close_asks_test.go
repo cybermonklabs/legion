@@ -933,6 +933,7 @@ func TestEachCloseAndReopenWithdrawsAndRestoresOnce(t *testing.T) {
 // asks, with the spec's live tree showing the block resolved, and reopens, restoring both, with the
 // block holding no state again.
 func TestClosingAnIssueWithARetiredDocumentWithdrawsItsAsksAndReopeningRestoresThem(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, document string
 		inRoom         bool

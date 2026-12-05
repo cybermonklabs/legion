@@ -164,6 +164,7 @@ func TestASocketWhoseDocumentIsRetiredAsItTakesItsRoomIsRefused(t *testing.T) {
 // into a fragment the room's layout leaves out (roomLayoutSQL). A socket asking for the spec, a
 // document of the same room that stands, connects and reads the room.
 func TestASocketToARetiredDocumentOfAnIssueRoomIsRefusedAndTheSpecsConnects(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	room := createIssueRoom(t, database, 1)

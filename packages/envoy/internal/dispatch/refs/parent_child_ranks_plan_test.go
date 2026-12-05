@@ -39,6 +39,7 @@ const parentChildRanksPlanBlocks = 1000
 // graph_tuples_current's predicate, so that index cannot serve the control there and the check
 // holds it to nothing.
 func TestTheParentChildRanksReadProbesEachParentByItsFarEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool

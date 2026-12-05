@@ -460,6 +460,7 @@ func orderNamed(t *testing.T, answer TreeOrder, name OrderNode) OrderedNode {
 // back: the test names each cycle the read does not report and the position the order gives each
 // of its nodes the read still holds.
 func TestTheOrderedReadWalksTheWholeTreeAndReportsEveryCycle(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 
@@ -703,6 +704,7 @@ func TestTheOrderedReadWalksTheWholeTreeAndReportsEveryCycle(t *testing.T) {
 // answers a, b, c for CHAIN-1, and the test fails, printing the order it read and the order it
 // wants.
 func TestTheOrderedReadKeepsEachChainOfStepsTogether(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	f := newOrderFixture(t, database, "CHAIN")
 	f.issue("CHAIN-1", "")
@@ -755,6 +757,7 @@ func TestTheOrderedReadKeepsEachChainOfStepsTogether(t *testing.T) {
 // starts from the blocks of the issue's asks, comments and messages too, TALK-1's order holds a
 // alone, and the test fails, printing it.
 func TestTheOrderedReadReachesAPlanNodeUnderTheConversation(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	f := newOrderFixture(t, database, "TALK")
@@ -796,6 +799,7 @@ func TestTheOrderedReadReachesAPlanNodeUnderTheConversation(t *testing.T) {
 // issue answers f at a position. Each fails the test, which prints the order and the overtaken
 // nodes it read.
 func TestTheOrderedReadGivesNoPositionUnderAClosedConversationNode(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	f := newOrderFixture(t, database, "CLOSE")
 	const key = "CLOSE-1"
@@ -862,6 +866,7 @@ func cycleNames(answer TreeOrder) [][]OrderNode {
 // and the issue, and b at a position, since the read keeps the nearer of a node's two places, here
 // the issue's; the test names the parents and the order it read.
 func TestTheOrderedReadHangsAnAskUnderItsIssueAsTheTreeDoes(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	f := newOrderFixture(t, database, "HANG")

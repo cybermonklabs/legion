@@ -29,6 +29,7 @@ import (
 // answered is seen before anything waits for it. No catch-up moves the room's generation in
 // between: this service registers no room sync, so no follower runs.
 func TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)
@@ -151,6 +152,7 @@ func TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt(t *testing.T) {
 // (afterSettleWarm), and a close the settlement reserves is held (afterRoomCloseReserved), as in
 // TestAJoinsCommitClosesAnIssueRoomLoadedAcrossIt.
 func TestAnIssueRoomLoadedAfterAJoinOnAnAdmissionsEarlierReadHoldsTheJoinedDocument(t *testing.T) {
+	t.Parallel()
 	for _, order := range []struct {
 		name          string
 		holdsBeforeIt bool
@@ -271,6 +273,7 @@ func TestAnIssueRoomLoadedAfterAJoinOnAnAdmissionsEarlierReadHoldsTheJoinedDocum
 // from before the join is one the commit left open, as a commit that closes nothing once its
 // caller has gone would leave it.
 func TestAJoinsCommitClosesItsRoomAfterItsCallerGoesAway(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)

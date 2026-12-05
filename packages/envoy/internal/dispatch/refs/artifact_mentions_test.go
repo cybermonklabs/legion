@@ -238,6 +238,7 @@ func markedDocument(t *testing.T, database *store.Store, slug string, created ti
 // and once a later version's event stamps the row, graph_edges answers the edge with the row's
 // source_seq, as the arm over refs does.
 func TestTheReferencesAnArtifactMakesAreTuples(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	created := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Microsecond)
@@ -477,6 +478,7 @@ func TestTheReferencesAnArtifactMakesAreTuples(t *testing.T) {
 // own created_at and carrying its source_seq, none, and graph_edges answers ACME-2 from that tuple
 // and ACME-3 nowhere.
 func TestARebuildOfADocumentsReferencesTakesTheStoreLockOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	created := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Microsecond)

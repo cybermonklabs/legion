@@ -131,6 +131,7 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 // name and, for a caller that sent `Dispatch-Trees: 1`, the tree of its text, as it answers a
 // block of a document that is its own room.
 func TestReferenceTargetsReadAConvertedSpecsBlockThroughItsRoom(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n")

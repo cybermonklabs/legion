@@ -12,6 +12,7 @@ import (
 )
 
 func TestTheNeighbourhoodReadRanksSharedTargetsAndLeavesOutLinkedIssues(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)

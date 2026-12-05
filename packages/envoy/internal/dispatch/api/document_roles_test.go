@@ -193,6 +193,7 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 // decisions_documents(). Both readers are asked about the same rows and answer the same about each
 // one, which is the role it plays or none.
 func TestBothRoleReadersGiveAFileNamedLikeARoleDocumentNoRole(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	ctx := context.Background()
 	uploads := createInteractionIssue(t, handler, "ROLE", "Files named like role documents", "A spec\n").Key

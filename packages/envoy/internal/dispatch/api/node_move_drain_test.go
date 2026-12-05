@@ -46,6 +46,7 @@ func moveDrainLens(t *testing.T, handler http.Handler, key string) string {
 // The probe's document service settles after an hour, as TestIssueQueryMarksDrainAfterCommit's does,
 // so no settlement writes a version while the test reads them.
 func TestAMoveMarksItsIssuesQueriesOwedAndTheDrainWritesThem(t *testing.T) {
+	t.Parallel()
 	handler, database, deps, probe, sent := newDrainProbeServer(t)
 	createReferenceAPIProject(t, handler, "MVQ")
 	issue := createDigestIssue(t, handler, database, "MVQ", "The drained move", moveDrainSpec, false)

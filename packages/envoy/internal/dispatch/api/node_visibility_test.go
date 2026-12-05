@@ -1070,6 +1070,7 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 // The control is the predicate read at the spec's own address, which names no node of the store:
 // the paragraph reads as visible to bob, and his hit names it.
 func TestMeaningSearchNamesNoBlockOfAnIssueRoomItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
 	const query = "theodolite recalibration"
 	const best = "The theodolite needs recalibration before the survey."
 	ctx := context.Background()
@@ -1136,6 +1137,7 @@ func TestMeaningSearchNamesNoBlockOfAnIssueRoomItsReaderMayNotSee(t *testing.T) 
 // test a statement writes for itself fails, beside an access clause or a registry predicate as
 // much as alone.
 func TestTheCensusTakesAccessAsTheHomeOfAProjectRule(t *testing.T) {
+	t.Parallel()
 	adHoc := "select p.key from projects p where p.visibility = 'public'"
 	for _, c := range []struct {
 		name string

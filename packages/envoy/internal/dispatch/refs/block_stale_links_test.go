@@ -37,6 +37,7 @@ import (
 // stands, so the backfill and the tick still owe version 2 this build's pass, and version 3's pass
 // states version 3.
 func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "STALE", "spec")
 	ctx := context.Background()

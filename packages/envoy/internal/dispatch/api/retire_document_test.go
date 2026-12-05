@@ -277,6 +277,7 @@ func TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs(t *testing.T) {
 // refuses it 409 DOCUMENT_RETIRED naming the Verification document, not the room, with no version
 // written. A comment's mark on the spec, the room's document that stands, lands.
 func TestACommentsMarkOnARetiredDocumentOfAnIssueRoomIsRefusedAndTheSpecsLands(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "The spec's words.\n")

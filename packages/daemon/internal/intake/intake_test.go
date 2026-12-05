@@ -795,6 +795,7 @@ func TestADispatchIssueEventCarriesTheKeysItIsBlockedBy(t *testing.T) {
 // where the event carries it, whatever blocked_by holds beside it, and blocked_by where it does
 // not (dispatch.WaitsOf).
 func TestADispatchIssueEventReadsItsWaitsFromNeeds(t *testing.T) {
+	t.Parallel()
 	subject := "notifications.dispatch.issue.CAPTURE-3.issue.updated"
 	original := string(capturedIssueUpdatedEnvelope(t))
 	for _, tc := range []struct {

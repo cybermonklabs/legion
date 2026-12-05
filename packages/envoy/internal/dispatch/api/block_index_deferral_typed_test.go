@@ -31,6 +31,7 @@ import (
 // owed; once the reconciliation runs, each holds one of each, its first rank among them, nothing is
 // owed and the store census reads zero.
 func TestAVersionAboveTheBoundListsItsUnreachedChecksAndRequirementsAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, deferral := range acceptedDeferrals {
 		t.Run(deferral.name, func(t *testing.T) {
 			s := writeAcceptedVersions(t, deferral)
@@ -70,6 +71,7 @@ func TestAVersionAboveTheBoundListsItsUnreachedChecksAndRequirementsAtOnce(t *te
 // of the chain names a node the store holds; and
 // after the reconciliation each holds one of each and its first rank.
 func TestARequirementUnderACriterionInAListIsReachedAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, deferral := range acceptedDeferrals {
 		t.Run(deferral.name, func(t *testing.T) {
 			s := writeAcceptedVersions(t, deferral)
@@ -110,6 +112,7 @@ func TestARequirementUnderACriterionInAListIsReachedAtOnce(t *testing.T) {
 // document_blocks row, its changed_version and its document_block_texts rows exactly as they stood
 // before that version's write.
 func TestTheDeferredWriteStatesEachBlocksTextRowAndMembershipOnce(t *testing.T) {
+	t.Parallel()
 	for _, deferral := range acceptedDeferrals {
 		t.Run(deferral.name, func(t *testing.T) {
 			s := writeAcceptedVersions(t, deferral)
@@ -167,6 +170,7 @@ func TestTheDeferredWriteStatesEachBlocksTextRowAndMembershipOnce(t *testing.T) 
 // room at its commit (docs' Ledger.closeJoinedRooms), and the departing browser's settlement
 // versions its edit (docs' settleLastPeer), which leaves the room owing nothing.
 func TestARoomLeftOwedRunsTheTypedNodePassOnItsFragment(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	createReferenceAPIProject(t, handler, "FRAG")
 	issue := createDigestIssue(t, handler, database, "FRAG", "The fragment of a room left owed", typedDocument("", false, acceptedRequirement("r1")), false)
@@ -230,6 +234,7 @@ func requireGoneAtOnce(t *testing.T, handler http.Handler, database *store.Store
 // before any reconciliation. In each deferral the plan task's removal is the edit route's, which
 // defers past the bound as an upload does (docs.WithDeferredBlockIndex).
 func TestATypedBlockADeferredVersionRemovesReadsGoneAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, deferral := range acceptedDeferrals {
 		t.Run(deferral.name, func(t *testing.T) {
 			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: deferral.leftOwed})
@@ -297,6 +302,7 @@ func TestATypedBlockADeferredVersionRemovesReadsGoneAtOnce(t *testing.T) {
 // its write states no node and no row of them and marks none gone. The issue create always seeds
 // the tree it writes, so no create's replacement changes nothing.
 func TestANoChangeWriteKeepsThePreviousTypedNodes(t *testing.T) {
+	t.Parallel()
 	for _, room := range []struct {
 		name      string
 		converted bool
@@ -389,6 +395,7 @@ func requireNoNode(t *testing.T, database *store.Store, key, id, what string) {
 // the backfill's mark (markStaleBatch) and under the tick's (readEventsAfterCursor); and an issue
 // that owes nothing answers no member.
 func TestAnOwedDocumentIsNamedByTheReads(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	service := deps.Docs.(*docs.Service)
 	ctx := context.Background()

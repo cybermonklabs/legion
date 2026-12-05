@@ -716,6 +716,7 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 // its own room (TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed,
 // TestResolvePrefixRefusesAnAmbiguousPrefixWithItsCandidates).
 func TestResolvePrefixReadsAConvertedDocumentsBlocksInItsRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, specRef, verification, tree, _ := roomFixture(t, tx)

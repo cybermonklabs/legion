@@ -32,6 +32,7 @@ import (
 // the issue: they commit in one transaction or not at all, and a writer that appended the part_of
 // in a transaction of its own would leave that tuple standing.
 func TestAnArtifactNodeHangsUnderItsIssueWithItsBytesAsValues(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
@@ -196,6 +197,7 @@ func TestAnArtifactNodeHangsUnderItsIssueWithItsBytesAsValues(t *testing.T) {
 // block node to read beside it, before or after. The store census and the project census read no
 // difference after it.
 func TestARemovedDocumentIsNoLongerANodeOfItsIssue(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "GONE", "A document made by mistake", "The spec.\n")
@@ -254,6 +256,7 @@ func TestARemovedDocumentIsNoLongerANodeOfItsIssue(t *testing.T) {
 // first version's node reads live with the new row's number and created_at as its current values;
 // and the store census reads zero.
 func TestADocumentMadeAgainAfterItsRemovalIsANodeAgain(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "AGAIN", "A document made twice", "The spec.\n")

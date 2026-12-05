@@ -259,6 +259,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 // nothing is stored under the document's own id, and once the rebuild commits the room loads and
 // each document reads its own text back.
 func TestRebuildingADocumentOfAnIssueRoomReplacesTheRoomsHistory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	room := createIssueRoom(t, database, 1)

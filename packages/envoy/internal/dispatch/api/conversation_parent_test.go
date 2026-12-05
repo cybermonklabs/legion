@@ -110,6 +110,7 @@ func criterionUnder(parent string) string {
 // the document service calls, refuses a conversation of an issue neither the writing issue nor one
 // above it, and one no row holds, each 400 INVALID_MARKDOWN naming the attribute.
 func TestAConversationNodeMayBeABlockParent(t *testing.T) {
+	t.Parallel()
 	const id = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 	for _, kind := range []string{"ask", "comment", "message"} {
 		for _, ref := range []text.Ref{
@@ -212,6 +213,7 @@ func TestAConversationNodeMayBeABlockParent(t *testing.T) {
 // walk of the issue's tree would reach the node written under it; an agent's reply in a
 // person's thread is taken.
 func TestAParentIsRefusedAtANodeThatIsNoConversation(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "The spec.\n")
@@ -397,6 +399,7 @@ func conversationAttributes(schema pmdoc.BlockSchema) (declaring, from []string)
 // parent value cleared in the store and its part_of left, the same walk reaches the same comment,
 // so that production read climbs the tuple and no attribute.
 func TestNoAttributeTiesABlockToItsConversation(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	schema, err := schemanodes.Read(context.Background(), database.Pool)
 	if err != nil {

@@ -158,6 +158,7 @@ func insertIssueRoom(t *testing.T, tx pgx.Tx, issueKey, project string, document
 // pass over the room records each document's row stated at the version it covers of that
 // document, by BlockIndexMarkingRule (queueStand's arm over several documents).
 func TestIndexBlocksRecordsARoomBlockMovedIntoAnotherFragmentAtItsNewDocumentsVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, _, verification, tree, _ := roomFixture(t, tx)
@@ -218,6 +219,7 @@ func TestIndexBlocksRecordsARoomBlockMovedIntoAnotherFragmentAtItsNewDocumentsVe
 // edge against - are the rows of its fragment of the room, so a citation of a converted
 // document's block is answered at that document.
 func TestARoomBlocksNodeReadsAsABlockOfItsOwnDocument(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, specRef, verification, tree, treeRef := roomFixture(t, tx)
@@ -291,6 +293,7 @@ func TestARoomBlocksNodeReadsAsABlockOfItsOwnDocument(t *testing.T) {
 // citation of that address reaches r1v and never the spec's r1, which the room holds under the
 // same id.
 func TestAReferenceResolvesThroughMovedToBeforeTheRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, specRef, verification, tree, treeRef := roomFixture(t, tx)
@@ -446,6 +449,7 @@ func TestAReferenceResolvesThroughMovedToBeforeTheRoom(t *testing.T) {
 // that cleared the mark would read the document owed nothing at the next indexing of the room in
 // the transaction (PlanBlocks' marked) while the database holds it owed.
 func TestARoomPassLeavesTheRowOfADocumentPastTheVersionItCoversAsItStands(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, _, verification, tree, _ := roomFixture(t, tx)

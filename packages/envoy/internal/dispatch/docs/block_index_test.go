@@ -1349,6 +1349,7 @@ func issueRoomAheadOfItsVersion(t *testing.T) (*store.Store, *Service, issueRoom
 // The control is the read of the index by the spec's own id, which finds no row: the deleted
 // paragraph matches neither a row nor a live block, and no window holds its text.
 func TestWindowArmKeepsTheBlockAnUnsettledEditOfAnIssueRoomDeleted(t *testing.T) {
+	t.Parallel()
 	database, service, room := issueRoomAheadOfItsVersion(t)
 	if tick := reconcileBlockIndex(t, service, ""); tick.Windows == 0 {
 		t.Fatalf("the window arm gave windows to no owner (%#v), want the spec", tick)
@@ -1374,6 +1375,7 @@ func TestWindowArmKeepsTheBlockAnUnsettledEditOfAnIssueRoomDeleted(t *testing.T)
 // The control is the read of the blocks by the spec's own id, which finds none: the spec is
 // listed owed nothing, and it holds no window.
 func TestWindowArmWindowsADocumentOfAnIssueRoomOwedItsBlockIndex(t *testing.T) {
+	t.Parallel()
 	database, service, room := issueRoomAheadOfItsVersion(t)
 	if _, err := database.Pool.Exec(context.Background(),
 		`update document_block_versions set version = null where artifact_id = $1`, room.spec); err != nil {

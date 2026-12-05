@@ -42,6 +42,7 @@ func indexRoomCopies(t *testing.T, tx pgx.Tx, tree, treeRef string, versions Ver
 // source, so the map answers the first source for each. A read keyed by the document itself
 // finds no row, and answers c's line and nothing of d.
 func TestTheQuestionMapOfARoomsDocumentReadsItsCopiesNodes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	_, _, verification, tree, treeRef := roomFixture(t, tx)
@@ -69,6 +70,7 @@ func TestTheQuestionMapOfARoomsDocumentReadsItsCopiesNodes(t *testing.T) {
 // room keeps its blocks as the retirement left them (BlockIndexing.retained): the read leaves the
 // retired Verification document's copy v out, and names the spec's copy c.
 func TestTheStandingCopiesOfARoomLeaveARetiredFragmentsCopyOut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, _, verification, tree, treeRef := roomFixture(t, tx)

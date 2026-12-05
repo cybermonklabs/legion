@@ -17,6 +17,7 @@ import (
 // holds the facts of more blocks than one batch; read out of order, it answers the same fact for an
 // index.
 func TestABlockValueRunHoldsOneBatchOfFactsAndStatesEachBlocksInOrder(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	blocks := 3*blockValueBatch + 7
@@ -106,6 +107,7 @@ func TestABlockValueRunHoldsOneBatchOfFactsAndStatesEachBlocksInOrder(t *testing
 // the text_parent of each block among the relations, and its rank, text, placement and text_rank
 // among the attributes, one block after another. A pass over the same version states none again.
 func TestTheFirstIndexOfALargeDocumentAppendsItsValuesInTheirOrder(t *testing.T) {
+	t.Parallel()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "BATCH", "batch-md")
 	ids := make([]string, 2*blockValueBatch+5)

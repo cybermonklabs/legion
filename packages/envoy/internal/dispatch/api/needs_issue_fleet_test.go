@@ -16,6 +16,9 @@ import (
 // A write that keeps a needs the document already holds, or adds a needs at a plan task, is taken
 // all the while, and once no process of version 14 lives the issue needs is taken.
 func TestAnIssueUnderNeedsIsWrittenOnlyWhileTheFleetCreatesIt(t *testing.T) {
+	// Not parallel: the process of version 14 it registers heartbeats once, at now(), so it stays
+	// live only for processes.LiveWindow, 15 seconds of wall clock, and the parallel tests' load
+	// could push the upload it must refuse past that window.
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	parent := createSpecIssue(t, handler, "CORE", "The parent's spec.\n")

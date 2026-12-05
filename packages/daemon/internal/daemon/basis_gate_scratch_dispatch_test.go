@@ -1404,6 +1404,7 @@ func TestBasisGateRefusals(t *testing.T) {
 // approval of the latest version itself refuses BASIS_NOT_APPROVED, naming both versions as they
 // are (approvalShown).
 func TestBasisGateOpensOnAnAncestorWhoseProseMoved(t *testing.T) {
+	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past; its five callers already parallel carry that risk until the rig waits on the events instead (#5735).
 	r := newPersonHandoverRig(t, 3)
 	r.boot()
 	root := r.create(asSession, "Weather station calibrator", map[string]any{"labels": []string{"legion"}})

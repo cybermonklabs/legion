@@ -856,8 +856,9 @@ func passGrowthDecided(t *testing.T, measurement string, runs []passGrowthTimes)
 // which catches blockAuthors' read, first. Under either read the test so fails naming the
 // measurement, the ratio and the bound within the 10 minutes go test gives the check's run.
 func TestThePassLockTimeGrowsLinearlyWithTheRoom(t *testing.T) {
-	// Serial: it times the owner lock's hold by the wall clock, and a run holds a room of 4,682
-	// blocks and one of 20,000 at once, far more memory than any other test of the package.
+	// Not parallel: it times the owner lock's hold by the wall clock (passGrowthLockHeld) and holds
+	// the ratio of two such times to passGrowthBound, and a run holds a room of 4,682 blocks and one
+	// of 20,000 at once, far more memory than any other test of the package.
 	texts := [2]passGrowthText{passGrowthRoomText(t, passGrowthSmall), passGrowthRoomText(t, passGrowthLarge)}
 	deadline, _ := t.Deadline()
 	measurements := []struct {

@@ -369,6 +369,7 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 // #shared that another document of the issue holds, while a third document of the issue holding
 // that block with no ask of its own is.
 func TestARoomDocumentHoldingItsOwnAskIsNoCopyOfAnotherDocumentsAsk(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	room := createIssueRoom(t, database, 1)
 	ctx := context.Background()

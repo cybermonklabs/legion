@@ -207,6 +207,7 @@ func writeLoaderFixture(t *testing.T, database *store.Store) loaderFixture {
 // as the registry's loader answers them. A read that dropped the moved-block join answers a first
 // version of the moved block, and fails here naming that block.
 func TestTheSetWiseBlockLoaderAnswersAsTheOldOne(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	fixture := writeLoaderFixture(t, database)
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}

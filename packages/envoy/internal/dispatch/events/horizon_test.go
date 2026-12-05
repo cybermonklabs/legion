@@ -2116,6 +2116,7 @@ func TestWriterFloorIgnoresATransactionThatHasInsertedNoEvent(t *testing.T) {
 // after the oldest one is not the oldest. The answer's age, read against the database's own clock,
 // is at least as long as the test held the insert open.
 func TestTheOldestEventWriterNamesItsPidAndAge(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

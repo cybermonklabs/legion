@@ -262,6 +262,7 @@ func requirementsSpec(ids []string) string {
 // child of a done parent, places c-tree-census under r-one-tree, the first of its six serves
 // targets that is a node of its own issue.
 func TestPlacementAndCoverageAreTwoRelations(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	if issue := createSpecIssue(t, handler, "CORE", placementSpec); issue.Key != "CORE-1" {

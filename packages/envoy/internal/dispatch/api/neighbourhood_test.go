@@ -12,6 +12,9 @@ import (
 )
 
 func TestTheNeighbourhoodReadEndsInsideTheRelatedAllowance(t *testing.T) {
+	// Not parallel: it holds the create to a wall-clock bound, the related check's five-second
+	// allowance (relatedCheckAllowance) plus 2s by time.Since, and its related search, held 4s,
+	// must still answer inside that allowance; the parallel tests' load could push either past it.
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, settle: time.Hour})
 	createTestProject(t, handler, "CORE")
 	const title = "Zymurgy ledger totals drift"
@@ -68,6 +71,7 @@ func TestTheNeighbourhoodReadEndsInsideTheRelatedAllowance(t *testing.T) {
 }
 
 func TestAnIssuesOutboundRelationsAnswerEachOnce(t *testing.T) {
+	t.Parallel()
 	handler, _ := newComponentTreeServer(t)
 	create := func(title string) string {
 		return createComponentIssue(t, handler, title, nil, nil).Key

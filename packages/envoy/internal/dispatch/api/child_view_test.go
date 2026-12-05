@@ -132,6 +132,7 @@ func countedAsItsOwn(coverage model.IssueCoverage, block string) bool {
 // second requirement written on it through the same route is taken. Its row of issue_views says
 // it was born converted.
 func TestAChildWhoseSpecIsItsOwnNeverBecomesAView(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	installOwnSpecMarkLog(t, database)
 	createReferenceAPIProject(t, handler, "OWN")
@@ -173,6 +174,7 @@ func TestAChildWhoseSpecIsItsOwnNeverBecomesAView(t *testing.T) {
 // and the child is still no view: its tree read answers view_of null and its coverage lists the
 // requirement as its own, with no line reading it as a requirement on a view.
 func TestAChildsRequirementWrittenThroughTheRoomMakesItsSpecItsOwn(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	installOwnSpecMarkLog(t, database)
 	documents := deps.Docs.(*docs.Service)
@@ -214,6 +216,7 @@ func TestAChildsRequirementWrittenThroughTheRoomMakesItsSpecItsOwn(t *testing.T)
 // and its coverage lists the requirement as its own, counted as every requirement is, with no line
 // reading it as a requirement on a view.
 func TestAChildWhoseCreateDeferredItsIndexKeepsItsSpecItsOwn(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	installOwnSpecMarkLog(t, database)
 	ctx := context.Background()
@@ -266,6 +269,7 @@ func TestAChildWhoseCreateDeferredItsIndexKeepsItsSpecItsOwn(t *testing.T) {
 // it. The root then takes a requirement before the reconciliation runs, and each child still
 // answers view_of null and takes a requirement unrefused.
 func TestEachAPIWriteSetsTheOwnSpecMark(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "MARK")
@@ -325,6 +329,7 @@ func TestEachAPIWriteSetsTheOwnSpecMark(t *testing.T) {
 // answers view_of the root, a requirement written on it is refused naming the root, and so is a
 // create under the child whose spec holds one.
 func TestTheSearchForAViewsAncestorPassesOverAViewAncestor(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "PASS")
@@ -354,6 +359,7 @@ func TestTheSearchForAViewsAncestorPassesOverAViewAncestor(t *testing.T) {
 // `?view=spec` answers it as the query's only node, and the record of the spec query, with its
 // digest, is the record the view held before the paste, so the requirement is in neither.
 func TestAViewsSpecQueryTakesOnlyItsMemo(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
 	ctx := context.Background()

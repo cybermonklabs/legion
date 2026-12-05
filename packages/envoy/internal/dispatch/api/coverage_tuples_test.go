@@ -26,6 +26,7 @@ import (
 // once that result is retracted; an overtaken requirement as closed, with no gap and no check
 // under it; and a proposed one as raising no gap.
 func TestTheCoverageReadOverTheTuplesHoldsTheFourStatesApart(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -106,6 +107,7 @@ func TestTheCoverageReadOverTheTuplesHoldsTheFourStatesApart(t *testing.T) {
 // tuple written into the store alone, which no document's markdown holds, is read by the coverage
 // route, proving the route answers from the store rather than walking the spec's markdown.
 func TestTheCoverageAndResultsReadsAnswerFromTheTuples(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -174,6 +176,7 @@ func TestTheCoverageAndResultsReadsAnswerFromTheTuples(t *testing.T) {
 // markdown, the one more write of the API that can carry a requirement into a spec, is refused on a
 // view as the edit is (requireRebuildRefusedOnView).
 func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "PASTE")

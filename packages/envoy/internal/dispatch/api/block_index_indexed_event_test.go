@@ -80,6 +80,7 @@ func versionEventOf(t *testing.T, database *store.Store, issueKey, artifactID st
 // that clears nothing appends none (spec requirement r-owed-coverage: the page that drew the owed
 // line reads the coverage again on this event).
 func TestAnIndexThatClearsAnOwedDocumentAppendsOneQuietIndexedEvent(t *testing.T) {
+	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{settle: time.Hour}, nil)
 	handler, database, deps := rig.handler, rig.database, rig.served.deps
 	createReferenceAPIProject(t, handler, "INDX")

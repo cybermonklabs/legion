@@ -770,6 +770,7 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 // artifact.version event names each document. This build's next tick marks the first alone, and
 // its drain states it by this rule.
 func TestTheTickMarksAVersionABuildOfAnEarlierRuleIndexed(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	appendIssueEvent(t, database)

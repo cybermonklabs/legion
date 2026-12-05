@@ -1772,6 +1772,9 @@ func requireSkeletonUnpaged(t *testing.T, label string, fetch skeletonFetch, tar
 // statement of a loader the read with no view sends runs more than once per reading of it or is not
 // in pg_stat_statements, and it records each count, page and bound it reads otherwise and goes on.
 func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
+	// Not parallel: it times each tree read with a wall clock and holds its p90 to skeletonBoundMS,
+	// 200 ms, and reads database time from pg_stat_statements, whose entries the statements of every
+	// database on the server evict; the parallel tests' load would move both.
 	began := time.Now()
 	t.Cleanup(func() {
 		t.Logf("c-tree-read-bound: TestTheTreeReadAnswersTheSkeletonWithinItsBounds took %s of wall time", time.Since(began).Round(time.Second))

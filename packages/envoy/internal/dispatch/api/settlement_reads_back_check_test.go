@@ -105,6 +105,7 @@ func settlementReadsBackPending(t *testing.T, database *store.Store, room string
 // written before this work, with the parser's error. The first half is the settlement's
 // (settlementReadsBackBrowserEdit), the second the conversion's (settlementReadsBackConversion).
 func TestABrowserEditThatDoesNotReadBackStoresNoVersion(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	logged := captureLog(t)
 	documentService, handler, database := browserDocumentService(t)
 	release := holdUnconverted(t, database)
@@ -116,6 +117,7 @@ func TestABrowserEditThatDoesNotReadBackStoresNoVersion(t *testing.T) {
 
 // A refusal in a shared room must not stop its other documents from taking versions.
 func TestAnIssueRoomVersionsOnlyFragmentsThatReadBack(t *testing.T) {
+	// Not parallel: its subtests swap the default logger (captureLog, logtest.SetDefault).
 	t.Run("born converted", func(t *testing.T) {
 		logged := captureLog(t)
 		service, handler, database := browserDocumentService(t)

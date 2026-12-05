@@ -135,6 +135,7 @@ func seedTupleWithHead(t *testing.T, database *store.Store, tuple graphstore.Tup
 // comments on r1's text, the first page of the spec view answers both, and the spec view read from
 // the position of the newer answers the older alone, under r1, and comments_before null.
 func TestTheTreeReadPagesTheCommentsNewestFirst(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "CORE")
 	key := decodeBody[struct {
@@ -561,6 +562,7 @@ func requireLifted(t *testing.T, read treeAnswer, key, what string, node model.I
 // view and none, as each of two people, as the walk of the tuples answers it, and the census of
 // the head rows reads no difference (headRig).
 func TestTheSkeletonLiftsWhatStandsUnderAnotherDocumentToTheIssue(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}

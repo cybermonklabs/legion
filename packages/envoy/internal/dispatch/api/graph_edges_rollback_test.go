@@ -676,6 +676,8 @@ func rollbackRequireServes(t *testing.T, process *cmdtest.Process) {
 // of them of either build, a read of one issue reads no table of an issue's or a component's
 // relations by a Seq Scan (requireAnIssueReadReadsNoRelationTableWhole).
 func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
+	// Not parallel: it sets refs' four-arms flag for the whole process (refs.SetFourArmsDeleted),
+	// which every backlink count of every other test reads.
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/roll": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/roll": {commit: shaOne, files: rollbackComponentFiles()}},

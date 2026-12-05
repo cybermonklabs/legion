@@ -18,8 +18,9 @@ import (
 // Here a write marks the issue's queries owed with a value on the spec's requirement, which moves
 // the spec's record, and the drain runs while the room's lock is held, so it waits past its fill;
 // the holder then leaves the spec's newest version owing its digest, as another write's COMMIT
-// does, and lets the drain go on. Not parallel: it reads the default logger's lines.
+// does, and lets the drain go on.
 func TestADrainRefusedOverAnotherWritesOwedDigestLogsNoError(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	logs := captureLogs(t)
 	rig := newQueryMarkRig(t)
 	key := rig.issue.Key

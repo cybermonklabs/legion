@@ -44,6 +44,7 @@ func breakAdviceSavepoint(query string) func(context.Context, pgx.Tx, string) er
 // writeAdvice's, is broken, writeAdvice's own rollback undoes it: the question is written, 201,
 // with its advice omitted. Not parallel: each case reads the default logger's lines.
 func TestAQuestionWhoseAdviceSavepointCannotBeEndedAnswersThatFailure(t *testing.T) {
+	// Not parallel: each case swaps the default logger (captureLogs, logtest.SetDefault).
 	for _, step := range []struct {
 		query   string
 		written bool

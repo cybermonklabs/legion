@@ -20,6 +20,9 @@ import (
 // commits; that refusal is the reset's own "could not lock artifact_versions to truncate it within
 // 5 s". Once the pass has committed, the same lock is taken.
 func TestAHeldBlockIndexPassHoldsOffNoReadAndOnlyALockOfTheWholeTable(t *testing.T) {
+	// Not parallel: it holds each read it makes while the pass holds its locks to one second of
+	// wall clock (`took > time.Second`), which the load of the parallel tests beside it could push
+	// past.
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	document := createOwedDocument(t, database, service, "CORE-1", "", "held", raceVersion1, "")

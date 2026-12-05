@@ -372,6 +372,7 @@ func requirePlanView(t *testing.T, read treeAnswer, key, at string, version int,
 // among the view's nodes, and the part under the node of the first task (requirePlanView). The head
 // of the first issue answers the new steps on the first task and no steps on the part.
 func TestEveryDeclaredPlanAttributeSurvivesTheConversionAndThePlanView(t *testing.T) {
+	// Not parallel: it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
 	ctx := context.Background()
 	schema := planAttributesSchema(t)
 	pmdoctest.UseBlockSchema(t, schema)

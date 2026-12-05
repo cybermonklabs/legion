@@ -369,6 +369,7 @@ func tasksNeedingEachOther(document string) string {
 // writes the two tasks in its spec, joined to the room that same transaction creates. The issue
 // create takes no plan, so its spec is the one document it writes them in.
 func TestPlanTasksThatNeedEachOtherNameTheirRoomNodesFromTheFirstVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database := blockIndexHandler(t)
 	reader := model.Actor{Kind: "user", ID: "alice"}

@@ -14,6 +14,7 @@ import (
 // wins (R7 of the issue-tree spec, refs' placeAuthored). c-reparent-and-state reads the same
 // through its driver.
 func TestAnEditNamingAnotherParentPlacesAStoredCheckThere(t *testing.T) {
+	t.Parallel()
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	if issue := createSpecIssue(t, handler, "CORE", placementSpec); issue.Key != "CORE-1" {

@@ -125,6 +125,8 @@ func TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock(t *testing.T)
 // of the document or text into its fragment, and each is logged naming it. A live write into the
 // spec, a document of the same room that stands, lands.
 func TestALiveWriteIntoARetiredDocumentOfAnIssueRoomIsRefusedAndTheRoomsOthersLand(t *testing.T) {
+	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the line each
+	// refusal logs.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx := context.Background()
@@ -217,6 +219,7 @@ func TestALiveWriteIntoARetiredDocumentOfAnIssueRoomIsRefusedAndTheRoomsOthersLa
 // into the spec; the room's stored marks hold no record of the thread, and the retired document's
 // fragment keeps the text it held at its retirement.
 func TestAMarginRecordOnARetiredDocumentOfAnIssueRoomIsSkippedInsideTheRoomsWrite(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)

@@ -28,6 +28,7 @@ const resetConnectionCloseCode = 4205
 // once, and the room's stored history holds no update more. A write the same browser's next
 // socket makes into the spec's fragment, on a document read from the room, is taken.
 func TestAReconnectionThatKeptADocumentsOwnRoomWritesNothingIntoItsIssuesRoom(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
@@ -108,6 +109,7 @@ func TestAReconnectionThatKeptADocumentsOwnRoomWritesNothingIntoItsIssuesRoom(t 
 // fragment of an issue's room that holds none is an update that, applied alone, leaves a block
 // under that fragment too, and it is taken, since its id is no block's of a document of the room.
 func TestAFirstBlockTypedIntoAnIssueRoomsOwnFragmentIsTaken(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	_, server := newTestServiceInstance(t, database)
 	room := createIssueRoom(t, database, 1)

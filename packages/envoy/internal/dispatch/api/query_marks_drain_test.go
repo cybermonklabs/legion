@@ -475,6 +475,7 @@ func requireOwnerLockFree(t *testing.T, database *store.Store, what, key string)
 // TestAMoveMarksItsIssuesQueriesOwedAndTheDrainWritesThem (api/node_move_drain_test.go) holds the
 // PATCH's case on a server of its own, and a move on an issue that has not converted.
 func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
+	t.Parallel()
 	handler, database, deps, probe, sent := newDrainProbeServer(t)
 	documents := probe.Service
 	ctx := context.Background()
@@ -1383,6 +1384,7 @@ func fenceChecks(key string) string {
 // the stand, owed_documents names verification.md and the read draws no missing check until the
 // block-index tick indexes the version, up to BlockIndexReconcileInterval later.
 func TestARevisedVersionLeavesNoDocumentOwedItsBlockIndex(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "FENCE")
 	issue := createDigestIssue(t, handler, database, "FENCE", "The fenced issue", fenceSpec, false)

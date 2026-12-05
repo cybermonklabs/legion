@@ -95,6 +95,7 @@ func requireAuthors(t *testing.T, tx pgx.Tx, what, address string, at time.Time,
 // document and not the newest the room's pass covers. A paragraph of a document that is no room
 // records none. A later version by a third writer adds no author.
 func TestABlockRecordsEveryAuthorOfItsFirstVersion(t *testing.T) {
+	t.Parallel()
 	tx := windowFixture(t)
 	owner, service := "bob", "system:serviceaccount:legion:worker"
 	agent := model.Actor{
@@ -170,6 +171,7 @@ func unrecordAuthors(t *testing.T, tx pgx.Tx, address string) {
 // indexes, which a third writer wrote. A requirement of a document and a block of an issue room
 // alike, each left untouched by the version the pass indexes.
 func TestANodeWrittenBeforeItsAuthorsTakesThemAtTheNextPass(t *testing.T) {
+	t.Parallel()
 	tx := windowFixture(t)
 	agent := model.Actor{Kind: "session", ID: "worker-9"}
 	person, third := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "carol"}
@@ -209,6 +211,7 @@ func TestANodeWrittenBeforeItsAuthorsTakesThemAtTheNextPass(t *testing.T) {
 // pointer as any other is, which replaceBlockRefs appends: a needs tuple from the plan node to the
 // issue's own node, issue:<KEY>, beside the block_refs row that projects it.
 func TestAPlanNodesNeedsNamingAnIssueIsATupleToTheIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	if _, err := tx.Exec(ctx, `
@@ -355,6 +358,7 @@ func (d servingDocuments) requireUnder(t *testing.T, tx pgx.Tx, block, parent st
 // walk from a reaches through t's chain as the store holds it. So each node's chain reaches the
 // issue, and no walk meets a cycle.
 func TestTwoDocumentsThatServeEachOtherLeaveNoCycle(t *testing.T) {
+	t.Parallel()
 	for _, first := range []string{"spec", "plan"} {
 		t.Run(first+" first", func(t *testing.T) {
 			tx := windowFixture(t)
@@ -395,6 +399,7 @@ func TestTwoDocumentsThatServeEachOtherLeaveNoCycle(t *testing.T) {
 // statement then goes stale, as the release before leaves it, and the drain marks it owed, and the
 // pass over version 2 again states no part_of of c and leaves it under r1.
 func TestARetargetOverAStaleStoreMovesNoAuthoredNode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	documents := openServingDocuments(t, tx)
@@ -445,6 +450,7 @@ func TestARetargetOverAStaleStoreMovesNoAuthoredNode(t *testing.T) {
 // own code-range build over the whole document, with the requirement standing after another block
 // so block-local offsets would miss its code contexts.
 func TestTheFromLineIsTheLastOneOutsideACodeSpan(t *testing.T) {
+	t.Parallel()
 	const prefix = "Opening paragraph before the requirement block, long enough that block-local code offsets never overlap.\n\n"
 	c1 := text.Ref{Kind: "comment", IssueKey: "WIND-1", ID: "c1"}
 	for _, test := range []struct {
@@ -487,6 +493,7 @@ func TestTheFromLineIsTheLastOneOutsideACodeSpan(t *testing.T) {
 // version 3 of a document whose versions 1 and 2 no block-aware build indexed has no first version
 // Dispatch knows, while its pass recorded version 3's author, bob.
 func TestABlockIsMadeByTheAuthorsItsNodeRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -518,6 +525,7 @@ func TestABlockIsMadeByTheAuthorsItsNodeRecords(t *testing.T) {
 // author recorded, as a build before this one left a room node, takes none at the next pass,
 // rather than carol, and a read of it answers no maker.
 func TestARoomBlockMovedIntoAnotherFragmentKeepsItsFirstAuthors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	alice, carol, erin := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "carol"}, model.Actor{Kind: "user", ID: "erin"}
@@ -578,6 +586,7 @@ func TestARoomBlockMovedIntoAnotherFragmentKeepsItsFirstAuthors(t *testing.T) {
 // and the index the pass leaves holds it in the Verification document. A pass that took the row's
 // document first would keep the spec's version 4 and record no text of r1 at version 2.
 func TestADeferredPassRecordsARequirementMovedIntoAnotherFragmentAtItsNewDocumentsVersion(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tx := windowFixture(t)
 	spec, _, verification, tree, _ := roomFixture(t, tx)

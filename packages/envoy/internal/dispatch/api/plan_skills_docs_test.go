@@ -110,6 +110,7 @@ func requireRefusedOutsideTheTree(t *testing.T, write, key, outside, code string
 // needing a root of the same project and for one needing an issue of another project, and writes
 // nothing, while the upload of a task needing an issue under the plan's own is written.
 func TestAPlanTasksSkillsAndDocsReadBackFromTheOrderedRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	handler, database := blockIndexHandler(t)
 	createRoomProject(t, handler, "READS")
