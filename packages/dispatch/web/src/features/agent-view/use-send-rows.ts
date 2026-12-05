@@ -322,14 +322,16 @@ function isAfterSend(
   if (row.storedAt !== undefined) {
     return send.storedAt !== undefined && compareTimestamps(row.storedAt, send.storedAt) > 0;
   }
+  const stream = row.stream;
+  if (stream !== undefined && send.stream !== undefined) {
+    return compareStream(stream, send.stream) > 0;
+  }
   if (position === null) return true;
   if ("at" in position) {
     const at = messageTime(row);
     return at > position.at || (at === position.at && !missingAnchors.has(position.id));
   }
-  const stream = row.stream;
   if (stream === undefined) return false;
-  if (send.stream !== undefined) return compareStream(stream, send.stream) > 0;
   const seen = position.seenStreamTail;
   return (
     !replayedIds.has(stream.id) &&
@@ -338,10 +340,11 @@ function isAfterSend(
 }
 
 /** A surviving transcript row never changes sides of a surviving local Send. A press follows
- *  all history already drawn and precedes its own answer. Only newly drawn rows use placement
- *  evidence: exact Dispatch time for stored rows (above the Send if it has no stored time),
- *  the visible anchor for a ready press, or the echo's host time and first sequence. Before
- *  the echo, replay and the stream position seen at the press distinguish history from new frames. */
+ *  all history already drawn and precedes its own answer. For a newly drawn stored row, compare
+ *  exact Dispatch times; a stored row goes above a Send with no stored time. For a streamed row,
+ *  the echo's host time and first sequence take precedence over the press anchor. Without an
+ *  echo, a ready press uses its visible anchor (or goes first if none); before readiness, replay
+ *  and the stream position seen at the press distinguish history from new frames. */
 export function placeSendRows(
   previous: PlacedTranscript | null,
   candidates: readonly TranscriptMessage[],
