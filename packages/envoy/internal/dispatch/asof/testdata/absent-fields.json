@@ -5,19 +5,38 @@
     "/total"
   ],
   "GET /api/v1/agents/{session_id}/artifacts/{slug}": [
+    "/approval/ask_id",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents"
+    "/approval/current_sha256",
+    "/approval/digest_owed",
+    "/approval/documents",
+    "/approval/requested_by",
+    "/approval/state",
+    "/approval/waiting_on",
+    "/kind",
+    "/role",
+    "/versions/*/digest"
   ],
   "GET /api/v1/artifacts/{id}": [
+    "/approval/ask_id",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents"
+    "/approval/current_sha256",
+    "/approval/digest_owed",
+    "/approval/documents",
+    "/approval/requested_by",
+    "/approval/state",
+    "/approval/waiting_on",
+    "/kind",
+    "/role",
+    "/versions/*/digest"
   ],
   "GET /api/v1/artifacts/{id}/asks": [
     "/*/anchor/block_id",
     "/*/answer/id",
     "/*/approval/documents",
+    "/*/block_artifact",
     "/*/multiple",
     "/*/options",
     "/*/options/*/id",
@@ -59,7 +78,9 @@
     "/blocks/*/token",
     "/token"
   ],
-  "GET /api/v1/artifacts/{id}/versions/{number}": [],
+  "GET /api/v1/artifacts/{id}/versions/{number}": [
+    "/digest"
+  ],
   "GET /api/v1/asks/open": [
     "/asks/*/waiting_on_person"
   ],
@@ -68,6 +89,7 @@
     "/ask/anchor_block",
     "/ask/answer/id",
     "/ask/approval/documents",
+    "/ask/block_artifact",
     "/ask/multiple",
     "/ask/options",
     "/ask/options/*/id",
@@ -135,6 +157,7 @@
     "/*/anchor/block_id",
     "/*/answer/id",
     "/*/approval/documents",
+    "/*/block_artifact",
     "/*/multiple",
     "/*/options",
     "/*/options/*/id",
@@ -176,9 +199,15 @@
   ],
   "GET /api/v1/issues/resolve": [],
   "GET /api/v1/issues/{key}": [
+    "/artifacts/*/approval/ask_id",
     "/artifacts/*/approval/content_sha256",
     "/artifacts/*/approval/content_sha256_source",
     "/artifacts/*/approval/documents",
+    "/artifacts/*/approval/requested_by",
+    "/artifacts/*/approval/state",
+    "/artifacts/*/approval/waiting_on",
+    "/artifacts/*/kind",
+    "/artifacts/*/role",
     "/components/ids",
     "/components/unknown",
     "/design_gates",
@@ -187,6 +216,7 @@
     "/open_asks/*/anchor/block_id",
     "/open_asks/*/answer/id",
     "/open_asks/*/approval/documents",
+    "/open_asks/*/block_artifact",
     "/open_asks/*/multiple",
     "/open_asks/*/options",
     "/open_asks/*/options/*/id",
@@ -204,14 +234,29 @@
     "/takeable_at"
   ],
   "GET /api/v1/issues/{key}/artifacts": [
+    "/*/approval/ask_id",
     "/*/approval/content_sha256",
     "/*/approval/content_sha256_source",
-    "/*/approval/documents"
+    "/*/approval/documents",
+    "/*/approval/requested_by",
+    "/*/approval/state",
+    "/*/approval/waiting_on",
+    "/*/kind",
+    "/*/role"
   ],
   "GET /api/v1/issues/{key}/artifacts/{slug}": [
+    "/approval/ask_id",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents"
+    "/approval/current_sha256",
+    "/approval/digest_owed",
+    "/approval/documents",
+    "/approval/requested_by",
+    "/approval/state",
+    "/approval/waiting_on",
+    "/kind",
+    "/role",
+    "/versions/*/digest"
   ],
   "GET /api/v1/issues/{key}/artifacts/{slug}/blocks": [
     "/*/embedding",
@@ -225,6 +270,7 @@
     "/*/anchor/block_id",
     "/*/answer/id",
     "/*/approval/documents",
+    "/*/block_artifact",
     "/*/multiple",
     "/*/options",
     "/*/options/*/id",
@@ -359,14 +405,29 @@
   ],
   "GET /api/v1/messages/{id}/history": [],
   "GET /api/v1/projects/{key}/artifacts": [
+    "/*/approval/ask_id",
     "/*/approval/content_sha256",
     "/*/approval/content_sha256_source",
-    "/*/approval/documents"
+    "/*/approval/documents",
+    "/*/approval/requested_by",
+    "/*/approval/state",
+    "/*/approval/waiting_on",
+    "/*/kind",
+    "/*/role"
   ],
   "GET /api/v1/projects/{key}/artifacts/{slug}": [
+    "/approval/ask_id",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents"
+    "/approval/current_sha256",
+    "/approval/digest_owed",
+    "/approval/documents",
+    "/approval/requested_by",
+    "/approval/state",
+    "/approval/waiting_on",
+    "/kind",
+    "/role",
+    "/versions/*/digest"
   ],
   "GET /api/v1/projects/{key}/artifacts/{slug}/blocks": [
     "/*/embedding",
@@ -378,12 +439,16 @@
   ],
   "GET /api/v1/search": [
     "/query/broadened",
+    "/results/*/artifact",
+    "/results/*/block_id",
     "/results/*/href",
     "/results/*/snippet",
     "/results/*/snippet_tree"
   ],
   "GET /api/v1/search/results": [
     "/query/broadened",
+    "/results/*/artifact",
+    "/results/*/block_id",
     "/results/*/href",
     "/results/*/snippet",
     "/results/*/snippet_tree"

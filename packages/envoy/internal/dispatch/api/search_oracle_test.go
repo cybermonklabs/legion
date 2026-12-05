@@ -3199,10 +3199,20 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // of the default limit, and two rows from the second. The unfiltered first page of each must hold
 // the comment edited after the cut, by the word it held then, and not the comment written after
 // the cut, so each pair compared is of statements that read the cut.
+//
+// The world's issue is created as before the issue room (newUnconvertedSearchAtCutWorld), each of
+// its documents its own room, as every issue of main's is. An issue born converted holds a
+// decisions query beside its documents (R5 and R6 of the issue-tree spec), a view over decision
+// nodes and not a document (R6 and R8), whose versions print each question ask of the issue by
+// its question (docs' renderDecisions), the world's ask among them. Main's statement, which never
+// met one, answers it from document_search as a document hit; no search of this build answers it:
+// the present's document arm reads only block nodes, of which it holds none (R17), and the arm
+// at a cut leaves it out (searchAsOfDocumentLegs). So this test compares the two over the
+// documents main knows, with every assertion as it was.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project = "wombat", "ORACUT"
-	w := newSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
+	w := newUnconvertedSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
 	w.embedder.vectors[word] = queryVector()
 	kept := w.comment(t, "A wombat sighting at the creek.")
 	edited := w.comment(t, "Two wombat burrows by the fence.")
@@ -3296,4 +3306,18 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 		}
 	}
+}
+
+// newUnconvertedSearchAtCutWorld is newSearchAtCutWorld with its issue created as before the issue
+// room (holdIssuesUnconverted): a server with the stand-in embedder, and the issue of title and
+// spec in project, whose documents are each their own room and which holds no tree and no
+// decisions query.
+func newUnconvertedSearchAtCutWorld(t *testing.T, project, title, spec string) *searchAtCutWorld {
+	t.Helper()
+	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	database.TextVersionsReachMargin = asOfReachMargin
+	holdIssuesUnconverted(t, database)
+	issue := createInteractionIssue(t, handler, project, title, spec)
+	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
 }

@@ -855,7 +855,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 			return body, nil, nil
 		}
 		var err error
-		if checks, err = verificationChecks(ctx, pool, issueKey, body.VerificationArtifactID, trees); err != nil {
+		if checks, err = s.verificationChecks(ctx, pool, issueKey, body.VerificationArtifactID, trees); err != nil {
 			return issueCheckResults{}, nil, err
 		}
 	}
@@ -1001,13 +1001,14 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 // the next version written under its row repairs it (documentRole), and the slug is meanwhile the
 // only thing that says what the document is. A file or an image never does (documentPlays). Every
 // reader of an issue's Verification document in this package goes through here — the results
-// routes, the check resolver and the approval request's second document.
+// routes, the check resolver and the approval request's second document. A read at a cut reads
+// verificationDocumentAtCutStatement.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
-	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts
-		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
-		limit 1
-	`, issueKey, slug))
+	statement := verificationDocumentStatement
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		statement = verificationDocumentAtCutStatement
+	}
+	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, statement, issueKey, slug))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil
 	}
@@ -1015,6 +1016,26 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 		return model.Artifact{}, false, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
 	}
 	return artifact, true, nil
+}
+
+// verificationDocumentStatement reads the row verificationDocument answers, $1 the issue's key and
+// $2 the slug or "". verificationDocumentAtCutStatement is the statement of a read at a cut, which
+// takes a document for the Verification document only where its newest version at the cut stored
+// no file's bytes (newestVersionStoresNoBytesSQL): a picture an upload made the Verification
+// document after the cut was no Verification document then.
+var (
+	verificationDocumentStatement      = verificationDocumentSelecting("")
+	verificationDocumentAtCutStatement = verificationDocumentSelecting(` and ` + newestVersionStoresNoBytesSQL("artifacts"))
+)
+
+// verificationDocumentSelecting is verificationDocumentStatement with cut, a condition the row
+// meets beside verificationRolePredicate ("" for none).
+func verificationDocumentSelecting(cut string) string {
+	return `
+		select ` + docs.ArtifactColumns + ` from artifacts
+		where issue_key = $1 and ` + verificationRolePredicate + cut + ` and ($2 = '' or slug = $2)
+		limit 1
+	`
 }
 
 func unknownCheck(value string) error {

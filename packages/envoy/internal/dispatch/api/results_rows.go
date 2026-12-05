@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -26,14 +27,10 @@ const checkResultColumns = `id::text, issue_key, check_issue_key, check_artifact
 // from any issue, by the block id of the check each names, newest first within each. One query
 // serves the whole document: a Verification document holding twenty checks is one round trip,
 // not twenty. A document of an issue room keys its results by the room's tree artifact, so the
-// rows are read through its room (refs.CheckResultsOfDocumentSQL).
+// rows are read through its room (refs.CheckResultsOfDocumentSQL). A read at a cut reads them
+// with no placement of the room's blocks (checkResultsStatementAt).
 func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]model.CheckResult, error) {
-	rows, err := q.Query(ctx, `
-		select `+checkResultColumns+`
-		from check_results
-		where `+refs.CheckResultsOfDocumentSQL("check_results", "$1::uuid")+`
-		order by check_block_id, created_at desc, id desc
-	`, artifactID)
+	rows, err := q.Query(ctx, checkResultsStatementAt(ctx), artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
@@ -50,6 +47,39 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
 	return results, nil
+}
+
+// checkResultsStatement reads the results of the checks of document $1, newest first by check
+// (loadCheckResults); checkResultsAtCutStatement is the statement of a read at a cut, which reads
+// every result keyed by the document or by its room at the cut whichever document of the room
+// holds its check block (refs.CheckResultsOfDocumentAtCutSQL). Its reader keeps the results of
+// the checks of the document's version at the cut alone, by block id (readIssueChecks): a result
+// of a check block that version holds is answered though the block stands in another document of
+// the room now, or in none, as the check stood in the document at the cut, where the present
+// placement would drop it.
+var (
+	checkResultsStatement      = checkResultsSelecting(refs.CheckResultsOfDocumentSQL("check_results", "$1::uuid"))
+	checkResultsAtCutStatement = checkResultsSelecting(refs.CheckResultsOfDocumentAtCutSQL("check_results", "$1::uuid"))
+)
+
+// checkResultsSelecting is checkResultsStatement with of, the test that a row is a result of a
+// check of the document.
+func checkResultsSelecting(of string) string {
+	return `
+		select ` + checkResultColumns + `
+		from check_results
+		where ` + of + `
+		order by check_block_id, created_at desc, id desc
+	`
+}
+
+// checkResultsStatementAt is checkResultsStatement, or at the cut ctx carries
+// checkResultsAtCutStatement.
+func checkResultsStatementAt(ctx context.Context) string {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return checkResultsAtCutStatement
+	}
+	return checkResultsStatement
 }
 
 func scanCheckResult(row pgx.Row) (model.CheckResult, error) {

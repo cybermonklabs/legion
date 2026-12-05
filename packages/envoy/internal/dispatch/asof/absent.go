@@ -60,6 +60,23 @@ const (
 	// E, for the content hash of a document's latest review and its source.
 	reasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
+	// E, for the document of an ask keyed by an issue room's tree.
+	reasonRoomPlacement = "The room's block index records only where a block stands now, and no event records a block's move between the documents of a room. " +
+		"So no record gives the document of the room that held this ask's block at the cut."
+	// E, for a digest of a document's version and the digest an approval stands against.
+	reasonDigestFill = "The fill writes the record digest of a version after the version is saved, with no event. " +
+		"No record gives the time of the fill, so no record gives which digest the version answered at the cut, or whether it still owed one."
+	// E, for the state of an approval that the digest decides, and the request that state hides or shows.
+	reasonApprovalDigest = "The approval of a query document stands while its review's digest is the digest of the document's latest version, " +
+		"and a read at a cut reads no digest, since the fill writes a version's digest with no event. " +
+		"So where the review names an older version than the latest, no record gives whether the approval stood at the cut, " +
+		"or whether the open request that the approval hides was shown."
+	// E, for the kind of a file or an image an upload made a document after the cut.
+	reasonConvertedFile = "An upload made this file or image the document of a role after the cut, in the transaction of the document's first Markdown version. " +
+		"Its versions at the cut store its bytes, and the read does not tell from them whether it was a file or an image then."
+	// E, for the role a document's query node gives it.
+	reasonQueryNodeMoved = "This document's role is its query node's, and the node moved after the cut, as an upload that makes a document of a role does. " +
+		"The read takes the role from the node as it stands now, so it does not give the role at the cut."
 	// P
 	reasonParts = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
 	// D
@@ -78,6 +95,13 @@ const (
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
 	// S
 	reasonBroadened = "Broadening reads search_term_stats, which counts only the present text. A past-time search does not broaden."
+	// S, for the block that a document hit of a search matched, and the link that names it.
+	reasonCutDocumentArm = "A search at a cut finds a document by its words in document_search, the one read of that table this release keeps. " +
+		"That table holds the words of each document and none of each block. So a document hit that only its words found names no block at the cut, " +
+		"in its block id or in its link."
+	// G and S, for the link of a search hit: an ask hit's link names the ask's typed block, which
+	// the reference graph gives, and a document hit's link the block its words matched.
+	reasonHitLink = reasonGraph + " " + reasonCutDocumentArm
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -104,6 +128,15 @@ const (
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (reasonPullRequest).
+// They include too the members the issue room (INFRA-1253) adds: the document of an ask keyed by
+// an issue room's tree, in each answer that gives it (askFields, an ask hit's artifact,
+// reasonRoomPlacement); the digests of a document's versions and of the latest one its approval
+// stands against, which the artifact read and the version read give (reasonDigestFill); the
+// state of an approval that the digest alone decides, with the request it hides or shows
+// (documentFields, reasonApprovalDigest); and the block of a document hit of a search that the
+// words alone found, with the hit's link, which names that block, since the present's keyword arm
+// answers the block node that matched and the keyword arm at a cut does not (searchFields,
+// reasonCutDocumentArm, reasonHitLink).
 //
 // The comment beside a route whose entry names no member of an ask's wording says why the route
 // gives none that can be unknown at the cut.
@@ -127,6 +160,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/open_asks/*/waiting_on_person", reasonProjectDefault},
 		{"/open_asks/*/approval/documents", reasonMigrationFill},
 		{"/open_asks/*/anchor/block_id", reasonAnchorBlockID},
+		{"/open_asks/*/block_artifact", reasonRoomPlacement},
 	}, documentFields("/artifacts/*"), askWordingFields("/open_asks/*")),
 	// An unpaged listing is an array of issues; a paged one holds them under issues. The listing
 	// counts an issue's open asks and resolve answers keys: neither gives an ask's wording.
@@ -174,20 +208,21 @@ var AbsentFields = map[string][]AbsentField{
 	},
 
 	// A document gives the id of an approval request's ask and no wording. A version's markdown,
-	// an ask's block in it too, is a record: the restore's settlement writes a new version.
+	// an ask's block in it too, is a record: the restore's settlement writes a new version. The
+	// artifact read (the four routes of one document) gives the digests too.
 	"GET /api/v1/issues/{key}/artifacts":               documentFields("/*"),
-	"GET /api/v1/issues/{key}/artifacts/{slug}":        documentFields(""),
+	"GET /api/v1/issues/{key}/artifacts/{slug}":        slices.Concat(documentFields(""), artifactDigestFields()),
 	"GET /api/v1/projects/{key}/artifacts":             documentFields("/*"),
-	"GET /api/v1/projects/{key}/artifacts/{slug}":      documentFields(""),
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}": documentFields(""),
-	"GET /api/v1/artifacts/{id}":                       documentFields(""),
+	"GET /api/v1/projects/{key}/artifacts/{slug}":      slices.Concat(documentFields(""), artifactDigestFields()),
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": slices.Concat(documentFields(""), artifactDigestFields()),
+	"GET /api/v1/artifacts/{id}":                       slices.Concat(documentFields(""), artifactDigestFields()),
 	// ?blocks=true gives the blocks, each as the block routes give it.
 	"GET /api/v1/artifacts/{id}/text": slices.Concat([]AbsentField{
 		{"/token", reasonNoToken},
 	}, blockFields("/blocks/*")),
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":   blockFields("/*"),
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": blockFields("/*"),
-	"GET /api/v1/artifacts/{id}/versions/{number}":       {},
+	"GET /api/v1/artifacts/{id}/versions/{number}":       {{"/digest", reasonDigestFill}},
 
 	// A check names no ask.
 	"GET /api/v1/issues/{key}/results": {
@@ -283,7 +318,8 @@ func postFields(prefix string, attempt []string) []AbsentField {
 
 // askFields are the fields of an ask at prefix. The block id of the ask's anchor is absent where
 // the backfill of anchor blocks wrote it with no event that dates it
-// (AskAnchorBlocksNotGivenStatement).
+// (AskAnchorBlocksNotGivenStatement). The document of an ask keyed by an issue room's tree is
+// absent at every cut: the room's block index records only where its block stands now.
 func askFields(prefix string) []AbsentField {
 	return append([]AbsentField{
 		{prefix + "/referenced_by_count", reasonGraph},
@@ -293,6 +329,7 @@ func askFields(prefix string) []AbsentField {
 		{prefix + "/waiting_on_person", reasonProjectDefault},
 		{prefix + "/approval/documents", reasonMigrationFill},
 		{prefix + "/anchor/block_id", reasonAnchorBlockID},
+		{prefix + "/block_artifact", reasonRoomPlacement},
 	}, askWordingFields(prefix)...)
 }
 
@@ -324,12 +361,33 @@ func routeReachFields(prefix string) []AbsentField {
 
 // documentFields are the fields of a document at prefix: the documents of the approval request
 // that its approval awaits, and the content hash of its latest review and that hash's source,
-// which the fill at boot pinned with no event at a time that no record gives.
+// which the fill at boot pinned with no event at a time that no record gives; the state of an
+// approval of a query document whose review names an older version than the latest, which the
+// digest alone decides, with the open request that state hides or shows (its ask, who asked and
+// whose turn it is, beside its documents); the kind of a file or an image an upload made a
+// document after the cut; and the role of a document whose query node moved after the cut.
 func documentFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/approval/documents", reasonMigrationFill},
 		{prefix + "/approval/content_sha256", reasonReviewHashFill},
 		{prefix + "/approval/content_sha256_source", reasonReviewHashFill},
+		{prefix + "/approval/state", reasonApprovalDigest},
+		{prefix + "/approval/ask_id", reasonApprovalDigest},
+		{prefix + "/approval/requested_by", reasonApprovalDigest},
+		{prefix + "/approval/waiting_on", reasonApprovalDigest},
+		{prefix + "/kind", reasonConvertedFile},
+		{prefix + "/role", reasonQueryNodeMoved},
+	}
+}
+
+// artifactDigestFields are the digests the artifact read answers of a document, which no read at
+// a cut reads: each version's, and the latest version's that its approval stands against, with
+// whether that version still owes it.
+func artifactDigestFields() []AbsentField {
+	return []AbsentField{
+		{"/versions/*/digest", reasonDigestFill},
+		{"/approval/current_sha256", reasonDigestFill},
+		{"/approval/digest_owed", reasonDigestFill},
 	}
 }
 
@@ -348,15 +406,22 @@ func blockFields(prefix string) []AbsentField {
 
 // searchFields are the fields of a search answer. An ask hit's href links the ask's typed block
 // only while the block is a node of the reference graph, which is the graph now: it is left out
-// where the block's document changed after the cut. An ask hit's snippet, and its tree in an
-// answer with display trees, come from the keyword table's version of the ask at the cut, which
-// holds the wording of the ask's newest event at the cut: they are left out where the ask's
-// wording at the cut no record gives (AsksWordingUnknownStatement). The plan's list names the
-// snippet tree, and not the snippet.
+// where the block's document changed after the cut. An ask hit keyed by an issue room's tree
+// leaves out its href and its document (artifact): the room's block index records only where its
+// block stands now. An ask hit's snippet, and its tree in an answer with display trees, come from
+// the keyword table's version of the ask at the cut, which holds the wording of the ask's newest
+// event at the cut: they are left out where the ask's wording at the cut no record gives
+// (AsksWordingUnknownStatement). The plan's list names the snippet tree, and not the snippet. A
+// document hit's block, and its href, which links that block, are left out where the keyword list
+// alone found the document: the keyword arm at a cut reads document_search, which names no block
+// (R17 of the issue-tree spec, which keeps that read for a search at a cut for this release),
+// where the present's arm answers the block node that matched.
 func searchFields() []AbsentField {
 	return []AbsentField{
 		{"/query/broadened", reasonBroadened},
-		{"/results/*/href", reasonGraph},
+		{"/results/*/href", reasonHitLink},
+		{"/results/*/artifact", reasonRoomPlacement},
+		{"/results/*/block_id", reasonCutDocumentArm},
 		{"/results/*/snippet", reasonAskWording},
 		{"/results/*/snippet_tree", reasonAskWording},
 	}

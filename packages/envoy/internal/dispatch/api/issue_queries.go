@@ -1672,7 +1672,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.queries {
-		first.Queue(issueQueriesStatement, key).Query(func(rows pgx.Rows) error {
+		first.Queue(issueQueriesStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueQueries(rows, key)
 			read.queries = scanned
 			return err
@@ -1686,7 +1686,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.openAsks {
-		first.Queue(listIssueAsksQueryOpen, key).Query(func(rows pgx.Rows) error {
+		first.Queue(askStatementAt(ctx, listIssueAsksQueryOpen), key).Query(func(rows pgx.Rows) error {
 			scannedAsks, scannedReplies, err := scanAskReads(rows)
 			read.asks, read.replies = scannedAsks, scannedReplies
 			return err
@@ -1867,8 +1867,13 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 // is the term of the keys whose chains the terms climb, links the columns after every one
 // scanIssueRow scans ("" for none), where the issues the statement answers, advances the terms
 // that answer `advances`, components the terms that answer `comp`, and atCut selects the
-// historical decisions document predicate.
+// historical decisions document predicate and the cut's form of the Verification document and the
+// plan (issueQueryDocumentAtCutSQL).
 func issueRowSelect(subjects, links, where, advances, components string, atCut bool) string {
+	queryDocument := issueQueryDocumentSQL
+	if atCut {
+		queryDocument = issueQueryDocumentAtCutSQL
+	}
 	return `
 		with recursive subjects as (` + subjects + `),
 		` + advances + `,
@@ -1883,8 +1888,8 @@ func issueRowSelect(subjects, links, where, advances, components string, atCut b
 		       ` + refs.IssuePriorityColumns + `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
-		       coalesce(` + issueQueryDocumentSQL("i.key", graphstore.QueryVerification) + `, ''),
-		       coalesce(` + issueQueryDocumentSQL("i.key", graphstore.QueryPlan) + `, ''),
+		       coalesce(` + queryDocument("i.key", graphstore.QueryVerification) + `, ''),
+		       coalesce(` + queryDocument("i.key", graphstore.QueryPlan) + `, ''),
 		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + issueClaimColumns + `,
 		       ` + issueProgressColumns + `,

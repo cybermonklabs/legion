@@ -89,6 +89,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 		if approval := read.Artifacts[index].Approval; approval != nil {
 			approvalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
 		}
+		kindAndRoleAtTheCut(ctx, read.Artifacts[index].Artifact, artifact(index))
 	}
 	_, err = s.askFieldsAtTheCut(ctx, asks, elementsOf("/open_asks"), trees)
 	return err
@@ -193,7 +194,12 @@ func (s *server) tasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 //   - the block id of the ask's anchor, where the shadow gives an anchor that names no block and
 //     the backfill of anchor blocks may have written its block id before the cut with no event
 //     (reason E, asof.AskAnchorBlocksNotGivenStatement). The statement is sent only where an ask
-//     holds such an anchor.
+//     holds such an anchor;
+//   - block_artifact, the document of an ask keyed by an issue room's tree, whose block's
+//     document the read at a cut reads none of (askStatementAt, refs.AskBlockDocumentAtCutSQL):
+//     the room's block index records only where the block stands now. Such an ask carries a block
+//     id and, at the cut, no block document, which an ask of the present never does
+//     (blockArtifactOf).
 //
 // It answers the ids of the asks whose anchor's block id it left out: the read of one ask leaves
 // out the place of that ask's block too (getAsk, anchorAtTheCut). A request at no cut leaves out
@@ -236,6 +242,9 @@ func (s *server) askFieldsAtTheCut(ctx context.Context, asks []model.Ask, at fun
 		}
 		if undatedBlocks[ask.ID] {
 			leaveOut(ctx, place+"/anchor/block_id")
+		}
+		if ask.BlockID != nil && ask.BlockArtifactID == nil {
+			leaveOut(ctx, place+"/block_artifact")
 		}
 	}
 	return undatedBlocks, nil

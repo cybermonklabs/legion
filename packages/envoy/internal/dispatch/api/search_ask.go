@@ -17,7 +17,7 @@ import (
 // settlement retracted while it was answered keeps its answer nowhere else; those events are read
 // only when the page holds a resolved ask. One query reads every ask hit's row and node, and a page
 // with no ask hit reads nothing. An ask removed after the search ran has no row left and keeps Ask
-// and Author nil.
+// and Author nil. A search at a cut reads the asks in the query's cut form (askStatementAt).
 func (s *server) attachAskStates(ctx context.Context, q queryer, results []model.SearchResult, reader *displayTreeReader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
@@ -31,7 +31,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []model
 		return nil
 	}
 
-	rows, err := q.Query(ctx, `select `+docs.AskColumns+`, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, askIDs)
+	rows, err := q.Query(ctx, askStatementAt(ctx, `select `+docs.AskColumns+`, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`), askIDs)
 	if err != nil {
 		return fmt.Errorf("load search ask states: %w", err)
 	}

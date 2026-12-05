@@ -285,7 +285,7 @@ describe("each read command with and without --as-of", () => {
       parts: [],
       fields: [
         "the broadened query",
-        "the link of each ask hit whose document changed since",
+        "the link of each ask hit whose document changed since and of each document hit that only its words found",
         "the snippet of each ask hit whose wording a restore changed",
       ],
     });

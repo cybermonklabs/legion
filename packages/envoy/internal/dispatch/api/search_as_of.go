@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -446,6 +445,13 @@ var searchAsOfAskProject = `coalesce(i.project_key, (
 // statement for `issue` at the newest event of a copy of production's event log, to find the
 // documents whose newest version came later, of which that cut has none. Both arms carry the
 // present arm's columns, filters and rank.
+//
+// Both arms keep the documents the present arm can answer: a doc and no issue's decisions query
+// (searchTermDocument), a view over decision nodes and not a document (R6 and R8 of the issue-tree
+// spec). The decisions query holds no block, so no node_search row of the present arm names it,
+// but its versions print each question ask of its issue by the ask's question (docs'
+// renderDecisions), and document_search holds their words: read as any doc, a search at a cut
+// found the decisions query by a word of an ask that the present finds as the ask alone.
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -457,7 +463,7 @@ func searchAsOfDocumentLegs(cut string) string {
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= ` + cut +
+   where ` + searchTermDocument("a") + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2) and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
@@ -468,7 +474,7 @@ func searchAsOfDocumentLegs(cut string) string {
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and d.created_at > ` + cut + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2)` +
+   where ` + searchTermDocument("a") + ` and d.created_at > ` + cut + ` and v.search @@ q.tsq and ($2 = '' or p.key = $2)` +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
 }
 
@@ -538,6 +544,20 @@ page as (
       offset 0
     ) shown_comment on true
 )`
+
+// searchPageBlockTexts is the test searchPageAndTailReading reads a document hit's block texts by,
+// over document_block_texts aliased x and the hit's document r.artifact_id: at the present
+// (shown empty) the rows of the blocks the document's room places in it now
+// (refs.DocumentRoomTextsSQL); at a cut (shown, searchAsOfShown) the rows under the document or
+// its room at the cut with no placement (refs.DocumentRoomTextsAtCutSQL), since no record gives
+// which document of a room held a block at the cut. The page names each block by its id, the
+// blocks the hit's window covers, and block ids are unique across a room.
+func searchPageBlockTexts(shown string) string {
+	if shown != "" {
+		return refs.DocumentRoomTextsAtCutSQL("x", "r.artifact_id")
+	}
+	return refs.DocumentRoomTextsSQL("x", "r.artifact_id")
+}
 
 // searchAsOfQuery is searchQuery at the cut of versions: the same parameters, the acting
 // credential at searchSeenParam among them, over the keyword legs at the cut
@@ -965,22 +985,24 @@ func searchAsOfVersionThen(kind, post, cut string) string {
 }
 
 // searchAskBlocksMovedStatement reads, of the asks whose ids $1 holds (uuid[]), the id of each
-// ask whose href a search at the cut leaves out. One is an ask whose typed block at the cut (the
-// asks shadow) is in a document whose newest version at the cut (the artifact_versions shadow) is
-// not its present newest version (public.artifact_versions). The graph indexes each document's
-// newest version, so the graph now holds the nodes of the document at the cut for every other
-// such ask's block.
+// ask whose href a search at the cut leaves out, and whether the ask is keyed by an issue room's
+// tree, whose document the search at the cut leaves out too. One is an ask whose typed block at
+// the cut (the asks shadow) is in a document whose newest version at the cut (the
+// artifact_versions shadow) is not its present newest version (public.artifact_versions). The
+// graph indexes each document's newest version, so the graph now holds the nodes of the document
+// at the cut for every other such ask's block.
 //
 // The other is every ask keyed by an issue room's tree artifact (its block_artifact_id, which is
-// no doc), an ask of a converted issue. Its href names the document of the room whose fragment
-// holds its block, and the room's block index (issue_room_blocks) records only where the block
-// stands now: no table a read at a cut may read (asof.CutReadTables) gives the document that held
-// it at the cut, and its present placement is no proof of that one. The link the shown row would
-// give it in that document's place is the tree's, which no reader opens as a document, so a search
-// at a cut gives such an ask no href.
-const searchAskBlocksMovedStatement = `select k.id::text from asks k
+// no doc), an ask of a converted issue. Its href and its document name the document of the room
+// whose fragment holds its block, and the room's block index (issue_room_blocks) records only
+// where the block stands now: no table a read at a cut may read (asof.CutReadTables) gives the
+// document that held it at the cut, and its present placement is no proof of that one. The
+// document and the link the shown row would give it in that document's place are the tree's,
+// which no reader opens as a document, so a search at a cut gives such an ask neither.
+const searchAskBlocksMovedStatement = `select k.id::text, keyed.room from asks k
+	cross join lateral (select exists (select 1 from artifacts room where room.id = k.block_artifact_id and room.kind <> 'doc') as room) keyed
 	where k.id = any($1::uuid[]) and k.block_artifact_id is not null
-	  and (exists (select 1 from artifacts room where room.id = k.block_artifact_id and room.kind <> 'doc')
+	  and (keyed.room
 	       or k.block_id is not null
 	          and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	              is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id))`
@@ -993,6 +1015,9 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 //     (askBlockNodeSQL), and the graph is the graph now, which no record holds at the cut for that
 //     document; and no record a read at a cut may read places a room's block in its document then.
 //     Every other ask hit's link is the one the graph gave at the cut.
+//   - the document (artifact), where the ask is keyed by an issue room's tree: the present read
+//     names the document of the room that holds the block now (refs.AskBlockDocumentSQL), which no
+//     record gives at the cut, and the shown row names the tree.
 //   - the snippet, and its tree where the answer carries display trees (trees), where the ask's
 //     wording at the cut no record gives (reason E, asof.AsksWordingUnknownStatement). The snippet
 //     is cut from the ask as the asks shadow gives it at the cut (searchAsOfTexts), whose wording
@@ -1022,8 +1047,14 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchR
 	if err != nil {
 		return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
 	}
-	moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	// moved holds each ask whose href is left out, and whether it is keyed by a room's tree.
+	moved := map[string]bool{}
+	var id string
+	var keyed bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &keyed}, func() error {
+		moved[id] = keyed
+		return nil
+	}); err != nil {
 		return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
 	}
 	wordingUnknown, err := s.idsReadAtTheCut(ctx, asof.AsksWordingUnknownStatement, asks, cut)
@@ -1035,8 +1066,11 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchR
 			continue
 		}
 		place := "/results/" + strconv.Itoa(index)
-		if slices.Contains(moved, result.ID) {
+		if roomKeyed, left := moved[result.ID]; left {
 			leaveOut(ctx, place+"/href")
+			if roomKeyed {
+				leaveOut(ctx, place+"/artifact")
+			}
 		}
 		if wordingUnknown[result.ID] {
 			leaveOut(ctx, place+"/snippet")
@@ -1046,6 +1080,24 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchR
 		}
 	}
 	return nil
+}
+
+// searchDocumentBlocksAtTheCut names, in a search at a cut, the block of each document hit of
+// results that names none as left out (/results/<n>/block_id), and the hit's link with it
+// (/results/<n>/href). The keyword arm of the present answers the block node that matched (R17 of
+// the issue-tree spec, searchDocumentKeywordLeg), and the hit's link names that block
+// (searchHref's #b- fragment). The keyword arm at a cut reads document_search, R17's one exception
+// for this release (searchAsOfDocumentLegs), which holds each document's vector and no block's,
+// so a document hit that the keyword list alone found names no block at the cut, in its block_id
+// or in its link. A document hit that a meaning window found names the window's block at the cut
+// as at the present, and keeps both. A request at no cut leaves out nothing (leaveOut).
+func searchDocumentBlocksAtTheCut(ctx context.Context, results []model.SearchResult) {
+	for index, result := range results {
+		if result.Kind == "document" && result.BlockID == nil {
+			place := "/results/" + strconv.Itoa(index)
+			leaveOut(ctx, place+"/block_id", place+"/href")
+		}
+	}
 }
 
 // writeSearchNotFilled refuses a search at a cut that the keyword table's fill has not reached

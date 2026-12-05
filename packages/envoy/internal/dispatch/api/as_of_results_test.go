@@ -400,9 +400,11 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	if latest := latestVersion(t, database, document).Number; latest != number {
 		t.Fatalf("the re-index wrote version %d, want none past version %d", latest, number)
 	}
+	// The block index records the text under the room the document is edited in
+	// (refs.DocumentRoomSQL), at the document's own version, as respellVerification wrote it.
 	var kept string
 	if err := database.Pool.QueryRow(t.Context(), `
-		select text from document_block_texts where artifact_id = $1 and block_id = 'k1' and version = $2
+		select text from document_block_texts where artifact_id = `+refs.DocumentRoomSQL("$1::uuid")+` and block_id = 'k1' and version = $2
 	`, document, number).Scan(&kept); err != nil || kept != respelledCheckBlock {
 		t.Fatalf("after the re-index the text recorded of check k1 at version %d is %q (%v), want the other renderer's %q kept",
 			number, kept, err, respelledCheckBlock)

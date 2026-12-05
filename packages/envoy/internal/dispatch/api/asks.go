@@ -1326,13 +1326,14 @@ func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([
 }
 
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
-// ask.* event payloads, it carries WaitingOn for an open ask.
+// ask.* event payloads, it carries WaitingOn for an open ask. A read at a cut reads it in its cut
+// form (askStatementAt).
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
-	ask, _, err := scanAskRead(q.QueryRow(ctx, `
+	ask, _, err := scanAskRead(q.QueryRow(ctx, askStatementAt(ctx, `
 		select `+askReadColumns+`
 		`+askReadFrom+`
 		where a.id = $1
-	`, id))
+	`), id))
 	if err != nil {
 		return model.Ask{}, err
 	}
@@ -1406,9 +1407,10 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 // queryAskReads runs statement, an askReadColumns query, and answers its asks in the order it
 // lists them, each with its details (loadAskDetails), and the newest reply in each ask's thread
 // keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an issue's ask page
-// (readAskThreadPage) read through it.
+// (readAskThreadPage) read through it. A read at a cut runs the statement's cut form
+// (askStatementAt).
 func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
-	rows, err := q.Query(ctx, statement, args...)
+	rows, err := q.Query(ctx, askStatementAt(ctx, statement), args...)
 	if err != nil {
 		return nil, nil, err
 	}

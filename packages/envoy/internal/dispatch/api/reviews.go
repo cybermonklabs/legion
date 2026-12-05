@@ -118,16 +118,31 @@ func (s *server) loadReviews(ctx context.Context, q queryer, artifactID string) 
 // it (docs.ReviewStandJoin, docs.ReviewStandColumns), which the join reads for those rows alone:
 // for a document that is no query node of a converted issue it reads no digest, so the approval
 // read of an upload, a project's document or an unconverted issue's costs what it always cost.
-// scanLatestReviews reads its rows.
-var latestReviewsStatement = `
-		select ` + docs.ReviewReadColumns + `, ` + docs.ReviewStandColumns + `
-		from artifact_reviews` + docs.ReviewStandJoin + `
+// scanLatestReviews reads its rows. latestReviewsAtCutStatement is the statement of a read at a
+// cut, which reads no digest and no definition (docs.ReviewStandJoinAtCut,
+// docs.ReviewStandColumnsAtCut), and takes a document for a query document only where the records
+// give that its node was its query node then: of the review's row of artifact_review_carries it
+// reads carried_from_version alone (docs.ReviewReadColumns), which the review's own write, or the
+// backfill from the review's own reason, wrote once.
+var (
+	latestReviewsStatement      = latestReviewsSelecting(docs.ReviewStandJoin, docs.ReviewStandColumns)
+	latestReviewsAtCutStatement = latestReviewsSelecting(docs.ReviewStandJoinAtCut, docs.ReviewStandColumnsAtCut)
+)
+
+// latestReviewsSelecting is latestReviewsStatement with join, the lateral join of stand
+// (docs.ReviewStandJoin or docs.ReviewStandJoinAtCut), and stand, the columns of what the gate
+// compares (docs.ReviewStandColumns or docs.ReviewStandColumnsAtCut).
+func latestReviewsSelecting(join, stand string) string {
+	return `
+		select ` + docs.ReviewReadColumns + `, ` + stand + `
+		from artifact_reviews` + join + `
 		where artifact_reviews.id in (
 			select distinct on (artifact_id) id
 			from artifact_reviews where artifact_id = any($1::uuid[])
 			order by artifact_id, ` + model.ReviewOrder + `
 		)
 	`
+}
 
 // latestReview is a document's newest review as latestReviewsStatement reads it, with what the
 // gate compares of it (docs.ApprovalStand).
@@ -198,15 +213,20 @@ func approvalTargets(artifacts []*model.Artifact) ([]string, map[string]*model.A
 }
 
 // scanLatestReviews reads the rows latestReviewsStatement returns into latestReviews, keyed by
-// document id. Its rows always come from a batch (queueApprovals queues the statement), whose own
-// execution error comes out of the last rows.Err(), unwrapped; the leading check names the read
-// for an error pgx recorded before this callback ran.
-func scanLatestReviews(rows pgx.Rows, latestReviews map[string]latestReview) error {
+// document id, or, at a cut (atCut), latestReviewsAtCutStatement's (docs.ScanReviewStandAtCut).
+// Its rows always come from a batch (queueApprovals queues the statement), whose own execution
+// error comes out of the last rows.Err(), unwrapped; the leading check names the read for an
+// error pgx recorded before this callback ran.
+func scanLatestReviews(rows pgx.Rows, latestReviews map[string]latestReview, atCut bool) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load latest reviews: %w", err)
 	}
+	scan := docs.ScanReviewStand
+	if atCut {
+		scan = docs.ScanReviewStandAtCut
+	}
 	for rows.Next() {
-		review, stand, err := docs.ScanReviewStand(rows)
+		review, stand, err := scan(rows)
 		if err != nil {
 			return err
 		}
@@ -269,10 +289,21 @@ func scanOpenApprovalRequests(rows pgx.Rows, requests map[string]openApprovalReq
 // approval reads that state: each reads its versions without their digests (loadArtifact), so its
 // approval is judged at the latest version, and the review routes fill the owed digest first
 // (queueApprovalReviews).
+//
+// At a cut (atCut) no statement reads a digest (docs.ReviewStandColumnsAtCut, and the versions
+// with none), so every approval is judged by the version rule, which R14's digest gives too for a
+// review of the latest version. Of a query document of a converted issue whose newest review is
+// an approval of an older version, the digest alone says whether the approval stood at the cut,
+// and the version rule would say stale where it may have stood; and of a document that is a query
+// node now whose node moved after the cut (docs.ApprovalStand.QueryUndated), the read does not
+// tell which rule judged it then. Either's state is marked unknown
+// (model.ArtifactApproval.StateUnknown), with the request it hides or shows, which the answer
+// leaves out (approvalAtTheCut).
 func applyApprovals(
 	byID map[string]*model.Artifact,
 	latestReviews map[string]latestReview,
 	requests map[string]openApprovalRequest,
+	atCut bool,
 ) {
 	for _, artifact := range byID {
 		latest := 0
@@ -317,6 +348,7 @@ func applyApprovals(
 			default:
 				approval.State = "stale"
 			}
+			approval.StateUnknown = atCut && (stand.Query || stand.QueryUndated) && review.State == "approved" && !artifact.Retired && review.Version != latest
 		}
 		if request, ok := requests[artifact.ID]; ok && approval.State != "approved" {
 			author := request.author
@@ -351,7 +383,8 @@ func newestKnownDigest(versions []model.Version) *string {
 // artifacts, and returns the apply that fills each document's Approval once the batch is closed.
 // The apply reads each document's Versions (applyApprovals), so a caller that queues those too
 // applies them first (queueArtifactDetails). No document queues nothing and its apply fills
-// nothing. A read at the cut ctx carries finds the open requests then, with each request whose
+// nothing. A read at the cut ctx carries reads the latest reviews with no digest
+// (latestReviewsAtCutStatement) and finds the open requests then, with each request whose
 // documents no record at the cut gives (openApprovalAsksAtCutStatement).
 func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
 	ids, byID := approvalTargets(artifacts)
@@ -360,17 +393,18 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 	}
 	latestReviews := map[string]latestReview{}
 	requests := map[string]openApprovalRequest{}
-	b.Queue(latestReviewsStatement, ids).Query(func(rows pgx.Rows) error {
-		return scanLatestReviews(rows, latestReviews)
-	})
-	openRequests := openApprovalAsksStatement
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		openRequests = openApprovalAsksAtCutStatement
+	_, atCut := asof.CutFrom(ctx)
+	reviews, openRequests := latestReviewsStatement, openApprovalAsksStatement
+	if atCut {
+		reviews, openRequests = latestReviewsAtCutStatement, openApprovalAsksAtCutStatement
 	}
+	b.Queue(reviews, ids).Query(func(rows pgx.Rows) error {
+		return scanLatestReviews(rows, latestReviews, atCut)
+	})
 	b.Queue(openRequests, ids).Query(func(rows pgx.Rows) error {
 		return scanOpenApprovalRequests(rows, requests)
 	})
-	return func() { applyApprovals(byID, latestReviews, requests) }
+	return func() { applyApprovals(byID, latestReviews, requests, atCut) }
 }
 
 // attachApprovals fills Approval for every document in place, sending queueApprovals's two

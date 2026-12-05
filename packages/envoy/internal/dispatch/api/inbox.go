@@ -156,7 +156,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	// A read at a cut reads each ask's block document in its cut form (askStatementAt).
+	rows, err := s.deps.Store.Pool.Query(r.Context(), askStatementAt(r.Context(), `
 		with recursive subjects as (
 			select distinct i.key
 			from asks a
@@ -175,7 +176,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
 		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
 		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
+	`), args...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -47,17 +48,60 @@ const ReviewReadColumns = ReviewColumns + `, (select carried_from_version from a
 // of a converted issue - its issue holds an issue_trees row and its node carries the supertag query
 // - stand.retired whether it is retired, and stand.latest its newest version. A caller joins it
 // after it has picked the review it reads, so it runs once per document and not once per review.
-var ReviewStandJoin = `
+//
+// ReviewStandJoinAtCut is ReviewStandJoin in a statement bound at a cut (asof.Bind). It reads the
+// issue_trees row beside its tree's row in the artifacts shadow, so only where the tree stood at
+// the cut: a conversion writes the tree and makes the issue's documents query nodes in one
+// transaction (docs' writeTree, writeQueries), so a document of an issue converted after the cut
+// is no query document at the cut (asof.CutReadTables, issue_trees). stand.query is true only
+// where the records give that the document was its query node at the cut
+// (QueryNodeDatedAtCutSQL), and stand.undated where it is a query node of a converted issue now
+// whose node moved after the cut, so its row does not tell whether it was one then.
+var (
+	ReviewStandJoin = reviewStandJoin(`t.issue_key is not null and n.id is not null as query`,
+		`t.issue_key = a.issue_key`)
+	ReviewStandJoinAtCut = reviewStandJoin(`t.issue_key is not null and n.id is not null and `+QueryNodeDatedAtCutSQL("n", "a")+` as query,
+		       t.issue_key is not null and n.id is not null and not `+QueryNodeDatedAtCutSQL("n", "a")+` as undated`,
+		`t.issue_key = a.issue_key and exists (select 1 from artifacts issue_tree where issue_tree.id = t.artifact_id)`)
+)
+
+// reviewStandJoin is ReviewStandJoin with query, the select list's first columns, what it says
+// of the document's query node, and tree, the condition its issue_trees row is joined on.
+func reviewStandJoin(query, tree string) string {
+	return `
 	left join lateral (
-		select t.issue_key is not null and n.id is not null as query,
+		select ` + query + `,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id) as retired,
 		       a.ref_key,
 		       (select max(v.number) from artifact_versions v where v.artifact_id = a.id) as latest
 		from artifacts a
-		left join issue_trees t on t.issue_key = a.issue_key
+		left join issue_trees t on ` + tree + `
 		left join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "a") + `
 		where a.id = artifact_reviews.artifact_id
 	) stand on true`
+}
+
+// QueryNodeDatedAtCutSQL is true, in a statement bound at a cut (asof.Bind), of the graph_nodes
+// row aliased node, the query node of the artifacts row aliased artifact (graphstore.QueryNodeSQL),
+// where the records give that it was that query node at the cut. A node's supertag and attributes
+// change only by a move of its row (graphstore's nodeMove), which writes the row's source_event,
+// the event that caused the move; a write that keeps the cause moves the state alone
+// (graphstore.PlanState). So a node whose source_event is an event at or before the cut (the
+// events shadow) held then the supertag and the query value it holds now. A query node at the
+// sentinel (graphstore.NoEvent) was made one with its artifacts row, which the artifacts shadow
+// gives at the cut, or by its issue's conversion (writeQueries, writeDecisionsQuery), which writes
+// the issue's tree in the same transaction (writeTree), so it was one at the cut where that tree
+// stood then (issue_trees, beside the tree's row in the artifacts shadow). Every other query node
+// moved after the cut, and its row does not tell what it was before: QueueConvertedDocument makes
+// a file, an image or a document with no role a query node under the event of the upload that
+// converts it. A later write may give a node at the sentinel its own cause and move nothing else
+// (graphstore's append), which can only make a node that was that query node then read as one
+// that moved.
+func QueryNodeDatedAtCutSQL(node, artifact string) string {
+	return `(exists (select 1 from events node_moved where node_moved.id = ` + node + `.source_event)
+		or ` + node + `.source_event = ` + strconv.FormatInt(graphstore.NoEvent, 10) + ` and exists (select 1 from issue_trees dated_tree
+			join artifacts dated_tree_row on dated_tree_row.id = dated_tree.artifact_id where dated_tree.issue_key = ` + artifact + `.issue_key))`
+}
 
 // reviewPin selects, of the artifact_reviews row unaliased, the digest the review stands on, which
 // every gate compares with the digest of the current query (R14): the record's digest on its row
@@ -122,15 +166,35 @@ const ReviewStandColumns = `coalesce(stand.query, false), coalesce(stand.retired
 	case when stand.query and stand.latest is not null then artifact_version_text_sha256(artifact_reviews.artifact_id, stand.latest) end,
 	coalesce(stand.latest, 0), case when stand.query then not ` + sameStandingDefinition + ` else false end`
 
+// ReviewStandColumnsAtCut is ReviewStandColumns in a statement bound at a cut (asof.Bind), over
+// stand as ReviewStandJoinAtCut reads it: whether the records give that the document was a query
+// node of a converted issue at the cut and whether it was retired then, its newest version at the
+// cut, no digest and no definition, which no statement at a cut reads, and last whether it is a
+// query node now whose node moved after the cut (ApprovalStand.QueryUndated). The review's pin
+// (reviewPin) reads the record's digest that the fill writes into artifact_review_carries after
+// the review with no record of when, and the digest of the current query
+// (artifact_version_text_sha256) the record's digest that the fill writes into version_renders the
+// same way, and the function reads artifact_versions by its bare name, which a read at a cut may
+// read only through its shadow. So ScanReviewStandAtCut reads a nil Pin and Current, and
+// ApprovalStand.Approves the version rule, which the read at a cut answers only where R14's digest
+// would answer the same: a review of the newest version (api's applyApprovals, which leaves out
+// the state of every other approval of a document that is, or may have been, a query document at
+// the cut).
+const ReviewStandColumnsAtCut = `coalesce(stand.query, false), coalesce(stand.retired, false), null::text, null::text, coalesce(stand.latest, 0), false,
+	coalesce(stand.undated, false)`
+
 // ApprovalStand is what a gate compares of a document's newest review (R14, T14 of the issue-tree
 // plan): Query, whether the document is a query node of a converted issue, Retired, whether it is
 // retired, and for such a query document Pin, the digest the review stands on, and Current, the
-// digest of the current query (ReviewStandColumns).
+// digest of the current query (ReviewStandColumns). QueryUndated is set by a read at a cut alone
+// (ScanReviewStandAtCut), for a document that is a query node now whose node moved after the cut:
+// the read does not tell whether it was a query document then.
 type ApprovalStand struct {
 	Query, Retired      bool
 	Pin, Current        *string
 	Latest              int
 	DifferentDefinition bool
+	QueryUndated        bool
 }
 
 // Approves reports whether an approval of version, read beside the document's version latest,
@@ -154,6 +218,13 @@ func (stand ApprovalStand) Approves(version, latest int) bool {
 // ScanReview decodes one ReviewColumns row.
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	return scanReview(row, false)
+}
+
+// ScanReviewStandAtCut reads ReviewReadColumns and then ReviewStandColumnsAtCut, a read at a cut.
+func ScanReviewStandAtCut(row pgx.Row) (model.ArtifactReview, ApprovalStand, error) {
+	var stand ApprovalStand
+	review, err := scanReview(row, true, &stand.Query, &stand.Retired, &stand.Pin, &stand.Current, &stand.Latest, &stand.DifferentDefinition, &stand.QueryUndated)
+	return review, stand, err
 }
 
 // ScanReviewWithCarry reads ReviewReadColumns. Only a missing carry row falls back to the

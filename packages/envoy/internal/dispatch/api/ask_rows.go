@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,6 +36,35 @@ var askRowFrom = `from asks a
 	left join artifacts ba on ba.id = ` + refs.AskBlockDocumentSQL("a") + `
 	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
 	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
+
+// askBlockDocument is the reading of the block document of the ask aliased a that askRowColumns
+// (through docs.AskColumns) and askRowFrom hold, and askBlockDocumentAtCut its form in a read at a
+// cut (refs.AskBlockDocumentAtCutSQL), which names no document for an ask keyed by an issue
+// room's tree and reads no issue_room_blocks row. askStatementsAtCut holds the cut form of each
+// statement askStatementAt has given one, keyed by the statement.
+var (
+	askBlockDocument      = refs.AskBlockDocumentSQL("a")
+	askBlockDocumentAtCut = refs.AskBlockDocumentAtCutSQL("a")
+	askStatementsAtCut    sync.Map
+)
+
+// askStatementAt is statement, a read of asks aliased a that selects askRowColumns or
+// docs.AskColumns, as the read ctx carries sends it: statement itself at no cut, and at a cut its
+// form with each reading of an ask's block document in its cut form (askBlockDocumentAtCut). Which
+// document of an issue room held such an ask's block at the cut no record gives, so the read names
+// none, and askFieldsAtTheCut leaves the ask's block_artifact out. Each statement's cut form is
+// made once and kept (askStatementsAtCut): the statements are this package's own, a closed set.
+func askStatementAt(ctx context.Context, statement string) string {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return statement
+	}
+	if cut, held := askStatementsAtCut.Load(statement); held {
+		return cut.(string)
+	}
+	cut := strings.ReplaceAll(statement, askBlockDocument, askBlockDocumentAtCut)
+	askStatementsAtCut.Store(statement, cut)
+	return cut
+}
 
 // newestReply selects the newest comment in the thread of the ask aliased a: the one that
 // committed last, since a comment's created_at is when its insert ran (migration 0065) and every

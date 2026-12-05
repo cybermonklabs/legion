@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +28,10 @@ import (
 // version - each one written before the tree was rendered from at all among them - answers the
 // markdown it stores, byte for byte, and says so. A version whose markdown is null holds no bytes,
 // and says that rather than answering an empty document. The boundary is the row and not a clock:
-// no tuple, whatever it is dated, moves a version that holds no row off its stored bytes.
+// no tuple, whatever it is dated, moves a version that holds no row off its stored bytes. A read at
+// a cut takes no fact off a tuple (the graph_tuples shadow holds no row, asof), so there every
+// version answers the markdown it stores: a version that renders from the tree stores that render,
+// byte for byte, or its row holds no time (tree_mismatch).
 
 // RenderSource is what a Rendering's bytes are, as the version routes name it in their
 // Dispatch-Render-Source header.
@@ -251,18 +255,31 @@ const versionRenderStatement = `
 	left join version_renders r on r.artifact_id = v.artifact_id and r.number = v.number
 	where v.artifact_id = $1 and v.number = $2`
 
+// versionStoredStatement is what a read of version $2 of document $1 at a cut needs: whether its
+// stored markdown is null, and that markdown, which the artifact_versions shadow gives.
+const versionStoredStatement = `
+	select v.markdown is null, v.markdown from artifact_versions v where v.artifact_id = $1 and v.number = $2`
+
 // RenderVersion is version number of the document artifactID as every read of it answers it: with
 // a version_renders row, RenderAt as of the row's time; without one, the version's stored markdown
 // byte for byte as StoredBytes, and NoBytes, with an empty Markdown, where that markdown is null.
-// For a reader other than the server's own, the stored bytes leave out the bytes of each block the
-// version held that the reader may not see, placed by what that version held of it, and keep the
-// rest byte for byte (withoutHiddenBlocks); a version whose hidden block cannot be placed answers
-// ErrHiddenNotPlaced and no bytes. A version the document does not hold is pgx.ErrNoRows.
+// At a cut ctx carries (asof.CutFrom), which reads no tuple, every version answers its stored
+// markdown so, a version that renders from the tree among them: its stored markdown is that render
+// as of the row's time, the bytes the read at the cut answered, which the tuples the cut hides
+// cannot render again. For a reader other than the server's own, the stored bytes leave out the
+// bytes of each block the version held that the reader may not see, placed by what that version
+// held of it, and keep the rest byte for byte (withoutHiddenBlocks); a version whose hidden block
+// cannot be placed answers ErrHiddenNotPlaced and no bytes. A version the document does not hold
+// is pgx.ErrNoRows.
 func RenderVersion(ctx context.Context, q Queryer, who model.Actor, artifactID string, number int) (Rendering, error) {
 	var at *time.Time
 	var empty bool
 	var markdown *string
-	if err := q.QueryRow(ctx, versionRenderStatement, artifactID, number).Scan(&at, &empty, &markdown); err != nil {
+	statement, read := versionRenderStatement, []any{&at, &empty, &markdown}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		statement, read = versionStoredStatement, []any{&empty, &markdown}
+	}
+	if err := q.QueryRow(ctx, statement, artifactID, number).Scan(read...); err != nil {
 		return Rendering{}, fmt.Errorf("read version %d of %s: %w", number, artifactID, err)
 	}
 	switch {
@@ -805,7 +822,25 @@ func entriesWithoutHidden(ctx context.Context, q Queryer, who model.Actor, entri
 // version held it; of a version no pass indexed the record says nothing, so every hidden block it
 // records is answered, whatever version its rows are at. It answers one row with no block where
 // none is hidden.
-var hiddenVersionBlocksStatement = `
+//
+// hiddenVersionBlocksAtCutStatement is the statement of a read at a cut (asof.CutFrom), which
+// reads no placement of a room's block: which document of the room held a block at the cut no
+// record gives, since the room's block index (issue_room_blocks) records only where a block stands
+// now. It takes every row under the document and under its room at the cut (DocumentRoomSQL), the
+// rows of the room's other documents with them, so a hidden block any document of the room records
+// is one this version is held to leave out, and one it does not hold cannot be placed and refuses
+// the read (ErrHiddenNotPlaced): the read at a cut refuses where it cannot prove a block is not
+// this version's, and never answers a hidden block's bytes.
+var (
+	hiddenVersionBlocksStatement = hiddenVersionBlocksReading(`
+		  and (owner.id = $1::uuid or ` + refs.RoomBlockDocumentSQL(`owner.id`, `t.block_id`) + ` = $1::uuid)`)
+	hiddenVersionBlocksAtCutStatement = hiddenVersionBlocksReading("")
+)
+
+// hiddenVersionBlocksReading is hiddenVersionBlocksStatement with placed, the test that a row of
+// the room is of a block the document holds, in place of the present one.
+func hiddenVersionBlocksReading(placed string) string {
+	return `
 	with version as (
 		select exists (select 1 from document_indexed_versions where artifact_id = $1::uuid and version = $2) as indexed
 	), held as (
@@ -813,8 +848,7 @@ var hiddenVersionBlocksStatement = `
 		from artifacts owner
 		join document_block_texts t on t.artifact_id = owner.id
 		cross join version
-		where owner.id = any(array[$1::uuid, ` + refs.DocumentRoomSQL(`$1::uuid`) + `])
-		  and (owner.id = $1::uuid or ` + refs.RoomBlockDocumentSQL(`owner.id`, `t.block_id`) + ` = $1::uuid)
+		where owner.id = any(array[$1::uuid, ` + refs.DocumentRoomSQL(`$1::uuid`) + `])` + placed + `
 		  and (t.version <= $2 or not version.indexed)
 		order by t.block_id, t.version desc
 	)
@@ -822,6 +856,7 @@ var hiddenVersionBlocksStatement = `
 	from version
 	left join held on (held.text is not null or not version.indexed)
 		and not ` + refs.VisibleKind(refs.BlockNodeKind, `held.ref_key || '#' || held.block_id`, `$3`)
+}
 
 // heldBlock is a block a version held, as the record of block texts has it: its id and its text at
 // the version.
@@ -835,12 +870,17 @@ type heldBlock struct{ id, text string }
 // in this one (placeHeldBlocks). It is stored itself where who is the server's own reader or the
 // version held no hidden block. A version no pass indexed, whose record says nothing of the blocks
 // it held, while the document records a hidden block, and a hidden block it cannot place, refuse
-// the read (ErrHiddenNotPlaced).
+// the read (ErrHiddenNotPlaced). A read at a cut reads the record with no placement of a room's
+// block (hiddenVersionBlocksAtCutStatement).
 func withoutHiddenBlocks(ctx context.Context, q Queryer, who model.Actor, artifactID string, number int, stored string) (string, error) {
 	if readsAsServer(who) {
 		return stored, nil
 	}
-	rows, err := q.Query(ctx, hiddenVersionBlocksStatement, artifactID, number, refs.VisibilityArg(who))
+	statement := hiddenVersionBlocksStatement
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		statement = hiddenVersionBlocksAtCutStatement
+	}
+	rows, err := q.Query(ctx, statement, artifactID, number, refs.VisibilityArg(who))
 	if err != nil {
 		return "", fmt.Errorf("read the blocks of version %d of %s the reader may not see: %w", number, artifactID, err)
 	}

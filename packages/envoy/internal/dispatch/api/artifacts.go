@@ -1419,8 +1419,13 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The artifact read is the one read of a list of versions that answers each one's digest, what
-	// an approval of it covers (artifactVersionDigestsStatement).
-	artifact, err := s.readArtifactForRequest(r.Context(), s.deps.Store.Pool, r, artifactVersionDigestsStatement)
+	// an approval of it covers (artifactVersionDigestsStatement). A read at a cut reads no digest
+	// (artifactVersionsStatement), and leaves the digests out (digestsAtTheCut).
+	versions := artifactVersionDigestsStatement
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		versions = artifactVersionsStatement
+	}
+	artifact, err := s.readArtifactForRequest(r.Context(), s.deps.Store.Pool, r, versions)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1433,6 +1438,8 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	read.shape(reader)
 	reader.resolve()
 	approvalAtTheCut(r.Context(), artifact.Approval, "")
+	kindAndRoleAtTheCut(r.Context(), artifact, "")
+	digestsAtTheCut(r.Context(), artifact)
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -1923,6 +1930,10 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, re
 		answer := artifactVersionText{Markdown: markdown, Version: version, Blocks: blocks}
 		reader.text(&answer.MarkdownTree, markdown)
 		reader.resolve()
+		// A read at a cut reads no digest (loadVersion), and leaves it out of the JSON.
+		if _, atCut := asof.CutFrom(r.Context()); atCut {
+			leaveOut(r.Context(), "/digest")
+		}
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
@@ -2732,19 +2743,60 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 // a batch of its own (loadArtifactDetails). The apply fills the versions first, since an
 // approval's state reads them (applyApprovals), and leaves an artifact with no version a non-nil
 // empty list (applyVersions). No artifact queues nothing and its apply fills nothing. ctx is the
-// read's: a read at a cut reads the open approval requests as they stood then (queueApprovals).
+// read's: a read at a cut reads the open approval requests as they stood then (queueApprovals),
+// and which of the artifacts' query nodes moved after the cut (artifactQueryNodesAtCutStatement),
+// and its apply completes each artifact as it stood at the cut (artifactsAtTheCut).
 func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, versions string) func() {
 	byArtifact := map[string][]model.Version{}
+	_, atCut := asof.CutFrom(ctx)
+	var undated map[string]bool
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
 		b.Queue(versions, ids).Query(func(rows pgx.Rows) error {
 			return scanVersionsByArtifact(rows, byArtifact)
 		})
+		if atCut {
+			undated = map[string]bool{}
+			b.Queue(artifactQueryNodesAtCutStatement, ids).Query(func(rows pgx.Rows) error {
+				return scanUndatedQueryNodes(rows, undated)
+			})
+		}
 	}
 	approvals := queueApprovals(ctx, b, artifacts)
 	return func() {
 		applyVersions(artifacts, byArtifact)
 		approvals()
+		if atCut {
+			artifactsAtTheCut(artifacts, undated)
+		}
 	}
+}
+
+// artifactQueryNodesAtCutStatement is the statement of a read at a cut that reads, of the
+// artifacts whose ids $1 holds, each whose role is its query node's - the artifacts shadow gives
+// its row no role, and its node is the query node of a query other than the spec's, which projects
+// none (graphstore.ArtifactQueryRoleSQL) - and whether the records give that the node was that
+// query node at the cut (docs.QueryNodeDatedAtCutSQL). scanUndatedQueryNodes reads its rows.
+var artifactQueryNodesAtCutStatement = `
+	select a.id::text, ` + docs.QueryNodeDatedAtCutSQL("n", "a") + `
+	from artifacts a join graph_nodes n on ` + graphstore.QueryNodeSQL("n", "a") + `
+	where a.id = any($1::uuid[]) and a.role is null and n.attributes->>'` + graphstore.AttributeQuery + `' <> '` + graphstore.QuerySpec + `'`
+
+// scanUndatedQueryNodes reads the rows artifactQueryNodesAtCutStatement returns into undated: the
+// id of each artifact whose role is its query node's and whose node moved after the cut. Its rows
+// come from a batch, whose own failure is the last rows.Err(), as scanLatestReviews reads it.
+func scanUndatedQueryNodes(rows pgx.Rows, undated map[string]bool) error {
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read which query nodes moved after the cut: %w", err)
+	}
+	var id string
+	var dated bool
+	_, err := pgx.ForEachRow(rows, []any{&id, &dated}, func() error {
+		if !dated {
+			undated[id] = true
+		}
+		return nil
+	})
+	return err
 }
 
 // loadArtifactDetails sends queueArtifactDetails's statements, its versions read by versions, as
@@ -3189,6 +3241,9 @@ const versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, `
 // no row records a digest, the function hashes the version's stored markdown, which no other read
 // of a version list reads (model.VersionSize), so only the two reads that answer a digest select
 // it: the version read (loadVersion) and the artifact read's list (artifactVersionDigestsStatement).
+// Neither selects it at a cut: the fill writes the record's digest into version_renders after the
+// version with no record of when, and the function reads artifact_versions by its bare name, which
+// a read at a cut may read only through its shadow (digestsAtTheCut).
 const versionDigest = `artifact_version_text_sha256(v.artifact_id, v.number)`
 
 // versionDigestOwed reads the render row's flag for a converted query document. Absent on other
@@ -3294,16 +3349,31 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 	return versions, rows.Err()
 }
 
+// versionReadStatement reads version $2 of document $1 but its bytes for loadVersion, with the
+// digest an approval of the version covers (versionDigest); versionReadAtCutStatement is the
+// statement of a read at a cut, which selects no digest.
+const (
+	versionReadStatement      = versionReadHead + versionDigest + versionReadTail
+	versionReadAtCutStatement = versionReadHead + `null::text` + versionReadTail
+	versionReadHead           = `
+		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256, `
+	versionReadTail = `
+		from artifact_versions v where v.artifact_id = $1 and v.number = $2
+	`
+)
+
 // loadVersion reads one version of a document but its bytes, which the content route answers as
 // the renderer answers them (docs.RenderVersion) and sizes and hashes from that answer, with the
-// digest an approval of the version covers (versionDigest).
+// digest an approval of the version covers (versionDigest). A read at a cut selects no digest
+// (versionReadAtCutStatement).
 func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, error) {
 	var version model.Version
 	var authors []byte
-	if err := q.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256, `+versionDigest+`
-		from artifact_versions v where v.artifact_id = $1 and v.number = $2
-	`, artifactID, number).Scan(
+	statement := versionReadStatement
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		statement = versionReadAtCutStatement
+	}
+	if err := q.QueryRow(ctx, statement, artifactID, number).Scan(
 		&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt,
 		&version.MIME, &version.SHA256, &version.Digest,
 	); err != nil {
@@ -3406,6 +3476,22 @@ func documentRolePredicate(alias, role string) string {
 	}
 	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
 		alias + `issue_key is not null and ` + alias + `kind = 'doc' and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
+}
+
+// newestVersionStoresNoBytesSQL is true of the artifacts row aliased alias (the table itself,
+// unaliased, where alias is "artifacts") while its newest version stores no file's bytes - no
+// sha256, which only a version stored as bytes carries (model.Version.SHA256) - or it holds no
+// version. A read at a cut holds a role predicate to it (documentRolePredicate), over the
+// artifact_versions shadow there. The artifacts shadow answers a row's kind and role as they are
+// now, and two writes change either after the row is written: the role repair of a document a
+// rolling deploy left with no role (storeArtifact), which the predicate's slug arm already took for
+// that role's document, and the conversion of a file or an image under a role's name into that
+// role's document (docs.QueueConvertedDocument), which writes the document's first Markdown
+// version in its transaction. So a document whose newest version at the cut stored bytes was that
+// file or image then, which played no role (artifactsAtTheCut).
+func newestVersionStoresNoBytesSQL(alias string) string {
+	return `coalesce((select newest.sha256 is null from artifact_versions newest where newest.artifact_id = ` + alias + `.id
+		order by newest.number desc limit 1), true)`
 }
 
 // verificationRolePredicate is documentRolePredicate for the Verification document of a query

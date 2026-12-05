@@ -210,9 +210,11 @@ const reviewPinBackfill = "backfill"
 // approvalAtTheCut names what a past-time answer leaves out of approval, the approval of the
 // document at place: the documents of the open approval request that it awaits, where no record
 // at the cut gives them (reason B, model.ArtifactApproval.DocumentsUnknown, which only a read at a
-// cut sets), and the content hash of its latest review with that hash's source, where the boot
-// fill pinned the review (reason E, backfillPinned). The approval is the one the read at the cut
-// gave: nothing else is read to decide.
+// cut sets), the content hash of its latest review with that hash's source, where the boot fill
+// pinned the review (reason E, backfillPinned), and its state where R14's digest alone decides it
+// (model.ArtifactApproval.StateUnknown, which applyApprovals sets at a cut alone), with the open
+// request the state hides or shows: its ask, who asked, whose turn it is and the documents it
+// names. The approval is the one the read at the cut gave: nothing else is read to decide.
 func approvalAtTheCut(ctx context.Context, approval *model.ArtifactApproval, place string) {
 	if approval == nil {
 		return
@@ -222,6 +224,12 @@ func approvalAtTheCut(ctx context.Context, approval *model.ArtifactApproval, pla
 	}
 	if backfillPinned(approval) {
 		leaveOut(ctx, place+"/approval/content_sha256", place+"/approval/content_sha256_source")
+	}
+	if approval.StateUnknown {
+		leaveOut(ctx, place+"/approval/state")
+		if approval.RequestedBy != nil {
+			leaveOut(ctx, place+"/approval/ask_id", place+"/approval/requested_by", place+"/approval/waiting_on", place+"/approval/documents")
+		}
 	}
 }
 
@@ -234,8 +242,8 @@ func backfillPinned(approval *model.ArtifactApproval) bool {
 	return approval.ContentSHA256Source != nil && *approval.ContentSHA256Source == reviewPinBackfill
 }
 
-// approvalsAtTheCut is approvalAtTheCut of each of artifacts, an answer that is the list. A
-// request at no cut leaves out nothing, and the call names no place.
+// approvalsAtTheCut is approvalAtTheCut and kindAndRoleAtTheCut of each of artifacts, an answer
+// that is the list. A request at no cut leaves out nothing, and the call names no place.
 func approvalsAtTheCut(ctx context.Context, artifacts []model.Artifact) {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return
@@ -243,5 +251,70 @@ func approvalsAtTheCut(ctx context.Context, artifacts []model.Artifact) {
 	at := elementsOf("")
 	for index := range artifacts {
 		approvalAtTheCut(ctx, artifacts[index].Approval, at(index))
+		kindAndRoleAtTheCut(ctx, artifacts[index], at(index))
 	}
+}
+
+// kindAndRoleAtTheCut names what a past-time answer leaves out of artifact, at place, that the
+// read at the cut does not tell (artifactsAtTheCut): its kind (model.Artifact.KindUnknown) and its
+// role (model.Artifact.RoleUnknown).
+func kindAndRoleAtTheCut(ctx context.Context, artifact model.Artifact, place string) {
+	if artifact.KindUnknown {
+		leaveOut(ctx, place+"/kind")
+	}
+	if artifact.RoleUnknown {
+		leaveOut(ctx, place+"/role")
+	}
+}
+
+// artifactsAtTheCut completes artifacts, read at a cut with their versions and approvals then
+// (queueArtifactDetails), as each stood at the cut, where its row and its node now say otherwise:
+//   - An artifact whose row is a document's but whose newest version at the cut stores a file's
+//     bytes (model.Version.SHA256, which no version stored as markdown carries) stood then as the
+//     file or the image that an upload made the document of a role after the cut
+//     (docs.QueueConvertedDocument, api's storeArtifact): that upload writes the row's kind, the
+//     document's first markdown version, its query node, and on a converted issue its
+//     document_rooms row, in one transaction. It is answered as it stood: no role, its own room
+//     and fragment, and no approval, which no file and no image carries; its kind, which the read
+//     does not tell from the bytes, is left out (model.Artifact.KindUnknown).
+//   - An artifact whose role is its query node's and whose node moved after the cut (undated,
+//     artifactQueryNodesAtCutStatement) is read with the role its node gives now, which the read
+//     does not hold to the cut: a document with no role that an upload made a role's query node
+//     after the cut is one. Its role is left out (model.Artifact.RoleUnknown).
+func artifactsAtTheCut(artifacts []*model.Artifact, undated map[string]bool) {
+	for _, artifact := range artifacts {
+		if artifact.Kind == "doc" && newestStoresBytes(artifact.Versions) {
+			artifact.Role, artifact.Room, artifact.Fragment = "", artifact.ID, model.ArtifactFragmentOwn
+			artifact.DecisionsQuery, artifact.Approval, artifact.KindUnknown = false, nil, true
+			continue
+		}
+		artifact.RoleUnknown = undated[artifact.ID]
+	}
+}
+
+// newestStoresBytes reports whether the newest of versions stores a file's bytes and no markdown:
+// it carries their sha256 (model.Version.SHA256).
+func newestStoresBytes(versions []model.Version) bool {
+	newest := -1
+	for index, version := range versions {
+		if newest < 0 || version.Number > versions[newest].Number {
+			newest = index
+		}
+	}
+	return newest >= 0 && versions[newest].SHA256 != nil
+}
+
+// digestsAtTheCut names what the artifact read at the cut ctx carries leaves out of artifact, a
+// document with versions: the digest of each version (versionDigest), and the digest of its latest
+// version that its approval stands against with whether that version still owes it
+// (current_sha256, digest_owed), R14's hash gate. The fill writes a version's record digest into
+// version_renders after the version, with no record of when, so no record at the cut gives which
+// digest a version answered then, or whether it owed one: the read at a cut reads none
+// (artifactVersionsStatement), and so it does not tell a query document of a converted issue,
+// whose approval answers the two, from any other. A request at no cut leaves out nothing.
+func digestsAtTheCut(ctx context.Context, artifact model.Artifact) {
+	if _, atCut := asof.CutFrom(ctx); !atCut || !readsAsDocument(artifact) || len(artifact.Versions) == 0 {
+		return
+	}
+	leaveOut(ctx, "/versions/*/digest", "/approval/current_sha256", "/approval/digest_owed")
 }

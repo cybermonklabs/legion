@@ -1,0 +1,33 @@
+kind: Fixed
+body: |-
+  A read at a past time (`as_of`, or a token cut at a time) now reads only what the records at that
+  time give of an issue's tree. An issue's tree artifact, and the issue room a document is edited
+  in, are read only where that tree stood at the time, so a document converted later reads as its
+  own room then, and its approval reads as no query document's.
+
+  Such a read now leaves out what no record at that time gives, and names each field in
+  `Dispatch-As-Of-Absent`:
+  - The document of an ask of an issue room (`block_artifact`, and a search hit's `artifact` and
+    `href`). The room records only where an ask's block stands now.
+  - The digest of each document version, and the approval's `current_sha256` and `digest_owed`.
+    The fill writes a version's digest with no event.
+  - The state of a query document's approval whose review names an older version than the latest
+    one then, with the open request that state hides or shows (`ask_id`, `requested_by`,
+    `waiting_on`, `documents`). Only the digest decides that state.
+  - The `kind` of a file or an image that an upload made a role's document later. The read
+    answers it as the file it was then, with no role, its own room and no approval.
+  - The `role` of a document whose query node changed later. The read takes the role from the
+    node as it is now.
+
+  The issue read at that time names as its plan or Verification document (`queries`,
+  `plan_artifact_id`, `verification_artifact_id`) only a document that was one then, and so does
+  the results read (`verification_artifact_id`). A file or an image that an upload made a role's
+  document later is no longer named.
+
+  The results of a document's checks at that time are now those of the checks its version then
+  held, wherever each check block stands now. Before this change these reads used the room's
+  present placement and the present digests and answered them as the past, so a check moved to
+  another document of the room afterwards lost its results.
+time: 2026-12-05T15:51:21Z
+custom:
+    Issue: INFRA-1253

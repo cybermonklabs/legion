@@ -751,7 +751,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      limit 1
   ) hit on true
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
-`, legsSource, texts, visibleBlock, page, shown, refs.DocumentRoomTextsSQL("x", "r.artifact_id"))
+`, legsSource, texts, visibleBlock, page, shown, searchPageBlockTexts(shown))
 }
 
 // searchQuery scores every kind of content on one list, so a page holds the query's best matches
@@ -2125,6 +2125,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return response, nil
 	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
+		searchDocumentBlocksAtTheCut(ctx, response.Results)
 		step := trace.start(searchStepAsksAtCut)
 		err := s.searchAsksAtTheCut(ctx, response.Results, parameters.trees)
 		step.endWith(ctx, err)

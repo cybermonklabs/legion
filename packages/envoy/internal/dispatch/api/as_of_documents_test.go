@@ -502,9 +502,12 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		t.Fatalf("commit the older build's review: %v", err)
 	}
 
-	specHash := contentHash(versionMarkdown(t, world.handler, spec, 1))
-	notesHash := contentHash(versionMarkdown(t, world.handler, notes, 1))
-	if notesHash == contentHash(versionMarkdown(t, world.handler, notes, 2)) {
+	// A review pins the digest artifact_version_text_sha256 answers for its version (R14): the
+	// spec, a query document of an issue born converted, the digest of its query's record, and the
+	// notes, an upload no query covers, the sha256 of their stored markdown. The fill pins the same.
+	specHash := versionDigestOf(t, world.served.deps.Store, spec, 1)
+	notesHash := versionDigestOf(t, world.served.deps.Store, notes, 1)
+	if notesHash == versionDigestOf(t, world.served.deps.Store, notes, 2) {
 		t.Fatal("the two versions of the notes have one hash: the fixture cannot tell which version the fill pinned")
 	}
 	type pin struct{ hash, source string }
@@ -607,6 +610,17 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 						for _, member := range []string{"content_sha256", "content_sha256_source"} {
 							if value, given := then[member]; given {
 								t.Errorf("approval/%s of %s at the cut is %s, which no record at the cut gives: the answer leaves it out", member, named[id], abbreviateValue(value))
+							}
+							delete(expected, member)
+						}
+					}
+					// A cut leaves out the digest an approval stands against and whether the latest
+					// version owes it, which the fill writes with no event; the answer names each
+					// absent, and a present answer still gives them.
+					for _, member := range []string{"current_sha256", "digest_owed"} {
+						if slices.Contains(absent, read.prefix+"/approval/"+member) {
+							if value, given := then[member]; given {
+								t.Errorf("approval/%s of %s at the cut is %s, which no record at the cut gives", member, named[id], abbreviateValue(value))
 							}
 							delete(expected, member)
 						}

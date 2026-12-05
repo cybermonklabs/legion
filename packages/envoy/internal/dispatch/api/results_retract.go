@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -375,13 +376,13 @@ func loadCheckResultRetractions(
 	ctx context.Context, q queryer, artifactID string,
 ) (map[string]model.CheckResultRetracted, error) {
 	// A document of an issue room keys its results by the room's tree artifact, so they are read
-	// through its room, as loadCheckResults reads them (refs.CheckResultsOfDocumentSQL).
-	rows, err := q.Query(ctx, `
-		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at
-		from check_result_retractions retraction
-		join check_results result on result.id = retraction.result_id
-		where `+refs.CheckResultsOfDocumentSQL("result", "$1::uuid")+`
-	`, artifactID)
+	// through its room, as loadCheckResults reads them (refs.CheckResultsOfDocumentSQL), and at a
+	// cut with no placement of the room's blocks, as it reads them there.
+	statement := checkResultRetractionsStatement
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		statement = checkResultRetractionsAtCutStatement
+	}
+	rows, err := q.Query(ctx, statement, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the retractions of document %s: %w", artifactID, err)
 	}
@@ -403,6 +404,25 @@ func loadCheckResultRetractions(
 		return nil, fmt.Errorf("read the retractions of document %s: %w", artifactID, err)
 	}
 	return retractions, nil
+}
+
+// checkResultRetractionsStatement reads the retraction standing against each result of the checks
+// of document $1 (loadCheckResultRetractions), and checkResultRetractionsAtCutStatement is the
+// statement of a read at a cut, over the results checkResultsAtCutStatement reads.
+var (
+	checkResultRetractionsStatement      = checkResultRetractionsSelecting(refs.CheckResultsOfDocumentSQL("result", "$1::uuid"))
+	checkResultRetractionsAtCutStatement = checkResultRetractionsSelecting(refs.CheckResultsOfDocumentAtCutSQL("result", "$1::uuid"))
+)
+
+// checkResultRetractionsSelecting is checkResultRetractionsStatement with of, the test that the
+// row aliased result is a result of a check of the document.
+func checkResultRetractionsSelecting(of string) string {
+	return `
+		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at
+		from check_result_retractions retraction
+		join check_results result on result.id = retraction.result_id
+		where ` + of + `
+	`
 }
 
 // resultNodeHeld reads, in the retract route's read phase and under the check issue's owner lock,

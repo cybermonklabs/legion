@@ -1774,6 +1774,15 @@ type Artifact struct {
 	// Approval is the document's approval as of its latest version, derived from
 	// version-pinned reviews and any open approval ask; nil for non-documents.
 	Approval *ArtifactApproval `json:"approval,omitempty"`
+	// KindUnknown and RoleUnknown are set by a read of the artifact at a past time. KindUnknown:
+	// its row is a document's but its newest version then stored a file's bytes, so it stood then
+	// as the file or the image an upload later made the document of a role
+	// (docs.QueueConvertedDocument); the read answers it with no role, its own room and no
+	// approval, as it stood, and leaves Kind out, since it does not tell which of the two it was.
+	// RoleUnknown: its role is its query node's, and that node moved after the time, so no record
+	// gives the role then; the read leaves Role out. Neither is ever sent.
+	KindUnknown bool `json:"-"`
+	RoleUnknown bool `json:"-"`
 }
 
 // ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
@@ -2005,6 +2014,13 @@ type ArtifactApproval struct {
 	// so no record at that time gives them, and the read leaves Documents out and names it
 	// absent. It is never sent.
 	DocumentsUnknown bool `json:"-"`
+	// StateUnknown is set by a read of the approval at a past time, where the document is a query
+	// document of a converted issue and its latest review approved a version older than the
+	// document's latest then: R14's digests alone say whether that approval stood, and a read at a
+	// past time reads no digest. The read leaves State out and names it absent, and with it the
+	// request that State hides or shows (AskID, RequestedBy, WaitingOn, Documents). It is never
+	// sent.
+	StateUnknown bool `json:"-"`
 }
 
 // ArtifactReviewEventPayload is the payload of artifact.approved and

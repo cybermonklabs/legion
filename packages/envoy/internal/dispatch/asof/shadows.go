@@ -340,6 +340,11 @@ var MachineryTables = map[string]string{
 // test of the shadows admits these tables with no shadow; each read of one of them at a cut
 // must apply its predicate.
 var CutReadTables = map[string]string{
+	"artifact_review_carries": "Only carried_from_version, of a review that the artifact_reviews shadow gives (docs.ReviewReadColumns): " +
+		"the version the review's own reason records, which the review's write inserts beside that reason (docs' reviewWrite.queueEvent) " +
+		"and the census writes, or corrects, from that reason alone (graphcensus' backfillReviewCarries), and a review row never changes. " +
+		"record_sha256, which the fill writes after the review with no record of when (docs' queueFilledDigest), is read at no cut " +
+		"(docs.ReviewStandColumnsAtCut). The census deletes only a row whose review is gone, which no read through a review reaches.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
@@ -359,11 +364,50 @@ var CutReadTables = map[string]string{
 		"for a version that document_indexed_versions holds.",
 	"document_indexed_versions": "Only the rows of the document's version at the cut.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
+	"document_rooms": "Only the row of a document whose room, the issue's tree artifact, the artifacts shadow gives at the cut " +
+		"(refs.DocumentRoomSQL, graphstore.RoomRefKeySQL): a row is written in the transaction that inserts its document's row " +
+		"(api's bornRoom.queue, and queueIssueRoomJoin for a new document), in the one that inserts the room's tree " +
+		"(docs' joinDocuments, after writeTree), or in the one that makes a file or an image the document of a role " +
+		"(queueIssueRoomJoin after docs.QueueConvertedDocument, in api's storeArtifact), which writes the document's first markdown version; " +
+		"and no write changes or deletes one (api's artifactRowIsUntouched refuses the removal of a document of a room). " +
+		"So a document converted after the cut is its own room at the cut, and the artifact read at a cut answers its own room " +
+		"for a document whose newest version at the cut stores a file's bytes (api's artifactsAtTheCut), whose version holds no text, " +
+		"block, ask or check that a read at the cut keys by its room. " +
+		"Beside it, the probe of refs.DecisionsQuerySQL, which answers no row for a decisions query at every time, since no writer joins one to a room " +
+		"(docs.PlanDecisionsQuery), and, inside the predicate refs.VisibleEnd binds, refs.ResolvedBlockSQL's probe of where a block stands now, " +
+		"read now as a node's visibility is (graph_nodes).",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
-		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
+		"that person may not see today. The node and tuple store keeps no history of a node's visibility." +
+		" Beside it, the supertag and the query value of a decisions query's node, through refs.DecisionsQuerySQL: " +
+		"docs.PlanDecisionsQuery writes that node in the batch that inserts its artifacts row (api's bornRoom.queue, docs' writeDecisionsQuery), " +
+		"and no writer makes it another query or makes another node a decisions query: the conversion makes a converted document " +
+		"the query of its band (spec, verification or plan, docs' writeQueries) and docs.QueueConvertedDocument the query of a role's slug " +
+		"(verification or plan, model.RoleDocumentSlugs). " +
+		"And the supertag, the query value and the source_event of a document's node, through docs.QueryNodeDatedAtCutSQL " +
+		"(docs.ReviewStandJoinAtCut, api's artifactQueryNodesAtCutStatement, by which the artifact read at a cut keeps the role " +
+		"graphstore.ArtifactQueryRoleSQL projects, api's artifactsAtTheCut, and the issue read's queries and its Verification document and plan, " +
+		"api's issueQueryDocumentAtCutSQL and issueQueriesStatementAtCut), which takes them for the cut's only where the node's source_event, " +
+		"the event that caused its last move, is an event at or before the cut (the events shadow), or the node is at the sentinel " +
+		"and the issue's tree stood at the cut: a node's supertag and attributes change only by a move (graphstore's nodeMove), " +
+		"which writes source_event, and a write that keeps the cause moves the state alone (graphstore.PlanState). " +
+		"A later write may give a node at the sentinel its own cause and move nothing else (graphstore's append), " +
+		"which can only make a node that was that query node then read as one that moved, and be left out. " +
+		"The writers that make a document a query node are api's bornRoom (the spec, with its row), docs.PlanDecisionsQuery and " +
+		"docs.QueueNewArtifact (each with its row), the conversion's writeQueries (at the sentinel, with the issue's tree) and " +
+		"docs.QueueConvertedDocument (under its upload's event, after the row), whose move after the cut leaves the role and the " +
+		"approval's state of the document out at the cut, and the document to the role predicate the issue read takes at the cut.",
+	"issue_trees": "Only the row of a tree artifact that the artifacts shadow gives at the cut: by the id of an artifacts row the statement reads " +
+		"at the cut (model.IssueTreeSQL, refs.AskBlockDocumentAtCutSQL), or by issue_key beside the join of its artifact_id to the artifacts " +
+		"shadow (docs.ReviewStandJoinAtCut and docs.QueryNodeDatedAtCutSQL). docs.PlanIssueTree writes the row in the batch that inserts the tree's row " +
+		"(api's bornRoom.queue, docs' writeTree), and no write changes or deletes it, or removes the tree " +
+		"(api's artifactRowIsUntouched refuses the removal of anything but a document).",
+	"node_search": "Only the search vector of a block's row whose text is the text the read took from the records at the cut " +
+		"(document_block_texts at the version it reads, api's searchPageAndTailReading): the read takes the row's vector only where the row's text " +
+		"is that text, and the row's vector is search_vector over its text, written with it (graphstore's nodeSearchWriteStatement), " +
+		"so it is the vector that text has at every time.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +

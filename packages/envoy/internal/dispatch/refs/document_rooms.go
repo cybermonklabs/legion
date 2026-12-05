@@ -146,6 +146,20 @@ func AskBlockDocumentSQL(alias string) string {
 	return `coalesce(` + RoomBlockDocumentSQL(alias+".block_artifact_id", alias+".block_id") + `, ` + alias + `.block_artifact_id)`
 }
 
+// AskBlockDocumentAtCutSQL is AskBlockDocumentSQL in a statement bound at a cut (asof.Bind), as
+// SQL text answering a uuid: the block_artifact_id the asks shadow gives the ask aliased alias,
+// and null for an ask keyed by an issue room's tree artifact, the tree's row in the artifacts
+// shadow marked by its issue_trees row (model.IssueTreeSQL). Which document of the room held such
+// an ask's block at the cut no record gives: the room's block index (issue_room_blocks) records
+// only where the block stands now, and the in_document tuples are the store's now. So a read at a
+// cut names no document for such an ask (api's askFieldsAtTheCut leaves block_artifact out), and
+// it reads no issue_room_blocks row. Every other ask's block is in its block_artifact_id, which a
+// payload that hydrated it gives as its writer read it, as AskBlockDocumentSQL answers it there.
+func AskBlockDocumentAtCutSQL(alias string) string {
+	return `(case when exists (select 1 from artifacts room_tree where room_tree.id = ` + alias + `.block_artifact_id and ` +
+		model.IssueTreeSQL("room_tree") + `) then null else ` + alias + `.block_artifact_id end)`
+}
+
 // AsksOfDocumentSQL is true of the ask aliased alias while its block is in the document the uuid
 // SQL expression document names: an ask keyed by the room that document is edited in
 // (DocumentRoomSQL) whose block that document holds (AskBlockDocumentSQL). Every read of a
@@ -169,6 +183,30 @@ func CheckResultsOfDocumentSQL(alias, document string) string {
 		` and ` + RoomBlockDocumentSQL(alias+".check_artifact_id", alias+".check_block_id") + ` = ` + document + `))`
 }
 
+// CheckResultsOfDocumentAtCutSQL is CheckResultsOfDocumentSQL in a statement bound at a cut
+// (asof.Bind): a row keyed by the document the uuid SQL expression document names, or by the room
+// that document is edited in at the cut (DocumentRoomSQL, whose room the artifacts shadow gives),
+// whichever document of the room holds the row's check block. Which document of the room held a
+// block at the cut no record gives (the room's block index records only where a block stands
+// now), so the read selects the room's results by no placement and reads no issue_room_blocks
+// row. Its reader keeps the results of the checks of the document's version at the cut alone, by
+// their block ids, which are unique across a room (api's readIssueChecks): a check block that
+// version holds was in the document at the cut, wherever it stands now.
+func CheckResultsOfDocumentAtCutSQL(alias, document string) string {
+	return `(` + alias + `.check_artifact_id = ` + document + ` or ` + alias + `.check_artifact_id = ` + DocumentRoomSQL(document) + `)`
+}
+
+// DocumentRoomTextsAtCutSQL is DocumentRoomTextsSQL in a statement bound at a cut (asof.Bind):
+// a document_block_texts row aliased alias under the document document names or under the room it
+// is edited in at the cut (blockTextOwners), whichever document of the room holds the row's block.
+// Which document of the room held a block at the cut no record gives, so the read tests no
+// placement and reads no issue_room_blocks row. Its reader names the blocks by id, the blocks a
+// window of the document covers (api's searchPageAndTailReading), and block ids are unique across
+// a room, so a row under the room of a block that the reader names is that block's.
+func DocumentRoomTextsAtCutSQL(alias, document string) string {
+	return alias + `.artifact_id = any(` + blockTextOwners(document) + `)`
+}
+
 // AsksOfFragmentBlocksSQL is true of the ask aliased alias while it is the ask of one of the
 // blocks under the ids the text[] SQL expression blocks names, read off the document's own
 // fragment (its live tree or one of its versions), in the room the document the uuid SQL
@@ -183,9 +221,16 @@ func AsksOfFragmentBlocksSQL(alias, document, blocks string) string {
 // edited in, as SQL text answering a uuid: its document_rooms row's room, for a document converted
 // into its issue's room, else the document itself. It is the one SQL of that resolution: docs'
 // roomOf (DocumentRoomOfStatement) reads it, as every statement that needs a document's room
-// beside its other work does.
+// beside its other work does. The row is read beside its room's artifacts row: the room's foreign
+// key holds that row whenever the document_rooms row stands, so a read of the present answers what
+// the row alone answers, and a read at a cut, whose artifacts are the shadow, reads the row only
+// where the room, the issue's tree artifact, stood at the cut. A conversion after the cut writes
+// the tree and the rows of the documents it joins in one transaction (docs' writeTree and
+// joinDocuments), so a document converted after the cut is its own room at the cut, as it was then
+// (asof.CutReadTables, document_rooms).
 func DocumentRoomSQL(document string) string {
-	return `coalesce((select moved.room from document_rooms moved where moved.artifact_id = ` + document + `), ` + document + `)`
+	return `coalesce((select moved.room from document_rooms moved join artifacts moved_room on moved_room.id = moved.room where moved.artifact_id = ` +
+		document + `), ` + document + `)`
 }
 
 // DecisionsQuerySQL is true of the artifacts row aliased alias while it is its issue's decisions

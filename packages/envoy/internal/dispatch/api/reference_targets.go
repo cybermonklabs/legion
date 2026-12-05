@@ -332,6 +332,12 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // one keeps its own. A block whose starts all write one prefix takes that prefix, which is its own
 // start's, and is handed to calledFootnotes only where its text holds a call.
 //
+// calledFootnotes reads each such block's own document, which the block's row names
+// (blockDocuments, in one statement sent only where some block is handed to it): the row's own
+// artifact, or, for a block of an issue room, whose row the room's tree artifact keys, the document
+// whose fragment of the room holds it, whose markdown its stored text is a slice of. The room's
+// tree artifact keeps keying the block's outermost container (refs.OutermostContainers).
+//
 // The request reads at most footnoteDocumentsMax documents: its one call of calledFootnotes takes
 // the blocks in the order in which the request's `ref` parameters first name each (blocks), and so
 // the documents in the order in which the request first names a block of each whose text holds a
@@ -403,6 +409,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 	placements := containerPlacements(outermost, placing, wholes, &left)
 	prefixes := make(map[refs.Target]string, len(placements))
 	var drawn map[refs.Target]drawnText
+	var drawnIDs []string
 	for at, target := range targets {
 		placement, whole := placements[at], wholes[at]
 		prefixes[target] = placement.prefix
@@ -411,6 +418,19 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []mode
 				drawn = map[refs.Target]drawnText{}
 			}
 			drawn[target] = drawnText{block: placing[at], text: whole, ambiguous: placement.ambiguous, unplaced: placement.unplaced}
+			drawnIDs = append(drawnIDs, target.ID)
+		}
+	}
+	if len(drawnIDs) > 0 {
+		documents, err := blockDocuments(ctx, s.deps.Store.Pool, drawnIDs)
+		if err != nil {
+			return err
+		}
+		for target, read := range drawn {
+			if document, held := documents[target.ID]; held {
+				read.block.ArtifactID = document.id
+				drawn[target] = read
+			}
 		}
 	}
 	var budget footnoteDocuments
