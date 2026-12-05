@@ -15,8 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
 			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER. On timeout, the turn may " +
-			"still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout " +
-			"and records their withdrawals. Shutdown cancels late collection and recording. A relay failure is 503 STREAM_UNAVAILABLE." +
+			"still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout, " +
+			"without changing the HTTP answer, and records their withdrawals. Shutdown cancels late collection and recording. An unconfigured or failed relay is 503 STREAM_UNAVAILABLE." +
 			"\n\n" +
 			"The route requires a session UUID and the turn_id from the live view. Dispatch sends the stop " +
 			"request for that turn on the session's core NATS control subject. It waits up to " +
