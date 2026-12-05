@@ -9,14 +9,24 @@
 # into $RUNNER_TEMP/go-test-events/cpu; with neither set it runs the binary in its own process and
 # writes nothing. The row holds the binary's CPU, its own and that of the children it waited for,
 # its directory, relative to GITHUB_WORKSPACE when inside it, and, for a wrapper under a test
-# binary, the id of the row of the wrapper above it. A row it cannot write is dropped in silence,
-# and twenty wrappers at once in one directory write twenty whole rows. W12 holds the same of the
-# real `go test`, `go test -list`, `go test -json` and `go run`, and that `go vet` and `go list`
-# run nothing through it.
+# binary, the id of the row of the wrapper above it, and the binary's pid. A row it cannot write is
+# dropped in silence, and twenty wrappers at once in one directory write twenty whole rows. W12
+# holds the same of the real `go test`, `go test -list`, `go test -json` and `go run`, and that
+# `go vet` and `go list` run nothing through it.
 #
-# The binaries of every case but W12 are small bash and Python programs written here, so those
-# cases need no Go. W12 builds a scratch module with the go on PATH, with a build cache, a module
-# cache, a config directory and a GOFLAGS of its own, so it neither reads nor writes the machine's.
+# The M4 cases hold the checkpoint counters the wrapper reads around a `.test` binary whose
+# environment names a Postgres server (DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL,
+# LEGION_TEST_PG_DSN or DISPATCH_BENCH_DATABASE_URL): with pg-counters, found at
+# GO_CPU_PG_COUNTERS, else at $RUNNER_TEMP/pg-counters, once before it starts the binary and once
+# after it reaps it, into the row's `postgres`. Their pg-counters is a stand-in written here that
+# prints the line the real one printed in the pod (M4e, in
+# packages/envoy/testdbcost/pgcounters/main_test.go); this script unsets the four variables and
+# GO_CPU_PG_COUNTERS at its start, so no other case reads a server or runs a pg-counters.
+#
+# The binaries of every case but W12 and M4f are small bash and Python programs written here, so
+# those cases need no Go. W12 builds a scratch module with the go on PATH, with a build cache, a
+# module cache, a config directory and a GOFLAGS of its own, so it neither reads nor writes the
+# machine's, and M4f runs that module's test again.
 # Every case names its record directory itself, GO_CPU_DIR set to a fresh directory or both it and
 # RUNNER_TEMP unset, because CI's test job sets RUNNER_TEMP and a case that left it would write
 # under the job's own.
@@ -72,6 +82,8 @@ trap 'chmod -R u+rwx "$work" 2> /dev/null || true; rm -rf "$work"' EXIT
 # paths the cases expect are physical too.
 work=$(cd "$work" && pwd -P)
 cd "$work"
+# No case reads a real server, and only the M4 cases, which set them, run a pg-counters.
+unset DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL GO_CPU_PG_COUNTERS
 
 # program <path>: writes this shell's stdin to <path> and makes it executable.
 program() {
@@ -205,11 +217,13 @@ d="$work/w1"
 mkdir -p "$d/ws/pkg/sub"
 program "$d/ws/pkg/sub/burn" << 'EOF'
 #!/usr/bin/env python3
-# Writes its parent's pid to the file its first argument names, then burns a second of CPU of its
-# own.
+# Writes its parent's pid to the file its first argument names and its own pid to that name with
+# .self after it, then burns a second of CPU of its own.
 import os, sys, time
 with open(sys.argv[1], "w") as f:
     f.write(str(os.getppid()))
+with open(sys.argv[1] + ".self", "w") as f:
+    f.write(str(os.getpid()))
 while time.process_time() < 1.0:
     pass
 EOF
@@ -222,10 +236,11 @@ check "the wrapper exits 0, the binary's status" "$(is "$status" 0)"
 check "and prints nothing of its own" "$(is "$(cat "$work/stdout" "$work/stderr")" "")"
 check "it writes exactly one row" "$(is "$(row "$d/rows" 'len(rows)')" 1)"
 check "named for its id, with no other file beside it" "$(row "$d/rows" 'names == [r["id"] + ".json"]')"
-check "its fields are the schema's 20, in any order, and no other" "$(row "$d/rows" 'sorted(r) == sorted(["v", "id", "parent", "go_pid", "job", "step", "cwd", "binary", "args", "start", "wall_s", "user_s", "sys_s", "self_user_s", "self_sys_s", "children_user_s", "children_sys_s", "maxrss_kib", "exit", "signal"])')"
+check "its fields are the schema's 21, in any order, and no other" "$(row "$d/rows" 'sorted(r) == sorted(["v", "id", "parent", "go_pid", "pid", "job", "step", "cwd", "binary", "args", "start", "wall_s", "user_s", "sys_s", "self_user_s", "self_sys_s", "children_user_s", "children_sys_s", "maxrss_kib", "exit", "signal"])')"
 check "its v is 1" "$(is "$(row "$d/rows" 'r["v"]')" 1)"
 check "its id ends with the wrapper's pid, the binary's parent" "$(is "$(row "$d/rows" 'r["id"].split("-")[1]')" "$ppid")"
 check "and begins with its start in nanoseconds" "$(row "$d/rows" 'abs(int(r["id"].split("-")[0]) / 1e9 - r["start"]) < 1e-5')"
+check "its pid is the binary's own" "$(is "$(row "$d/rows" 'r["pid"]')" "$(cat "$d/ppid.self" 2> /dev/null || echo none)")"
 check "its start is between the run's start and end" "$(row "$d/rows" "$before <= r['start'] <= $after")"
 check "its user and system CPU add up to the second it burned" "$(row "$d/rows" 'r["user_s"] + r["sys_s"] >= 0.8')"
 check "and so do its own, read from /proc, with next to none for children" "$(row "$d/rows" 'r["self_user_s"] + r["self_sys_s"] >= 0.8 and r["children_user_s"] + r["children_sys_s"] < 0.2')"
@@ -626,6 +641,240 @@ go_in "$d/fail" "$d/rows-fail" "$exec_flag" test -count=1 ./...
 check "go test of a package whose test fails still exits 1 with the wrapper" "$(is "$status" 1)"
 check "and prints the test's FAIL and the package's" "$(is "$(contains "$(cat "$work/stdout")" '^--- FAIL: TestFails')$(contains "$(cat "$work/stdout")" '^FAIL'$'\t''example.com/f')" truetrue)"
 check "and the row of f.test has exit 1" "$(is "$(row "$d/rows-fail" '[r["binary"], r["exit"]]')" '["f.test", 1]')"
+
+# The M4 cases: the checkpoint counters of the Postgres servers a .test binary's environment
+# names, read before the binary starts and after it ends. Their pg-counters is a stand-in that
+# prints the line the real one printed in the pod (M4e), on 2026-12-05 against its PostgreSQL
+# 18.7:
+#   cd packages/envoy && go build -o <dir>/pg-counters ./testdbcost/pgcounters
+#   <dir>/pg-counters LEGION_TEST_PG_DSN
+m4_line='{"var":"LEGION_TEST_PG_DSN","vars":["LEGION_TEST_PG_DSN"],"server":"7715521568005943328","server_version_num":180007,"system_identifier":"7715521568005943328","instance_id":"fe7181c7d3a2","source":"pg_stat_checkpointer","num_timed":66,"num_requested":285,"num_done":291,"write_time":126040,"sync_time":291,"buffers_written":21598,"stats_reset":"2026-12-04 18:44:12.855244+00","read_s":0.020112}'
+# The reading a row keeps as before and after: that line less var, vars, server and read_s.
+m4_reading=$(python3 -c '
+import json, sys
+line = json.loads(sys.argv[1])
+print(json.dumps({k: v for k, v in line.items() if k not in ("var", "vars", "server", "read_s")}))
+' "$m4_line")
+# Two servers' URLs, with a password this script searches for. No literal URL here holds a user,
+# a password and an @.
+m4_password="m4-password-$$"
+at='@'
+service_dsn="postgres://m4user:$m4_password${at}127.0.0.1:5432/m4?sslmode=disable"
+second_dsn="postgres://m4user:$m4_password${at}127.0.0.1:5433/m4?sslmode=disable"
+
+# standin <dir> <mode>: writes a stand-in pg-counters to <dir>/pg-counters, with <mode> in
+# <dir>/mode and M4e's line in <dir>/line. Each call appends one JSON line to <dir>/calls: its
+# arguments, whether each one's variable is set in its environment, the names its environment
+# holds, its pid, and whether <dir>/pid, which the M4 binary writes first, was there yet. Then, by
+# mode:
+#   read          for each server its arguments' variables name (the host and port after a value's
+#                 @), M4e's line, its var the server's first argument and its vars all of them, a
+#                 second server's identifiers its own, and num_requested and num_done higher by
+#                 the number of calls before this one;
+#   unread:<why>  for each server, the line of a server not read, unread <why>;
+#   fail          `not a line` on stdout and `pg-counters failed` on stderr, and exit 1;
+#   hang          a sleep of 60 s;
+#   garbled       at its first call, read; at the others, `not a line`, and exit 0.
+standin() {
+  mkdir -p "$1"
+  printf '%s' "$2" > "$1/mode"
+  printf '%s' "$m4_line" > "$1/line"
+  program "$1/pg-counters" << 'EOF'
+#!/usr/bin/env python3
+import json, os, sys
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+def text(name):
+    with open(os.path.join(here, name), encoding="utf-8") as f:
+        return f.read()
+mode, names = text("mode"), sys.argv[1:]
+try:
+    call = text("calls").count("\n")
+except OSError:
+    call = 0
+with open(os.path.join(here, "calls"), "a", encoding="utf-8") as f:
+    f.write(json.dumps({"argv": names, "set": [bool(os.environ.get(n)) for n in names], "environ": sorted(os.environ),
+                        "pid": os.getpid(), "binary_started": os.path.exists(os.path.join(here, "pid"))}) + "\n")
+if mode == "fail" or (mode == "garbled" and call > 0):
+    print("not a line")
+    print("pg-counters failed", file=sys.stderr)
+    sys.exit(1 if mode == "fail" else 0)
+if mode == "hang":
+    os.execvp("sleep", ["sleep", "60"])
+servers = {}
+for name in names:
+    servers.setdefault(os.environ.get(name, "").partition("@")[2].partition("/")[0], []).append(name)
+for n, group in enumerate(servers.values()):
+    if mode.startswith("unread:"):
+        line = {"var": group[0], "vars": group, "unread": mode[len("unread:"):], "read_s": 0.5}
+    else:
+        line = dict(json.loads(text("line")), var=group[0], vars=group)
+        if n:
+            line["server"] = line["system_identifier"] = str(int(line["server"]) + n)
+            line["instance_id"] = "%012x" % n
+        line["num_requested"] += call
+        line["num_done"] += call
+    print(json.dumps(line))
+EOF
+}
+
+# called <dir> <expression> [<arg>...]: the value of a Python <expression> over `calls`, the
+# objects of the lines of <dir>/calls (none when it is absent), and `a`, the <arg>s, printed as
+# row prints a value.
+called_reader='
+import json, os, sys
+try:
+    where, a = sys.argv[1], sys.argv[3:]
+    calls = []
+    if os.path.exists(os.path.join(where, "calls")):
+        with open(os.path.join(where, "calls"), encoding="utf-8") as f:
+            calls = [json.loads(line) for line in f]
+    value = eval(sys.argv[2])
+except Exception as e:
+    value = "unreadable: %r" % (e,)
+print(value if isinstance(value, str) else json.dumps(value))
+'
+called() { python3 -c "$called_reader" "$@"; }
+
+# m4_binary <path>: writes a test binary to <path>, which writes its pid to the file its first
+# argument names, prints a line to stdout and bytes with no newline after them to stderr, and
+# exits with its second argument.
+m4_binary() {
+  program "$1" << 'EOF'
+#!/usr/bin/env bash
+echo $$ > "$1"
+printf 'x.test out\n'
+printf 'x.test err, no newline' >&2
+exit "$2"
+EOF
+}
+
+# The fields of a postgres entry of a server read before and after, and of one not read.
+read_fields='["after", "before", "instance_id", "read_s", "server", "server_version_num", "source", "var", "vars"]'
+unread_fields='["read_s", "unread", "var", "vars"]'
+
+echo "case M4a: a .test binary whose environment names Postgres servers gets its pid, and for each server a reading before it starts and one after it ends"
+d="$work/m4a"
+standin "$d/bin" read
+m4_binary "$d/x.test"
+run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" \
+  DISPATCH_TEST_DATABASE_URL="$service_dsn" BROKER_TEST_DATABASE_URL="$service_dsn" LEGION_TEST_PG_DSN="$second_dsn" \
+  "$wrapper" "$d/x.test" "$d/bin/pid" 0
+check "the wrapper exits 0, the binary's status" "$(is "$status" 0)"
+check "and prints the binary's bytes and no byte of its own" "$(is "$(holds "$work/stdout" 'x.test out\n'):$(holds "$work/stderr" 'x.test err, no newline')" true:true)"
+check "it writes one row, whose pid is the binary's" "$(is "$(row "$d/rows" 'len(rows)'):$(row "$d/rows" 'r["pid"]')" "1:$(cat "$d/bin/pid" 2> /dev/null || echo none)")"
+check "pg-counters ran twice, each time given the names of the three variables set, in the wrapper's order" "$(called "$d/bin" '[c["argv"] for c in calls] == [a, a]' DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL LEGION_TEST_PG_DSN)"
+check "once before the binary started and once after it" "$(is "$(called "$d/bin" '[c["binary_started"] for c in calls]')" '[false, true]')"
+check "the row's postgres holds one entry for each of the two servers, named by their first variable, with every variable of each" "$(is "$(row "$d/rows" '[[e["var"], e["vars"]] for e in r["postgres"]]')" '[["DISPATCH_TEST_DATABASE_URL", ["DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL"]], ["LEGION_TEST_PG_DSN", ["LEGION_TEST_PG_DSN"]]]')"
+check "each entry's fields are var, vars, server, instance_id, server_version_num, source, before, after and read_s" "$(row "$d/rows" 'len(r["postgres"]) == 2 and all(sorted(e) == json.loads(a[0]) for e in r["postgres"])' "$read_fields")"
+check "the first server is M4e's: its system identifier, instance id, version and view" "$(is "$(row "$d/rows" '[r["postgres"][0][k] for k in ("server", "instance_id", "server_version_num", "source")]')" '["7715521568005943328", "fe7181c7d3a2", 180007, "pg_stat_checkpointer"]')"
+check "its before is M4e's reading, less var, vars, server and read_s" "$(row "$d/rows" 'r["postgres"][0]["before"] == json.loads(a[0])' "$m4_reading")"
+check "and its after is the second call's reading, a requested checkpoint later" "$(row "$d/rows" 'r["postgres"][0]["after"] == dict(json.loads(a[0]), num_requested=286, num_done=292)' "$m4_reading")"
+check "its read_s is the two readings' read_s added up" "$(is "$(row "$d/rows" 'r["postgres"][0]["read_s"]')" 0.040224)"
+check "the second server has its own identifiers and both readings" "$(row "$d/rows" '[r["postgres"][1][k] for k in ("server", "instance_id")] == ["7715521568005943329", "000000000001"] and r["postgres"][1]["after"]["num_requested"] == r["postgres"][1]["before"]["num_requested"] + 1')"
+
+echo "case M4b: a binary whose environment names no Postgres server, a binary that is no .test, and a -test.list run get no reading"
+d="$work/m4b"
+standin "$d/bin" read
+m4_binary "$d/x.test"
+cp "$d/x.test" "$d/xtool"
+run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-none" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" "$wrapper" "$d/x.test" "$d/pid" 0
+check "with none of the four variables set, the wrapper exits 0 and the row has its pid and no postgres" "$(is "$status:$(row "$d/rows-none" '"pid" in r and "postgres" not in r')" 0:true)"
+run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-empty" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" \
+  DISPATCH_TEST_DATABASE_URL= BROKER_TEST_DATABASE_URL= LEGION_TEST_PG_DSN= DISPATCH_BENCH_DATABASE_URL= "$wrapper" "$d/x.test" "$d/pid" 0
+check "with all four set and empty, the same" "$(is "$status:$(row "$d/rows-empty" '"postgres" not in r')" 0:true)"
+run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-tool" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" "$wrapper" "$d/xtool" "$d/pid" 0
+check "xtool, no .test binary, with LEGION_TEST_PG_DSN set: no postgres" "$(is "$status:$(row "$d/rows-tool" '"postgres" not in r')" 0:true)"
+run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-list" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" "$wrapper" "$d/x.test" "$d/pid" 0 -test.list=.
+check "a .test binary with LEGION_TEST_PG_DSN set and run with -test.list=., which runs no test: no postgres" "$(is "$status:$(row "$d/rows-list" '"postgres" not in r')" 0:true)"
+check "and pg-counters never ran" "$(is "$([ -e "$d/bin/calls" ] && echo ran || echo none)" none)"
+
+echo "case M4c: a pg-counters that is absent, cannot run, fails, reads no server or hangs gives unread with its reason, and the binary's exit and bytes"
+d="$work/m4c"
+mkdir -p "$d"
+m4_binary "$d/x.test"
+run "$d/x.test" "$d/direct-pid" 3
+cp "$work/stdout" "$d/direct.out"
+cp "$work/stderr" "$d/direct.err"
+check "the control: run alone, the binary exits 3" "$(is "$status" 3)"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$d/not-executable"
+standin "$d/fail" fail
+standin "$d/connect-failed" "unread:connect failed"
+standin "$d/timeout" unread:timeout
+standin "$d/hang" hang
+standin "$d/garbled" garbled
+# m4c <name> <reader> <reason> <what>: runs x.test through the wrapper with LEGION_TEST_PG_DSN
+# set and GO_CPU_PG_COUNTERS naming <reader>, its row under rows-<name>, and checks that the
+# binary's run is as it is alone and the row's one entry unread <reason>.
+m4c() {
+  run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows-$1" GO_CPU_PG_COUNTERS="$2" LEGION_TEST_PG_DSN="$service_dsn" "$wrapper" "$d/x.test" "$d/pid" 3
+  check "$4: the wrapper exits 3, the binary's status" "$(is "$status" 3)"
+  check "and its stdout and stderr are the binary's bytes, with none of pg-counters'" "$(is "$(same "$work/stdout" "$d/direct.out"):$(same "$work/stderr" "$d/direct.err")" true:true)"
+  check "and the row's exit is 3 and its postgres one entry for LEGION_TEST_PG_DSN, unread \"$3\" and no reading" "$(row "$d/rows-$1" 'r["exit"] == 3 and len(r["postgres"]) == 1 and sorted(r["postgres"][0]) == json.loads(a[0]) and [r["postgres"][0][k] for k in ("var", "vars", "unread")] == ["LEGION_TEST_PG_DSN", ["LEGION_TEST_PG_DSN"], a[1]]' "$unread_fields" "$3")"
+}
+m4c absent "$d/absent/pg-counters" "no reader" "with no file where GO_CPU_PG_COUNTERS points and no RUNNER_TEMP"
+m4c not-executable "$d/not-executable" "no reader" "with GO_CPU_PG_COUNTERS naming a file that is not executable"
+m4c fail "$d/fail/pg-counters" "no reader" "with a pg-counters that prints no line and exits 1"
+check "which ran once: a reading after the binary is of no use with none before it" "$(is "$(called "$d/fail" 'len(calls)')" 1)"
+m4c garbled "$d/garbled/pg-counters" "no reader" "with a pg-counters whose second call prints no line"
+check "which ran twice" "$(is "$(called "$d/garbled" 'len(calls)')" 2)"
+m4c connect-failed "$d/connect-failed/pg-counters" "connect failed" "with a pg-counters that could not connect"
+check "which ran once" "$(is "$(called "$d/connect-failed" 'len(calls)')" 1)"
+m4c timeout "$d/timeout/pg-counters" "timeout" "with a pg-counters whose reading ran out of time"
+m4c hang "$d/hang/pg-counters" "timeout" "with a pg-counters that hangs, which the wrapper stops at its 10 s bound"
+check "and the pg-counters that hung is gone" "$(hung=$(called "$d/hang" 'calls[0]["pid"] if calls else 0'); [ "$hung" != 0 ] && gone "$hung" && echo true || echo false)"
+
+echo "case M4d: no argument pg-counters is given holds a URL, a DSN or a password, and its environment holds no DATABASE_COST_DIR or RUNNER_TEMP"
+d="$work/m4d"
+standin "$d/bin" read
+m4_binary "$d/x.test"
+mkdir -p "$d/runner"
+run env -u GO_CPU_PARENT -u GO_CPU_DIR RUNNER_TEMP="$d/runner" DATABASE_COST_DIR="$d/cost" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" \
+  DISPATCH_TEST_DATABASE_URL="$service_dsn" BROKER_TEST_DATABASE_URL="$second_dsn" LEGION_TEST_PG_DSN="$service_dsn" DISPATCH_BENCH_DATABASE_URL="$second_dsn" \
+  "$wrapper" "$d/x.test" "$d/bin/pid" 0
+check "the wrapper exits 0, and pg-counters ran twice" "$(is "$status:$(called "$d/bin" 'len(calls)')" 0:2)"
+check "each time its arguments were the four variables' names and nothing else" "$(called "$d/bin" 'all(c["argv"] == a for c in calls)' DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL LEGION_TEST_PG_DSN DISPATCH_BENCH_DATABASE_URL)"
+check "none of which holds ://, an @ or the password" "$(called "$d/bin" 'len(calls) == 2 and not any("://" in x or "@" in x or a[0] in x for c in calls for x in c["argv"])' "$m4_password")"
+check "while each variable was set in its environment, for it to read" "$(called "$d/bin" 'len(calls) == 2 and all(all(c["set"]) for c in calls)')"
+check "which held neither DATABASE_COST_DIR nor RUNNER_TEMP, so a pg-counters that links testdbcost writes no span file" "$(called "$d/bin" 'len(calls) == 2 and not any(n in c["environ"] for c in calls for n in ("DATABASE_COST_DIR", "RUNNER_TEMP"))')"
+check "the row, under RUNNER_TEMP, holds both servers' readings and no ://, @ or password" "$(row "$d/runner/go-test-events/cpu" 'len(r["postgres"]) == 2 and not any(s in json.dumps(r) for s in ("://", "@", a[0]))' "$m4_password")"
+
+echo "case M4g: with RUNNER_TEMP elsewhere, as the skip counter's controls run, the pg-counters GO_CPU_PG_COUNTERS names gives both readings"
+d="$work/m4g"
+standin "$d/bin" read
+standin "$d/runner" read
+m4_binary "$d/x.test"
+mkdir -p "$d/elsewhere" "$d/home"
+run env -u GO_CPU_PARENT -u GO_CPU_DIR RUNNER_TEMP="$d/elsewhere" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" \
+  "$wrapper" "$d/x.test" "$d/bin/pid" 0
+check "the wrapper exits 0 and writes its row under RUNNER_TEMP, which holds no pg-counters" "$(is "$status:$(row "$d/elsewhere/go-test-events/cpu" 'len(rows)')" 0:1)"
+check "whose one postgres entry holds both readings, from the stand-in GO_CPU_PG_COUNTERS names" "$(row "$d/elsewhere/go-test-events/cpu" 'sorted(r["postgres"][0]) == json.loads(a[0]) and r["postgres"][0]["after"]["num_requested"] == 286' "$read_fields")"
+run env -u GO_CPU_PARENT -u GO_CPU_DIR RUNNER_TEMP="$d/runner" LEGION_TEST_PG_DSN="$service_dsn" "$wrapper" "$d/x.test" "$d/pid" 0
+check "with no GO_CPU_PG_COUNTERS, \$RUNNER_TEMP/pg-counters gives both readings" "$(is "$status:$(row "$d/runner/go-test-events/cpu" 'r["postgres"][0]["after"]["num_requested"]'):$(called "$d/runner" 'len(calls)')" 0:286:2)"
+rm -r "$d/runner/go-test-events"
+run env -u GO_CPU_PARENT -u GO_CPU_DIR RUNNER_TEMP="$d/runner" GO_CPU_PG_COUNTERS="$d/absent/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" \
+  "$wrapper" "$d/x.test" "$d/pid" 0
+check "with GO_CPU_PG_COUNTERS naming no file, so does \$RUNNER_TEMP/pg-counters" "$(is "$status:$(row "$d/runner/go-test-events/cpu" '"after" in r["postgres"][0]'):$(called "$d/runner" 'len(calls)')" 0:true:4)"
+run env GITHUB_JOB=m4g RUNNER_TEMP="$d/elsewhere" HOME="$d/home" "$script_dir/go-cpu-runner.py" report
+check "go-cpu-runner.py report reads the row, pid and postgres and all, as one binary and no bad row" "$(is "$status:$(contains "$(sed -n 1p "$work/stdout")" '^go-cpu job: m4g binaries=1 nested=0 runs=0 user=[0-9.]* sys=[0-9.]* cpu=[0-9.]* wall=[0-9.]*$')" 0:true)"
+
+echo "case M4f: a test binary that never touches the server, with LEGION_TEST_PG_DSN set, as packages/envoy/testpool's, gets both readings"
+d="$work/m4f"
+standin "$d/bin" read
+standin "$d/go-bin" read
+program "$d/testpool.test" << 'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+run env -u GO_CPU_PARENT GO_CPU_DIR="$d/rows" GO_CPU_PG_COUNTERS="$d/bin/pg-counters" LEGION_TEST_PG_DSN="$service_dsn" \
+  "$wrapper" "$d/testpool.test" -test.paniconexit0 -test.timeout=10m0s
+check "the wrapper exits 0, and pg-counters ran twice, given LEGION_TEST_PG_DSN" "$(is "$status:$(called "$d/bin" '[c["argv"] for c in calls]')" '0:[["LEGION_TEST_PG_DSN"], ["LEGION_TEST_PG_DSN"]]')"
+check "the row's one postgres entry holds both readings" "$(row "$d/rows" 'len(r["postgres"]) == 1 and sorted(r["postgres"][0]) == json.loads(a[0]) and r["postgres"][0]["var"] == "LEGION_TEST_PG_DSN"' "$read_fields")"
+LEGION_TEST_PG_DSN="$service_dsn" GO_CPU_PG_COUNTERS="$d/go-bin/pg-counters" go_in "$m" "$d/rows-go" "$exec_flag" test -count=1 ./a
+check "the real go test of W12's package a, whose test touches no server, exits 0 with the variable set" "$(is "$status" 0)"
+check "and its a.test row holds both readings" "$(row "$d/rows-go" 'r["binary"] == "a.test" and sorted(r["postgres"][0]) == json.loads(a[0])' "$read_fields")"
+LEGION_TEST_PG_DSN="$service_dsn" GO_CPU_PG_COUNTERS="$d/go-bin/pg-counters" go_in "$m" "$d/rows-go-list" "$exec_flag" test -count=1 -list . ./a
+check "go test -list, whose a.test runs no test, exits 0 and its row holds no reading" "$(is "$status:$(row "$d/rows-go-list" 'r["binary"] == "a.test" and "postgres" not in r')" 0:true)"
+check "so pg-counters ran twice in all" "$(is "$(called "$d/go-bin" 'len(calls)')" 2)"
 
 # The cases of go-cpu-runner.py.
 runner="$script_dir/go-cpu-runner.py"

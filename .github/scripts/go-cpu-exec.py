@@ -17,9 +17,36 @@ for this interpreter's start.
 
 A row is `<dir>/<id>.json`, written whole under a dot name and renamed into place, so a reader
 that lists the directory sees only whole rows. Its id is the time the binary started, in
-nanoseconds, and the wrapper's pid, so two wrappers never share one. A test binary (a basename
-ending `.test`) is given GO_CPU_PARENT=<id> in its environment, so a wrapper a test runs below it
-(a test that runs `go test` or `go run` itself) names this row as its parent.
+nanoseconds, and the wrapper's pid, so two wrappers never share one; the row names the binary's
+own pid too, `pid`. A test binary (a basename ending `.test`) is given GO_CPU_PARENT=<id> in its
+environment, so a wrapper a test runs below it (a test that runs `go test` or `go run` itself)
+names this row as its parent, and the span file packages/envoy/testdbcost writes for it is
+<GO_CPU_PARENT>-<pid>.jsonl.
+
+A test binary whose environment sets one or more of DISPATCH_TEST_DATABASE_URL,
+BROKER_TEST_DATABASE_URL, LEGION_TEST_PG_DSN and DISPATCH_BENCH_DATABASE_URL, the variables that
+name a Postgres server, and that runs its tests (no -test.list argument, under which it lists them
+and runs none) gets the checkpoint counters of each server they name: the wrapper runs
+`pg-counters <VAR>...` (packages/envoy/testdbcost/pgcounters), the names of the variables set and
+never their values, once before it starts the binary and, when that run read a server, once after
+it reaps it. pg-counters is GO_CPU_PG_COUNTERS, else $RUNNER_TEMP/pg-counters, the first that is
+an executable file. It runs with the binary's environment less DATABASE_COST_DIR and RUNNER_TEMP,
+with which testdbcost, which it links, would write a span file of its own, its stderr dropped,
+and within 10 s: its own bound of 5 s for each server, and room for its start. A binary whose
+environment sets none of the four, or that is no test binary or lists its tests, gets no reading
+and its row no `postgres`.
+
+The row's `postgres` then holds one entry for each server the reading before the binary named,
+and one for each variable it named none for: `var`, its first variable, `vars`, all of them, and
+`read_s`, the seconds its two readings took as pg-counters timed them (for a run that gave no line
+for it, the seconds the wrapper waited for that run). A server both runs read has `server` (its
+system identifier), `instance_id`, `server_version_num` and `source`, and `before` and `after`,
+each its line less var, vars, server and read_s, so a server started again between them shows
+as two instance ids. Any other has `unread`, the first reason either run gave: `no reader` when
+there is no pg-counters, it cannot start, exits non-zero, or prints no line for the server or a
+line that is not one of its lines; `timeout` when it ran past its 10 s; else the reason its line
+gave (`connect failed`, `timeout`, `no pg_stat_checkpointer`). A reading never changes the
+binary's run, its exit or its output.
 
 Once the binary has started the wrapper writes nothing to stdout or stderr, because under
 `go test -json` both become the test's output events, and a row it cannot write is dropped in
@@ -50,6 +77,33 @@ IGNORED_BY_PYTHON = (signal.SIGPIPE, signal.SIGXFSZ)
 
 # prctl(2)'s option that has the kernel send the calling process a signal when its parent dies.
 PR_SET_PDEATHSIG = 1
+
+# The variables that name a Postgres server a test binary uses, in the order pg-counters is given
+# them.
+PG_VARS = (
+    "DISPATCH_TEST_DATABASE_URL",
+    "BROKER_TEST_DATABASE_URL",
+    "LEGION_TEST_PG_DSN",
+    "DISPATCH_BENCH_DATABASE_URL",
+)
+
+# How long one run of pg-counters may take: its own bound of 5 s for each server, which it reads at
+# once, and room for its start on a loaded runner.
+PG_COUNTERS_BOUND_S = 10
+
+# What pg-counters' environment leaves out of the binary's: with either set, testdbcost, which it
+# links, writes a span file of its own beside the binary's.
+NOT_FOR_PG_COUNTERS = (b"DATABASE_COST_DIR", b"RUNNER_TEMP")
+
+# The fields of a pg-counters line that are not the reading a row keeps as before and after.
+LINE_ONLY = ("var", "vars", "server", "read_s")
+
+# What identifies a server, in the line of a server pg-counters read.
+SERVER_FIELDS = ("server", "instance_id", "server_version_num", "source")
+
+# The reasons a reading was not taken that the wrapper gives itself; pg-counters' lines give theirs.
+NO_READER = "no reader"
+TIMEOUT = "timeout"
 
 # The binary's pid once it has started; None before, and 0 once it has been reaped, after which
 # its pid may be another process's. A signal that comes before it started waits in _early.
@@ -164,6 +218,125 @@ def write_row(directory: str, row_id: str, row: dict) -> None:
         raise
 
 
+def postgres_names(argv: list[str], environment: dict[bytes, bytes]) -> list[str]:
+    """The PG_VARS the binary's environment sets, when it is a test binary that runs its tests: its
+    basename ends `.test` and no argument is -test.list, under which it lists them and runs none.
+    None otherwise."""
+    if not os.path.basename(argv[0]).endswith(".test"):
+        return []
+    flags = [arg.lstrip("-").partition("=")[0] for arg in argv[1:] if arg.startswith("-")]
+    if "test.list" in flags:
+        return []
+    return [name for name in PG_VARS if environment.get(name.encode())]
+
+
+def pg_counters() -> str | None:
+    """The pg-counters to read with: GO_CPU_PG_COUNTERS, else $RUNNER_TEMP/pg-counters, the first
+    that is an executable file; None when neither is."""
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    in_runner_temp = runner_temp and os.path.join(runner_temp, "pg-counters")
+    for path in (os.environ.get("GO_CPU_PG_COUNTERS"), in_runner_temp):
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def counters_lines(out: bytes) -> list[dict] | None:
+    """pg-counters' lines, or None when one is no such line: a JSON object whose vars are names,
+    its var the first of them, with read_s seconds and either unread or what names its server."""
+    lines = []
+    for text in out.splitlines():
+        try:
+            line = json.loads(text)
+        except ValueError:
+            return None
+        if not (
+            isinstance(line, dict)
+            and isinstance(line.get("vars"), list)
+            and line["vars"]
+            and all(isinstance(name, str) for name in line["vars"])
+            and line.get("var") == line["vars"][0]
+            and isinstance(line.get("read_s"), (int, float))
+            and (isinstance(line.get("unread"), str) or all(f in line for f in SERVER_FIELDS))
+        ):
+            return None
+        lines.append(line)
+    return lines
+
+
+def run_counters(
+    reader: str | None, names: list[str], environment: dict[bytes, bytes]
+) -> tuple[list[dict], str | None]:
+    """Run reader over names, given environment: its lines, or none and why there are none."""
+    if reader is None:
+        return [], NO_READER
+    try:
+        done = subprocess.run(
+            [reader, *names],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=PG_COUNTERS_BOUND_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # run has killed and reaped it.
+        return [], TIMEOUT
+    lines = counters_lines(done.stdout) if done.returncode == 0 else None
+    return (lines, None) if lines else ([], NO_READER)
+
+
+def read_counters(reader: str | None, names: list[str], environment: dict[bytes, bytes]) -> dict:
+    """One reading of the servers names name: pg-counters' `lines`, `unread`, the reason the run
+    gave none or None, and `seconds`, the wall seconds the run took."""
+    started = time.monotonic()
+    try:
+        lines, unread = run_counters(reader, names, environment)
+    except Exception:
+        # A reader that cannot start, or fails in any other way, is no reading, and no reading may
+        # stop the binary's run.
+        lines, unread = [], NO_READER
+    return {"lines": lines, "unread": unread, "seconds": time.monotonic() - started}
+
+
+def postgres_field(names: list[str], before: dict, after: dict) -> list[dict]:
+    """The row's postgres: an entry for each server of the reading before the binary, then for each
+    variable of names that reading named in no line, each joined to the reading after the binary
+    through its first variable."""
+
+    def by_name(reading: dict) -> dict[str, dict]:
+        found: dict[str, dict] = {}
+        for line in reading["lines"]:
+            for name in line["vars"]:
+                found.setdefault(name, line)
+        return found
+
+    def unread(reading: dict, line: dict | None) -> str | None:
+        return reading["unread"] or (NO_READER if line is None else line.get("unread"))
+
+    def read_s(reading: dict, line: dict | None) -> float:
+        return reading["seconds"] if line is None else line["read_s"]
+
+    before_of, after_of = by_name(before), by_name(after)
+    groups = [line["vars"] for line in before["lines"]]
+    groups += [[name] for name in names if name not in before_of]
+    entries = []
+    for group in groups:
+        first, then = before_of.get(group[0]), after_of.get(group[0])
+        entry = {"var": group[0], "vars": group}
+        reason = unread(before, first) or unread(after, then)
+        if reason:
+            entry["unread"] = reason
+        else:
+            entry.update({field: first[field] for field in SERVER_FIELDS})
+            entry["before"] = {k: v for k, v in first.items() if k not in LINE_ONLY}
+            entry["after"] = {k: v for k, v in then.items() if k not in LINE_ONLY}
+        entry["read_s"] = round(read_s(before, first) + read_s(after, then), 6)
+        entries.append(entry)
+    return entries
+
+
 def end_as(status: int) -> None:
     """Exit as the binary did: with its exit status, or by the signal that ended it, which the
     wrapper's caller then sees as it would have seen the binary's."""
@@ -207,6 +380,14 @@ def run_and_record(argv: list[str], directory: str) -> None:
         if signal.getsignal(number) != signal.SIG_IGN:
             signal.signal(number, forward)
 
+    # The reading before the binary, outside its wall time. A signal that comes while it runs
+    # waits in _early for the binary.
+    names = postgres_names(argv, environment)
+    if names:
+        reader = pg_counters()
+        reader_environment = {k: v for k, v in environment.items() if k not in NOT_FOR_PG_COUNTERS}
+        before = read_counters(reader, names, reader_environment)
+
     start_ns = time.time_ns()
     started = time.monotonic_ns()
     row_id = f"{start_ns}-{wrapper_pid}"
@@ -231,34 +412,39 @@ def run_and_record(argv: list[str], directory: str) -> None:
     # Forwarding stops before the reap, after which the pid may be another process's.
     pid, _child = _child, 0
     _, status, usage = os.wait4(pid, 0)
+    # The reading after the binary, of use only where the one before it read a server.
+    if names:
+        after = {"lines": [], "unread": NO_READER, "seconds": 0.0}
+        if any("unread" not in line for line in before["lines"]):
+            after = read_counters(reader, names, reader_environment)
 
     try:
-        write_row(
-            directory,
-            row_id,
-            {
-                "v": 1,
-                "id": row_id,
-                "parent": parent,
-                "go_pid": go_pid,
-                "job": os.environ.get("GITHUB_JOB") or None,
-                "step": os.environ.get("GITHUB_ACTION") or None,
-                "cwd": cwd_field(),
-                "binary": os.path.basename(argv[0]),
-                "args": argv[1:],
-                "start": round(start_ns / 1e9, 6),
-                "wall_s": seconds(wall),
-                "user_s": seconds(usage.ru_utime),
-                "sys_s": seconds(usage.ru_stime),
-                "self_user_s": seconds(self_user),
-                "self_sys_s": seconds(self_sys),
-                "children_user_s": seconds(children_user),
-                "children_sys_s": seconds(children_sys),
-                "maxrss_kib": usage.ru_maxrss,
-                "exit": os.WEXITSTATUS(status) if os.WIFEXITED(status) else None,
-                "signal": os.WTERMSIG(status) if os.WIFSIGNALED(status) else None,
-            },
-        )
+        row = {
+            "v": 1,
+            "id": row_id,
+            "parent": parent,
+            "go_pid": go_pid,
+            "pid": pid,
+            "job": os.environ.get("GITHUB_JOB") or None,
+            "step": os.environ.get("GITHUB_ACTION") or None,
+            "cwd": cwd_field(),
+            "binary": os.path.basename(argv[0]),
+            "args": argv[1:],
+            "start": round(start_ns / 1e9, 6),
+            "wall_s": seconds(wall),
+            "user_s": seconds(usage.ru_utime),
+            "sys_s": seconds(usage.ru_stime),
+            "self_user_s": seconds(self_user),
+            "self_sys_s": seconds(self_sys),
+            "children_user_s": seconds(children_user),
+            "children_sys_s": seconds(children_sys),
+            "maxrss_kib": usage.ru_maxrss,
+            "exit": os.WEXITSTATUS(status) if os.WIFEXITED(status) else None,
+            "signal": os.WTERMSIG(status) if os.WIFSIGNALED(status) else None,
+        }
+        if names:
+            row["postgres"] = postgres_field(names, before, after)
+        write_row(directory, row_id, row)
     except Exception:
         # Dropped in silence: no test result may depend on the record.
         pass
