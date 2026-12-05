@@ -30,11 +30,13 @@ const (
 	GitHubReviewBody               Op = "read_review_body"
 	GitHubReviewPermission         Op = "read_review_permission"
 	GitHubBranchCreate             Op = "create_github_branch"
+	GitHubBranchMove               Op = "move_github_branch"
 	GitHubBranchMerge              Op = "merge_github_branch"
 	GitHubBaseRules                Op = "read_base_rules"
 	GitHubArchive                  Op = "read_github_archive"
 	GitHubVisibility               Op = "read_github_visibility"
 	GitHubForkRepository           Op = "read_fork_repository"
+	GitHubCacheStore               Op = "store_github_response"
 	ReviewsAtCompletion            Op = "reviews_at_completion"
 )
 
@@ -42,7 +44,7 @@ const (
 // caller still owns the result: for example, a read of a tarball does not
 // retry on every status an App token exchange retries.
 func GitHub(op Op, status int, header http.Header, body string) Class {
-	answer := githubAnswer{status, header, body}
+	answer := githubAnswer{status: status, header: header, body: body}
 	if r := matchRule(op, githubRows[:], answer); r != nil {
 		return r.class
 	}
@@ -53,6 +55,9 @@ type githubAnswer struct {
 	status int
 	header http.Header
 	body   string
+	// errorType is the type of one error a GraphQL answer lists
+	// (GitHubBranchGraphQLRefused). An HTTP answer has none.
+	errorType string
 }
 
 func githubRateRule(input string, repository bool) rule[githubAnswer] {
@@ -93,6 +98,55 @@ func githubMergeRule(status int, result GitHubMergeResult) rule[githubAnswer] {
 	r := githubStatusRule(status, NoFault)
 	r.code = string(result)
 	return r
+}
+
+// GitHubBranchRefusal is GitHub's refusal of a call that writes an issue's
+// branch which the same call meets again. The zero value is an answer a retry
+// may pass.
+type GitHubBranchRefusal string
+
+const (
+	GitHubBranchForbidden        GitHubBranchRefusal = "forbidden"
+	GitHubBranchNotFound         GitHubBranchRefusal = "not found"
+	GitHubBranchConflict         GitHubBranchRefusal = "conflict"
+	GitHubBranchUnprocessable    GitHubBranchRefusal = "unprocessable"
+	GitHubBranchGraphQLForbidden GitHubBranchRefusal = "GraphQL forbidden"
+	GitHubBranchGraphQLNotFound  GitHubBranchRefusal = "GraphQL not found"
+)
+
+// GitHubBranchRefused reads the refusal from a branch operation's rules. The
+// rules read the status alone: the caller reads the answer's rate limit from
+// its own headers first (githubrest.Answer.RateLimited). An unlisted operation
+// names no refusal.
+func GitHubBranchRefused(op Op, status int) GitHubBranchRefusal {
+	if r := matchRule(op, githubRows[:], githubAnswer{status: status}); r != nil && r.class == Permanent {
+		return GitHubBranchRefusal(r.code)
+	}
+	return ""
+}
+
+func githubBranchRule(status int, refusal GitHubBranchRefusal) rule[githubAnswer] {
+	r := githubStatusRule(status, Permanent)
+	r.code = string(refusal)
+	return r
+}
+
+// GitHubBranchGraphQLRefused reads the refusal from a branch operation's rules
+// for one error a GraphQL answer lists. The rules read the error's type alone:
+// an error of no type, a type the operation does not list and an unlisted
+// operation name no refusal. A caller holding several errors reads them in
+// GitHub's order and takes the first refusal.
+func GitHubBranchGraphQLRefused(op Op, errorType string) GitHubBranchRefusal {
+	if r := matchRule(op, githubRows[:], githubAnswer{errorType: errorType}); r != nil && r.class == Permanent {
+		return GitHubBranchRefusal(r.code)
+	}
+	return ""
+}
+
+func githubBranchErrorRule(errorType string, refusal GitHubBranchRefusal) rule[githubAnswer] {
+	return rule[githubAnswer]{input: "GraphQL error " + errorType, class: Permanent, code: string(refusal), matches: func(a githubAnswer) bool {
+		return a.errorType == errorType
+	}}
 }
 
 var (
@@ -164,11 +218,26 @@ var githubRows = [...]ruleRow[githubAnswer]{
 	{GitHubReviewPermission, Architect, []rule[githubAnswer]{
 		githubRate, github2xx, githubMissing, githubStatusRule(http.StatusForbidden, Permanent), githubAuth, githubUnread,
 	}},
+	// The REST calls of an issue branch's create or reset. The outbox ends the
+	// branch's row on a refusal the same call meets again and retries the rest.
 	{GitHubBranchCreate, Architect, []rule[githubAnswer]{githubRate, github2xx,
-		// The outbox retries other refusals of the branch creation.
 		{input: "422 for an existing ref", matches: func(a githubAnswer) bool {
 			return a.status == http.StatusUnprocessableEntity && githubMessage(a.body) == "Reference already exists"
 		}},
+		githubBranchRule(http.StatusForbidden, GitHubBranchForbidden),
+		githubBranchRule(http.StatusNotFound, GitHubBranchNotFound),
+		githubBranchRule(http.StatusConflict, GitHubBranchConflict),
+		githubBranchRule(http.StatusUnprocessableEntity, GitHubBranchUnprocessable),
+		{input: "other refusal", class: Transient},
+	}},
+	// The GraphQL endpoint's answer to the move of an issue's branch, and the
+	// type of each error the mutation's answer lists (GitHubBranchGraphQLRefused).
+	{GitHubBranchMove, Architect, []rule[githubAnswer]{githubRate, github2xx,
+		githubBranchRule(http.StatusForbidden, GitHubBranchGraphQLForbidden),
+		githubBranchRule(http.StatusNotFound, GitHubBranchGraphQLNotFound),
+		githubBranchErrorRule("FORBIDDEN", GitHubBranchGraphQLForbidden),
+		githubBranchErrorRule("INSUFFICIENT_SCOPES", GitHubBranchGraphQLForbidden),
+		githubBranchErrorRule("NOT_FOUND", GitHubBranchGraphQLNotFound),
 		{input: "other refusal", class: Transient},
 	}},
 	{GitHubBranchMerge, Architect, []rule[githubAnswer]{
@@ -194,6 +263,9 @@ var githubRows = [...]ruleRow[githubAnswer]{
 	}},
 	{GitHubVisibility, Controller, []rule[githubAnswer]{githubRate, githubOK, githubMissing, githubOutage, githubRefusal}},
 	{GitHubForkRepository, Log, []rule[githubAnswer]{githubRate, githubOK, githubMissing, githubOutage, githubRefusal}},
+	// The relay cache of `legion gh` stores an answer only on a 200. The rules
+	// read the status alone; the caller reads the answer's cache headers.
+	{GitHubCacheStore, Log, []rule[githubAnswer]{githubOK, {input: "other answer", class: Transient}}},
 	// A failed review read never refuses the completion.
 	{ReviewsAtCompletion, Architect, []rule[githubAnswer]{githubRate, github2xx, githubUnread}},
 }

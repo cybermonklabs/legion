@@ -57,6 +57,7 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		{"missing-issue", fault.DispatchDesignGates, fault.Permanent, "ISSUE_NOT_FOUND"},
 		{"missing-issue", fault.DispatchRead, fault.Gone, "ISSUE_NOT_FOUND"},
 		{"precondition-failed", fault.DispatchStatus, fault.Permanent, "PRECONDITION_FAILED"},
+		{"precondition-failed", fault.DispatchUploadOver, fault.CallerFault, "PRECONDITION_FAILED"},
 		{"invalid", fault.DispatchStatus, fault.Permanent, "INVALID_QUERY"},
 		{"unavailable", fault.DispatchReach, fault.Transient, "503"},
 	} {
@@ -124,6 +125,9 @@ func TestTheDispatchPolicySortsEachAnswerItsFixturesHold(t *testing.T) {
 		{fault.DispatchChanges, 405, "", "method not allowed", fault.Transient},
 		{fault.DispatchChanges, 404, "ARTIFACT_NOT_FOUND", "deleted", fault.Gone},
 		{fault.DispatchReviews, 404, "ARTIFACT_NOT_FOUND", "deleted", fault.Gone},
+		{fault.DispatchArtifactToken, 404, "ARTIFACT_NOT_FOUND", "never written", fault.Gone},
+		{fault.DispatchArtifactToken, 404, "NOT_FOUND", "no route for GET", fault.Transient},
+		{fault.DispatchUploadOver, 409, "ISSUE_CLOSED", "closed", fault.Transient},
 		{fault.DispatchCatchUp, 408, "TIMEOUT", "come back later", fault.Transient},
 		{fault.DispatchCatchUp, 429, "RATE_LIMITED", "slow down", fault.Transient},
 	} {
@@ -190,6 +194,12 @@ func TestHTTPPoliciesLeaveUnlistedOperationsTransient(t *testing.T) {
 		if row.got != fault.Transient {
 			t.Errorf("%s/%s: %s, want %s", row.boundary, op, row.got, fault.Transient)
 		}
+	}
+	if got := fault.GitHubBranchRefused(op, http.StatusForbidden); got != "" {
+		t.Errorf("%s/%s: branch refusal %q, want none", fault.GitHubBoundary, op, got)
+	}
+	if got := fault.GitHubBranchGraphQLRefused(op, "FORBIDDEN"); got != "" {
+		t.Errorf("%s/%s: GraphQL branch refusal %q, want none", fault.GitHubBoundary, op, got)
 	}
 	answer := &dispatch.Error{Status: status, Code: "BAD_REQUEST"}
 	checkFault(t, fault.Dispatch(op, answer), fault.DispatchBoundary, op, fault.Transient, fault.UnknownCode, answer)
@@ -345,8 +355,16 @@ func TestTheGitHubPolicyMatchesWhatTheCallerDoes(t *testing.T) {
 		{"review body is redelivered", fault.GitHubReviewBody, 403, nil, `{}`, fault.Transient},
 		{"review body waits for a working token", fault.GitHubReviewBody, 401, nil, `{}`, fault.CallerFault},
 		{"branch creation is retried", fault.GitHubBranchCreate, 401, nil, `{}`, fault.Transient},
+		{"branch write ends on a refusal it meets again", fault.GitHubBranchCreate, 403, nil, `{}`, fault.Permanent},
+		{"branch write leaves a rate-limited 403 to its retry", fault.GitHubBranchCreate, 403, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{}`, fault.Transient},
+		{"branch move ends on a missing GraphQL endpoint", fault.GitHubBranchMove, 404, nil, `{}`, fault.Permanent},
+		{"branch move retries a 422 the REST create would end on", fault.GitHubBranchMove, 422, nil, `{}`, fault.Transient},
 		{"fork read takes a repository answer", fault.GitHubForkRepository, 200, nil, `{}`, fault.NoFault},
 		{"fork read rejects other 2xx", fault.GitHubForkRepository, 201, nil, `{}`, fault.Permanent},
+		{"relay cache stores a 200", fault.GitHubCacheStore, 200, nil, `{}`, fault.NoFault},
+		{"relay cache stores no 201", fault.GitHubCacheStore, 201, nil, `{}`, fault.Transient},
+		{"relay cache stores no 204", fault.GitHubCacheStore, 204, nil, `{}`, fault.Transient},
+		{"relay cache stores no 304", fault.GitHubCacheStore, 304, nil, `{}`, fault.Transient},
 		{"installation lookup remints on refusal", fault.GitHubInstallationRepositories, 401, nil, `{}`, fault.CallerFault},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -378,6 +396,31 @@ func TestGitHubMergeReadsTheOutcome(t *testing.T) {
 		}
 		if got := fault.GitHub(fault.GitHubBranchMerge, row.status, row.header, ""); got != row.class {
 			t.Errorf("merge status %d has class %d, want %d", row.status, got, row.class)
+		}
+	}
+}
+
+// A branch move's rules read one error a GraphQL answer lists by its type alone: FORBIDDEN and
+// INSUFFICIENT_SCOPES are the GraphQL API's forbidden refusal and NOT_FOUND its not-found one. An
+// error of no type, of a type the move does not list, or of another branch operation names none.
+func TestGitHubBranchGraphQLRefusedReadsTheErrorType(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		op        fault.Op
+		errorType string
+		want      fault.GitHubBranchRefusal
+	}{
+		{fault.GitHubBranchMove, "FORBIDDEN", fault.GitHubBranchGraphQLForbidden},
+		{fault.GitHubBranchMove, "INSUFFICIENT_SCOPES", fault.GitHubBranchGraphQLForbidden},
+		{fault.GitHubBranchMove, "NOT_FOUND", fault.GitHubBranchGraphQLNotFound},
+		{fault.GitHubBranchMove, "", ""},
+		{fault.GitHubBranchMove, "RATE_LIMITED", ""},
+		{fault.GitHubBranchMove, "UNPROCESSABLE", ""},
+		{fault.GitHubBranchMove, "forbidden", ""},
+		{fault.GitHubBranchCreate, "FORBIDDEN", ""},
+	} {
+		if got := fault.GitHubBranchGraphQLRefused(row.op, row.errorType); got != row.want {
+			t.Errorf("%s: GraphQL error of type %q = %q, want %q", row.op, row.errorType, got, row.want)
 		}
 	}
 }
