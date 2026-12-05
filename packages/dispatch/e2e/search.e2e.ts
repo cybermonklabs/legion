@@ -1,3 +1,4 @@
+/** @stack real the server's search hits; the server's answer for the query */
 import {
   answerAsk,
   createAsk,

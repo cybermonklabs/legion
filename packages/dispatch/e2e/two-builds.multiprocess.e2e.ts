@@ -1,3 +1,5 @@
+/** @stack real two Dispatch processes serve two builds of the web app behind the round-robin proxy,
+ *  and every route's page is opened from one process with its assets fetched from the other */
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 

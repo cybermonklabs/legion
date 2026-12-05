@@ -1,4 +1,5 @@
-/** The Inbox's search box (INFRA-963): one field beside the assignee filter that keeps the rows
+/** @stack stub
+ *  The Inbox's search box (INFRA-963): one field beside the assignee filter that keeps the rows
  *  holding every word a reader types and drops the rest, matching an ask's issue key, its issue
  *  title, the name of the document it stands on where it has no issue, its question and its
  *  author, whatever the case.

@@ -1,4 +1,5 @@
-/** What the project page draws over one fixed answer: the fit and the touch targets a phone
+/** @stack stub
+ *  What the project page draws over one fixed answer: the fit and the touch targets a phone
  *  gives it, a filter chip too long for its row, the strip a cleared search leaves open, the
  *  reference closure an issue's Artifacts tab lists, the status groups and the header's key,
  *  and the width a table row gives a long title.

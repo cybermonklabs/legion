@@ -1,4 +1,5 @@
-/** What the **Referenced by** panel draws over one fixed answer: a block of another document
+/** @stack stub
+ *  What the **Referenced by** panel draws over one fixed answer: a block of another document
  *  citing a block, two paragraphs of one document citing an issue, and a comment citing two
  *  blocks of the document on screen - each as a row linked to the block it cites.
  *

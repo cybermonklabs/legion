@@ -1,4 +1,5 @@
-/** The collapsed project filters and the compact composer a margin ask draws. The row reads
+/** @stack stub
+ *  The collapsed project filters and the compact composer a margin ask draws. The row reads
  *  only what the page draws from one fixed answer, so it runs against a recording rather than
  *  against a harness (packages/dispatch/README.md, "The stubbed layer").
  *

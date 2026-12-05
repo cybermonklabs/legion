@@ -1,4 +1,5 @@
-/** The issue and project keyboard, in the rows that read only what the page draws: the roving
+/** @stack stub
+ *  The issue and project keyboard, in the rows that read only what the page draws: the roving
  *  the List does over its bands, what a collapsed band does to it, what `?` says is enabled
  *  where, and which scope the Board registers.
  *

@@ -1,3 +1,4 @@
+/** @stack real project defaults and architecture sources saved, refused and re-read */
 import { createHash } from "node:crypto";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";

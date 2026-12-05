@@ -1,3 +1,4 @@
+/** @stack real coverage flags are the server's computation, cleared by a write */
 import type { RequirementCoverage } from "../web/src/api/types";
 
 import {

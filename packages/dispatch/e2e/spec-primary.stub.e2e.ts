@@ -1,4 +1,5 @@
-/** The issue landing at both widths: Spec primary with the open asks in Needs you at a desktop
+/** @stack stub
+ *  The issue landing at both widths: Spec primary with the open asks in Needs you at a desktop
  *  width, and the review panel toggle the phone layout draws instead. Each reads only what the
  *  page draws, so each runs against a recording rather than against a harness
  *  (packages/dispatch/README.md, "The stubbed layer"). The phone row runs under `stub-phone`,

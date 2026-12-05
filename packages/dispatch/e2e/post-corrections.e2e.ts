@@ -1,3 +1,5 @@
+/** @stack real each mark is the server's record of an edit or a delete, written through the API and
+ *  then read back on four pages */
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createAsk,

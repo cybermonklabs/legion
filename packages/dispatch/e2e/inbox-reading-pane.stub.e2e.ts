@@ -1,4 +1,5 @@
-/** The Inbox's reading column over one fixed list: the two shapes of card it draws, the keys
+/** @stack stub
+ *  The Inbox's reading column over one fixed list: the two shapes of card it draws, the keys
  *  and the address that drive the selection, the row the narrow widths read in place of the
  *  list, and the card the drawer keeps.
  *

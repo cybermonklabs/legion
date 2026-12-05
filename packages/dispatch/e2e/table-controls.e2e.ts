@@ -4,6 +4,13 @@
  *  window is a range of dates. The rows that read only what a page draws over one fixed answer
  *  are in `table-controls.stub.e2e.ts`. The interaction rows added alongside these are in
  *  `table-controls-interactions.e2e.ts`.
+ *
+ *  @stack real the Agents page folds a session by its last_seen against the clock and the
+ *  Delivery page reads a window of dates, both of which a recording freezes; the rest count
+ *  seeded rows against each other - a filter's count beside each of its values, the number
+ *  waiting on the reader, the pager's total - and write before they read: a column resize, a
+ *  reorder and a visibility kept for the reader, a Board disclosure and an Artifacts narrowing
+ *  read back after a reload, and Mark all read
  */
 
 import type { APIResponse, Locator, Route } from "@playwright/test";

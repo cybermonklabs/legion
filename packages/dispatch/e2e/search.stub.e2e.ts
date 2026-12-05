@@ -1,4 +1,5 @@
-/** The search palette as the page draws one fixed answer: the control that opens it and the
+/** @stack stub
+ *  The search palette as the page draws one fixed answer: the control that opens it and the
  *  focus it hands back, the touch targets and the width a phone gives its rows, the lines it
  *  writes when it has nothing to list, and the group each owner row names.
  *

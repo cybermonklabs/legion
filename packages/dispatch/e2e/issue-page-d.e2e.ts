@@ -1,3 +1,6 @@
+/** @stack real each row signs in for real and turns the new page on through that login's stored
+ *  preference, and the view row's counts are the server's coverage, results and block reads of the
+ *  seeded issue */
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";

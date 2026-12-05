@@ -1,4 +1,5 @@
-/** Check that the controls fit without moving the first row when a filter changes.
+/** @stack stub
+ *  Check that the controls fit without moving the first row when a filter changes.
  *
  *  Every row reads what the page draws over one fixed answer - a box's height, a computed
  *  colour, the `data-control` values in the document - so each runs against a recording rather

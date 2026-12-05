@@ -1,3 +1,4 @@
+/** @stack real the server must revoke the session */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";

@@ -1,3 +1,6 @@
+/** @stack real a page one build of Dispatch served talks to the other build's server, two processes
+ *  behind the round-robin proxy, and each direction's comment, answer, document edit and Delivery
+ *  socket is read back from the other build */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

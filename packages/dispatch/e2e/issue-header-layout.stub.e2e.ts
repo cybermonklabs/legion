@@ -1,4 +1,5 @@
-/** Today's issue page on the layout layer's stress issue (`e2e/layout-seed.ts`), read for two facts
+/** @stack stub
+ *  Today's issue page on the layout layer's stress issue (`e2e/layout-seed.ts`), read for two facts
  *  the layout rule's own rows (`e2e/layout-rule.stub.e2e.ts`) do not read: how tall the header is
  *  below its title with Details closed, and whether every tab of the issue is whole and opens its
  *  panel. Each row reads what the page draws from its answers and its sockets, so each runs

@@ -1,4 +1,5 @@
-/** The command palette as the page draws it: which rows a route offers, where the arrows go,
+/** @stack stub
+ *  The command palette as the page draws it: which rows a route offers, where the arrows go,
  *  what a filtered list holds, which dialog a row opens, and how the list fits a short or
  *  shrinking window.
  *

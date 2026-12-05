@@ -1,3 +1,4 @@
+/** @stack real collaborator cursors over `/ws/doc` */
 import { createIssue, createProject, getArtifactText } from "./api";
 import { connectedDot, documentEditor, placeCaret } from "./editor";
 import { expect, type Page, test } from "./test";

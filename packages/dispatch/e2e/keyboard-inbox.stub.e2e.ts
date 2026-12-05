@@ -1,4 +1,5 @@
-/** The Inbox's keyboard, in the rows that read only what the page draws: where a mark goes,
+/** @stack stub
+ *  The Inbox's keyboard, in the rows that read only what the page draws: where a mark goes,
  *  where Escape leaves the reader, what each row's controls are named, what a narrowed list
  *  counts, and the reading pane's own `l` and Escape.
  *

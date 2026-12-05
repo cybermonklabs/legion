@@ -1,4 +1,5 @@
-/** The layout rule read on every page: each route of `e2e/layout-routes.ts`, over the review
+/** @stack stub
+ *  The layout rule read on every page: each route of `e2e/layout-routes.ts`, over the review
  *  corpus and the stress layer of `e2e/layout-seed.ts`, at every width and in every state, by
  *  `checkLayout` (`e2e/layout-check.ts`). A layout reading is what the browser draws from the
  *  page's GET answers and the frames its document and live sockets carry, with no write of the

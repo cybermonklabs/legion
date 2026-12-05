@@ -1,4 +1,5 @@
-/** A decision block (`:::ask`) written into a comment's body, drawn as the decision card in the
+/** @stack stub
+ *  A decision block (`:::ask`) written into a comment's body, drawn as the decision card in the
  *  Conversation: the header naming it a decision, the urgency pill, the options as the card's
  *  rows, the source list folded away, the urgency accent and the line saying the question is
  *  text. Every assertion reads what the read-only engine draws from one fixed comment body, so

@@ -1,4 +1,5 @@
-/** The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
+/** @stack stub
+ *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
  *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
  *  run on every pull request with the stubbed layer (packages/dispatch/README.md, "The stubbed
