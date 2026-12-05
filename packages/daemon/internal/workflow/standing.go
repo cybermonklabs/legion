@@ -37,9 +37,9 @@ type Standing struct {
 	// pull is the line that names the pull request of the worker's task, and pullNotes what a start
 	// is told of that pull request after it (standingText): each "" where the task has none.
 	pull, pullNotes string
-	// where is the directory the working copy line names, "" where it names none: only the
-	// standing workingCopyOf makes holds it, for the repair of a join that standingText tells in
-	// that working copy (joinToRepair).
+	// where is the directory the working copy line names, "" where it names none (workingCopyOf):
+	// the working copy the repair of a join that standingText tells is made in (joinToRepair), and
+	// the one a remedy names (WorkingCopyArg). String writes nothing of it.
 	where string
 }
 
@@ -125,10 +125,7 @@ func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	if err != nil {
 		return Standing{workingCopy: workingCopyLineOf(name, "")}
 	}
-	where := ""
-	if dir != nil {
-		where = dir(name, repo, RoleFor(issue.Phase))
-	}
+	where := workingCopyWhere(name, repo, RoleFor(issue.Phase), dir)
 	return Standing{workingCopy: workingCopyLineOf(name, where), where: where}
 }
 
@@ -158,11 +155,17 @@ type WorkspaceDir func(key string, repo ghrepo.Repository, role claim.Role) stri
 // the branch alone where dir is nil or gives none (workingCopyLineOf): the line a send writes
 // again (Engine.WorkingCopyAtSend).
 func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir WorkspaceDir) string {
-	where := ""
-	if dir != nil {
-		where = dir(name, repo, role)
+	return workingCopyLineOf(name, workingCopyWhere(name, repo, role, dir))
+}
+
+// workingCopyWhere is the directory dir gives role's process of the working copy name on repo, ""
+// where dir is nil or gives none: the directory the working copy line of a composing
+// (workingCopyOf) and of a send (workingCopyAt) names.
+func workingCopyWhere(name string, repo ghrepo.Repository, role claim.Role, dir WorkspaceDir) string {
+	if dir == nil {
+		return ""
 	}
-	return workingCopyLineOf(name, where)
+	return dir(name, repo, role)
 }
 
 // workingCopyLineOf formats the working copy line for name at directory where, or the branch alone
@@ -621,10 +624,11 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.Merges), pull: at.pull, pullNotes: at.pullNotes}, nil
+		at.lines = lines + stepsLine(words, w.Merges)
+		return at, nil
 	case record.PlaceRetro:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.Merges), pull: at.pull, pullNotes: at.pullNotes,
-			owners: ownersText(strings.TrimSpace(w.Text))}, nil
+		at.lines, at.owners = lines+stepsLine(words, w.Merges), ownersText(strings.TrimSpace(w.Text))
+		return at, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	lines += stepsLine(words, w.Merges)
@@ -635,7 +639,8 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		lines += pullRequestBase(told.base)
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
-	return Standing{workingCopy: at.workingCopy, lines: lines, pull: at.pull, pullNotes: at.pullNotes, owners: ownersText(strings.TrimSpace(w.Text))}, nil
+	at.lines, at.owners = lines, ownersText(strings.TrimSpace(w.Text))
+	return at, nil
 }
 
 // joinToRepair is what the first step of a task is told where GitHub refused part of the join of its
