@@ -120,9 +120,9 @@ func TestAnApprovalAfterTheMoveGrantsToTheEnrollmentTheRequestNamesNow(t *testin
 // TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack is what the issue's own incident comes to
 // here: a session approved on one box asks for the same names, for the same lifetime, from the box
 // it moved to, and reuseLiveGrant hands back the grant it already holds. Its lookup reads the
-// requests row's own enrollment_id, which the move rewrote, so the broker is left holding exactly
-// one request row, one grant row and one record for the session — no second card for a person to
-// answer and no second grant to revoke.
+// grants row's own enrollment_id and the requests row's, both of which the move rewrote, so the
+// broker is left holding exactly one request row, one grant row and one record for the session —
+// no second card for a person to answer and no second grant to revoke.
 func TestTheMovedSessionAsksAgainAndGetsTheSameGrantBack(t *testing.T) {
 	t.Parallel()
 	m, first, key, approver := newFixture(t)

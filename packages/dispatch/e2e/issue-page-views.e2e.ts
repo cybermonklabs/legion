@@ -1,7 +1,7 @@
-/** Every row reads, on the real server, a tree of the largest real issues' counts that the seed
- *  writes through the API and waits on until the server's reads hold it; F1 to F6 have another
- *  session change or delete a node through the API while the page is open, so the live update
- *  and the refetch it starts must reach the page. */
+/** @stack real every row reads, on the real server, a tree of the largest real issues' counts that
+ *  the seed writes through the API and waits on until the server's reads hold it; F1 to F6 have
+ *  another session change or delete a node through the API while the page is open, so the live
+ *  update and the refetch it starts must reach the page */
 /*
  * INFRA-6968's browser rows: A1 to A29 and A31 of the design's part 8 (A30 is in
  * `issue-page-acts.multiprocess.e2e.ts`) - the new issue page's

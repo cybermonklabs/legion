@@ -146,6 +146,10 @@
  * the base's build. CI's two-process job serves two dists as well (`web/dist` and `web/dist-b`,
  * both built from this tree) but sets neither commit variable, so the row skips there and writes
  * no seed. Where only one variable is set, or one is no commit, the row fails instead of skipping.
+ *
+ * @stack real one Dispatch process on the real server serves both builds' pages, the seed is
+ * written through the API and read back before a round, and each act is timed on what the server
+ * answers
  */
 
 import {

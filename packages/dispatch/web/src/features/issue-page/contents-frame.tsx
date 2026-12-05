@@ -753,7 +753,7 @@ export function OutlineSheet({
               <div
                 aria-label={CONTROL_LABELS.contents}
                 aria-modal="true"
-                className={`fixed inset-y-0 left-0 z-50 flex w-full flex-col overflow-y-auto overscroll-contain min-[600px]:w-[min(400px,calc(100vw-56px))] min-[600px]:shadow-[10px_0_30px_rgba(0,0,0,0.2)] ${pagePaneBg} ${pageInkText}`}
+                className={`fixed inset-y-0 left-0 z-50 flex w-full flex-col overflow-y-auto overscroll-contain min-[600px]:w-[min(400px,calc(100vw-56px))] min-[600px]:shadow-[10px_0_30px_var(--color-contents-shadow)] ${pagePaneBg} ${pageInkText}`}
                 data-testid="issue-outline-sheet"
                 ref={dialog.containerRef}
                 role="dialog"
