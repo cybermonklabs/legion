@@ -37,7 +37,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // The slot limit must cover the largest peak.
 const MaxProcessesAtOnce = 8
 
-// RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
+// RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together at the
+// default pool sizes.
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each

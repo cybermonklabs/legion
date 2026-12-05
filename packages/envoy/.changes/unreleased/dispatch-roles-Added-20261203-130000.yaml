@@ -15,8 +15,8 @@ body: |-
   demand and its lease callers, and `dispatch: jobs`, the loops it started. The delivery resume
   runs under a lease of its own, `delivery-resume`, apart from the maintenance sweep's
   `suggestion-outcomes`. The merge window evaluator runs on `worker` under `merge-window`. With
-  both leases counted, `store.LeasePoolSize` is 34 and a process running `all` opens up to 125
-  connections to Postgres (`store.ConnectionsPerProcess`). In envoy-infra `dispatchConnectionsPerPod`
+  both leases counted, `store.LeasePoolSize` is 34 and a process running `all` at the default pool
+  sizes opens up to 125 connections to Postgres (`store.ConnectionsPerProcess`). In envoy-infra `dispatchConnectionsPerPod`
   is 125 to match, and CI's and the worker image's test Postgres allow 1,023. Each pass of the
   maintenance sweep and of the delivery resume starts no statement, round or send after one
   interval, and each delete of the four sweeps removes at most 1,000 rows. `envoy-infra`'s

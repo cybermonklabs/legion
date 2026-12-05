@@ -165,8 +165,8 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
-// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
-// for the connection budget's tests outside the package, which count every pod at it.
+// DispatchConnectionsPerPod is the default connection demand of an app pod running all roles
+// (dispatchConnectionsPerPod), for the connection budget's tests outside the package.
 const DispatchConnectionsPerPod = dispatchConnectionsPerPod
 
 // DispatchRollingUpdate is the resolved rolling update's bounds, for the tests outside the package.

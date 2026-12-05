@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// perPod is the most connections one app pod opens, which every count of these tests is made of,
-// so they hold whatever the server's store.ConnectionsPerProcess is.
+// perPod is the default connection demand of a pod running all roles (store.ConnectionsPerProcess),
+// at which the tests with no role entries count each pod, so they hold whatever that demand is.
 const perPod = gcp.DispatchConnectionsPerPod
 
 // exampleConnectionBudget is a connectionBudget whose server role's budget is server, on an
