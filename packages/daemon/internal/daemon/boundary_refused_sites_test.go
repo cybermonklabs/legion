@@ -118,6 +118,9 @@ func TestAnIssuePodProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 		Generation: 1, BootToken: "boot-implementer", Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
 		Repository: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main",
 	}
+	// The controller acknowledges the failed launch's suspension but creates no pod, so the second
+	// launch waits out the first one's Sandbox and reaches its own refused mint.
+	api.runSuspensionOnly(t)
 	for range 2 {
 		_, err := rt.Spawn(ctx, spec)
 		var refused *appauth.AnswerError

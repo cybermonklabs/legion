@@ -1463,7 +1463,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		}
 	}
 	agent := claim.Agent(role)
-	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
+	if place, placed := w.placeIn(record.StandsAt(issue)); placed {
 		agent = agentOf(w, place)
 	}
 	if err := e.baselineTold(ctx, tx, issue, w, agent, token); err != nil {
