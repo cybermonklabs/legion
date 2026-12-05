@@ -1,3 +1,4 @@
+/** @stack real the issue's role holders and a role mention delivered */
 import {
   collaboratorRowNameSelector,
   expectCollaboratorsWhileListenerDown,
