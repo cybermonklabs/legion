@@ -65,7 +65,9 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // which starts the owner's acceptance under the agent its step names where that is the first
 // step), the reconcile of the tree's news is queued (queueMovedNews), and the merge forward
 // follows the start (mergeForwardOnEntry). No start names a pull request, as the move out of
-// admitted names none.
+// admitted names none. A task whose first step names a role the engine's deployment no longer
+// defines starts nothing: it stops at no act, naming the step (stopLostRole), as a move into such a
+// step stops its task (transition), and the next task reads the issue that stop wrote.
 //
 // The guard of an open Dispatch child does not reach the gate's opening, the move out of admitted
 // (childrenHolding), so none is read there. Every other start is the first step of a run already
@@ -112,12 +114,19 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	for _, id := range ready {
-		s, ok, err := scopeOn(written, stored, id)
-		if err != nil {
-			return err
-		}
+		s, ok := scopeOn(written, stored, id)
 		if !ok {
 			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
+		}
+		firstPlace := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		if lost, ok := s.walk.lostAt(firstPlace, e.cfg.Deployment); ok {
+			if err := e.stopLostRole(ctx, tx, s, lost, stepStopped); err != nil {
+				return err
+			}
+			if err := readAgain(); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 			return err
@@ -145,7 +154,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				continue
 			}
 		}
-		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], nil, record.PhaseRow{}, nil, "")
+		from, moved, err := e.arrive(ctx, tx, &s, trigger, steps[0], firstPlace, nil, record.PhaseRow{}, nil, "")
 		if err != nil {
 			return err
 		}
@@ -192,7 +201,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // what the start was for. No role is started, and no step ends, since the task stood at no act.
 func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild) error {
 	moved := s
-	if err := e.moveTask(ctx, tx, &moved, first, record.TaskRunning); err != nil {
+	if err := e.moveTask(ctx, tx, &moved, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
 	at, err := e.standingPart(ctx, tx, moved, nil)
