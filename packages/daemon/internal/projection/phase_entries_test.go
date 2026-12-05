@@ -418,9 +418,9 @@ func TestProjectReadsEachTasksStepsAgent(t *testing.T) {
 // admission weighs a's claim against (admit's owedOf), beside a's claim's given 1, level.
 //
 // The fault it catches is the entry read off the role's row now beside the given entry of the
-// step's agent (its control: Project's `row, _ = record.StepRowOf(rows, role, stepsAt[0].Task,
-// stepsAt[0].Place.Position)` deleted, so the entry is record.PhaseRowOf(rows, role)'s, under which
-// LEGION-20 shows entry 2 given 1, a's claim one entry behind on b's entry).
+// step's agent (its control: record.StepWorkerRow's `if step.ClaimsByTask {` read as `if false {`,
+// so the entry Project reads through it is record.PhaseRowOf(rows, role)'s, under which LEGION-20
+// shows entry 2 given 1, a's claim one entry behind on b's entry).
 func TestProjectReadsTheEntryOfTheStepsOwnRowWhereClaimsGoByTask(t *testing.T) {
 	const project = "LEGION"
 	second, err := claim.AgentToken("legion", "LEGION-20", "implementer-2")
