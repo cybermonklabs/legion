@@ -433,15 +433,42 @@ async function startCapability(rig: Rig, capability: string, profiled = false) {
     "native-control",
   ])
   if (capability === "untrusted") {
-    // Continue without trusting at Codex's own review, as the person does in this control.
+    // Continue without trusting at Codex's own review, as the person does in this control: `3`
+    // chooses it, and no Enter follows, since Enter on the default option opens Review hooks.
+    // The first `3` waits until the terminal has drawn no byte for 300 ms, so the key reaches
+    // Codex's input loop, and a `3` after which Codex draws nothing for 2 s is written again.
+    // The review is left once the session's initial prompt is drawn after the menu's last
+    // footer; no key is written after that. This one `until` bounds the menu and every press.
+    const footer = "Press enter to confirm or esc to go back"
+    const log = join(rig.work, "terminal.log")
+    let drawn = 0
+    let drawnAt = Date.now()
+    let pressedAt: number | undefined
+    let presses = 0
     await until(() => {
+      const now = Date.now()
+      const size = existsSync(log) ? readFileSync(log).byteLength : 0
+      if (size !== drawn) {
+        drawn = size
+        drawnAt = now
+      }
       const text = terminalText(rig)
-      return text.includes("Hooks need review") &&
-        text.includes("Press enter to confirm or esc to go back")
-        ? true
-        : undefined
-    }, "the untrusted host's hook review")
-    terminal.write("3")
+      const menu = text.lastIndexOf(footer)
+      if (!text.includes("Hooks need review") || menu < 0) return undefined
+      if (text.slice(menu + footer.length).includes("native-control")) return true
+      const due =
+        pressedAt === undefined
+          ? now - drawnAt >= 300
+          : drawnAt <= pressedAt && now - pressedAt >= 2_000
+      if (due) {
+        terminal.write("3")
+        presses++
+        pressedAt = now
+      }
+      return undefined
+    }, "the untrusted host to leave its hook review")
+    if (served)
+      console.log(JSON.stringify({ kind: "served-codex-hook-review", capability, presses }))
   }
   const transcript = await until(
     () => rollouts().find((path) => !before.has(path)),

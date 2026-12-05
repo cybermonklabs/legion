@@ -234,6 +234,8 @@ try {
     `#!/usr/bin/env bash\nargs=()\nfor arg in "$@"; do [[ "$arg" == --no-ui ]] || args+=("$arg"); done\nexec '${omp.replaceAll("'", "'\\''")}' "\${args[@]}"\n`,
     { mode: 0o700 }
   );
+  // The run's heartbeat, which the stack's sessions beat at and the recovery windows wait in.
+  const heartbeatMs = 1000;
   const harness = Bun.spawn(
     [
       "setsid",
@@ -252,7 +254,7 @@ try {
         BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR ?? join(evidence, "cache/bun"),
         SESSION_DELIVERY_EVIDENCE_DIR: stack,
         SESSION_DELIVERY_OMP: wrapper,
-        SESSION_DELIVERY_HEARTBEAT_MS: "1000",
+        SESSION_DELIVERY_HEARTBEAT_MS: String(heartbeatMs),
         SESSION_DELIVERY_LIVE_WINDOW: "10s",
         SESSION_DELIVERY_GONE_HORIZON: "30s",
         SESSION_DELIVERY_REAP_INTERVAL: "1s",
@@ -312,6 +314,13 @@ try {
   };
   let gate: Gate | undefined;
   const wire: HttpObservation[] = [];
+  const observe = (row: HttpObservation) => {
+    wire.push(row);
+    writeFileSync(join(evidence, "http.json"), JSON.stringify(wire));
+  };
+  // The delivery routes the proxy records: an attempt's accept, recover and written, and a reply.
+  const deliveryRoute =
+    /^\/api\/v1\/messages\/([0-9a-f-]{36})\/(?:deliveries\/\d+\/(accept|recover|written)|reply)$/;
   const proxy = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -320,20 +329,16 @@ try {
       const url = new URL(request.url);
       const body =
         request.method === "GET" || request.method === "HEAD" ? undefined : await request.text();
-      const match = /^\/api\/v1\/messages\/([0-9a-f-]{36})\/(deliveries\/\d+\/accept|reply)$/.exec(
-        url.pathname
-      );
-      const kind: HttpObservation["kind"] = match?.[2] === "reply" ? "reply" : "accept";
-      if (match && request.method === "POST") {
-        wire.push({
+      const match = deliveryRoute.exec(url.pathname);
+      const kind = (match?.[2] ?? "reply") as HttpObservation["kind"];
+      if (match && request.method === "POST")
+        observe({
           at: Date.now(),
           kind,
           phase: "request",
           id: match[1],
           receipt: url.searchParams.get("write_receipt"),
         });
-        writeFileSync(join(evidence, "http.json"), JSON.stringify(wire));
-      }
       if (
         match &&
         request.method === "POST" &&
@@ -347,34 +352,51 @@ try {
         held.id = match[1];
         emit({ kind: "http-held", boundary: kind, id: match[1] });
         await held.release.promise;
-        if (kind === "reply") return new Response(null, { status: 503 });
+        if (held.drop) {
+          observe({
+            at: Date.now(),
+            kind,
+            phase: "dropped",
+            id: match[1],
+            receipt: url.searchParams.get("write_receipt"),
+          });
+          return new Response(null, { status: 503 });
+        }
       }
       const answer = await fetch(new URL(url.pathname + url.search, dispatch), {
         method: request.method,
         headers: request.headers,
         body,
       });
+      // Dispatch answers a refusal with {code, error}; the record keeps the code alone.
+      const refusal = match && !answer.ok ? await answer.text() : undefined;
       if (match) {
-        wire.push({
+        let code: unknown;
+        try {
+          code = refusal === undefined ? undefined : JSON.parse(refusal).code;
+        } catch {
+          // A body that is not JSON, such as a router's own error page, names no code.
+        }
+        observe({
           at: Date.now(),
           kind,
           phase: "response",
           id: match[1],
           receipt: url.searchParams.get("write_receipt"),
           status: answer.status,
+          ...(typeof code === "string" ? { code } : {}),
         });
-        writeFileSync(join(evidence, "http.json"), JSON.stringify(wire));
       }
       const headers = new Headers(answer.headers);
       for (const name of ["content-encoding", "content-length", "transfer-encoding"])
         headers.delete(name);
-      return new Response(answer.body, { status: answer.status, headers });
+      return new Response(refusal ?? answer.body, { status: answer.status, headers });
     },
   });
   stopProxy = () => proxy.stop(true);
-  const arm = (kind: Gate["kind"]) => {
+  const arm = (kind: Gate["kind"], drop = kind === "reply") => {
     if (gate) throw new Error("an HTTP gate is already armed");
-    gate = { kind, release: Promise.withResolvers<void>() };
+    gate = { kind, drop, release: Promise.withResolvers<void>() };
     holds.add(gate);
     return gate;
   };
@@ -501,7 +523,7 @@ try {
           release: (marker) => modelHolds.get(marker)?.resolve(),
         });
       else await piRecovery(proof, selection);
-      if (selection === "all") await recoveryWindows(proof);
+      if (selection === "all") await recoveryWindows(proof, wire, heartbeatMs);
     }
   }
   if (runsCodex) {

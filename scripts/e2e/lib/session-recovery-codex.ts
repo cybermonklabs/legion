@@ -27,11 +27,14 @@ export interface ServedCodex extends OwnedProcess {
 
 export interface HttpObservation {
   at: number;
-  kind: "accept" | "reply";
-  phase: "request" | "response";
+  kind: "accept" | "recover" | "written" | "reply";
+  // A dropped request was held, then answered 503 by the proxy and never forwarded.
+  phase: "request" | "response" | "dropped";
   id: string;
   receipt: string | null;
   status?: number;
+  // The code of Dispatch's refusal, on a response that is not 2xx.
+  code?: string;
 }
 
 export async function codexAdmission(

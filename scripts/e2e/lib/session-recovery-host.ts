@@ -1,7 +1,8 @@
 import { closeSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
-import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
+import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
+import type { HttpObservation } from "./session-recovery-codex";
 
 export interface OwnedProcess {
   pid: number;
@@ -41,6 +42,8 @@ export interface Release {
 
 export interface Gate {
   kind: "accept" | "reply";
+  // A dropped request is answered 503 at its release and never reaches Dispatch.
+  drop: boolean;
   id?: string;
   release: Release;
 }
@@ -66,7 +69,8 @@ export interface HostSetup extends RecoverySurface {
   initial: SessionProcess;
   session: string;
   listener: string;
-  arm: (kind: Gate["kind"]) => Gate;
+  // `drop` defaults to true for a reply and to false for an accept.
+  arm: (kind: Gate["kind"], drop?: boolean) => Gate;
   stopGroup: (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
   capture: (owned: OwnedProcess, host: "pi" | "cc") => SessionProcess;
   // The driver owns every long-lived descriptor and process, including replacements.
@@ -363,26 +367,41 @@ export async function sendFromBrowser(
   return id;
 }
 
-export async function recoveryWindows(proof: HostProof): Promise<void> {
+export async function recoveryWindows(
+  proof: HostProof,
+  wire: readonly HttpObservation[],
+  heartbeatMs: number
+): Promise<void> {
   const { host, page, emit, latest } = proof;
-  for (const scenario of ["accept-never", "slash-never", "before-bound", "after-bound"] as const) {
+  for (const scenario of [
+    "accept-never",
+    "accept-dropped",
+    "slash-never",
+    "before-bound",
+    "after-bound",
+  ] as const) {
     if (!proof.alive(proof.current)) await proof.start(false);
     await proof.open();
     const token = `recovery-${crypto.randomUUID()}`;
     // Unknown Pi slash text is a prompt; /record has only a terminal handler at the host pin.
     let body = `${token}. Reply ok.`;
     if (scenario === "slash-never") body = host === "pi" ? "/record" : `/unknown-${token}`;
-    const held = proof.arm(scenario === "slash-never" ? "reply" : "accept");
+    const held =
+      scenario === "slash-never"
+        ? proof.arm("reply")
+        : proof.arm("accept", scenario === "accept-dropped");
     const id = await proof.send(body);
+    const sentAt = Date.now();
     await waitFor("the actual accept or refusal HTTP request", () => held.id === id);
     const refusedToken = host === "pi" ? id : token;
     if (scenario === "slash-never") await proof.requireUnwrittenRefusal(id, refusedToken);
     await proof.stop(scenario === "slash-never" ? "SIGKILL" : "SIGTERM");
     held.release.resolve();
-    await waitFor(
-      "the held acceptance to commit after process death",
-      async () => (await latest(id)).accepted_as === "user_turn"
-    );
+    if (scenario !== "accept-dropped")
+      await waitFor(
+        "the held acceptance to commit after process death",
+        async () => (await latest(id)).accepted_as === "user_turn"
+      );
     if (scenario === "slash-never")
       emit({
         kind: "slash-refusal-unwritten",
@@ -390,7 +409,62 @@ export async function recoveryWindows(proof: HostProof): Promise<void> {
         id,
         ...(await proof.requireUnwrittenRefusal(id, refusedToken)),
       });
-    if (scenario === "before-bound") {
+    // The fields this scenario adds to its scenario-complete record.
+    let outcome: Record<string, unknown> = {};
+    if (scenario === "accept-dropped") {
+      const dropped = await waitFor("the proxy to answer the held accept unforwarded", () =>
+        wire.find((row) => row.id === id && row.kind === "accept" && row.phase === "dropped")
+      );
+      const unaccepted = await latest(id);
+      requireCondition(
+        !unaccepted.accepted_as && !unaccepted.accepted_at,
+        "the dropped accept reached Dispatch: the attempt holds an acceptance"
+      );
+      // The stopped process had ended before the proxy dropped its accept, so each row after the
+      // drop is the resumed process's.
+      const dropIndex = wire.indexOf(dropped);
+      const isRecover = (row: HttpObservation) =>
+        row.id === id && row.kind === "recover" && row.phase === "request";
+      await proof.start(true);
+      const first = await waitFor("the resumed process's first accept and its answer", () => {
+        const accepts = wire
+          .slice(dropIndex + 1)
+          .filter((row) => row.id === id && row.kind === "accept");
+        const request = accepts.find((row) => row.phase === "request");
+        const answer = accepts.find((row) => row.phase === "response");
+        return request && answer && { request, answer };
+      });
+      const acceptDelayMs = first.request.at - sentAt;
+      requireCondition(
+        first.answer.code !== "ACCEPT_STALE",
+        `Dispatch refused the first accept after the resume ACCEPT_STALE, ${acceptDelayMs} ms ` +
+          "after the Send: an attempt more than a minute old takes no accept, and this proof " +
+          "needs a prompt resume, so the run is at fault and proves nothing"
+      );
+      await proof.once(id, token);
+      const settled = wire.slice(dropIndex + 1).filter(isRecover).length;
+      await span(
+        5 * heartbeatMs,
+        "a heartbeat's recovery pass that asks Dispatch nothing leaves no event to wait for"
+      );
+      const total = wire.slice(dropIndex + 1).filter(isRecover).length;
+      requireCondition(
+        total === settled,
+        `the resumed process asked /recover about its written Send again: ${settled} calls ` +
+          `before five heartbeats, ${total} after`
+      );
+      requireCondition(
+        total <= 2,
+        `the resumed process asked /recover ${total} times, more than once from its recovery ` +
+          "pass and once from the redelivered frame"
+      );
+      outcome = {
+        recovers: total,
+        stoppedProcessRecovers: wire.slice(0, dropIndex).filter(isRecover).length,
+        accepts: wire.filter((row) => row.id === id && row.kind === "accept"),
+        acceptDelayMs,
+      };
+    } else if (scenario === "before-bound") {
       await page.evaluate((messageId) => {
         const state = window as Window & {
           recoveryExpired?: boolean;
@@ -455,7 +529,7 @@ export async function recoveryWindows(proof: HostProof): Promise<void> {
         await proof.once(resent, token);
       }
     }
-    emit({ kind: "scenario-complete", host, scenario, id });
+    emit({ kind: "scenario-complete", host, scenario, id, ...outcome });
     // A never-resumed session stays stopped; later cases start a different session.
     if (proof.alive(proof.current)) await proof.stop("SIGTERM");
   }

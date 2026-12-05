@@ -4758,10 +4758,15 @@ Pre-fix runs remain recorded evidence, not a permanent runtime feature.
 
 The original held-model-step Claude reproduction sends a person's Send, stops the host after its native user row exists, publishes another Send while it is stopped, and resumes it.
 Both Sends must appear once as native user rows, with no card, written receipts and drained consumer acknowledgements.
-For both Claude and Pi, four more windows hold actual HTTP requests at a loopback reverse proxy:
+For both Claude and Pi, five more windows hold actual HTTP requests at a loopback reverse proxy:
 
 - `accept-never`: SIGTERM while accept is in flight, commit that accept only after process death, never resume that session, and require Dispatch's unconfirmed outcome and the live-view not-delivered/late-resume notice.
   Then send the same synthetic text as a new stored message to a genuinely new session, and require one native row.
+
+- `accept-dropped`: hold the actual accept, SIGTERM, then answer the held accept 503 without forwarding it, so Dispatch never receives it, and require that the attempt holds no acceptance.
+  Resume the same session at once, and require one native user row, no card, a written receipt, a drained consumer and the live-view row with no failure notice.
+  The resumed process may call `/recover` for the attempt at most twice before its ordinary accept settles, once from its recovery pass and once from the redelivered frame, and never after: the count must not change in the five heartbeats after the receipt is written.
+  Dispatch refuses an accept of an attempt more than a minute old (`ACCEPT_STALE`), so a first forwarded accept refused that way fails the run, naming the delay since the Send: the proof needs a prompt resume.
 
 - `slash-never`: hold the actual slash-refusal reply, reject any native user row or written receipt before SIGKILL and again after death, drop the reply, and require the same bounded unconfirmed outcome.
   Claude receives an unknown slash command.
@@ -4785,7 +4790,8 @@ Each fixture installs that plugin through the published host's own marketplace c
 The installed MCP plugin registers with the production listener relay and uses the real `DispatchClient`; its isolated fake-client router is not used as browser evidence.
 The browser sends a unique plain Send and requires the explicit failure explaining that it did not reach the agent and how to enable and trust `UserPromptSubmit` in `/hooks`, while the recorded native PID still lives.
 It requires no acceptance or accept request, no native user row, no marked inbox file or durable host-queue handoff, no change in the published host's native queue revision, and no new model request for that session.
-The untrusted fixture chooses to continue without trusting at the host's own hook-review screen.
+The untrusted fixture chooses "Continue without trusting" at the host's own hook-review screen with `3`, never Enter, once the screen has drawn nothing for 300 ms.
+It writes `3` again only when Codex drew nothing in the 2 s after a press, and its `served-codex-hook-review` record counts the presses.
 Only model replies and the HTTP hold boundaries are fixtures; no SQL row mutation supplies these assertions.
 
 Run from the authoritative checkout.
@@ -4850,10 +4856,11 @@ cd -- "$LEGION_WORKSPACE" && cd -- "$LEGION_WORKSPACE/packages/envoy" && DISPATC
 The final `all-scenarios-passed` record appears only after every browser/process scenario, live Codex admission case and the slash child-death fixture passes.
 `selected-scenario-passed` identifies a focused selection.
 `proof.jsonl` contains times, IDs, PIDs/start identities, counts, receipt outcomes and evidence paths.
-`http.json` records each accept/reply request on arrival (`phase: request`), including any held request, and each forwarded response (`phase: response`) with status.
+`http.json` records each accept, recover, written and reply request on arrival (`phase: request`), including any held request, each forwarded response (`phase: response`) with its status and a refusal's code, and each held request the proxy answered 503 without forwarding it (`phase: dropped`).
 Neither file contains request bodies, credentials or process environments.
-`codex-<capability>.jsonl` holds the served fixture's start, ready and exit records; its `evidence` path holds the private native transcript, model-request identities, terminal log and installed plugin state.
+`codex-<capability>.jsonl` holds the served fixture's start, ready and exit records, and the untrusted fixture's hook-review record; its `evidence` path holds the private native transcript, model-request identities, terminal log and installed plugin state.
 Admission `scenario-complete` records include the still-live PID, refusal latency, acceptance and native-row counts, queue revisions, model count, receipt and screenshot.
+The `accept-dropped` `scenario-complete` record includes the resumed process's `/recover` count, the stopped process's, the message's accept rows and the milliseconds from the Send to the first forwarded accept.
 The evidence directory also keeps stack/build/process logs, model-step markers, `codex.log` and screenshots.
 `stack-ready` reports Dispatch, listener, config path, initial sessions and the loopback Chromium CDP address.
 Keep the automated proof's tab in front.
