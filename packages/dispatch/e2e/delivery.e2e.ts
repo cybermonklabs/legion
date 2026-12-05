@@ -120,7 +120,7 @@ function chartColours(page: Page): Promise<Record<string, string | undefined> | 
     const chunks = performance
       .getEntriesByType("resource")
       .map((resource) => resource.name)
-      .filter((name) => /\/assets\/index-[\w-]+\.js$/.test(name));
+      .filter((name) => /\/assets\/echarts-parts-[\w-]+\.js$/.test(name));
     let chart: Chart | undefined;
     for (const chunk of chunks) {
       // The page's own chunks, found by URL at run time: no specifier is known in advance.
