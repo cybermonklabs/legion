@@ -597,6 +597,93 @@ test("each edge of an inline formula is one caret stop for arrow keys, Backspace
   );
 });
 
+test("a range that reaches into a formula's source holds the whole formula or none of it", async () => {
+  await withMarksEditor(
+    "Bold me $y_2$ here.\n",
+    ({ view, handle }) => {
+      let start = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name === "math_inline") start = pos;
+      });
+      const end = start + (view.state.doc.nodeAt(start)?.nodeSize ?? 0);
+      const last = (view.state.doc.firstChild?.nodeSize ?? 0) - 1;
+      const select = ([anchor, head = anchor]: readonly number[], pointer = false) =>
+        view.dispatch(
+          view.state.tr
+            .setSelection(TextSelection.create(view.state.doc, anchor, head))
+            .setMeta("pointer", pointer)
+        );
+      // The selection before a key, the range Chrome reports after it, and the range held.
+      for (const [before, reported, held] of [
+        // Shift+End from the left edge: Chrome starts the range in the formula's own element.
+        [[start], [start + 1, last], [start, last]],
+        // Shift+ArrowRight from the left edge passes over the drawing: the range is the formula.
+        [[start], [start + 1, end - 1], [start, end]],
+        // Shift+ArrowLeft passes back over it: nothing is selected.
+        [
+          [start, end],
+          [start + 1, end - 1],
+          [start, start],
+        ],
+        // Shift+End from the right edge holds none of the formula.
+        [[end], [start + 1, last], [end, last]],
+        // Shift+ArrowLeft from the right edge passes over the drawing.
+        [[end], [end, end - 1], [end, start]],
+        // Shift+ArrowRight from one letter before the formula stops at its left edge.
+        [
+          [end, start - 1],
+          [end, start + 1],
+          [end, start],
+        ],
+        // A range from inside a shown source, as a drag that starts there makes, past either end
+        // of the paragraph.
+        [[start + 2], [start + 2, last], [start, last]],
+        [[start + 2], [start + 2, 1], [end, 1]],
+        // A range from the paragraph's start that reaches into the source from past it.
+        [
+          [1, last],
+          [1, end - 2],
+          [1, end],
+        ],
+        // A range inside the source alone stays.
+        [[start + 1], [start + 1, start + 3], [start + 1, start + 3]],
+      ] as const) {
+        select(before);
+        select(reported);
+        expect([view.state.selection.anchor, view.state.selection.head]).toEqual([...held]);
+      }
+      // A pointer over the drawing holds the formula from either side, however often Chrome
+      // reports the same place there.
+      for (const [before, reported, held] of [
+        [[1], [1, end - 1], [1, end]],
+        [
+          [1, end],
+          [1, end - 1],
+          [1, end],
+        ],
+        [[last], [last, start + 1], [last, start]],
+        [
+          [last, start],
+          [last, end - 1],
+          [last, start],
+        ],
+      ] as const) {
+        select(before);
+        select(reported, true);
+        expect([view.state.selection.anchor, view.state.selection.head]).toEqual([...held]);
+      }
+      select([start]);
+      select([start + 1, last]);
+      const strong = toggleMark(view.state.schema.marks.strong);
+      expect(strong(view.state, view.dispatch)).toBe(true);
+      expect(handle.getMarkdown()).toBe("Bold me **$y_2$ here.**\n");
+      expect(strong(view.state, view.dispatch)).toBe(true);
+      expect(handle.getMarkdown()).toBe("Bold me $y_2$ here.\n");
+    },
+    { blockSchema: stagedSchema }
+  );
+});
+
 test("the real math typing path handles repeated failing escapes with linear CPU growth", async () => {
   await withMarksEditor(
     "",

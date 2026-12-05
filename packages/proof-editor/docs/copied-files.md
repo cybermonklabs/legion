@@ -107,7 +107,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     The tokenizers, source serializers and formula views stay in those modules.
     Both entry points import `withoutEmptyInlineMath` from `./math` before Markdown serialization, so an erased inline formula writes no text or empty mark wrapper.
     The live entry point wraps `serializerCtx` after editor construction, covering clipboard copies as well as `getMarkdown`; the headless entry point wraps `serializeMarkdown`.
-    The live math view removes that node when the caret leaves its empty source, and makes each edge of an inline formula one caret stop for the arrow keys, Backspace and Delete.
+    The live math view removes that node when the caret leaves its empty source, makes each edge of an inline formula one caret stop for the arrow keys, Backspace and Delete, and moves an end of a selection that lies in a formula's source, while the selection reaches past the formula, to one of the formula's edges.
 
 ## The two micromark copies
 

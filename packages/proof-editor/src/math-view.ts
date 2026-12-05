@@ -1,5 +1,10 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import {
+  type EditorState,
+  Plugin,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { drawFormula } from "./math-dom";
@@ -120,6 +125,74 @@ export class MathView implements NodeView {
   }
 }
 
+/** Removes the inline formula the caret has just left with an empty source. */
+function removeLeftEmptyFormula(
+  transactions: readonly Transaction[],
+  oldState: EditorState,
+  state: EditorState
+): Transaction | null {
+  const before = oldState.selection.$from;
+  if (before.parent.type.name !== "math_inline") return null;
+  let pos = before.before();
+  for (const tr of transactions) pos = tr.mapping.map(pos);
+  const node = state.doc.nodeAt(pos);
+  if (node?.type.name !== "math_inline" || node.content.size !== 0) return null;
+  if (state.selection.from > pos && state.selection.to < pos + node.nodeSize) return null;
+  return state.tr.delete(pos, pos + node.nodeSize);
+}
+
+/**
+ * Moves an end of a range that lies in an inline formula's source, while the range reaches past
+ * the formula, to one of the formula's edges, so that a mark the range takes covers the whole
+ * formula and never part of its source. Chrome starts a range from a formula's left edge inside
+ * the formula's own element, which reads as the source's start; a Shift key with an arrow that
+ * passes over the drawing, and a pointer over the drawing, end the range in the hidden source.
+ *
+ * The anchor does not move under Shift and a key, so an anchor read in the source keeps the
+ * formula's edge it stood at; any other anchor there goes to the edge away from the head, so the
+ * range holds the whole formula. A head the pointer put in the source goes to the edge away from
+ * the anchor, so the range holds the formula while the pointer is over its drawing. Any other
+ * head there stops at the edge it came to, or, moving on from one edge, at the other: the
+ * formula is one step for the head, as for the caret.
+ */
+function holdWholeFormulas(
+  transactions: readonly Transaction[],
+  oldState: EditorState,
+  state: EditorState
+): Transaction | null {
+  const selection = state.selection;
+  if (!(selection instanceof TextSelection) || selection.empty) return null;
+  let oldAnchor = oldState.selection.anchor;
+  let oldHead = oldState.selection.head;
+  let pointer = false;
+  for (const tr of transactions) {
+    oldAnchor = tr.mapping.map(oldAnchor);
+    oldHead = tr.mapping.map(oldHead);
+    // ProseMirror marks a selection it read from the DOM after a pointer moved it.
+    pointer ||= tr.getMeta("pointer") === true;
+  }
+  const { $anchor, $head } = selection;
+  let anchor = $anchor.pos;
+  if ($anchor.parent.type.name === "math_inline") {
+    const start = $anchor.before();
+    const end = $anchor.after();
+    if (oldAnchor === start || oldAnchor === end) anchor = oldAnchor;
+    else if ($head.pos <= start || $head.pos >= end) anchor = $head.pos > anchor ? start : end;
+  }
+  let head = $head.pos;
+  if ($head.parent.type.name === "math_inline") {
+    const start = $head.before();
+    const end = $head.after();
+    if (anchor <= start || anchor >= end) {
+      if (pointer || (oldHead > start && oldHead < end)) head = anchor <= start ? end : start;
+      else if (oldHead < start || oldHead === end) head = start;
+      else head = end;
+    }
+  }
+  if (anchor === $anchor.pos && head === $head.pos) return null;
+  return state.tr.setSelection(TextSelection.create(state.doc, anchor, head));
+}
+
 export const mathViewPlugin = $prose(() => {
   const views = new Set<MathView>();
   const create = (
@@ -128,16 +201,10 @@ export const mathViewPlugin = $prose(() => {
     getPos: () => number | undefined
   ): NodeView => MathView.create(views, node, view, getPos);
   return new Plugin({
-    appendTransaction(transactions, oldState, state) {
-      const before = oldState.selection.$from;
-      if (before.parent.type.name !== "math_inline") return null;
-      let pos = before.before();
-      for (const tr of transactions) pos = tr.mapping.map(pos);
-      const node = state.doc.nodeAt(pos);
-      if (node?.type.name !== "math_inline" || node.content.size !== 0) return null;
-      if (state.selection.from > pos && state.selection.to < pos + node.nodeSize) return null;
-      return state.tr.delete(pos, pos + node.nodeSize);
-    },
+    // ProseMirror runs this again after a transaction it returns, so each runs in turn.
+    appendTransaction: (transactions, oldState, state) =>
+      removeLeftEmptyFormula(transactions, oldState, state) ??
+      holdWholeFormulas(transactions, oldState, state),
     props: {
       // Each edge of an inline formula is one caret stop. From beside the formula an arrow key
       // enters its source, as a click on its drawing does. From an end of the source, an arrow

@@ -229,6 +229,7 @@ The check also uploads the accepted canonical spelling, compares the stored text
 The source check uses both ordinary and staged dashboards against a staged server, edits existing math, checks a second browser and reads the saved document through `dispatch doc-read`.
 It also erases inline and display source, applies selection formatting, and types new formulas only on the staged dashboard.
 It also moves the caret into a formula with an arrow key from either edge, types a letter, and checks that the saved text keeps the formula.
+It also selects from a formula's left edge to the end of its line with Shift+End, applies bold, and checks that the saved text holds one bold mark around the formula.
 The staged check reads document, version, comment, ask and message formulas on both dashboards, including a formula inside a Dispatch reference link.
 Live turns carry Markdown rather than a stored tree: they draw formulas on the staged dashboard and keep the earlier parse on the ordinary dashboard.
 It opens a no-math page in a fresh context to check lazy loading.
