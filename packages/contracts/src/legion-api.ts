@@ -460,8 +460,14 @@ const legionPullRequestView = z.object({
    * and the daemon applies no GitHub event of that pull request to the issue any more. */
   repo: nonEmptyString.optional(),
   number: z.number().int().positive().optional(),
+  /** The pane's `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
+   * implementer's completion in implementing through at the merged head once GitHub deleted the
+   * branch. */
   head: nonEmptyString.optional(),
-  /** `open`, `merged` or `closed` (contract 36), `record.PullRequestState`'s values. */
+  /** `open`, `merged` or `closed` (contract 36), `record.PullRequestState`'s values. The pane's
+   * `handoff_complete` reads it (`packages/pi-shared/src/handoff-record.ts`) to let an
+   * implementer's completion in implementing through at the merged head once GitHub deleted the
+   * branch. */
   state: z.enum(["open", "merged", "closed"]).optional(),
   /** GitHub's own merge state for the head, in GitHub's lowercase spelling, as the daemon's last
    * read of the pull request found it (`record.MergeState`); absent until that read has run. It
@@ -3371,7 +3377,10 @@ export const LegionDefectWithdrawResponse = z.object({
   state: nonEmptyString.optional(),
 });
 /** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads the
- * issue's phase for a fieldless `handoff_complete`; a named check report reads no record.
+ * issue's phase for a fieldless `handoff_complete`, and hands its pull request to
+ * `handoff-record.ts`, which reads that pull request's state and head to let an implementer's
+ * completion in implementing through at the merged head once GitHub deleted the branch; a named
+ * check report reads no record.
  * The controller's `read_state` summary (`pi-legion/src/tools.ts`) reads each issue's status, hold
  * reason, slot and design gate, and the spec step's entry in its gated steps (its step, status and
  * basis). It also reads the state and both turn times of the architect's claim and every worker's
@@ -3386,6 +3395,9 @@ export const LegionDefectWithdrawResponse = z.object({
  * makes one of them required for the state makes it required on the record route too. */
 const ISSUE_RECORD_READS = [
   "phase",
+  "pullRequest",
+  "pullRequest.state",
+  "pullRequest.head",
   "status",
   "holdReason",
   "architect",
