@@ -197,7 +197,18 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	watchEnded := make(chan *machineCredential, 4)
 	b.testWatchEnded = func(cred *machineCredential) { watchEnded <- cred }
 
+	// The old credential lives 3 h and the newer one a week, so the old one's warning is armed
+	// days before the newer one's and the move that fires it leaves the newer one's armed: the
+	// fake names expiries in whole seconds of the wall clock, so equal lifetimes would arm both
+	// warnings for one moment, and that move would fire the newer credential's own warning too.
+	f.mu.Lock()
+	f.loginLifetime = 3 * time.Hour
+	f.mu.Unlock()
 	old := expiryLogin(t, b)
+	// The first install reads testInstalled on the poll goroutine after it publishes old, and only
+	// then starts old's watch, which arms its warning under the fake's lock: waiting for that arm
+	// orders the write of the hook below after that read.
+	timers.fake.AwaitArmedAt(t, "the old credential's warning", old.expiresAt.Add(-time.Hour))
 	inWindow := make(chan struct{})
 	release := make(chan struct{})
 	b.testInstalled = func() {
@@ -211,9 +222,14 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 			close(release)
 		}
 	})
+	f.mu.Lock()
+	f.loginLifetime = 7 * 24 * time.Hour
+	f.mu.Unlock()
 	fresh := expiryLogin(t, b)
 	testwait.Receive(t, "the newer login's install to stop before it ends the old credential", inWindow)
-	timers.fire(t, "the warning of the credential the newer login replaced")
+	if at := timers.fire(t, "the warning of the credential the newer login replaced"); !at.Before(fresh.expiresAt.Add(-time.Hour)) {
+		t.Fatalf("the move to the old credential's warning went to %s, not before the newer credential's own warning at %s", at, fresh.expiresAt.Add(-time.Hour))
+	}
 	// The install ends the old credential only once its watch has read the warning's timer, by
 	// ending or by logging, so the watch cannot see the old credential end first.
 	ended := testwait.Until(t, "the old credential's watch to end or to log its warning", func() (bool, bool) {

@@ -561,7 +561,6 @@
   - TestASettlementDeletesTheRecordedAuthorOfABlockGoneFromTheDocument  # 0.8 s
   - TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt  # 5.7 s
   - TestASettlementHoldingTheRoomLockFailsFastOnItsFailedRoom  # 0.5 s
-  - TestASettlementStampsMoreBlocksThanYgosDefaultQueue  # 92.9 s
   - TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway  # 1.0 s
   - TestASettlementsListedEditIsNotOwedAgainWhenItsHeldAppendLands  # 0.7 s
   - TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded  # 1.0 s
