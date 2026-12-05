@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -786,7 +787,9 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 	pool := migratedPool(t)
 	admission := path.seed(t, pool)
 	asked := path.at
-	if !classify.MergeForwardStands(record.Issue{Phase: asked}, phase.Order) {
+	// The parent's place on today's line, which no plan rows change: the step of path.at.
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: slices.Index(phase.Order, asked) + 1}
+	if !classify.MergeForwardStands(phase.Order, place) {
 		asked = phase.Implementing
 	}
 	pwSeedForward(t, pool, forward.asked(asked))
@@ -912,7 +915,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("merge-forward messages queued = %+v, want the implementer's ask alone: the tester's hold was delivered", queued)
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
-			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, spParent, queued[0].PullRequest, queued[0].Role, queued[0].Step, queued[0].Head)
+			_, _, left, err := workflow.MergeForwardAt(context.Background(), record.NewStore(), tx, admission.engine.Deployment(), spParent, queued[0].PullRequest, queued[0].Role, queued[0].Step, queued[0].Head)
 			if err != nil || left != "the record holds no merge forward" {
 				t.Fatalf("the queued ask to the implementer is left %q (%v), want it undelivered: the record holds no merge forward", left, err)
 			}
@@ -1010,7 +1013,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
 		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
-			" Legion prompted the implementer, the tester and the reviewer of task default to agree on one list of every finding still open,"+
+			" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open,"+
 			" which the implementer records on the issue and closes with one final patch.",
 			pwRoundCap, pwRoundCap, spParent, spChild)
 		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {

@@ -657,9 +657,10 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
 // worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
 // steps with the issue) while that worker gets one
-// (getsBackstop), and for the owner of an acceptance, the issue's own architect, while the issue
-// stands in accepting (armOwnerBackstop). Any other architect gets none — nothing of its own is
-// due, and a sub-architect woken for nothing would hold a pod open for the backstop period — and
+// (getsBackstop, handed the issue with its running steps), and for the owner of an acceptance, the
+// issue's own architect, while the issue stands in accepting (armOwnerBackstop). Any other
+// architect gets none — nothing of its own is due, and a sub-architect woken for nothing would
+// hold a pod open for the backstop period — and
 // neither does a held step or an issue with no step that takes work. Each row records now as its
 // arm time, the
 // instant its due time is computed from: the backstop of an issue the daemon records as waiting on
@@ -739,7 +740,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 		if err != nil {
 			return err
 		}
-		facts, gets, err = getsBackstop(ctx, r.records, tx, issue.Phase, issue.Generation, whole)
+		facts, gets, err = getsBackstop(ctx, r.records, tx, issue, whole)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
@@ -797,10 +798,12 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
 }
 
-// getsBackstop is whether c, a claim of the role that works the phase its issue stands at (at,
-// at the issue's generation), gets a backstop when its pod is released or a pause stops it: it
-// owes that phase its completion, by the rule the owed answer and the idle release's reminder
-// hold read (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
+// getsBackstop is whether c, a claim of the role that works the phase issue stands at (at,
+// issue.Phase, of its run generation, issue.Generation, with the running steps issue carries,
+// whose role works it at step),
+// gets a backstop when its pod is released or a pause stops it: it owes that phase its
+// completion, by the rule the owed answer and the idle release's reminder hold read
+// (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
 // still get one: a claim that holds a task of the issue's run and phase that no turn has
 // confirmed, of its row's entry, of an earlier one or of no entry, while it is behind its entry
 // or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
@@ -814,7 +817,9 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
 // view reads them (record.FillIdleClaims), the entry its role's phases row stands on, whether that
 // row records its completion, whether a merge forward of the issue's pull request holds its role
-// and whether that pull request is merged while the issue stands in merging. It answers those
+// (at step, read of issue's running steps, the worker the hold reaches: record.MergeForwardHolds)
+// and whether
+// that pull request is merged while the issue stands in merging. It answers those
 // facts beside the verdict, for the line of a caller that arms nothing. c is the whole claim
 // (store.ClaimTx), since the run and the entry it serves are read from its pending delivery, the
 // run and the entry it last served and its update round, and the task it holds, of either kind,
@@ -829,11 +834,11 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // delivery the store holds: the release, the cancel and the decline read the claim whole
 // (store.ClaimTx), and the stop hands it the claim it writes, with that delivery, in the same
 // transaction.
-func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, at phase.Phase, generation uint64,
-	c supervise.Claim) (pods.IdleClaim, bool, error) {
+func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, c supervise.Claim) (pods.IdleClaim, bool, error) {
+	at, generation := issue.Phase, issue.Generation
 	facts := []pods.IdleClaim{{Role: c.Role}}
 	facts[0].ReadServing(c, generation, at)
-	if err := record.FillIdleClaims(ctx, records, tx, c.Issue, at, facts); err != nil {
+	if err := record.FillIdleClaims(ctx, records, tx, issue, facts); err != nil {
 		return pods.IdleClaim{}, false, err
 	}
 	f := facts[0]
@@ -929,9 +934,15 @@ func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint
 // getsBackstop is the package function of that name as the store asks it of a released role that
 // a cancel or a decline of a release stops for a pause (store.ReleaseCancelPause.GetsBackstop, set
 // by pausedCancel for outbox.cancelRelease and outbox.declineRelease), through the outbox's
-// records.
+// records. The store hands it the phase and the run of the issue it read in tx and no running
+// step, so the running steps of c's issue standing at at are read here, in the same tx
+// (record.Store.RunningSteps).
 func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error) {
-	_, gets, err := getsBackstop(ctx, r.records, tx, at, generation, c)
+	running, err := r.records.RunningSteps(ctx, tx, record.Issue{Key: c.Issue, Phase: at, Generation: generation})
+	if err != nil {
+		return false, err
+	}
+	_, gets, err := getsBackstop(ctx, r.records, tx, record.Issue{Key: c.Issue, Phase: at, Generation: generation, Running: running}, c)
 	return gets, err
 }
 

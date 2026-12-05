@@ -79,11 +79,13 @@ func rowsByFirstWord(t *testing.T, store *Store, query string) map[string]string
 }
 
 // retroBesideMergeHolds is where each issue with a task stands and where that task stands, by the
-// issue's key: what the release before reads to release a parent held for its children.
+// issue's key: the issue's phase, the phase its hold is from and why, then the task's place, its
+// state and, for a held task, the reason it is held (plan_tasks.hold_reason): what the release
+// before reads to release a parent held for its children.
 func retroBesideMergeHolds(t *testing.T, store *Store) map[string]string {
 	t.Helper()
 	return rowsByFirstWord(t, store, `select i.key || ' ' || i.phase || ' ' || coalesce(i.held_from, '') || ' ' || coalesce(i.hold_reason, '')
-		|| ' ' || t.running_kind || ' ' || t.position::text || ' ' || t.state
+		|| ' ' || t.running_kind || ' ' || t.position::text || ' ' || t.state || coalesce(nullif(' ' || t.hold_reason, ' '), '')
 		from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation order by i.key`)
 }
 
@@ -130,18 +132,23 @@ func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMa
 }
 
 // On the line of the retro beside the merge this release holds a parent for its children from
-// merging, its task at its merge's place (workflow's holdBeforeRetro). The way back of
-// 20261201090000 writes each such parent as the release before holds it: held from retro, its task
-// at its retro's place, running, the rows this release writes for a parent held so on a run whose
-// row holds retro_beside_merge false, which the release before reads and releases. LEGION-208 is
-// held from merging on a run that started after the migration, on the line of the retro beside the
-// merge, and LEGION-209 from retro on a run that started before it, on the line of the release
-// before; the record's own writers write both, the task's move (record.Postgres.MoveTask) and the
-// issue's write (record.Postgres.PutIssue). After the way back LEGION-208's issue and task rows are
-// LEGION-209's. LEGION-208 stands in its second generation, and the task of its first, left at its
-// merge's place, is a row of another run, which the release before writes itself, so it keeps its
-// place. A hold from merging for another reason is one the release before writes itself, so
-// LEGION-210, escalated, and LEGION-211, whose task its owner stopped at its merge, keep theirs.
+// merging, its task held for its children at its merge's place (workflow's holdBeforeRetro, whose
+// move holds the task, holdTask). The way back of 20261201090000 writes each such parent as the
+// release before holds it: held from retro, its task held for its children at its retro's place,
+// the rows this release writes for a parent held so on a run whose row holds retro_beside_merge
+// false, which the release before reads and releases. LEGION-208 is held from merging on a run
+// that started after the migration, on the line of the retro beside the merge, and LEGION-209 from
+// retro on a run that started before it, on the line of the release before; the record's own
+// writers write both, the task's move (record.Postgres.MoveTask), its hold
+// (record.Postgres.HoldTask) and the issue's write (record.Postgres.PutIssue). The store holds
+// every migration of this release, 20261204000100_task_held's plan_tasks_hold_reason_held_check
+// among them, as a rollback to the release of that migration keeps it, so the way back runs
+// against that check, which a move that wrote the task running with its hold reason kept would
+// break. After the way back LEGION-208's issue and task rows are LEGION-209's. LEGION-208 stands
+// in its second generation, and the task of its first, left at its merge's place, is a row of
+// another run, which the release before writes itself, so it keeps its place. A hold from merging
+// for another reason is one the release before writes itself, so LEGION-210, escalated, and
+// LEGION-211, whose task its owner stopped at its merge, keep theirs.
 func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleaseBeforeDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -172,8 +179,15 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 			if err := putTaskAt(ctx, tx, records, seed.key, seed.generation, given, seed.place); err != nil {
 				return err
 			}
-			if seed.hold.Reason == record.HoldTaskStopped {
+			switch seed.hold.Reason {
+			case record.HoldTaskStopped:
 				if err := records.StopTask(ctx, tx, seed.key, seed.generation, "a", "The owner stopped the merge."); err != nil {
+					return err
+				}
+			default:
+				// The issue's hold holds its task for the same reason, as the move into the hold
+				// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
+				if err := records.HoldTask(ctx, tx, seed.key, seed.generation, "a", seed.hold.Reason); err != nil {
 					return err
 				}
 			}
@@ -195,9 +209,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	}
 	before := retroBesideMergeHolds(t, store)
 	if want := map[string]string{
-		"LEGION-208": "held merging children merge 0 running",
-		"LEGION-209": "held retro children retro 0 running",
-		"LEGION-210": "held merging escalated merge 0 running",
+		"LEGION-208": "held merging children merge 0 held children",
+		"LEGION-209": "held retro children retro 0 held children",
+		"LEGION-210": "held merging escalated merge 0 held escalated",
 		"LEGION-211": "held merging task-stopped merge 0 stopped",
 	}; !reflect.DeepEqual(before, want) {
 		t.Fatalf("the holds before the way back = %v, want %v", before, want)
@@ -207,11 +221,19 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	if want := []string{"merge 0 running"}; !reflect.DeepEqual(firstRun, want) {
 		t.Fatalf("the task of LEGION-208's first run before the way back = %v, want %v", firstRun, want)
 	}
+	const heldCheck = `select count(*)::text from information_schema.table_constraints
+		where table_name = 'plan_tasks' and constraint_name = 'plan_tasks_hold_reason_held_check'`
+	if got := rowsAsText(t, store, heldCheck); !reflect.DeepEqual(got, []string{"1"}) {
+		t.Fatalf("plan_tasks_hold_reason_held_check before the way back = %v, want the check of 20261204000100_task_held standing", got)
+	}
 
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroBesideMergeVersion, retroBesideMergeRelease)); err != nil {
-		t.Fatalf("run the way back: %v", err)
+		t.Fatalf("run the way back on a store that holds 20261204000100_task_held's check: %v", err)
 	}
 	after := retroBesideMergeHolds(t, store)
+	if want := "held retro children retro 0 held children"; after["LEGION-208"] != want {
+		t.Errorf("LEGION-208 after the way back = %q, want %q: held from retro for its children, its task held for its children at its retro's place", after["LEGION-208"], want)
+	}
 	if after["LEGION-208"] != after["LEGION-209"] || after["LEGION-209"] != before["LEGION-209"] {
 		t.Errorf("LEGION-208 after the way back = %q, want %q, LEGION-209's, as the release before holds a parent for its children (LEGION-209 after it: %q)",
 			after["LEGION-208"], before["LEGION-209"], after["LEGION-209"])
@@ -234,7 +256,8 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 // the record's and the store's own writers seed them, each run at generation 1. LEGION-212's
 // retro ended in merging and keeps its retro's start, so the release before reads a run that had
 // its retro, whose close owes none. LEGION-213's ended on a parent held from merging for its
-// children, LEGION-214's runs in merging, and LEGION-215's is open in merging with its start and
+// children, its task held for its children at its merge's place as this release holds it,
+// LEGION-214's runs in merging, and LEGION-215's is open in merging with its start and
 // released claim's delivery queued: each loses that start too, so the release before reads a run
 // whose retro never started, and gives it its retro at its retro phase, at the hold's end or at
 // the close. LEGION-218's retro was stopped by the merger's return while the issue is back in
@@ -288,6 +311,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			return records.Enqueue(ctx, tx, row)
 		}
 		if err := putTaskAt(ctx, tx, records, "LEGION-213", 1, given, record.TaskPlace{Kind: record.PlaceMerge}); err != nil {
+			return err
+		}
+		if err := records.HoldTask(ctx, tx, "LEGION-213", 1, "a", record.HoldForChildren); err != nil {
 			return err
 		}
 		for _, seed := range seeds {
@@ -417,7 +443,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			t.Errorf("%s after the way back = %q, want %q: %s", want.run, after[want.run], want.row, want.reading)
 		}
 	}
-	if got, want := retroBesideMergeHolds(t, store)["LEGION-213"], "held retro children retro 0 running"; got != want {
+	if got, want := retroBesideMergeHolds(t, store)["LEGION-213"], "held retro children retro 0 held children"; got != want {
 		t.Errorf("LEGION-213 after the way back = %q, want %q, as the release before holds a parent for its children before its retro", got, want)
 	}
 	if got, want := rowsAsText(t, store, queued), []string{"LEGION-214 supervise merger generation 1", "LEGION-215 supervise implementer generation 1",

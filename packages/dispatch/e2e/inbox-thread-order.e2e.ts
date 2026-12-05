@@ -9,7 +9,7 @@ import {
   listIssueMessages,
   markThreadRead,
 } from "./api";
-import { displayChoice } from "./filters";
+import { displayChoice, displayTrigger } from "./filters";
 import { settledScrollTop } from "./frames";
 import { showPhoneOptions } from "./inbox-filter";
 import {
@@ -29,7 +29,7 @@ import { asUser } from "./users";
 
 /**
  * The Thread order switch reorders the open thread at once (R5, check c-thread-order-live). A
- * pick in the Inbox's **View** menu reaches every reader of the order on the page: the thread on
+ * pick in the Inbox's display menu (**View**) reaches every reader of the order on the page: the thread on
  * the screen reverses its replies and moves its reply box to the other end, with no page load
  * and no scroll, and a fold the reader opened stays open. This holds for a comment thread, an
  * issue message thread and an open ask's thread in the reading pane at 1440 px, and for each of
@@ -240,7 +240,7 @@ async function switchBothWays(
     ).toBe(true);
   };
   const orders = ["newest", "oldest"] as const;
-  const trigger = writer.getByRole("button", { exact: true, name: "View" });
+  const trigger = await displayTrigger(writer);
   const menu = writer.getByRole("dialog", { name: "View" });
   await expect(trigger, "the View menu before it opens").toHaveAttribute("aria-expanded", "false");
   await scriptClick(trigger);

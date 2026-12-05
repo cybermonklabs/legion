@@ -33,8 +33,10 @@ func walksTodaysLine(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	}
 }
 
-// readOnlyWalk is the walk of key's run as the store holds it now, read in a transaction that
-// writes nothing, so a rig's walk to a phase runs no boot pass of its own (walkOf runs one).
+// readOnlyWalk is the walk of the task of key's run that merges (mergingScope: the one task of
+// each rig's plan here, whose line holds the merge), as the store holds it now, read in a
+// transaction that writes nothing, so a rig's walk to a phase runs no boot pass of its own (walkOf
+// runs one).
 func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 	t.Helper()
 	ctx := context.Background()
@@ -47,11 +49,11 @@ func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 	if err != nil || issue == nil {
 		t.Fatalf("read %s: %+v, %v", key, issue, err)
 	}
-	w, err := engine.walk(ctx, tx, *issue)
+	s, err := engine.mergingScope(ctx, tx, *issue)
 	if err != nil {
 		t.Fatalf("read the walk of %s: %v", key, err)
 	}
-	return w
+	return s.walk
 }
 
 // assertMergerBesideTheRetro fails unless the rows of key since mark start its merger once and,
@@ -153,7 +155,7 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 	r.walkTo(t, "LEGION-208", phase.Testing)
 
 	mark := lastOutboxID(t, r.pool)
-	move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, "", roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester))
+	move(t, r.pool, r.engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, roleRowOf(t, r.pool, r.engine, "LEGION-208", claim.RoleTester))
 
 	assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 	assertMergerBesideTheRetro(t, r.pool, "LEGION-208", 1, mark)
@@ -422,8 +424,8 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if w := walkOf(t, pool, engine, root.Key); !w.RetroBesideMerge {
 			t.Fatalf("the walk of the parent = %v, want the retro beside the merge", w.Line)
 		}
@@ -434,8 +436,11 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(engine.now())}) {
 			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from merging for its children since %s", root.Key, held.Phase, held.Hold, engine.now())
 		}
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
-			t.Fatalf("task a after the approval is %s at %+v, want running at its merge", task.State, task.Place)
+		// The hold holds the task with its parent, for its children, at its merge's place (arrive's
+		// holdTask, which every hold of a run with plan rows writes on the task row).
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
+			task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
+			t.Fatalf("task a after the approval is %s (%q) at %+v, want held for its children at its merge", task.State, task.HoldReason, task.Place)
 		}
 		everything := supervisesSince(t, pool, root.Key, 0)
 		if got := append(phaseStartsOf(everything, phase.Merging), retroStartsOf(everything)...); len(got) != 0 {
@@ -489,7 +494,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 			t.Fatalf("the run_retros row after the return = %+v, want ended stopped by %q", row, record.RetroEndReturn)
 		}
 		stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
-		move(t, r.pool, r.engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		issueStandsIn(t, r.pool, key, phase.Reviewing)
 		r.at(2 * time.Hour)
 		approvesReviewOf(t, r.pool, r.engine, key)
@@ -676,8 +681,8 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		engine, _ := loggedEngine()
 		stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-		move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		merges(t, pool, engine, phase.Merging)
 
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -730,7 +735,7 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 	}
 	stepChild(t, r.pool, heldParentChild, phase.Implementing, nil)
-	move(t, r.pool, r.engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, r.pool, r.engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	r.at(2 * time.Hour)
 	approvesReviewOf(t, r.pool, r.engine, key)
 	want := &record.Hold{From: phase.Merging, Reason: record.HoldForChildren, Since: new(r.engine.now())}
@@ -937,7 +942,7 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 			t.Fatalf("starts of the retro at the release = %+v, want the implementer's one", retros)
 		}
 		mergedHolds(t, pool, "in the retro the release started")
-		move(t, pool, engine, key, TriggerRetroCompleted, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 		closedOnTheMerge(t, pool, engine, mark)
 	})
 
@@ -947,8 +952,8 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 		engine, logged := loggingEngine()
 		stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-		move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		mark := opensAfterTheMerge(t, pool, engine, logged, phase.Merging)
 
 		closedOnTheMerge(t, pool, engine, mark)

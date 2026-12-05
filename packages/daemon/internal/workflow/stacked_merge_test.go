@@ -338,8 +338,8 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		if child {
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		}
-		move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
-		move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if w := walkOf(t, pool, engine, key); !w.RetroBesideMerge {
 			t.Fatalf("the walk of %s = %v, want the retro beside the merge", key, w.Line)
 		}

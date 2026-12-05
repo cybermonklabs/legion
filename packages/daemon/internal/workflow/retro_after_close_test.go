@@ -122,7 +122,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 		if !moves || next == 0 || next >= len(line) {
 			t.Fatalf("%s stands in %s, and no move of its line %v takes it on towards %s", key, from, line, at)
 		}
-		move(t, r.pool, r.engine, key, trigger, "", record.PhaseRow{})
+		move(t, r.pool, r.engine, key, trigger, record.TaskPlace{}, record.PhaseRow{})
 		if got := issueAt(t, r.pool, key); got != line[next] {
 			t.Fatalf("the %s of %s left it in %s, want %s", trigger, key, got, line[next])
 		}
@@ -733,8 +733,8 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Admitted)
 			seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "reviewer")
 			r.member(t, heldParentChild, "LEGION-208", phase.Implementing, 43)
-			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, "", record.PhaseRow{})
-			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-208", TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			approveReview(t, r.pool, r.engine)
 			if held := issueRecord(t, r.pool, "LEGION-208"); !record.HeldForChildren(*held) {
 				t.Fatalf("the parent = %+v, want it held before its retro for its children", held)
@@ -849,7 +849,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTodaysLineTo(t, "LEGION-209", phase.Merging)
-			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, phase.Implementing, record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, stepPlace(2), record.PhaseRow{})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-209", "done")
@@ -991,7 +991,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.root(t, phase.Implementing)
 			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 			r.runTodaysLineTo(t, "LEGION-209", phase.Retro)
-			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, phase.Implementing, record.PhaseRow{})
+			move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, stepPlace(2), record.PhaseRow{})
 			issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
 			if _, ends, _ := retroStepsSince(t, r.pool, "LEGION-209", 0); len(ends) != 1 || resultOf(ends[0]) != string(ResultFailed) {
 				t.Fatalf("ends of the retro's step row = %+v, want the one the move back ended failed", ends)
@@ -2268,16 +2268,16 @@ func TestARetroThatStartsMarksItsRun(t *testing.T) {
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	r.runTodaysLineTo(t, "LEGION-209", phase.Accepting)
 	r.at(time.Hour)
-	move(t, r.pool, r.engine, "LEGION-209", TriggerSignOff, "", record.PhaseRow{})
+	move(t, r.pool, r.engine, "LEGION-209", TriggerSignOff, record.TaskPlace{}, record.PhaseRow{})
 	first := retroStartedAt(t, r.pool, "LEGION-209")
 	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.retroStartedAt == nil || !row.retroStartedAt.Equal(first) {
 		t.Fatalf("the run_retros row once the retro started = %+v (found %t), want its retro started at %s", row, found, first)
 	}
 
 	r.at(2 * time.Hour)
-	move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, phase.Implementing, record.PhaseRow{})
+	move(t, r.pool, r.engine, "LEGION-209", TriggerBackward, stepPlace(2), record.PhaseRow{})
 	for _, trigger := range []TriggerKind{TriggerImplementationReady, TriggerTesterPassed, TriggerReviewApproved, TriggerSignOff} {
-		move(t, r.pool, r.engine, "LEGION-209", trigger, "", record.PhaseRow{})
+		move(t, r.pool, r.engine, "LEGION-209", trigger, record.TaskPlace{}, record.PhaseRow{})
 	}
 	if again := retroStartedAt(t, r.pool, "LEGION-209"); !again.After(first) {
 		t.Fatalf("the second retro started at %s, want it after the first %s", again, first)

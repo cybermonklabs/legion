@@ -12,12 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// capPromptedOnDefault is the sentence the cap's message adds on a run of the default steps: the
-// three agents the review round cap prompted (capPrompted).
-const capPromptedOnDefault = " Legion prompted the implementer, the tester and the reviewer of task default to agree on one list" +
+// capPromptedOnDefault is the sentence the cap's message adds on a run of the default steps with no
+// plan rows: the three agents the review round cap prompted, with no task named, as the message's
+// task sentence names none on such a run (capPrompted, taskSentence). Each agent's prompt still
+// names its task (defaultCapPrompt).
+const capPromptedOnDefault = " Legion prompted the implementer, the tester and the reviewer to agree on one list" +
 	" of every finding still open, which the implementer records on the issue and closes with one final patch."
 
 // capTopicOf is how the review round cap's prompt names role of key: the role, and the role topic of
@@ -212,16 +215,18 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 	t.Run("a deployment's own role of the type testing is prompted, and the owner's acceptance is not", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := stepEngine(nil)
+		// The deployment defines the checker (deploymentRoles), as a plan of a role the deployment
+		// does not define stops its task at that step (stopLostRole).
+		engine := withDeployment(stepEngine(nil))
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "reviewer", "acceptance:owner")
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'", root.Key); err != nil {
 			t.Fatalf("store the type of the checker: %v", err)
 		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		for round := 1; round <= 3; round++ {
-			move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
-			move(t, pool, engine, root.Key, TriggerStepPassed, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
 			reviewRequestsChanges(t, pool, engine, root.Key)
 		}
 
@@ -232,22 +237,29 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the implementer," +
 			" the checker and the reviewer of task a to agree on one list of every finding still open, which the implementer records" +
 			" on the issue and closes with one final patch."
-		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != want {
-			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, want)
+		// The notice names the task before its reason, as every notice of a task's returns does on a
+		// run with plan rows (taskLabel).
+		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != "task a: "+want {
+			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, "task a: "+want)
 		}
 	})
 
 	t.Run("a deployment's own role of the type implementation writes the patch and reads none", func(t *testing.T) {
 		pool := migratedPool(t)
+		// The deployment defines the coder as a role of the type implementation, as a plan of a role
+		// the deployment does not define stops its task at that step (stopLostRole).
 		engine := stepEngine(nil)
+		coder := deploymentRoles()
+		coder.Roles["coder"] = plan.RoleDef{Name: "coder", Type: plan.TypeImplementation}
+		engine.cfg.Deployment = coder
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "coder", "reviewer", "acceptance:owner")
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'implementation' where issue = $1 and task = 'a' and role = 'coder'", root.Key); err != nil {
 			t.Fatalf("store the type of the coder: %v", err)
 		}
-		move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		for round := 1; round <= 3; round++ {
-			move(t, pool, engine, root.Key, TriggerStepPassed, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
 			reviewRequestsChanges(t, pool, engine, root.Key)
 		}
 
@@ -257,8 +269,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the coder" +
 			" and the reviewer of task a to agree on one list of every finding still open, which the coder records" +
 			" on the issue and closes with one final patch."
-		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != want {
-			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, want)
+		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != "task a: "+want {
+			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, "task a: "+want)
 		}
 	})
 }
