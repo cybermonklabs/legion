@@ -285,6 +285,11 @@ type Deps struct {
 	// it empty, which is one identity for every such build and is why a deploy is what it is
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
+	// QuestionMapETagKeys are the 32-byte AES-256 keys derived from DISPATCH_SIGNING_KEY under
+	// QuestionMapETagKeyInfo that seal and open GET /api/v1/references/questions ETags
+	// (question_map_etag.go): the first seals, and any opens during key rotation. Nil disables
+	// question-map ETags.
+	QuestionMapETagKeys [][]byte
 	// Clock is the clock these timers of this package run on: the heartbeat on which a socket
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
@@ -449,6 +454,8 @@ type DepsInput struct {
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
+	// QuestionMapETagKeys are the derived AES-256 keys for question-map ETags; see Deps.QuestionMapETagKeys.
+	QuestionMapETagKeys [][]byte
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
 	// routes' and every agent-state cutoff's now; see Deps.Clock. Nil is clock.Real().
 	Clock clock.Clock
@@ -559,6 +566,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
 		BuildCommit:            input.BuildCommit,
+		QuestionMapETagKeys:    input.QuestionMapETagKeys,
 		Clock:                  input.Clock,
 		ParentStatusRule:       input.ParentStatusRule,
 	}
@@ -893,6 +901,16 @@ type server struct {
 	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
 	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
 	commitPulls delivery.CommitPullReads
+	// questionMapSeal seals and opens GET /api/v1/references/questions ETags from
+	// Deps.QuestionMapETagKeys (question_map_etag.go).
+	questionMapSeal questionMapETagSeal
+	// questionBlocksCache is the parsed-blocks cache the question-map reads keep version blocks in:
+	// refs.DefaultQuestionBlocksCache(), the process's own, or a test's own that isolates one
+	// server's cache counters.
+	questionBlocksCache *refs.QuestionBlocksCache
+	// questionMapHooks holds test-only synchronization hooks inside readSourceQuestionMap; nil in
+	// production.
+	questionMapHooks *questionMapReadHooks
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -1206,7 +1224,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
-	}}
+	}, questionMapSeal: newQuestionMapETagSeal(deps.QuestionMapETagKeys), questionBlocksCache: refs.DefaultQuestionBlocksCache()}
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.
