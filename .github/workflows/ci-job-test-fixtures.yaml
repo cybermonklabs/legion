@@ -4,8 +4,12 @@ name: CI job test-fixtures
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # The shared test fixtures package has no build: nothing imports it at run time, and its
 # consumers read its sources through the workspace.
@@ -29,24 +33,26 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: test-fixtures/test-fixtures
+      BAZEL_TARGETS: >-
+        //packages/test-fixtures:typecheck
+        //packages/test-fixtures:bun_test
+        //.github/ci/jobs:test-fixtures_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile
-      - name: Typecheck the shared test fixtures
-        run: bun run typecheck
-        working-directory: packages/test-fixtures
-      - name: Test the shared test fixtures
-        run: ../../.github/scripts/bun_test_run.py test bun run test
-        working-directory: packages/test-fixtures
-
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          check-run-id: ${{ job.check_run_id }}
+          job: test-fixtures
+      # The typecheck and the tests of packages/test-fixtures, on Bazel's own Bun and install.
+      - name: Run the reached test-fixtures targets with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: test-fixtures
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: test-fixtures
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/daemon-api/* golden and stateGolden (testgolden.Check, path from apifixture.Path)
-
 import (
 	"bytes"
 	"context"

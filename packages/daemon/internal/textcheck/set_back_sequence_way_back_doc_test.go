@@ -8,8 +8,9 @@ import "testing"
 // owning architect's status stand", where an operator reads it at a rollback.
 // internal/store's TestTheSetBackSequenceWayBackLeavesWhatTheReleaseBeforeReads runs the header's
 // block over pending rows and reads what it leaves. This test holds the guide's block to that one,
-// so the block an operator runs is the block that test proves. The split keeps the guide out of
-// the store's CI filter, as the plan ratings' way back does (plan_ratings_way_back_doc_test.go).
+// so the block an operator runs is the block that test proves. textcheck_test's data holds the
+// guide and the rollback files (//:docs/kubernetes.md and //:reads_daemon_textcheck in
+// BUILD.bazel), so a change to one of them reaches this test.
 const (
 	// setBackSequenceVersion is the version of the migration whose header carries the block.
 	setBackSequenceVersion = 20261120012547

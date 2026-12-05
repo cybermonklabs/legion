@@ -19,9 +19,7 @@ import (
 // (20261117023932_outbox_kinds_with_the_plan_record) carries, as a failure to read that block
 // names it. docs/kubernetes.md carries the same block under "Rolling back the release that rates
 // each plan", and internal/textcheck's TestThePlanRatingsWayBackIsOneTextInTheHeaderAndTheGuide
-// holds the two to one text. This file reads the header alone, so the guide stays out of this
-// package's CI filter: a test that read the guide would start the whole daemon Go lane on an edit
-// of the guide alone.
+// holds the two to one text. This file reads the header alone.
 const planRatingsRelease = "the release that rates each plan"
 
 // rollingBackProject is what the way back's two deletes name the project that rolls back by, and

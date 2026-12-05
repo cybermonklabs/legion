@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "seed-issue-shape_test",
+    srcs = [
+        "seed_test.go",
+        "shape_file_test.go",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

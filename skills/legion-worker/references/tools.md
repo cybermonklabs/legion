@@ -11,7 +11,18 @@ Read it before you run a build or tests in your pod or reach for a tool the imag
 - In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), and build the program a check drives.
   For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
 
-- A whole module's test run (`go test ./...`), a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
+- Bazel in the pod: `bazel` is bazelisk, running the image's `.bazelversion` Bazel.
+  Run one small target at a time with bounded resources, then stop the server:
+
+  ```sh
+  bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 //path/to:target
+  bazel --output_user_root="$TMPDIR/bazel" shutdown
+  ```
+
+  Run the Bazel commands the repository's own documents name, such as its Gazelle run after a Go change, the same way.
+  Never compile a whole Go module in the pod; keep the output root under `$TMPDIR`.
+
+- A whole module's test run (`go test ./...`), `bazel test //...`, a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
   Every other heavy run goes where your deployment's instructions say.
 
 ## The disk your pod works on

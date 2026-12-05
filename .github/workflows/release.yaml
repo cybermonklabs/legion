@@ -24,6 +24,10 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
+      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
+      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      - "tools/go.mod"
+      - "tools/go.sum"
       - "packages/envoy/**"
       - "packages/envoy-client/**"
       - "packages/cipher-client/**"
@@ -123,7 +127,8 @@ env:
     packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/programfile/
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
-    packages/envoy/go.mod packages/envoy/go.sum go.work go.work.sum
+    packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
+    tools/go.mod tools/go.sum go.work go.work.sum
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 // PatchPaths maps the paths in a -p1 unified diff to whether the patch creates them.
@@ -66,7 +65,6 @@ func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
 }
 
 type readPath struct{ path, role string }
-type validationRead struct{ glob, model, role string }
 
 const goModuleDirectory = "Go module directory"
 
@@ -255,97 +253,4 @@ func ValidationInputs(ctx context.Context, root string) ([]string, error) {
 		}
 	}
 	return inputs, nil
-}
-
-// A path's first unspellable component and everything below it are covered by
-// a directory glob for the nearest existing directory above that component.
-func globSpelling(root, path string) string {
-	for i, r := range path {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) || strings.ContainsRune("_./ -", r) {
-			continue
-		}
-		return filepath.Join(nearestExistingParent(root, path[:i]), "**")
-	}
-	return path
-}
-
-// manifestReads reads just enough of the manifest to derive paths, without validation or output.
-func manifestReads(ctx context.Context, root string) ([]validationRead, error) {
-	root, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, err
-	}
-	m, err := read(root)
-	if err != nil {
-		return nil, err
-	}
-	var found []validationRead
-	for i, item := range m.models {
-		model, ok := item.(object)
-		v := modelValidator(i, model)
-		if !ok {
-			return nil, v.error("model", "expected an object")
-		}
-		id, ok := model.get("id").(string)
-		if !ok {
-			return nil, v.error("id", "expected a model id")
-		}
-		paths, err := validationPaths(ctx, model, root)
-		if err != nil {
-			return nil, v.error("", err.Error())
-		}
-		for _, p := range paths {
-			// The module's existence is checked, but only go.mod and the
-			// named package inside it are inputs to validation.
-			if p.role == goModuleDirectory {
-				continue
-			}
-			path := p.path
-			full := filepath.Join(root, path)
-			switch {
-			case p.role == "Go replacement path":
-			case fileKind(full, "file"):
-			case !fileKind(full, "path"):
-				path = filepath.Join(nearestExistingParent(root, path), "**")
-			case fileKind(full, "directory"):
-				path = filepath.Join(path, "**")
-			default:
-				continue
-			}
-			spelling := strings.TrimSuffix(path, "/**")
-			if safe := globSpelling(root, spelling); safe != spelling {
-				path = safe
-			}
-			found = append(found, validationRead{path, id, p.role})
-		}
-	}
-	return found, nil
-}
-
-// DerivedReads returns the sorted, deduplicated glob file consumed by the text-checks gate.
-func DerivedReads(ctx context.Context, root string) (string, error) {
-	entries, err := manifestReads(ctx, root)
-	if err != nil {
-		return "", err
-	}
-	globs := make(set, len(entries)+len(rootMarkers))
-	for _, path := range rootMarkers {
-		globs[path] = true
-	}
-	for _, entry := range entries {
-		globs[entry.glob] = true
-	}
-	if globs["**"] {
-		return "**\n", nil
-	}
-	delete(globs, "tests/models/**")
-	for glob := range globs {
-		for dir := filepath.Dir(glob); dir != "."; dir = filepath.Dir(dir) {
-			if dir == "tests/models" || globs[filepath.Join(dir, "**")] && glob != filepath.Join(dir, "**") {
-				delete(globs, glob)
-				break
-			}
-		}
-	}
-	return strings.Join(slices.Sorted(maps.Keys(globs)), "\n") + "\n", nil
 }

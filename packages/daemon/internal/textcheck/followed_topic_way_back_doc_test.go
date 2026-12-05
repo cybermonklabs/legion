@@ -1,10 +1,10 @@
 package textcheck
 
 // internal/store's followed_topic_way_back_test.go runs the committed copy beside it and reads no
-// text outside its package; these lines hold the copy to the guide, in the text-check job.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheFollowedTopicWayBackExtractIsTheGuidesWayBackBlock (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheFollowedTopicWayBackExtractIsTheGuidesWayBackBlock (`packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads packages/daemon/internal/store/followed_topic_way_back_extract.txt `packages/daemon/internal/textcheck/waiting_line_texts_test.go#readExtract` reads it as ../store/followed_topic_way_back_extract.txt for `packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`, the committed copy it holds the guide's block to (`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`)
+// text outside its package; this file holds the copy to the guide. textcheck_test's data holds the
+// copy, the guide and the rollback files
+// (//packages/daemon/internal/store:followed_topic_way_back_extract.txt, //:docs/kubernetes.md and
+// //:reads_daemon_textcheck in BUILD.bazel), so a change to one of them reaches this test.
 
 import "testing"
 

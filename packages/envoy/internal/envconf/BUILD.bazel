@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "envconf",
+    srcs = ["envconf.go"],
+    importpath = "github.com/sjawhar/envoy/internal/envconf",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/session"],
+)
+
+go_test(
+    name = "envconf_test",
+    srcs = ["envconf_test.go"],
+    deps = [
+        ":envconf",
+        "//packages/envoy/internal/session",
+    ],
+)

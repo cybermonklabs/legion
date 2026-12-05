@@ -1,0 +1,48 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "capabilities",
+    srcs = [
+        "capabilities.go",
+        "deployment.go",
+        "image.go",
+        "overlays.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/capabilities",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/ompdirs",
+        "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/podsafety",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime",
+    ],
+)
+
+go_test(
+    name = "capabilities_test",
+    srcs = [
+        "capabilities_test.go",
+        "deployment_test.go",
+        "image_test.go",
+        "overlays_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/capability-redaction.json",  # keep
+        "//packages/contracts:fixtures/capability-redaction-plugin-report.json",  # keep
+        "//packages/daemon:files_docker_claude_code_all",  # keep
+    ],
+    embed = [":capabilities"],
+    deps = [
+        "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/capabilities/capabilitiestest",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/runtime",
+    ],
+)

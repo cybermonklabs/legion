@@ -5,6 +5,7 @@ package registry_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,12 +39,28 @@ func TestRegistryMoves(t *testing.T) {
 // registryReport selects the head mode for ordinary runs and the committed-range mode for a
 // manual dispatch on main, whose range can hold several registry commits.
 func registryReport(ctx context.Context) (check.Report, error) {
+	dir, err := checkoutDir()
+	if err != nil {
+		return check.Report{}, err
+	}
 	if os.Getenv("GITHUB_EVENT_NAME") == "workflow_dispatch" && os.Getenv("GITHUB_REF") == "refs/heads/main" {
-		r, err := gitx.Open(ctx, ".")
+		r, err := gitx.Open(ctx, dir)
 		if err != nil {
 			return check.Report{}, err
 		}
 		return check.MergedRange(ctx, r, "HEAD", main)
 	}
-	return check.Head(ctx, ".", main)
+	return check.Head(ctx, dir, main)
+}
+
+// checkoutDir is the checkout's directory of this package, whose history the test reads: the
+// working directory under go test, and under Bazel, which runs the test in its runfiles tree of
+// links to the target's files, the directory this file's link resolves to (the target runs
+// outside the sandbox, so that is the checkout).
+func checkoutDir() (string, error) {
+	self, err := filepath.EvalSymlinks("registry_test.go")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(self), nil
 }

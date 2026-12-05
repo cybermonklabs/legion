@@ -2,11 +2,11 @@ package textcheck
 
 // This test reads the told migration through migrations.All, as owner_steps_way_back_doc_test.go
 // reads the plan rows' migration, and the copy of the guide's delete in internal/store, whose
-// owner_acceptance_way_back_test.go runs that copy and reads no text outside its package, so the
-// guide and the rollback files are this one's rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheOwnerToldWayBackIsOneTextInTheHeaderAndTheGuide and TestTheOwnerStepDeleteExtractIsTheGuidesBlock (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheOwnerToldWayBackIsOneTextInTheHeaderAndTheGuide and TestTheOwnerStepDeleteExtractIsTheGuidesBlock (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads packages/daemon/internal/store/owner_does_a_step_way_back_extract.txt quotedBody reads it as ../store/owner_does_a_step_way_back_extract.txt (readExtract) for TestTheOwnerStepDeleteExtractIsTheGuidesBlock, the committed copy it holds the guide's block to
+// owner_acceptance_way_back_test.go runs that copy and reads no text outside its package. The
+// guide, the rollback files and that copy are read here, and textcheck_test's data holds them
+// (//:docs/kubernetes.md, //:reads_daemon_textcheck and
+// //packages/daemon/internal/store:owner_does_a_step_way_back_extract.txt in BUILD.bazel), so a
+// change to one of them reaches this test.
 
 import "testing"
 

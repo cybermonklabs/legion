@@ -1,0 +1,88 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "contracts",
+    srcs = [
+        "dedupe.go",
+        "dispatch_frame.go",
+        "dispatch_frame_generated.go",
+        "dispatch_tools_generated.go",
+        "generated.go",
+        "listenerwire.go",
+        "message_envelope.go",
+        "normalize.go",
+        "plan_rating.go",
+        "step_answers.go",
+        "step_place.go",
+        "subject_project.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/contracts",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+go_test(
+    name = "contracts_test",
+    srcs = [
+        "ci_observations_test.go",
+        "dedupe_test.go",
+        "dispatch_frame_test.go",
+        "envelope_size_test.go",
+        "export_test.go",
+        "generated_test.go",
+        "golden_test.go",
+        "message_envelope_test.go",
+        "normalize_test.go",
+        "parallel_rule_test.go",
+        "plan_rating_test.go",
+        "push_subject_test.go",
+        "step_answers_test.go",
+        "subject_project_test.go",
+        "verdict_app_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_github_envelopes_all",  # keep
+        "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
+        "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
+        "//packages/contracts:fixtures/dedupe-keys.json",  # keep
+        "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
+        "//packages/contracts:fixtures/subject-project.json",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+    ],
+    embed = [":contracts"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
+        "//packages/envoy/testparallel",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "generated.go",
+    ],
+    visibility = [
+        "//packages/daemon/internal/claim:__pkg__",
+    ],
+)
+
+# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
+# compares with its renders, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "dispatch_frame_generated.go",
+        "dispatch_tools_generated.go",
+        "generated.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)

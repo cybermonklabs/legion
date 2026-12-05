@@ -1,7 +1,5 @@
 package modelreplay
 
-//ci:reads .github/ci-tools.yaml readQuintPins reads the Quint and evaluator versions
-
 import (
 	"context"
 	"crypto/sha256"

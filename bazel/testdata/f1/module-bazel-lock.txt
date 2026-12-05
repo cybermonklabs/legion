@@ -1,0 +1,20 @@
+# changed: MODULE.bazel.lock
+# The change: one empty line after its last line, on bd098a32920e767fc507e39391c7cbbc46e91301; bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03.
+# Each expect line is a label of bazel query --output=label 'tests(rdeps(//..., //:MODULE.bazel.lock))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
+# expect: //.github/scripts:ci_citations_test
+# expect: //.github/scripts:ci_router_carry_test
+# expect: //.github/scripts:ci_router_outputs_test
+# expect: //.github/scripts:go_test_step_expansion_test
+# expect: //packages/daemon/internal/textcheck:textcheck_test
+# expect: //scripts/e2e/lib:bun_test_nats_image
+# expect: //scripts/e2e/lib:bun_test_worker_tar
+//:MODULE.bazel.lock
+//.github/scripts:ci_citations_test
+//.github/scripts:ci_router_carry_test
+//.github/scripts:ci_router_outputs_test
+//.github/scripts:go_test_step_expansion_test
+//:all_files
+//:tree
+//packages/daemon/internal/textcheck:textcheck_test
+//scripts/e2e/lib:bun_test_nats_image
+//scripts/e2e/lib:bun_test_worker_tar

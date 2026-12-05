@@ -3,4 +3,14 @@ go 1.27.3
 use (
 	./packages/daemon
 	./packages/envoy
+	./packages/envoy/infra
+	./tools
 )
+
+// Every module builds with github.com/gorilla/websocket at the version the pinned ygo fork
+// requires (packages/envoy/go.mod, above its ygo replace): the daemon's k8s.io/client-go requires
+// a later one, which the version selection would take, and with it ygo's closing handshake ends
+// on a reset. Bazel's go_deps reads this replace too. The go.mod of each module that reaches
+// websocket carries the same line, for a build with no workspace.
+// .github/ci-notes/ci.md, "The gorilla/websocket hold", says where it holds and when it ends.
+replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

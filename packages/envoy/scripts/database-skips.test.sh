@@ -184,8 +184,8 @@ keep_events() {
   for file; do
     existing["$file"]=1
   done
-  # go_cpu_record.py kept compares these controls' tests between commits. Both go-test-events-check
-  # and go_cpu_record.py coverage read only top-level *.jsonl, so neither counts these copies.
+  # go_cpu_record.py kept compares these controls' tests between commits. go_cpu_record.py coverage
+  # reads only top-level *.jsonl, so it does not count these copies.
   local dest="$JOB_RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/$name"
   while IFS= read -r -d '' file; do
     if [ -z "${existing[$file]:-}" ]; then
@@ -556,13 +556,14 @@ for shape in '-run=^(.*)$' '-run=^(TestA)|(TestB)$' '-run=TestA'; do
   judge "$([ "$(code leg-shape)" = 1 ] && said leg-shape 'usage:' && echo 0 || echo 1)" \
     "control 7: $shape, no list of whole test names, is refused before any test runs" "$(seen leg-shape)"
 done
-# A name with a non-ASCII letter is a whole test name: go_legs.py lists and places one, so the
-# counter must take it too. It matches no test here, and the anchor still runs.
+# A name with a non-ASCII letter is a whole test name: Go allows one, and go_name_lists.py reads
+# one in a test group (GROUP_NAME's \w), so the counter must take it too. It matches no test here,
+# and the anchor still runs.
 count leg-unicode bash "$COUNTER" --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL \
   "-run=^($API_ANCHOR|TestÄnderungGibtEsNicht)\$" ./internal/dispatch/api/
 judge "$([ "$(code leg-unicode)" = 0 ] && ! said leg-unicode 'usage:' && grep -qxF 'database_skips=0' "$WORK/leg-unicode.out" &&
   echo 0 || echo 1)" \
-  "control 7: a -run name holding a non-ASCII letter is taken, as go_legs.py takes it" "$(seen leg-unicode)"
+  "control 7: a -run name holding a non-ASCII letter is taken, as a test group takes it" "$(seen leg-unicode)"
 count leg-report bash "$COUNTER" --report "$WORK/quiet.json" "-run=^($API_ANCHOR)\$" "${QUIET[@]}"
 judge "$([ "$(code leg-report)" = 1 ] && said leg-report 'refused beside it' && echo 0 || echo 1)" \
   "control 7: -run is refused beside --report" "$(seen leg-report)"

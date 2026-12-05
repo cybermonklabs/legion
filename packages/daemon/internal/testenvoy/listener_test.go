@@ -1,7 +1,5 @@
 package testenvoy_test
 
-//ci:builds packages/envoy ./cmd/listener checkoutListener takes the listener from testbuild.EnvoyBinary, which runs go build ./cmd/listener in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
-
 import (
 	"context"
 	"encoding/json"

@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "treelifecycle",
+    srcs = ["lifecycle.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/treelifecycle",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/wait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

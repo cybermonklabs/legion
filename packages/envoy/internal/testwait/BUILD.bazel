@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testwait",
+    srcs = [
+        "child.go",
+        "clock.go",
+        "idle.go",
+        "legacy.go",
+        "remaining.go",
+        "stall.go",
+        "testwait.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/testwait",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "testwait_test",
+    srcs = [
+        "logstream_test.go",
+        "remaining_test.go",
+        "testwait_test.go",
+        "until_changed_test.go",
+    ],
+    embed = [":testwait"],
+    deps = ["//packages/envoy/internal/logtest"],
+)

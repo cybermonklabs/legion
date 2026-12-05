@@ -40,7 +40,7 @@ import (
 // not what these tests read — they read the listener's own behaviour against a bus with
 // JetStream — and the versions the hub actually deploys are TestClusteredNatsHubChart's and
 // TestClusteredNatsHubCluster's to prove. The listener is built from packages/envoy/cmd/listener
-// in the workspace of packages/envoy/go.work, as core/permissions_live_test.go's buildEnvoyCommand
+// under the repository's root go.work, as core/permissions_live_test.go's buildEnvoyCommand
 // builds it, and a build that fails fails the test the same way.
 const (
 	// clusteredHubListenerLiveHost is the one name ENVOY_ALLOWED_HOSTS carries here: the tailnet

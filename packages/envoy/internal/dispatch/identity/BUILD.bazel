@@ -1,0 +1,49 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "identity",
+    srcs = [
+        "domain_rule.go",
+        "group_rule.go",
+        "iap.go",
+        "identity.go",
+        "membership.go",
+        "person.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/identity",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/redact",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "identity_test",
+    srcs = [
+        "bootlog_test.go",
+        "group_rule_fold_test.go",
+        "iap_test.go",
+        "identity_test.go",
+        "membership_database_test.go",
+        "membership_test.go",
+        "person_test.go",
+    ],
+    embed = [":identity"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

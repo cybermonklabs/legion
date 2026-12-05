@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "holdrecordtest",
+    srcs = ["holdrecordtest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

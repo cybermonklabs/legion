@@ -30,9 +30,13 @@ It has no options of its own: everything after the script name is the command. R
 sets the limit in kB, 8388608 (8 GiB) when it is unset or empty. The command's stdout is read
 line by line, so a `go test -json` stream is unwrapped back into the test log it carries and the
 running tests are known; the command's stderr is not touched and goes straight to this script's.
-The same test2json lines are kept as they arrive in
+Under Bazel (`--run_under`, envoy-go-race-docs) the command is a rules_go test binary, whose
+wrapper runs the tests with -test.v=test2json and passes their text through unchanged: there the
+running tests are read from its framing lines (framed_event), and every line goes to the log as
+it came. A `go test -json` stream's lines are kept as they arrive in
 $RUNNER_TEMP/go-test-events/race-memory-*.jsonl for the job's artifact, or in a temporary
-file removed on exit. Lines that are not test2json events go only to the log.
+file removed on exit. Lines that are not test2json events go only to the log, a rules_go binary's
+framing lines among them.
 """
 
 import json
@@ -53,14 +57,21 @@ DEFAULT_LIMIT_KB = 8388608
 
 SAMPLE_SECONDS = 5.0
 
-# The -json actions after which a test is not running: "pass", "fail" and "skip" end it, and a
-# parallel test reports "pause" at its t.Parallel call and "cont" when go test lets it go on, running
-# nothing in between. In a package whose tests are parallel most of them sit paused while a few
-# run, so a paused test is not named as running. "output" carries the text and changes nothing.
-# "Running" is what the events say: a test that started or went on and has not paused or ended
-# since. A parent waiting for its parallel subtests stays named, since no event says it waits.
+# The -json actions (and the framing lines' words, lowered) after which a test is not running:
+# "pass", "fail" and "skip" end it, and a parallel test reports "pause" at its t.Parallel call and
+# "cont" when go test lets it go on, running nothing in between. In a package whose tests are
+# parallel most of them sit paused while a few run, so a paused test is not named as running.
+# "output" carries the text and changes nothing, as does "name". "Running" is what the events
+# say: a test that started or went on and has not paused or ended since. A parent waiting for its
+# parallel subtests stays named, since no event says it waits.
 NOT_RUNNING_ACTIONS = frozenset({"pass", "fail", "skip", "pause"})
 RUN_ACTIONS = frozenset({"run", "cont"})
+
+# The byte test binaries run with -test.v=test2json put before each framing line ("=== RUN   TestA",
+# "--- PASS: TestA (0.00s)"), so that a line of a test's own output is never read as one. rules_go's
+# wrapper (bzltestutil.Wrap, under GO_TEST_WRAP_TESTV=1 in .bazelrc's ci config) writes these
+# lines to stdout as text; it makes JSON of them only for its own test.xml.
+FRAMING = "\x16"
 
 # A line names at most this many bytes of test names, then says how many more run. A log reader
 # must be able to take every line: `gh run view --log` and `--log-failed` up to gh 2.105 read the
@@ -274,24 +285,57 @@ class Events:
             self.error = error
 
 
+def framed_event(line: str) -> dict | None:
+    """The -json event a test2json framing line stands for, or None for any other line.
+
+    `=== RUN   TestA`, `=== PAUSE`, `=== CONT`, `=== NAME`, and the `--- PASS: TestA (0.00s)`,
+    `--- FAIL` and `--- SKIP` reports (indented four spaces a level where no FRAMING leads them),
+    with the FRAMING byte stripped where it leads, as cmd/test2json reads them: the action is the
+    word lowered and the test the name after it, so RunningTests folds both kinds alike.
+    """
+    text = line.removeprefix(FRAMING).rstrip("\r\n")
+    report = text.lstrip(" ")
+    if text.startswith("=== "):
+        action, _, name = text[len("=== "):].partition(" ")
+    elif report.startswith("--- "):
+        action, _, name = report[len("--- "):].partition(": ")
+        name = name.rsplit(" (", 1)[0]
+    else:
+        return None
+    name = name.strip()
+    if not name:
+        return None
+    return {"Action": action.lower(), "Test": name}
+
+
 def pump(stream: Iterable[str], tests: RunningTests, log: Log, events: Events) -> None:
     """Pass the command's stdout through, unwrapping a `go test -json` stream as it goes.
 
     A line that parses as a JSON object with an `Action` key is a -json event: its `Output`, when
     it has one, is written as it stands (it carries its own newline) so the test log reads as it
     would without -json, and the event itself tells the sampler which tests are running. Any other
-    line is the command's own and is written whole.
+    line is the command's own and is written whole; where it is a test2json framing line, the
+    event it stands for tells the sampler the same. Once a line led by FRAMING has come, as
+    cmd/test2json does, only such lines are framing, so a test's own `--- FAIL:` text is not.
     """
+    framing = False
     for line in stream:
         event = None
-        try:
-            parsed = json.loads(line)
-        except ValueError:
-            parsed = None
+        parsed = None
+        if line.lstrip(" \t\n\r").startswith("{"):
+            try:
+                parsed = json.loads(line)
+            except ValueError:
+                parsed = None
         if isinstance(parsed, dict) and "Action" in parsed:
             event = parsed
         if event is None:
             log.write(line)
+            framing = framing or line.startswith(FRAMING)
+            if not framing or line.startswith(FRAMING):
+                framed = framed_event(line)
+                if framed is not None:
+                    tests.record(framed)
             continue
         events.write(line)
         tests.record(event)

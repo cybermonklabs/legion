@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Tests for `workflow_paths.py`, the path model the three path checks import: a path glob as a
 # regex (picomatch's `**`, `*`, `?` and `[...]`, with `{` and `}` as literal characters), a GitHub
-# `paths` list where the last match wins and `!` negates, a dorny/paths-filter filter under its
-# predicate quantifier, a workflow's events, the patterns the model refuses to read rather than
-# guess, and the walk of the repository's files.
+# `paths` list where the last match wins and `!` negates, a workflow's events, the patterns the
+# model refuses to read rather than guess, and the walk of the repository's files.
 #
 # Only what the model does. What each checker makes of it — its verdicts, its reading of a
-# workflow — stays in that checker's own suite: check-ci-filters.test.sh,
+# workflow — stays in that checker's own suite:
 # check-image-trigger-paths.test.sh and check-ci-images.test.sh, each of which symlinks this same
 # module rather than reimplementing it.
 #
@@ -52,30 +51,12 @@ ignore_covers() {
   py 'print(str(wp.Filter(sys.argv[2:], ignore=True).covers(sys.argv[1])).lower())' "$path" "$@"
 }
 
-filter_covers() {
-  local quantifier=$1 path=$2
-  shift 2
-  py 'print(str(wp.PathsFilter(sys.argv[3:], sys.argv[1]).covers(sys.argv[2])).lower())' \
-    "$quantifier" "$path" "$@"
-}
-
-refused_quantifier() {
-  py 'try:
-    wp.PathsFilter(["mod/**"], sys.argv[1])
-except ValueError as refusal:
-    print(refusal)
-else:
-    print("no refusal")' "$1"
-}
-
 triggers() {
   py 'import yaml
 print(" ".join(str(name) for name in wp.events(yaml.safe_load(sys.argv[1]))))' "$1"
 }
 
 unread() { py 'print(" ".join(wp.unread_patterns(sys.argv[1:])))' "$@"; }
-
-unread_filter() { py 'print(" ".join(wp.unread_filter_patterns(sys.argv[1:])))' "$@"; }
 
 walked() { py 'print(" ".join(sorted(wp.walk())))'; }
 
@@ -130,32 +111,6 @@ check "every other path is covered" "$(ignore_covers 'packages/app/src/index.ts'
 check "a ! pattern in it takes a path back in" \
   "$(ignore_covers 'docs/api/readme.md' 'docs/**' '!docs/api/**')"
 
-echo "case: a dorny/paths-filter filter under the default quantifier, some"
-check "a pattern that matches the path matches" "$(filter_covers some 'mod/lib/lib.go' 'mod/**')"
-check "a path no pattern matches does not" "$(is "$(filter_covers some 'docs/readme.md' 'mod/**')" false)"
-check "a ! pattern matches every file outside it" \
-  "$(filter_covers some 'docs/readme.md' '!mod/other/**')"
-check "and no file inside it" "$(is "$(filter_covers some 'mod/other/other.go' '!mod/other/**')" false)"
-check "so beside an include it excludes nothing" \
-  "$(filter_covers some 'mod/other/other.go' 'mod/**' '!mod/other/**')"
-
-echo "case: the same filter under some-with-excludes, where a ! pattern excludes"
-check "an included path matches" \
-  "$(filter_covers some-with-excludes 'mod/lib/lib.go' 'mod/**' '!mod/other/**')"
-check "an excluded one does not" \
-  "$(is "$(filter_covers some-with-excludes 'mod/other/other.go' 'mod/**' '!mod/other/**')" false)"
-check "the exclusion holds wherever it stands in the list" \
-  "$(is "$(filter_covers some-with-excludes 'mod/other/other.go' '!mod/other/**' 'mod/**')" false)"
-check "a path no include matches does not match" \
-  "$(is "$(filter_covers some-with-excludes 'docs/readme.md' 'mod/**' '!mod/other/**')" false)"
-check "nor does one only a ! pattern matches" \
-  "$(is "$(filter_covers some-with-excludes 'mod/other/other.go' '!mod/other/**')" false)"
-
-echo "case: a predicate-quantifier the model does not read is refused, not guessed"
-check "every is refused" "$(is "$(refused_quantifier every)" 'predicate-quantifier every is not modelled')"
-check "and so is a name that is no quantifier" \
-  "$(is "$(refused_quantifier all)" 'predicate-quantifier all is not modelled')"
-
 echo "case: events() reads the workflow's on:, which YAML 1.1 gives as the boolean true"
 check "a bare on: key is that true" "$(is "$(triggers 'on:
   push:
@@ -184,13 +139,6 @@ check "the patterns it does read are kept" \
   "$(is "$(unread 'packages/app/**' 'docker/*' 'v[0-9].yaml' '!docs/**')" '')"
 check "and it names each refused pattern of a list" \
   "$(is "$(unread 'packages/app/**' 'package.json?' 'docker/}')" 'package.json? docker/}')"
-
-echo "case: a paths-filter pattern keeps picomatch's ?, and only a brace is refused"
-check "? is kept" "$(is "$(unread_filter 'package.jso?')" '')"
-check "+ is kept" "$(is "$(unread_filter 'docs/a+')" '')"
-check "a backslash is kept" "$(is "$(unread_filter 'docs/a\b')" '')"
-check "a brace picomatch expands is refused" "$(is "$(unread_filter '{a,b}/**')" '{a,b}/**')"
-check "a closing brace alone is refused" "$(is "$(unread_filter 'docker/}')" 'docker/}')"
 
 echo "case: walk() lists every file of the tree, version control and dependencies apart"
 root="$work/tree"

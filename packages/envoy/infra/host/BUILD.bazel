@@ -1,0 +1,69 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "host",
+    srcs = [
+        "listener.go",
+        "watchdog.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/host",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/providers",
+        "//packages/envoy/internal/bus",
+        "@com_github_pulumi_pulumi_command_sdk//go/command/remote",
+        "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
+        "@com_github_pulumi_pulumi_go_provider//infer",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+    ],
+)
+
+go_test(
+    name = "host_test",
+    srcs = [
+        "construct_test.go",
+        "export_test.go",
+        "listener_test.go",
+        "live_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",  # keep
+        "//:go_work",  # keep
+        # The image the live tests run (ENVOY_SMOKE_HELD_PORT_IMAGE), which the envoy-smoke job
+        # builds before them (heldport_image): a change to an input of the image reaches these
+        # tests too.
+        "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
+    ],
+    embed = [":host"],
+    # Its live tests run the host go, Docker and Pulumi, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/internal/testnats",
+        "@com_github_pulumi_pulumi_command_sdk//go/command",
+        "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",
+        "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
+        "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The provider plugin pulumitest.Plugin builds with the host go, as its sources
+# (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of host_test compiles nothing
+# of it.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra",
+    ],
+)

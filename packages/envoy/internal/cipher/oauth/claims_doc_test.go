@@ -30,11 +30,10 @@ import (
 //
 // This half of that guarantee does not read the guide. It reads claims_doc_extract.txt, this
 // package's own copy of that list, which internal/textcheck's TestTheClaimExtractIsTheGuidesClaimList
-// holds equal to the guide's bullets; the two together say what the one test used to say. The
-// split is what takes docs/kubernetes.md out of this job's filter: a declared read applies to
-// every compiled source file of a run, so a test that reads the guide starts the whole envoy Go
-// lane on a documentation-only edit however the run selects it, and only a test that does not
-// read it at all stops doing that.
+// holds equal to the guide's bullets; the two together hold the guide's list to the code. The
+// split keeps docs/kubernetes.md out of this package's test data: a test that reads the guide
+// needs the guide in its Bazel target's data, so a documentation-only edit would rerun every test
+// of that target, and only a test that does not read the guide at all stays out of it.
 //
 // What is compared: the names the extract lists, against the keys decide writes into an exchange
 // session's extra claims, which is where this provider's opaque tokens carry them. The code's side
@@ -63,7 +62,7 @@ import (
 // apart while each side looks right on its own.
 //
 // claimsExtractFile is read from this package's own directory, where the file sits beside the code
-// it is about and needs no declared read of its own.
+// it is about and is in the test's data through the package's all_files.
 const claimsExtractFile = "claims_doc_extract.txt"
 
 // The listed identities and the subject tokens decide is asked to decide on here. The account

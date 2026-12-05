@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "awssdk",
+    srcs = ["awssdk.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/awssdk",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/answer",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_smithy_go//logging",
+    ],
+)
+
+go_test(
+    name = "awssdk_test",
+    srcs = ["awssdk_test.go"],
+    deps = [
+        ":awssdk",
+        "@com_github_aws_smithy_go//logging",
+    ],
+)

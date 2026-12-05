@@ -120,18 +120,6 @@ func TestListingAndToolsCommands(t *testing.T) {
 	}
 }
 
-func TestReadsReportsWrongModelShapeAsManifestError(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, manifest.Path)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"schema": 1, "models": [{"id":"fixture", "dir":"tests/models/fixture", "code":true}]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	command(t, root, []string{"reads"}, 2, "", "manifest: models[0] (fixture): expected an array of code paths\n")
-}
-
 func TestUsageErrorsExitTwo(t *testing.T) {
 	for _, row := range []struct {
 		args []string

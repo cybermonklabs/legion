@@ -10,7 +10,8 @@
 # does not read: post-check-run.sh's header holds the measurement. A job's own check run is in
 # its run's own suite by construction, so the verdict is a job. What that shape costs is the
 # verdict job's wait for a runner of its own, which it begins only once the last of its needs has
-# ended; docs/solutions/github/join-a-job-to-the-ci-router.md holds every reading of that wait.
+# ended; .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
+# measures that wait.
 # The verdict is a job all the same, because one that lands late is right while one filed in
 # another workflow's suite blocks the head until a person re-runs it.
 #
@@ -50,15 +51,16 @@
 # each case.
 #
 # So it posts on a merge_group run of the queue's front group and nowhere else, and there only in
-# one of four cases: this job's own result is a failure or a cancellation (`cancelled` is what a
+# one of five cases: this job's own result is a failure or a cancellation (`cancelled` is what a
 # job its own `timeout-minutes` cut off carries, and it decides the group just as a failure does),
 # or `changes` failed or was cancelled (its own time limit cuts it off as `cancelled`), which
-# leaves the jobs it selects unrun and the group untested. On every other run, on a merge-group
+# leaves the jobs it selects unrun and the group untested, or `changes` wrote
+# selector_failed=true, which no run passes (ci-ok.sh). On every other run, on a merge-group
 # run nothing has decided yet, and on one whose group stands behind the front, this script prints
 # what it saw and exits 0: the ci-ok job posts that run's verdict. A pull request needs no early
 # post, since no queue holds it and its run is cancelled by the next push.
 #
-# One failure of those four is no decision at all: a job whose runner was shut down under it
+# One failure of those five is no decision at all: a job whose runner was shut down under it
 # (GitHub reports it `failure`, and its check run carries the runner's "has received a shutdown
 # signal" annotation beside exit code 143) was killed by the platform rather than by the change,
 # so this script posts nothing and the group is left to the rest of the run. runner-shutdown.sh
@@ -158,9 +160,13 @@ front_of_queue() {
   fi
   [ "$tip" = "$BASE_SHA" ]
 }
+# selector_failed=true is `changes` saying it could not answer which targets the change reaches:
+# it started every job whole and the run cannot pass, so it decides the group as a failed
+# `changes` does.
+selector_failed=$(jq -r '.outputs.selector_failed // ""' <<<"$CHANGES")
 if [ "$EVENT" = merge_group ]; then
-  case "$JOB_STATUS/$(jq -r .result <<<"$CHANGES")" in
-    failure/* | cancelled/* | */failure | */cancelled)
+  case "$JOB_STATUS/$(jq -r .result <<<"$CHANGES")/$selector_failed" in
+    failure/* | cancelled/* | */failure/* | */cancelled/* | */true)
       if ! front_of_queue; then
         echo "$JOB ended $JOB_STATUS (changes ended $(jq -r .result <<<"$CHANGES")) on a merge-group run whose group stands behind the front of the queue: its base $BASE_SHA is not $tip, the tip of $BASE_REF. The queue takes its pull request out only once the groups in front of it have ended, and an early post would let the queue build another group on this one, so nothing is posted from here; the ci-ok job reaches this run's verdict at the end of the run and holds a failing one until the group is the front"
         exit 0
@@ -169,7 +175,7 @@ if [ "$EVENT" = merge_group ]; then
   esac
 fi
 
-# Which of the four cases decided this merge-group run, if any: the two lines below name the job
+# Which of the five cases decided this merge-group run, if any: the two lines below name the job
 # whose result decided it and which case it was, so the posted title and summary both say what
 # decided it. A job's own result is read from JOB_STATUS rather than from the jobs route, which
 # shows this job `in_progress` while this step runs.
@@ -215,6 +221,10 @@ if [ "$EVENT" = merge_group ]; then
         decided_by="reporting after changes was cancelled, which decides this merge-group run: the verdict goes up from this job rather than from the ci-ok job at the end of the run"
         ;;
     esac
+  fi
+  if [ -z "$decided_by" ] && [ -z "$shutdown_job" ] && [ "$selector_failed" = true ]; then
+    decided_job=changes
+    decided_by="reporting after changes wrote selector_failed=true: it could not answer which targets this change reaches, so this merge-group run cannot pass, and the verdict goes up from this job rather than from the ci-ok job at the end of the run"
   fi
 fi
 if [ -n "$shutdown_job" ]; then

@@ -9,13 +9,14 @@ name: CI results push
 # and not the branch's own: a local path, or a call pinned to a commit SHA or at the branch, runs a
 # copy that gives no result. A pusher can edit this file on the branch, so Dispatch reads it at the
 # run's commit and takes the run only where its one job has the shape below, or that shape with
-# `with: {depth: ci | deep}`, which rule 27 (p) keeps out of this file on main.
+# `with: {depth: ci | deep}`, which rule 19 (p) of .github/scripts/check-workflow-files.sh keeps
+# out of this file on main.
 #
 # A push of any branch but main, the merge queue's and Dependabot's: Dispatch takes a push run of
 # this file of any branch, and main's results are those of ci-results.yaml's schedule, so
 # branches-ignore is what keeps a push of main out, and a branch of a fork never reaches this
-# repository's push. Rule 27 (k) of .github/scripts/check-ci-filters.sh holds this trigger, and
-# rule 27 (p) holds the one job below, key by key.
+# repository's push. Rule 19 (k) of .github/scripts/check-workflow-files.sh holds this trigger, and
+# rule 19 (p) holds the one job below, key by key.
 on:
   push:
     branches-ignore: [main, 'gh-readonly-queue/**', 'dependabot/**']
@@ -30,7 +31,7 @@ permissions:
   contents: read
 
 jobs:
-  # The call, exactly as rule 27 (p) holds it: it grants the called jobs contents: read and no other
+  # The call, exactly as rule 19 (p) holds it: it grants the called jobs contents: read and no other
   # scope, since a called job holds no permission its caller's job does not grant and they need
   # none but the read of the repository; it calls main's copy; and it passes no secret, since no
   # called job reads one. With no with:, the call runs at the depth ci, and with no name:, each

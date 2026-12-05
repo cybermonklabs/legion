@@ -6,10 +6,8 @@
 // A doc test reads no guide. It reads its package's extract, a copy of the regions it checks in
 // the guide's own bytes, committed in the test's own directory, and internal/textcheck holds each
 // region of that copy to the guide's lines between the same two markers. A test that read the
-// guide would put the guide in its job's filter, since a declared read applies to every compiled
-// source file of a run, and a documentation-only edit would then start the whole daemon Go lane;
-// a read that walked up to the repository root is one the filter check cannot see, so CI would
-// stop running the test on a guide-only edit at all.
+// guide would need the guide in its Bazel target's data, so a documentation-only edit would rerun
+// every test of that target, and a read of the guide outside that data fails in the sandbox.
 //
 // Region finds the region an extract names by its two markers and fails by naming what it cannot
 // place; ExtractRegions reads an extract into all its regions, which Region and

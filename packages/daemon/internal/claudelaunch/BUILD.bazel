@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "claudelaunch",
+    srcs = ["claudelaunch.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/claudelaunch",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/runtime"],
+)
+
+go_test(
+    name = "claudelaunch_test",
+    srcs = ["claudelaunch_test.go"],
+    embed = [":claudelaunch"],
+)

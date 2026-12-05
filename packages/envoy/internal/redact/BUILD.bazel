@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "redact",
+    srcs = [
+        "failure.go",
+        "url.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/redact",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/tlsalert",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "redact_test",
+    srcs = [
+        "brokeranswer_test.go",
+        "failure_test.go",
+        "tlsalert_class_test.go",
+        "url_test.go",
+        "walk_test.go",
+    ],
+    embed = [":redact"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/tlsalert/tlsalerttest",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)

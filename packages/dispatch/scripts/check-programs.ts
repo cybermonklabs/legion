@@ -20,20 +20,23 @@
  *  It prints each program with its count of root files, the count of tracked files and how many
  *  of them are in a program, then a line for each tracked file in no program, each tracked file
  *  in two or more programs, each pair of tracked files in one directory whose names differ only
- *  in `.ts`, `.tsx` or `.d.ts`, and each difference between the programs and the `dispatch_ui`
- *  entries of `.github/scripts/ci_ts_programs.py`'s `PROGRAMS`. It exits 1 on any such line. A
- *  read that comes back empty or refused - a program with no root file, a project file the parse
- *  refuses (a missing one among them), no tracked file, an empty CI table, a git or python3 that
- *  fails - prints UNKNOWN and exits 1 too, since a census over nothing proves nothing. There is
- *  always a program to read: the solution stands for the package's where it has no references,
- *  and the editor's `tsconfig.json` where its script names no project. It type-checks nothing, so
- *  it takes seconds. */
+ *  in `.ts`, `.tsx` or `.d.ts`, and each difference between the programs and the projects CI
+ *  compiles (`ciCompiled`): a program no CI target compiles, a project a CI target compiles that
+ *  is no program, and a program the CI targets compile more than once. It exits 1 on any such
+ *  line. A read that comes back empty or refused - a program with no root file, a project file
+ *  the parse refuses (a missing one among them), no tracked file, no project CI compiles, a
+ *  package with no BUILD.bazel, a target whose command the reader cannot read, a script a target
+ *  runs that its manifest does not hold, a git that fails - prints UNKNOWN and exits 1 too, since
+ *  a census over nothing proves nothing. There is always a program to read: the solution stands
+ *  for the package's where it has no references, and the editor's `tsconfig.json` where its
+ *  script names no project. It type-checks nothing, so it takes seconds. */
 
 import { readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import * as ts from "typescript";
 
+import { BAZEL_PACKAGES, bazelSteps } from "../web/scripts/census/bazel-steps";
 import { withoutGitVariables } from "../web/scripts/census/git";
 
 /** The two packages whose tracked TypeScript files the census holds, repository-relative. */
@@ -131,32 +134,125 @@ function editorProgram(root: string): string {
   return project === undefined ? join(editor, "tsconfig.json") : projectFile(editor, project);
 }
 
-/** Every `dispatch_ui` project of the CI table, as written there. `python3` reads it from
- *  `ci_ts_programs.py` itself, so no parse of Python here can read it otherwise than CI does. */
-function ciTable(root: string): string[] {
-  const printed = run(
-    [
-      "python3",
-      "-c",
-      "import json, ci_ts_programs\n" +
-        "print(json.dumps([project for gate, project, _ in ci_ts_programs.PROGRAMS" +
-        ' if gate == "dispatch_ui"]))',
-    ],
-    root,
-    {
-      ...withoutGitVariables(process.env),
-      PYTHONDONTWRITEBYTECODE: "1",
-      PYTHONPATH: join(root, ".github/scripts"),
-    }
-  );
-  const table: unknown = JSON.parse(printed);
-  if (
-    !Array.isArray(table) ||
-    !table.every((project): project is string => typeof project === "string")
-  ) {
-    throw new Error(`the CI table printed no list of projects: ${printed.trim()}`);
+/** A project file a CI target compiles, absolute, and the target's label. */
+interface Compiled {
+  readonly project: string;
+  readonly target: string;
+}
+
+/** The words of each simple command of a package script, split at `&&`, `||`, `;` and `|` and
+ *  each part at its blanks, less the `NAME=value` words before its program. The census follows no
+ *  quote and no variable: a script is read word by word, as it is written. */
+function scriptCommands(text: string): string[][] {
+  return text
+    .split(/&&|\|\||;|\|/)
+    .map((part) => {
+      const words = part
+        .trim()
+        .split(/\s+/)
+        .filter((word) => word !== "");
+      const program = words.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
+      return program === -1 ? [] : words.slice(program);
+    })
+    .filter((words) => words.length > 0);
+}
+
+/** The arguments a command hands tsc, or null where its program is no tsc: `tsc`, `bunx tsc`,
+ *  `npx tsc` or `bun x tsc`. */
+function tscArguments(words: readonly string[]): readonly string[] | null {
+  if (words[0] === "tsc") return words.slice(1);
+  if ((words[0] === "bunx" || words[0] === "npx") && words[1] === "tsc") return words.slice(2);
+  if (words[0] === "bun" && words[1] === "x" && words[2] === "tsc") return words.slice(3);
+  return null;
+}
+
+/** The `scripts` of the manifest in `dir`, or null where it has none. */
+function manifestScripts(dir: string): Record<string, unknown> | null {
+  let text: string;
+  try {
+    text = readFileSync(join(dir, "package.json"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
-  return table;
+  const manifest: unknown = JSON.parse(text);
+  const scripts =
+    typeof manifest === "object" && manifest !== null && "scripts" in manifest
+      ? manifest.scripts
+      : undefined;
+  return typeof scripts === "object" && scripts !== null
+    ? (scripts as Record<string, unknown>)
+    : null;
+}
+
+/** The project files CI compiles: each `tsc` that a test target of the two packages' BUILD.bazel
+ *  files runs, in its own command or in the package scripts that command runs with
+ *  `bun run <name>`, from the target's directory. `web/scripts/census/bazel-steps.ts` reads the
+ *  targets, and says why CI runs every one of them. A `tsc -b` (`--build`) compiles each project
+ *  it names, else the `tsconfig.json` of its directory, and each project those reference, in
+ *  turn; a solution among them, a project with references and no root file of its own, stands
+ *  for its references alone. A `tsc -b --clean` deletes outputs and compiles nothing. Any other
+ *  `tsc` compiles the project of its `-p` (`--project`), else the `tsconfig.json` of its
+ *  directory, but where it names files of its own, `--showConfig` or `--listFilesOnly`. A
+ *  `bun run` whose next word is an option is followed no further. Each package with no
+ *  BUILD.bazel, and each script a target runs that its manifest does not hold, is said as
+ *  UNKNOWN through `say`. */
+function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
+  const { steps, missing } = bazelSteps(root);
+  for (const pkg of missing) {
+    say(`UNKNOWN: ${pkg} has no BUILD.bazel, so the census reads none of its CI targets`);
+  }
+  const compiled: Compiled[] = [];
+  const compile = (cwd: string, args: readonly string[], target: string): void => {
+    if (args.includes("-b") || args.includes("--build")) {
+      if (args.includes("--clean")) return;
+      const named = args.filter((arg) => !arg.startsWith("-"));
+      const walked = new Set<string>();
+      const walk = (config: string): void => {
+        if (walked.has(config)) return;
+        walked.add(config);
+        const parsed = parseProgram(config);
+        if (parsed.references.length === 0 || parsed.roots.length > 0) {
+          compiled.push({ project: config, target });
+        }
+        for (const reference of parsed.references) walk(reference);
+      };
+      for (const project of named.length > 0 ? named : ["."]) walk(projectFile(cwd, project));
+      return;
+    }
+    if (args.some((arg) => arg === "--showConfig" || arg === "--listFilesOnly")) return;
+    const flag = args.findIndex((arg) => arg === "-p" || arg === "--project");
+    if (flag === -1 && args.some((arg) => !arg.startsWith("-"))) return;
+    compiled.push({
+      project: projectFile(cwd, flag === -1 ? "." : (args[flag + 1] ?? ".")),
+      target,
+    });
+  };
+  const follow = (
+    dir: string,
+    words: readonly string[],
+    target: string,
+    ran: Set<string>
+  ): void => {
+    if (words[0] === "bun" && words[1] === "run") {
+      const name = words[2];
+      if (name === undefined || name.startsWith("-") || ran.has(`${dir}\0${name}`)) return;
+      ran.add(`${dir}\0${name}`);
+      const text = manifestScripts(join(root, dir))?.[name];
+      if (typeof text !== "string") {
+        say(
+          `UNKNOWN: ${target} runs \`bun run ${name}\`, and ${dir || "."}/package.json holds no such script`
+        );
+        return;
+      }
+      for (const command of scriptCommands(text)) follow(dir, command, target, ran);
+      return;
+    }
+    const args = tscArguments(words);
+    if (args !== null) compile(join(root, dir), args, target);
+  };
+  for (const step of steps) follow(step.directory, step.words, step.label, new Set());
+  return compiled;
 }
 
 /** Runs the census over the repository at `root`, prints its lines, and answers the exit
@@ -225,23 +321,29 @@ function checkPrograms(root: string): number {
     stems.set(stem, [...(stems.get(stem) ?? []), file]);
   }
 
-  const table = ciTable(root);
-  if (table.length === 0) say("UNKNOWN: the CI table lists no dispatch_ui program");
-  const listed = new Map<string, { written: string; times: number }>();
-  for (const written of table) {
-    const project = name(projectFile(root, written));
-    const before = listed.get(project);
-    listed.set(project, { written: before?.written ?? written, times: (before?.times ?? 0) + 1 });
+  const compiled = ciCompiled(root, say);
+  if (compiled.length === 0) {
+    say(
+      `UNKNOWN: no CI target of ${BAZEL_PACKAGES.map((pkg) => `${pkg}/BUILD.bazel`).join(" or ")}` +
+        " compiles a TypeScript project"
+    );
+  }
+  const compilers = new Map<string, string[]>();
+  for (const { project, target } of compiled) {
+    compilers.set(name(project), [...(compilers.get(name(project)) ?? []), target]);
   }
   for (const config of programs) {
-    if (!listed.has(name(config))) say(`a program the CI table does not list: ${name(config)}`);
+    if (!compilers.has(name(config))) say(`a program no CI target compiles: ${name(config)}`);
   }
-  for (const [project, { written, times }] of listed) {
-    const shown = written === project ? project : `${written} (${project})`;
+  for (const [project, targets] of compilers) {
     if (!programs.some((config) => name(config) === project)) {
-      say(`a CI table entry that is no program: ${shown}`);
+      say(`a project a CI target compiles that is no program: ${project} (${targets.join(", ")})`);
     }
-    if (times > 1) say(`a CI table entry listed ${times} times: ${shown}`);
+    if (targets.length > 1) {
+      say(
+        `a project the CI targets compile ${targets.length} times: ${project} (${targets.join(", ")})`
+      );
+    }
   }
   return failed ? 1 : 0;
 }

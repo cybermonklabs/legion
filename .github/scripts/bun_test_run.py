@@ -29,9 +29,7 @@ error.
 
 When bun exits 0 and its run breaks a clause of bun_test_record.py's rule (bun 1.4.4 exits 0 and
 writes no report when it cannot write its outfile, and when a test calls process.exit), the
-wrapper exits 1 and names each clause. This fails the step for a plain run. For a run
-`.github/scripts/harness-pool.sh` starts, the step that queues it passes. The pool's wait step
-reports the wrapper's verdict, names the suite, and fails if the wrapper exits 1.
+wrapper exits 1 and names each clause, which fails the step.
 When bun exits non-zero, the wrapper exits with bun's status, and the record says why.
 
 A SIGINT or SIGTERM sent to this script is passed to bun, and bun's exit status is still written.

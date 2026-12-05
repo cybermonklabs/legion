@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "plan",
+    srcs = [
+        "blocks.go",
+        "merging.go",
+        "place.go",
+        "plan.go",
+        "slug.go",
+        "validate.go",
+        "words.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/plan",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/redact",
+        "//packages/envoy/steprecord",
+    ],
+)
+
+go_test(
+    name = "plan_test",
+    srcs = [
+        "compare_test.go",
+        "merging_refusal_test.go",
+        "merging_test.go",
+        "needs_read_linux_test.go",
+        "needs_test.go",
+        "ownership_test.go",
+        "place_test.go",
+        "plan_test.go",
+        "slug_test.go",
+        "validate_test.go",
+        "words_test.go",
+    ],
+    embed = [":plan"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/redact",
+        "//packages/envoy/steprecord",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
+)

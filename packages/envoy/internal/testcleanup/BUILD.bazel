@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testcleanup",
+    srcs = ["testcleanup.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testcleanup",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "testcleanup_test",
+    srcs = [
+        "guard_test.go",
+        "testcleanup_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/docs:tree",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest:tree",  # keep
+    ],
+    embed = [":testcleanup"],
+)

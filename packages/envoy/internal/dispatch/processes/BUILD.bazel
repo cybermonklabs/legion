@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "processes",
+    srcs = ["processes.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/processes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "processes_test",
+    srcs = [
+        "counts_in_documents_test.go",
+        "parallel_rule_test.go",
+        "processes_test.go",
+        "register_stop_mid_statement_test.go",
+    ],
+    data = [
+        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
+        "//packages/envoy/cmd/dispatch:README.md",  # keep
+    ],
+    embed = [":processes"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/docnumbers",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

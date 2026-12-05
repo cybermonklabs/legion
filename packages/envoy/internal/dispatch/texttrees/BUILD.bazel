@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "texttrees",
+    srcs = [
+        "ask_texts.go",
+        "texttrees.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/texttrees",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//pgtype",
+    ],
+)
+
+go_test(
+    name = "texttrees_test",
+    srcs = ["texttrees_test.go"],
+    deps = [
+        ":texttrees",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

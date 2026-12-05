@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The pi-legion-build job's pack (//packages/pi-legion:pack), the release's pack (release.yaml's
+# pi_legion_build job), which is also that job's build: the manifest pointed at the one bundle,
+# then scripts/pi-plugin-prepack.sh, which bundles legion.ts, writes dist/THIRD_PARTY_NOTICES
+# (failing the pack on a bundled package whose license cannot be determined) and stages this
+# plugin's six skills. The listing shows the tarball ships those, its agents/, and nothing of the
+# Envoy plugin's: no envoy.js, none of its skills. The manifest declares this tree's daemon API
+# contract as `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every pack writes it: the
+# committed manifest names none, and the daemon built from this tree requires it.
+#
+# It rewrites package.json, so it runs in a copy of the package (the target's). The tarball goes
+# to <destination>, by default the target's undeclared outputs, from which the job uploads
+# pi-legion-pr.
+#
+# Usage: scripts/pack-check.sh [destination]
+set -euo pipefail
+
+destination=${1:-${TEST_UNDECLARED_OUTPUTS_DIR:?pack-check.sh: name a destination directory}}
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+contract=$(bash ../../scripts/daemon-contract.sh)
+jq --argjson contract "$contract" '.omp.extensions = ["dist/legion.js"] | .legion.daemonApiVersion = $contract' package.json > "$scratch/package.json"
+mv "$scratch/package.json" package.json
+mkdir -p "$destination"
+bun pm pack --destination "$destination"
+tarballs=("$destination"/*.tgz)
+[ "${#tarballs[@]}" -eq 1 ] && [ -f "${tarballs[0]}" ] ||
+  { echo "pack-check.sh: $destination holds no one tarball after the pack" >&2; exit 1; }
+tar -xzOf "${tarballs[0]}" package/package.json |
+  jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null ||
+  { echo "::error::the pi-legion tarball's package.json does not declare legion.daemonApiVersion $contract" >&2; exit 1; }
+tar tzf "${tarballs[0]}" > "$scratch/listing"
+for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-worker/SKILL.md package/agents/deep-worker.md; do
+  grep -qxF "$shipped" "$scratch/listing" || { echo "::error::the pi-legion tarball does not ship $shipped" >&2; exit 1; }
+done
+for envoy in package/dist/envoy.js package/dist/skills/dispatch/; do
+  if grep -qF "$envoy" "$scratch/listing"; then
+    echo "::error::the pi-legion tarball ships $envoy, which is the Envoy plugin's" >&2
+    exit 1
+  fi
+done
+echo "pack-check.sh: ${tarballs[0]} ships pi-legion's bundle, notices, skills and agents, declares contract $contract, and holds nothing of the Envoy plugin's"

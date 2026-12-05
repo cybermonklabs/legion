@@ -12,8 +12,9 @@
 # TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward runs as the one transaction an
 # operator runs; packages/daemon/internal/textcheck's
 # TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock holds this copy to the guide's fenced
-# block. Splitting it that way is what lets an edit to the guide alone start the text-check run
-# rather than every Go lane: the product test does not read the guide at all.
+# block. Splitting it that way keeps the guide out of the product test's Bazel data, so an edit to
+# the guide alone reruns textcheck_test, whose data holds the guide and this copy, and not the
+# product test's target.
 #
 # So this file is changed only when that block changes, in the same commit as the guide and the
 # four headers. A line changed here and not in the guide, or there and not here, fails the

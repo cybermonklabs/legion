@@ -2,6 +2,26 @@
 
 Rules for this repository's tests that the code under test does not show.
 
+## Running tests with Bazel
+
+Every modelled Go test, Bun suite, and shell or Python harness has a Bazel target in the `BUILD.bazel` beside its code, and CI selects and runs them through Bazel alongside plain `go test` and `bun test`:
+
+```sh
+bazel test //packages/daemon/internal/api:api_test                 # one Go test target
+bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
+bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
+bazel test //.github/scripts:check_workflow_files_test             # one shell harness
+bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
+bazel/affected.sh origin/main HEAD                                 # test targets bazel-diff reaches from base to head (hashes both commits, stores nothing between runs)
+bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
+```
+
+Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports: `ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` and `bazel/test-inventory.sh` on every non-draft run and fails on drift.
+Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails); targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+The worker image carries Bazel: `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
+A Bazel at another version is not there and cannot be downloaded there: set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
+In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
+
 ## The fixtures a test takes rather than copies
 
 Each of these is one body per Go module, and a test that needs what it does calls it rather than writing the body again.
@@ -375,11 +395,10 @@ itself, whose tests import its sources by relative path.
   count to null even after an earlier whole block. The count starts at null, so it can also
   stay null if bun prints no whole block or the step's log reader stalls past `DRAIN_SECONDS`
   before the wrapper reaches it. When bun starts, the wrapper exits with bun's status, except
-  that it exits 1 if bun exits 0 and its record breaks clause 1, 2 or 4 (below). For a plain
-  run, the wrapper's verdict decides the step. For a run `.github/scripts/harness-pool.sh` starts,
-  the step that queues it passes. The pool's wait step reports the wrapper's verdict and names
-  the suite. The console is bun's, but for the `::error::` lines the wrapper adds when it refuses
-  a run or fails one.
+  that it exits 1 if bun exits 0 and its record breaks clause 1, 2 or 4 (below).
+  The wrapper's verdict decides the step.
+  The console is bun's, but for the `::error::` lines the wrapper adds when it refuses a run or
+  fails one.
 - `.github/scripts/bun_test_record.py` states the one rule that says when a run's record is
   whole, in five clauses: an exit status is there; a report bun 1.4.4 writes is there; bun counted
   no error outside a test (a file that does not load is one); no entry with no line is a failure
@@ -402,15 +421,14 @@ itself, whose tests import its sources by relative path.
   chained script matches the commands CI runs.
 - The job uploads that directory, its hidden files included, as the artifact
   `bun-test-reports-<job id>` in its step "Keep the bun test reports"
-  (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step
-  (after the pool's wait, for a run `harness-pool.sh` starts). The job id is the check run id in
-  the job's URL. A re-run attempt gives the jobs it re-runs new ids and artifacts of their own; a
+  (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step.
+  The job id is the check run id in the job's URL.
+  A re-run attempt gives the jobs it re-runs new ids and artifacts of their own; a
   job it does not re-run is listed again under a new id with no artifact, and the artifact keeps
   the id of the attempt that ran the job. The artifact is kept for the repository's retention,
   90 days, and is public, as the log is.
 - `.github/scripts/check-workflow-files.sh`'s rule 10 (`.github/scripts/bun_test_steps.py`) refuses
-  a bare `bun test` or `bun run test…` in a form the rule reads. If a step uses
-  `harness-pool.sh start` to start the wrapper, a later step must run `harness-pool.sh wait`.
+  a bare `bun test` or `bun run test…` in a form the rule reads.
   The job must use the upload action after its last bun test ends. The rule checks the first
   such step for the name, condition and check run id above, even if a correct upload step
   follows. It also checks the upload action's artifact name, path and hidden-files setting.
@@ -1124,36 +1142,39 @@ go test -timeout 20m ./internal/dispatch/legion/
 
 A Legion issue pod does not run that whole package either: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
-Every package of `packages/daemon` and of `packages/envoy` runs in CI in exactly one leg that
-`.github/go-legs.yaml` names for it, or, as `internal/daemon` and `cmd/listener` do, in a group of
-its tests in each of several legs of one job (or under `elsewhere`, with the job that runs it). A
-package the module's `twice` names, as envoy's `internal/cipher/natscallout` is, runs once in a
-leg of each of two jobs, a plain one and a race one, each in a mode of its own.
-When you add, remove, rename or move a package of either module, change its line there in the same
-change. A package `go list ./...` prints and the file does not name still runs, in exactly one
-leg: the last leg of the job the module's `unlisted` names (daemon-go, envoy-go), and every leg
-of the module warns, naming it, until the file does. A package under one of envoy's race trees
-(`internal/dispatch/delivery`, `internal/dispatch/store`, `internal/kvwatch`) must be listed in
-the race leg of its tree: the import of `.github/scripts/ci_job_reads.py` refuses it unlisted, so
-the ci-filters job fails naming it, and the changes job's filter generation falls open and selects
-every job, which the lint job then fails on (its checks refuse the fall-open filters file, without
-naming the package), since the last plain leg would run it without the race detector. A line that
-names a directory that is no package, or a package in two places (but the two legs of a package
-`twice` names), fails every leg of the module. Put a new package in the leg its measured time
-fits, longest first; `.github/ci-notes/ci-job-daemon-go.md` and `.github/ci-notes/ci.md`, "Why
-envoy's Go tests run in legs", say how the legs are balanced.
+Every package of `packages/daemon` and of `packages/envoy` runs in CI as the `go_test` target
+Gazelle writes into its `BUILD.bazel` (`<dir>_test`), in each unit whose `BAZEL_TARGETS` patterns
+hold that target (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with
+Bazel"). When you add, remove, rename or move a package of either module, run
+`bazel run //:gazelle` in the same change. A new package needs no other edit: `daemon-go/legs`
+holds `//packages/daemon/...` and `envoy-go/legs` holds `//packages/envoy/...`, less what each
+subtracts with a `-` pattern, and `bazel/bazel-select.sh` spreads a unit's reached targets over
+its legs, so no list names a package's leg. A package that runs in two units is in the patterns
+of each, as envoy's `internal/cipher/natscallout` is in `envoy-go/legs` and, under the race
+detector, in `envoy-go-race/packages`. A new package under envoy's `internal/dispatch/delivery`
+or `internal/dispatch/store` runs under the race detector alone: `envoy-go-race/packages` holds
+both trees with `/...`, and `envoy-go/legs` subtracts both. A package you rename or move changes,
+in the same change, each pattern that names it by its label (such as a `-//...:all` line of
+`envoy-go/legs`). The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case
+`every-test-target-in-a-unit`) fails on a test target that no unit holds, and
+`bazel/bazel-select.sh units` prints each unit with its patterns and the sub-job that runs it.
+`.github/ci-notes/ci-job-daemon-go.md` and `.github/ci-notes/ci.md`, "Why envoy's Go tests run
+in legs", say why each unit has the legs it has.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package. CI runs it only
-under the race detector, once per run, split by test name over the three race legs
-`.github/go-legs.yaml` gives it, a group of
-`.github/go-legs/packages/daemon/internal/daemon.yaml` each, whose step
-is "Test the concurrent packages under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`,
-job `daemon-go-race-legs`), beside the plain legs; the plain step ("Test the Go daemon") leaves it
-out, and `go vet -tags e2e ./...` in the `typecheck` job still compiles it without the detector. A
-test you add, rename or delete needs no edit of that file to keep CI green: a test no group names
-runs in the group `.github/scripts/go_legs.py` places it in, the same in every leg, and a name the
-package no longer declares matches nothing, each with a warning on the legs' logs for the next
-rebalance. The
+under the race detector, once per run, over the three legs of the `daemon-go/race-daemon` unit,
+whose step is "Test internal/daemon under the race detector"
+(`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`). The plain unit
+`daemon-go/legs` ("Test the Go daemon") subtracts the package, and `go vet -tags e2e ./...` in the
+`typecheck` job (`//packages/daemon:go_vet_e2e`) still compiles it without the detector. The
+unit's three targets split the package's tests by name: `daemon_group1_test` and
+`daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by
+its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every
+test no group names. A test you add needs no edit of that file, since `daemon_test` runs it. A
+test you rename or delete that a group names needs the same edit in `test_groups.bzl`: rule 1 of
+`.github/scripts/go_name_lists.py`, which the `lint` job runs, fails on a name the package does
+not declare. `.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three
+legs", says how the groups are balanced. The
 figures below were measured while these steps were the `test` job's. On CI's runners, while the
 plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of
 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job
@@ -1195,9 +1216,9 @@ It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable fro
 The rule covers the cleanup's argument as well as its closure, so an argument that reaches the object is the same defect: the room load `keepInstance` passed reached a document of its own, which is the finding this job made on a head where the closure itself was already weak, and the comment on that cleanup names the path it took (dispatch://INFRA-1085).
 A run that reports nothing is no proof on its own: the check runs at a garbage collection, so a short run can pass with the path present.
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
-CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), on the same line as the race detector, so one run of the package's tests serves both detectors, and on the package's lines of `envoy-go`'s two plain steps for what the race build leaves out or shrinks: "Test what the race build cannot run at all or at full size" (`envoy-go-race-impossible`) for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone" (`envoy-go-alone`) for the xid window rows.
-The `envoy_go_race_docs` and `envoy_go` filters, which the changes job computes when it runs (`.github/ci-notes/ci.md`, "The changes job computes its filters when it runs"), select them.
-Both are slow suites: the merge queue runs each when the queue's own generator selects it against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
+CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), under `--config=race`: `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
+The same `env` reaches the package's targets in two plain units of `envoy-go` for what the race build leaves out or shrinks: `envoy-go/race-impossible` ("Test what the race build cannot run at all or at full size") for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and `envoy-go/alone` ("Test the timing-sensitive and xid-window rows, alone") for the xid window rows.
+Both are slow suites: the merge queue runs each when Bazel reaches one of its targets against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
 
 The race run streams the test binary's own output (`go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.
@@ -1209,7 +1230,7 @@ A settlement timer's callback therefore holds the service and the room's state w
 
 `packages/envoy/internal/dispatch/docs` is the only package of this repository that registers a cleanup today, and no repository-wide check holds that true:
 `grep -rn "runtime.AddCleanup\|runtime.SetFinalizer" --include=*.go .` finds those two sites and nothing else.
-A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `GODEBUG=checkfinalizers=1` on the go test line that already runs that package's tests, in the same pull request, rather than a job that runs them again; `.github/scripts/ci_job_reads.py`'s `CLEANUP_DETECTOR_PACKAGES` names the packages whose lines carry it.
+A `runtime.AddCleanup` or `runtime.SetFinalizer` added in another package puts `GODEBUG=checkfinalizers=1` in the `env` of that package's `go_test` in its `BUILD.bazel`, with a `# keep` comment as `docs_test`'s has, and in the `env` of each of its `go_test_part` targets that gives its own, in the same pull request, rather than in a target or a job that runs its tests again: every unit that runs the package's tests then runs them under the detector.
 
 ## The server `LEGION_TEST_PG_DSN` names
 
@@ -1744,66 +1765,16 @@ A job that carries `.github/scripts/disk_watch.py` through its steps prints the 
 `tool-fallback` and `tool-fallback-arm` carry it from before their first faulted install to after their last, and `envoy-smoke` carries it around its live-tests step alone.
 It says nothing about the run that was lost: the series goes to the log, and that run has none (dispatch://INFRA-2605).
 
-## When each shell harness ran its cases
-
-A job's shell harnesses run beside each other through `.github/scripts/harness-pool.sh`, each into a log of its own, and the job's step "Wait for the script harnesses and judge them" prints every log when the last harness has ended.
-GitHub stamps a job's log by the line, so each line of a pooled harness carries the time the wait printed it, and the time the harness wrote it, which is the only one that says how long a case took, is in no log GitHub keeps.
-
-So the pool stamps the lines itself.
-Beside each harness it starts `.github/scripts/harness_line_times.py` on that harness's log, which writes one record per line to `<entry>.lines`, `<epoch seconds with microseconds>` and a tab and the line's own bytes.
-A line's time is when the stamper read it, which is after the line was written and normally within one poll of it, 50 ms; the sleep between polls is a least time, not a most, so a loaded runner can make that later.
-A last line the harness left without a newline carries the time its bytes were last read, since nothing says when such a line ended.
-The recorder starts the stamper once its harness is next in line for a slot, every harness queued before it having started, so a harness further back in the queue holds no stamper while it waits.
-The harness starts only once it has its slot and the stamper is reading, and a stamper that is not reading two seconds after its harness's slot is granted is killed, so that no line is stamped with the time of a late first read: that entry then has no record, which the reader reports as UNKNOWN.
-When the harness ends, the recorder first gives up the harness's slot (`<entry>.ended`), so the next harness queued never waits on the record, and then asks the stamper to stop.
-The stamper reads the log to its end, checks what it stamped against the log's own bytes, and writes the bytes it read to `<entry>.lines.end`; the recorder writes the log's size to `<entry>.logbytes`, and the entry's exit status is written last of all, which is what the wait waits for.
-A reader takes the record as whole only when those two numbers agree, and the wait drops `<entry>.logbytes` where a harness's log has grown since — a process the harness left behind — so that record reads as a part rather than as a whole one.
-
-The job uploads those files, with each entry's `.name`, `.started`, `.ended` (the exact moment its command returned, `date +%s.%N`), `.seconds`, `.exit` and `.bound` and the wait's `judged` (how many harnesses it judged, which tells a job that queued none from one whose record was lost), as the artifact `harness-times-<job id>` with `.github/actions/harness-times-upload` (`if: always()`, so a failed, timed-out or cancelled job keeps what was stamped).
-The harnesses' own logs are not uploaded: `.lines` carries every line's text beside its time, and the wait step still prints each log into the job's log.
-A job may also keep the runner's load beside them: envoy-go-checks starts `.github/scripts/runner-load.sh` before it queues its first harness and stops it before the upload, which then carries `runner-load.tsv`, one line a second of `/proc/stat`'s processor ticks, context switches, forks and run queue, and the kernel's pressure stall totals for the processors, I/O and memory.
-An entry whose CPU is far below its wall waited, and the lines between its `.started` and `.ended` say on what: the difference of the first and the last gives the processors' busy, iowait and steal shares and the share of the interval in which tasks stalled, and `procs_running` above the processor count in most of them is a wait for a processor.
-The artifact is kept for 90 days, this repository's default: the two artifacts of run 46030298068, made on 2026-11-27, carry `expires_at` 2027-02-25.
-They are small — 193,212 bytes for the test job's 55 harnesses and 77,657 for envoy-go-checks' 26, as GitHub stored them in that run.
-
-To read one run's cases, each with the time it started and ended:
-
-```sh
-.github/scripts/harness_case_times.py --run <run id>
-```
-
-It prints one JSON line per case — the job, the harness, the case's name, its status, its start, its end and its seconds — where a case is a `PASS:`/`FAIL:`, `ok`/`not ok`, `case: <name>` or `<name>: PASS` line of the harness's own output, a case ends at its line and starts at the previous case's line, and the first case of a harness starts when the harness did.
-A harness that printed no case line gets one row for the whole harness.
-A harness that exited non-zero always has a row of its own, `kind` `harness`, `status` `fail`, from its last case line to its end, and a passing harness gets a passing one when its end is more than 0.05 s after its last case line.
-Its end is the exact time in `<entry>.ended`; an entry with an `.exit` and no `.ended` is UNKNOWN, since its end is not known.
-Each harness row, and each UNKNOWN row of a harness whose `.exit` was read, carries that status as `exit`; a case row carries no `exit`.
-To find failures, select on `status`: `fail` is a failed case or a harness that exited non-zero, and `unknown` is a record that cannot say; `exit` alone says nothing about a case row.
-
-It prints an UNKNOWN row for a job that ran a pool wait step and has no artifact — an upload that failed included — and for a harness whose record is missing or does not cover its whole log — a stamper that was killed, or a harness still running when the job ended.
-It exits 1 when any row is UNKNOWN, and 3 when any row failed and nothing is UNKNOWN.
-An UNKNOWN row is printed rather than left out because a missing row reads as a case that never ran.
-
-Nothing in this record may change what a test decides.
-The stamper reads the log and never the harness, so the harness's output goes to the same file, with the same writer, as before the record existed; a stamper that cannot start, is killed or is cut off leaves an incomplete record and its own error output in the entry's recorder log, which the wait prints in the harness's group, and every file the recorder writes for the record is written so that a failure to write it cannot end the recorder.
-A harness's CPU seconds stay its own: the recorder runs it in a subshell of its own and reads `times` there, and a subshell starts with no children's seconds, so nothing else the recorder started can reach that number; where `times` cannot be written or read, the CPU is written `?`, never 0.
-The upload warns rather than fails when it finds no file (`if-no-files-found: warn`), since a job whose every harness step was skipped by its `if:` queues nothing and is rightly green.
-The upload step has `continue-on-error: true` in each job that queues shell harnesses, so an upload that fails is a red mark on that step alone: the job, and the ci-ok report that reads its status, keep the harnesses' verdict, and the reader's UNKNOWN for a job with no artifact covers the lost record.
-
-The one thing the record changes for a harness is buffering: the pool exports `PYTHONUNBUFFERED=1` to it, so a Python harness, and a Python program a harness runs, writes each line when it prints it.
-Without it those lines reach the log when the program ends and carry that one time — a wrong time, which reads as a true one, where a missing record reads as missing.
-It changes no output and no status; it does change the order in which a Python program's standard output and error reach the log, which is now the order it wrote them.
-
-This repository's artifacts can be downloaded by anyone for those 90 days, and GitHub's log masking does not reach them: the record holds each harness's output as the harness wrote it.
-No pooled harness is given a secret today — the shell harnesses run over fakes, and envoy-session-stall's suites over stacks of their own with fixture secrets made for the run — and a harness that is ever given one must keep it out of its output, as every harness whose log the wait prints already must.
-
 ## Which tests a CI job ran
 
-Each `go test` run of ci.yaml's run keeps go's test2json events, one JSON object per line, in a file of its own, and each job uploads its files as the artifact `go-test-events-<job id>`, where the id is the check run id that the jobs API and the job's URL give.
-Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time; the events name each test, its result and its `Elapsed` seconds.
+Each Bazel unit run of `ci.yaml` runs through `.github/actions/bazel-test` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<unit>-<leg>` holding the Build Event Protocol file (`bep.json`) and each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs).
+Where a Go job also uploads `go-test-events-<job id>` (such as `envoy-go`'s CPU record jobs, where `.github/actions/bazel-test` converts each Go test target's `test.log` back into test2json `*.jsonl` files beside `cpu/`, and any standalone `go test` script), those files hold one JSON object per line, where `<job id>` is the check run id from the jobs API and the job's URL.
+Without `-v`, a package that passes prints only its `ok` line, so the job's log names no test and gives no test a time; `test.log`, `test.xml`, and `*.jsonl` events name each test, its result, and its elapsed seconds.
 
-To read one job's events:
+To read one Bazel leg's logs or one job's `go-test-events` artifact:
 
 ```sh
+gh run download <run id> -R cybermonklabs/legion -n bazel-bep-<job>-<unit>-<leg> -D <directory>
 gh run download <run id> -R cybermonklabs/legion -n go-test-events-<job id> -D <directory>
 jq -c 'select(.Test == "<TestName>" and (.Action == "pass" or .Action == "fail" or .Action == "skip"))' <directory>/*.jsonl
 ```
@@ -1813,34 +1784,23 @@ A `run` event with no later `pass`, `fail` or `skip` for that test means the tes
 A package's own result is the event with its `Package` and no `Test`.
 `gotestsum tool slowest --jsonfile <file> --threshold 1s` lists the tests of one file that took more than one second.
 
-A step runs its go test as `gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/<name>.jsonl" --format standard-quiet --raw-command -- go test -json <its arguments>`, with `--format standard-verbose` where its arguments hold `-v`.
-gotestsum (gotest.tools/gotestsum) runs that command as written, writes each event to the file as it reads it, prints a log and summary (with `standard-quiet`, used by most steps, the log has only package-level lines such as each package's `ok` or `FAIL` line and package output, and each failed test's `=== FAIL:` line and output appear only in the `=== Failed` summary section; with `standard-verbose`, the log has `go test -v` lines from the events, and the summary repeats each failed test's output), and exits with go test's status, `128+N` if gotestsum forwarded signal N to go test, `127` if a signal gotestsum did not forward ended go test, or `3` for gotestsum's own fault.
-gotestsum makes the file new, so `<name>` is a name that no other go test run of the job uses.
-`.github/scripts/ci_filter_coverage.py`'s `as_go_test` is the one reading of that form for every CI tool that reads a step's go test: it reads it as `go test <its arguments>`.
-The scripts that run go test themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, `packages/envoy/infra/scripts/race-unit.sh` and `natslive.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own in the same directory when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
-The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended.
-A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
-The Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) also keep their CPU record in the artifact's directory `cpu/` (the next section), so their upload finds a file in every job that reaches their step "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), which runs under `if: always()` and saves the record's `cpu/runner/stat-end.txt` whether or not the record's start step ran.
-In those jobs the step "Check the job kept go test events", right before the upload and under the upload's own `if:`, is the one that fails a job that kept no `*.jsonl` file.
-
-A new `go test` step of ci.yaml's run keeps its events in the same way: its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
-No check refuses a step that does not; the reviewer of the pull request holds that line.
-
-The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum. `.github/actions/install-gotestsum` installs it in CI.
+Standalone scripts that invoke `go test` directly (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own under `$RUNNER_TEMP/go-test-events/` when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
+`.github/scripts/ci_workflow_rules.py` (rule 18 of `check-workflow-files.sh`) checks the `go test` lines of any job that runs the results action.
+The `gotestsum` and `gotestsum-aarch64` rows of `.github/ci-tools.yaml` pin gotestsum, installed by `.github/actions/install-gotestsum`, which the tool-fallback jobs run (`.github/workflows/ci-job-tool-fallback.yaml` and `ci-job-tool-fallback-arm.yaml`).
 On a Linux workstation, download the release tarball from `primary` in the row for your architecture: `gotestsum` for x86_64 or `gotestsum-aarch64` for arm64.
 Run `sha256sum` on the entire tarball and compare its output with the row's `digest`.
 Only if the digest matches, extract the `gotestsum` member into a directory on your `PATH`.
 
-Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them: the events hold every test's output, the `t.Log` lines of a passing test among them.
-So a `go test` step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
+Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them: the test logs and events hold every test's output, the `t.Log` lines of a passing test among them.
+So a test target or step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
 
 ## The CPU time of each test binary
 
-Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
-The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
+Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`).
+The wrapper runs the binary unchanged and exits as it did, and writes one JSON row for each `rules_go` test executable.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
-`go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
+The `coverage` command reads only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.

@@ -374,10 +374,7 @@ evidence() {
 }
 
 # end_row: prints the row's verdict line, `PASS: <row> — <evidence>` or `FAIL: <row> — <its first
-# failure>`, as the row ends. CI's harness pool stamps each line with the time it was written, and
-# .github/scripts/harness_case_times.py reads a row's verdict line as the moment the row ended, so
-# a verdict printed later would give the row a false time. The end of the run lists each failed
-# row again, in a form that reader takes for no case.
+# failure>`, as the row ends. The end of the run lists each failed row again.
 end_row() {
   local outcome=PASS detail="$current_evidence"
   if [[ -n "$current_failure" ]]; then

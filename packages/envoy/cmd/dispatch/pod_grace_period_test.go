@@ -1,9 +1,8 @@
 package main
 
 // cmd/dispatch/memory_profile_test.go:147-148 reads three documents only when
-// DISPATCH_EDIT_PROFILE_OUT is set (line 125), which CI never sets: not a CI read.
-//ci:reads packages/envoy/infra/gcp/testdata/dispatch-pod.golden TestDispatchPodGracePeriodCoversStopGrace
-//ci:reads packages/envoy/infra/gcp/dispatch.go TestDispatchPodGracePeriodCoversStopGrace parses it (infraStopGraceRead) for the infra module's copy of stopGrace
+// DISPATCH_EDIT_PROFILE_OUT is set (line 125), which CI never sets, so they are not in this
+// package's test data.
 
 import (
 	"encoding/json"

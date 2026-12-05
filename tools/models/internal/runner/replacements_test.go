@@ -229,7 +229,14 @@ func TestPatchedWorkspaceVersion(t *testing.T) {
 
 func TestActualNestedModelCommand(t *testing.T) {
 	s, m := replacementFixture(t)
-	source, err := filepath.Abs("../../../..")
+	// The repository is the checkout, found from this file as the manifest package's repositoryRoot
+	// finds it: under Bazel the file is a runfiles link into the checkout, whose own manifest and
+	// paths manifest.Load validates (a runfiles tree of links is not one).
+	self, err := filepath.EvalSymlinks("replacements_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := manifest.Root(filepath.Dir(self))
 	if err != nil {
 		t.Fatal(err)
 	}

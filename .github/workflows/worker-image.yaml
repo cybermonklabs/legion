@@ -41,7 +41,7 @@ on:
         required: false
         default: ""
       ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report reads on a pull request (.github/actions/ci-ok-report); empty for every other caller
+        description: ci.yaml's toJSON(needs.changes), whose pull_request output says the call selects as a pull request, where the build's ci-ok report runs (.github/actions/ci-ok-report) and attest does not; empty for every other caller
         type: string
         required: false
         default: ""
@@ -69,12 +69,12 @@ on:
         required: false
         default: ""
   # Pull requests: .github/workflows/ci.yaml calls this workflow (its worker-image job) for every
-  # pull request whose diff its `worker_image` filter matches, on any base, building the head and
+  # pull request whose diff reaches its Bazel target, on any base, building the head and
   # publishing :sha-<short> only. A stacked pull request publishes a sha- tag too, which a pin never
   # accepts (docs/kubernetes.md, "Pin by digest, never by tag"). The final `legion probe-image` runs
   # the image's own `legion`, both Oh My Pi plugins and the Claude lane, so a pull request that
   # breaks any of them fails here instead of merging and publishing nothing. .github/scripts/check-image-trigger-paths.sh fails the
-  # build when that filter misses a file the image build reads, or matches one it does not read.
+  # build when its inputs miss a file the image build reads, or match one it does not read.
 
 # This workflow has no pull_request trigger of its own: a pull request's run is ci.yaml's call on
 # pull_request, which gets this same token (a fork pull request would get a read-only one, and this
@@ -87,8 +87,9 @@ on:
 # (docs/kubernetes.md, "Pin by digest, never by tag").
 #
 # `actions: read` and `checks: write` are the scopes of the build's ci-ok report, which runs only on
-# ci.yaml's pull_request call; release.yaml's calls grant them too, since GitHub refuses a caller
-# that grants less than this block declares.
+# a call of ci.yaml that selects as a pull request (its changes job's pull_request output: a pull
+# request, or a dispatch that selects as one); release.yaml's calls grant them too, since GitHub
+# refuses a caller that grants less than this block declares.
 permissions:
   contents: read
   packages: write # ghcr.io push
@@ -140,6 +141,12 @@ jobs:
       # call; github.sha would be the ephemeral merge commit there); the triggering commit for
       # release.yaml's call and workflow_dispatch.
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      # ci.yaml's worker-image job: its one unit, which only that call runs (release.yaml's calls
+      # pass no ci-ok-changes, so no unit of theirs is listed).
+      BAZEL_UNIT: worker-image/worker-image
+      BAZEL_TARGETS: >-
+        //packages/daemon:worker_image
+        //.github/ci/jobs:worker-image_steps
     outputs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
@@ -320,8 +327,37 @@ jobs:
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # ci.yaml's pull_request call only, and inert there. The router asks the job of every
-      # workflow it calls to end with the report step, and check-ci-filters.sh holds it there:
+      # The image target: the same build as the push above (the context, the Dockerfile, the
+      # platform, the four build arguments) with no output, whose data hold every file the build
+      # copies, so the change that reached it is the one the push built. It runs after the push,
+      # on the job's builder (--test_env=HOME, where setup-buildx-action left it), so it reads that
+      # build's cache. The push step stays the image's build: release.yaml's calls run no Bazel,
+      # and its provenance, metadata and cache settings guard what a release pins.
+      - name: Set up Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: worker-image
+      - name: Build the image target with Bazel
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
+        uses: ./.github/actions/bazel-test
+        env:
+          LEGION_REVISION: ${{ steps.meta.outputs.built_sha }}
+          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
+          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
+        with:
+          job: worker-image
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: worker-image
+          flags: >-
+            --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
+            --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
+
+      # ci.yaml's call on a run that selects as a pull request only (its changes job's
+      # pull_request output, which a real pull request and a dispatch naming
+      # as-pull-request-labels both set), and inert there. The router asks the job of every
+      # workflow it calls to end with the report step, and check-workflow-files.sh (rule 16) holds it there:
       # the step exists so that a merge-group run this job's result decides gets its failing
       # ci-ok at once rather than at the end of the run. ci.yaml's worker-image job runs on a
       # pull request alone, though, and ci-ok-report.sh posts on a merge_group run and nowhere
@@ -334,14 +370,14 @@ jobs:
       # is checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
-      - if: always() && github.event_name == 'pull_request'
+      - if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this job decides a merge-group run
-        if: always() && github.event_name == 'pull_request'
+        if: always() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true'
         uses: ./.github/actions/ci-ok-report
         with:
           job: worker-image
@@ -355,8 +391,10 @@ jobs:
   # the run's OIDC token, which no workflow edit can change, so the `gh attestation verify` command
   # docs/kubernetes.md gives ("Pin by digest, never by tag") accepts a digest only when a run of this
   # repository's main attested it. Consumers name this file in that command, so moving the
-  # attestation to another workflow breaks every one of them. A pull request run skips this job (the
-  # comment above `permissions:` covers one that edits the `if:` out). This statement is GitHub's,
+  # attestation to another workflow breaks every one of them. A run that selects as a pull request
+  # skips this job: a real pull request, and a dispatch of ci.yaml naming as-pull-request-labels,
+  # whose sha- tag is a scratch branch's (the comment above `permissions:` covers a pull request
+  # that edits the `if:` out). This statement is GitHub's,
   # separate from the BuildKit provenance the build job keeps off (provenance: false and the
   # comments above).
   #
@@ -375,7 +413,7 @@ jobs:
   # worker_image_attest, from needs.worker_image.outputs.image) and that value wins here.
   attest:
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request != 'true' && !inputs.skip_attest && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:

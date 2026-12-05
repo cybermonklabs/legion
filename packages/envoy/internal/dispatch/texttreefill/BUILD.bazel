@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "texttreefill",
+    srcs = ["texttreefill.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/texttreefill",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/texttrees",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_test(
+    name = "texttreefill_test",
+    srcs = ["texttreefill_test.go"],
+    embed = [":texttreefill"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/texttrees",
+    ],
+)

@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-results/* TestTheResultsReadOfEachCodeState and TestTheResultsReadOfEachLiveState
-
 import (
 	"bytes"
 	"context"

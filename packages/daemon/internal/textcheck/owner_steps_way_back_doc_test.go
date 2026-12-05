@@ -3,9 +3,9 @@ package textcheck
 // This test reads the plan rows' migration through migrations.All, as
 // plan_ratings_way_back_doc_test.go reads the plan record's, and internal/store's
 // owner_steps_way_back_test.go, which runs that migration's way back, reads no text outside its
-// package, so the guide and the rollback files are this one's rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheOwnerStepsWayBackIsOneTextInTheHeaderAndTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+// package. The guide and the rollback files are read here, and textcheck_test's data holds them
+// (//:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel), so a change to one of them
+// reaches this test.
 
 import "testing"
 

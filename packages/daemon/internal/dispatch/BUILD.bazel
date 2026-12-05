@@ -1,0 +1,72 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatch",
+    srcs = [
+        "client.go",
+        "keyed.go",
+        "keyed_generated.go",
+        "types.go",
+        "wire.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/dispatch",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/tlsalert",
+        "//packages/envoy/httpoutage",
+    ],
+)
+
+go_test(
+    name = "dispatch_test",
+    srcs = [
+        "artifact_changes_test.go",
+        "broker_test.go",
+        "client_plan_test.go",
+        "client_results_test.go",
+        "client_step_test.go",
+        "client_test.go",
+        "credential_tail_test.go",
+        "hash_gate_test.go",
+        "keyed_test.go",
+        "priority_test.go",
+        "resolved_test.go",
+        "unreachable_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
+        "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
+        "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+    ],
+    embed = [":dispatch"],
+    deps = [
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/testport",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/ciphertest",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_resolved_any",
+    srcs = glob(["testdata/resolved/*"]),
+    visibility = [
+        "//packages/daemon/internal/admit:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+    ],
+)
+
+# The file packages/contracts/scripts/gen-go.ts writes here and its --check compares, read by
+# relative path by //packages/contracts's tests (its _GO_READS).
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["keyed_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

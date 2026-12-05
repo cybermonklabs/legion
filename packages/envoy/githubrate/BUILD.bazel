@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubrate",
+    srcs = ["githubrate.go"],
+    importpath = "github.com/sjawhar/envoy/githubrate",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "githubrate_test",
+    srcs = [
+        "githubrate_test.go",
+        "window_expiry_test.go",
+        "window_idle_test.go",
+        "window_schedule_test.go",
+    ],
+    embed = [":githubrate"],
+    deps = [
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logtest",
+    ],
+)

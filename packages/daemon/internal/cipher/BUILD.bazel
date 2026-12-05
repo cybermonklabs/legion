@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cipher",
+    srcs = [
+        "client.go",
+        "jws.go",
+        "registration.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/cipher",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/tlsalert",
+        "//packages/envoy/fileerr",
+        "//packages/envoy/httpoutage",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "cipher_test",
+    srcs = [
+        "client_test.go",
+        "contract_test.go",
+        "jws_test.go",
+        "login_retry_test.go",
+        "registration_test.go",
+    ],
+    # keySetOutage reads the broker's answers through an unreadable key set by relative path
+    # (keySetAnswersFile).
+    data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
+    embed = [":cipher"],
+    deps = [
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/ciphertest",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+    ],
+)

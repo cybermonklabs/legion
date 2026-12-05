@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "transform",
+    srcs = [
+        "rename.go",
+        "split.go",
+        "transform.go",
+        "typescript.go",
+        "typescript_scan.go",
+        "typescript_scan_decode.go",
+        "typescript_scan_forms.go",
+        "typescript_scan_jsx.go",
+        "typescript_scan_lexer.go",
+        "typescript_scan_state.go",
+        "typescript_scan_types.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/transform",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+    ],
+)
+
+go_test(
+    name = "transform_test",
+    srcs = [
+        "rename_test.go",
+        "second_application_test.go",
+        "split_test.go",
+        "typescript_scan_internal_test.go",
+        "typescript_scan_test.go",
+        "typescript_test.go",
+    ],
+    embed = [":transform"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/splittest",
+        "//tools/moves/internal/testrepo",
+    ],
+)

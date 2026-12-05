@@ -6,10 +6,11 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 
 ## Rules
 
-- The module is outside the root `go.work`: work on it from `packages/envoy/infra`, whose own `go.work` binds it and `packages/envoy`.
+- The module is in the root `go.work` with `packages/daemon`, `packages/envoy` and `tools`, which resolves one version of each dependency for every module, the versions Bazel builds and tests at.
+  Work on it from the repository root, or from `packages/envoy/infra`, which reads the same `go.work`; a `go.work` of the module's own would give go a version selection that Bazel cannot follow.
 
-- Change dependencies in this module's `go.mod` and `go.sum`.
-  Do not add the module to the root `go.work`: it would move the versions the Legion daemon builds with to whatever Pulumi needs.
+- Change dependencies in this module's `go.mod` and `go.sum`, then run `go work sync` at the repository root and commit what it writes: CI refuses a `go.mod` that does not hold the workspace's versions (`.github/scripts/check-go-work-sum.sh`).
+  Pulumi shares those versions with the Legion daemon, the Envoy binaries and `tools`: a Pulumi upgrade that needs a newer version of a shared dependency moves theirs too, and a newer version one of them needs moves Pulumi's.
 
 - Each Envoy package `core` imports makes every edit to that package cut a plugin release, so `core` copies small listener rules rather than import them.
 

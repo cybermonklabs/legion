@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "shellprefix",
+    srcs = ["shellprefix.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/shellprefix",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "shellprefix_test",
+    srcs = ["shellprefix_test.go"],
+    embed = [":shellprefix"],
+)

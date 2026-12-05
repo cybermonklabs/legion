@@ -1,10 +1,9 @@
 package textcheck
 
 // This file reads the list of the migrations recorded above the phase entry, in the guide and in
-// the rollback files, and each rollback section an entry of it names. The guide and the rollback
-// files are this file's rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestEveryRollbackSectionTheMigrationListNamesIsOnItsPage (through phaseEntryList)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestEveryRollbackSectionTheMigrationListNamesIsOnItsPage
+// the rollback files, and each rollback section an entry of it names. textcheck_test's data holds
+// the guide and the rollback files (//:docs/kubernetes.md and //:reads_daemon_textcheck in
+// BUILD.bazel), so a change to one of them reaches these tests.
 
 import (
 	"fmt"

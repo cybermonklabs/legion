@@ -5,8 +5,12 @@ name: CI job lint
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
+# request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
+# the targets that read every workflow file (//:github_workflows); a change to ci.yaml runs every
+# job whole. A slow suite the lane terms hold back on a pull request, test among them, runs there
+# only under its lane label
+# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -29,7 +33,7 @@ on:
       go_notices:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps and
-          the release-path check below run when that filter matched.
+          the release-path check below run when Bazel reached their targets.
         type: string
         required: true
 
@@ -45,9 +49,20 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-24.04-arm
+    # Above the sum of what its steps take: every step but the quality report took 10.3 min at
+    # most on green pull-request runs; the Gazelle diff and the test inventory below took 1.8 min
+    # at most together, cold; the inventory cases' step below carries 10; and the report ends
+    # where it leaves the steps after it 3 minutes of the job's limit
+    # (tools/quality/cmd/quality's --job-timeout): 10.3 + 1.8 + 10 + 3 = 25.1, under 30.
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # Step-gate unit: ci.yaml's first job answers the go_notices output from these two targets
+      # (bazel/bazel-select.sh). lint runs on every change and runs those two steps directly below.
+      BAZEL_UNIT: lint/go-notices
+      BAZEL_TARGETS: >-
+        //.github/ci/jobs:lint_go_notices_steps
+        //.github/ci/jobs:lint_release_paths_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,19 +90,46 @@ jobs:
       - name: Check the gitleaks the release lane fetches is the one the daemon links
         run: .github/scripts/check-gitleaks-version.sh
 
-      # The filters ci.yaml's changes job computed and selected this run's jobs by, which no file
-      # of the repository holds: the two checks below hold them to the image builds and to the tsc
-      # programs, so they read the very file the paths-filter step read.
-      - name: Fetch the filters the changes job selected this run's jobs by
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      # check-image-trigger-paths.sh queries Bazel for each gated image build's image target.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
         with:
-          name: ci-filters
-          path: ${{ runner.temp }}/ci-filters
+          job: lint
 
       - name: Check image triggers cover every image input
-        env:
-          CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/check-image-trigger-paths.sh
+
+      # The inventory cases over this head's workflows and graph: every job an output selects has
+      # its units, each modelled job's step files are its _steps target's, each directory a step
+      # reads whole is its job's, no directory REPO.bazel ignores holds a tracked file, every test
+      # target is in a unit some job runs, the tree aggregates are whole, the lock files and pins
+      # are inputs of the targets that read them, and the Go name lists are current. They ask
+      # Bazel about the tree, so they run here, beside Bazel, and in no Bazel test; the remaining
+      # case, bazel/test-inventory.sh, is the step after the Gazelle diff below.
+      # Its bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2, 26, 35 and
+      # 108 s), once each case asks Bazel a few whole-graph queries in place of one a pattern, a
+      # job, a unit or an input, and the other three 38 s (every-test-target-in-a-unit), 27 s
+      # (step-directories-declared) and 16 s (step-transitive-reads) in the same pod
+      # (ignored-directories-untracked reads git ls-files and REPO.bazel alone, < 1 s); 10 minutes
+      # leaves a cold runner's first load of the graph its room (the step above took 113 s of such
+      # a load, cold).
+      - name: Check every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
+        timeout-minutes: 10
+        run: .github/scripts/ci-bazel-jobs.test.sh every-job-has-a-class every-step-file-declared step-directories-declared step-transitive-reads ignored-directories-untracked every-test-target-in-a-unit tree-aggregates-complete lock-inputs pin-inputs go-name-lists
+
+      # A Go change without its BUILD.bazel change, or a test file in no target, fails lint,
+      # so ci-ok fails the run. They run here, on lint's Bazel and its caches, and not in the
+      # first job, which every other job waits on.
+      # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
+      - name: Check every Go package's BUILD.bazel is the one Gazelle writes
+        timeout-minutes: 4
+        run: |
+          bazel run --config=ci //:gazelle -- -mode=diff ||
+            { echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle from the repository root and commit what it changes" >&2; exit 1; }
+
+      - name: Check every test file is in a Bazel test target
+        timeout-minutes: 2
+        run: bazel/test-inventory.sh
 
       - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
         run: .github/scripts/check-ci-images.sh tree
@@ -124,15 +166,20 @@ jobs:
         run: .github/scripts/check-readers-place.sh
 
       # Only on a pull request and a merge group, the two events that have a base to compare
-      # with: this job also runs on the bypass check's dispatched run at main's tip, where the
-      # change has already merged. The condition tests `github.event_name` and no output of the
-      # `changes` job, which rules 2 and 3 of .github/scripts/check-ci-filters.sh require of a
-      # step in this job. The check fetches its base from origin with git, one commit deep and
+      # with, and on a dispatch that selects as a pull request, whose base the changes job found
+      # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request): this job also runs on
+      # the bypass check's dispatched run at main's tip, where the change has already merged. The
+      # condition reads the event and the changes job's pull_request output, never its selection.
+      # The check fetches its base from origin with git, one commit deep and
       # without blobs; the checkout keeps no credentials, so that fetch is anonymous, and the
       # step needs no token.
       - name: "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        run: .github/scripts/check-daemon-api-contract.sh
+        if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'
+        env:
+          DAEMON_API_CONTRACT_BASE: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || '' }}
+        run: |
+          [ -z "$DAEMON_API_CONTRACT_BASE" ] || git fetch --no-tags --depth=1 --filter=blob:none origin "$DAEMON_API_CONTRACT_BASE"
+          .github/scripts/check-daemon-api-contract.sh
 
       - name: Check the release workflows keep credentials out of jobs that run dependency code
         run: .github/scripts/check-release-credentials.sh
@@ -279,23 +326,10 @@ jobs:
         run: .github/scripts/bun_test_run.py scripts-e2e-lib-nats-image bun test scripts/e2e/lib/nats-image.test.ts
 
       # The test checks every tracked tar call against tar-options.sh's cases and checks the
-      # worker image's tar sources under packages/daemon/docker/tar, which the test job's filter
-      # does not select. It runs here, on every change, and only here: the test job's bun test of
-      # scripts/e2e/lib leaves this file out.
+      # worker image's tar sources under packages/daemon/docker/tar. It runs here, on every
+      # change, and only here: the test job's bun test of scripts/e2e/lib leaves this file out.
       - name: Check the worker image's tar sources and that every tar option called has a tar-options.sh case
         run: .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
-
-      # After the install, which is what gives it node_modules: it lists each Bun gate's tsc
-      # program with `bunx tsc --listFilesOnly`, and the modules each entry a gate's job runs
-      # loads with `bun build --metafile`, and holds every such file to that gate's filter in the
-      # filters this run's changes job computed, so the TypeScript half of what those filters must
-      # select is derived rather than hand-kept. In this job because the ci-filters job has neither
-      # Bun nor node_modules, and because this one is gated by no `changes` output, so a change
-      # anywhere can start it.
-      - name: Check every Bun gate's filter selects the files its typecheck compiles
-        env:
-          CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
-        run: .github/scripts/check-ts-filters.sh
 
       # After the install, which is what lets each build resolve its packages: it builds every
       # Bun build an image stage runs, with `bun build --metafile` or the build script's own report
@@ -314,15 +348,11 @@ jobs:
       # over each module file it had downloaded (Go makes them read-only), so the restore failed.
       # Here, in a job that holds no credential, never in the release workflow.
       #
-      # It runs when the go_notices filter matches, as the restore does, and whenever `changes` did
-      # not succeed. That filter names every Go and module file and the binary's package
-      # directories, and release.yaml, the check and the two scripts it runs too, so a change to
-      # any of them runs it. With no `if:` it ran on every change, and on one that changes no Go file
-      # the restore is skipped, so its go list fetched 156 modules (1.2 GB unpacked) from the
-      # proxy. Restoring the cache for it whatever the filter said would cost every run 82 s (the
-      # restore, step 26 of job 138280389296), where the fetch took 7 s in the build cluster. The
-      # cost of the shared filter: a change to release.yaml or one of the scripts alone also runs
-      # the notices step.
+      # It runs when `go_notices` is true (Bazel reached its targets), as the restore does, and
+      # whenever `changes` did not succeed. Without the `if:` it would run on every change, and on
+      # one that changes no Go file the restore is skipped, so its go list would fetch 156 modules
+      # (1.2 GB unpacked) from the proxy. Restoring the cache for it unconditionally would cost
+      # every run 82 s (the restore), where the fetch took 7 s in the build cluster.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/check-legion-release-paths.sh
@@ -339,8 +369,9 @@ jobs:
       # each of its release targets, is built and linked as the release does, its -X list included,
       # through .github/scripts/release-build-legion.sh's link mode: a compile error on one
       # platform, or an -X the linker refuses, fails the pull request rather than the release after
-      # the merge. It runs when the go_notices filter matches (a Go package it loads, a module file,
-      # a target list or the notices script changed), and whenever `changes` did not succeed.
+      # the merge. It runs when `go_notices` is true (Bazel reached its targets: a Go package it
+      # loads, a module file, a target list or the notices script changed), and whenever `changes`
+      # did not succeed.
       #
       # The loops are in .github/scripts/go-release-notices.sh, which
       # .github/workflows/ci-caches.yaml's notices job runs too, to fill the go-notices entry this
@@ -363,9 +394,9 @@ jobs:
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
       - name: Check every shell file the change adds or edits with ShellCheck at error severity
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || fromJSON(inputs.ci-ok-changes).outputs.base }}
           IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
           CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
         run: |
@@ -382,7 +413,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build
         name: Build the quality report
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: go -C tools/quality/cmd/quality build .
 
@@ -394,7 +425,12 @@ jobs:
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
-        run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
+          # The commit the changes job measured this run against: on a pull request the first
+          # parent of its merge commit, the report's own default, and on a dispatch that selects as
+          # a pull request, whose head is no merge commit, the commit its migration-base input
+          # names, else the merge base of its branch with main (.github/scripts/edited-migrations-base.sh).
+          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
+        run: tools/quality/cmd/quality/quality report ${BASE:+--base "$BASE"} --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
 
       - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
         continue-on-error: true

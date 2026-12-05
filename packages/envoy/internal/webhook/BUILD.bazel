@@ -1,0 +1,60 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "webhook",
+    srcs = [
+        "budget.go",
+        "config.go",
+        "github.go",
+        "github_failures.go",
+        "slack.go",
+        "webhook.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/webhook",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/envconf",
+        "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/verify",
+    ],
+)
+
+go_test(
+    name = "webhook_test",
+    srcs = [
+        "auth_budget_test.go",
+        "budget_test.go",
+        "config_test.go",
+        "github_delivery_key_test.go",
+        "github_log_lines_test.go",
+        "github_test.go",
+        "main_test.go",
+        "slack_test.go",
+        "subject_not_deployed_test.go",
+        "suite_request_test.go",
+        "verdict_suite_filter_test.go",
+        "webhook_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+        "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
+    ],
+    embed = [":webhook"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

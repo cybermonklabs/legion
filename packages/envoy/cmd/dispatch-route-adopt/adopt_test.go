@@ -1453,6 +1453,10 @@ func TestUnderJJTheStepMergesMainAtOriginByDefault(t *testing.T) {
 	repo.addRouteOn("branch-a", base, "a")
 	repo.moveMain()
 	repo.jjOn("branch-a")
+	// run reads the checkout of its working directory before -C names the one it acts on, so the
+	// step runs from the scratch repository: under Bazel the test's own working directory is its
+	// runfiles tree, in no checkout.
+	t.Chdir(repo.root)
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"-C", repo.root}, &stdout, &stderr); code != 0 {
 		t.Fatalf("the step with no revision exited %d under jj:\n%s%s", code, stdout.String(), stderr.String())

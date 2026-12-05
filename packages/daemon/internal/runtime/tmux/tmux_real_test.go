@@ -1,8 +1,5 @@
 package tmux
 
-//ci:builds packages/daemon ./cmd/legion standins go build .../daemon/cmd/legion
-//ci:reads packages/daemon/cmd/legion/testdata/gh-help/** TestRealTmuxPaneResolvesThisDaemonsLegionCLI
-
 // The real-tmux tests. Each test gets a private tmux server of its own (its own socket name under
 // its own TMUX_TMPDIR), the real `legion worker-shim` built from cmd/legion, the stand-in OMP built
 // from testdata, an httptest daemon serving the two claim routes the stand-in calls, and a
@@ -35,6 +32,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -99,7 +98,11 @@ func standins(t *testing.T) (legion, omp string) {
 			if name == "legion" {
 				args = append(args, "-ldflags", leakguardtest.NoCurlLinked)
 			}
-			if out, err := exec.Command("go", append(args, source)...).CombinedOutput(); err != nil {
+			build := exec.Command("go", append(args, source)...)
+			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
+				return
+			}
+			if out, err := build.CombinedOutput(); err != nil {
 				standinErr = fmt.Errorf("build %s: %v\n%s", source, err, out)
 				return
 			}

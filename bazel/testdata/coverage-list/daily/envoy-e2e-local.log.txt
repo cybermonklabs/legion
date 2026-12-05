@@ -1,0 +1,15 @@
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3794508Z ##[group]Run bash scripts/e2e-local.test.sh
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3795066Z ^[[36;1mbash scripts/e2e-local.test.sh^[[0m
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3817070Z shell: /usr/bin/bash -e {0}
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3817374Z env:
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3817919Z   GOPROXY: https://proxy.golang.org|direct
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3818260Z   JOB_TIMEOUT_MINUTES: 10
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3818602Z   GOTOOLCHAIN: local
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3818856Z ##[endgroup]
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.3935453Z PASS: --help describes the local driver and starts no server
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.4058763Z PASS: rejects unsupported arguments and starts no server
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:02.4418845Z PASS: refuses an ack delay outside its range, a leading-zero and an over-long one included, and starts no server
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:04.9132521Z PASS: refuses to run against a NATS server it did not start (E2E_NATS_PORT in use)
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:07.7238105Z PASS: an E2E_PORT already in use fails with address already in use
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:32.1094726Z PASS: refuses a second run in the same checkout, and the first finishes with its evidence
+envoy-e2e-local / envoy-e2e-local	UNKNOWN STEP	2026-12-03T19:10:35.2169573Z PASS: a run stopped with TERM exits 143 and frees out/e2e

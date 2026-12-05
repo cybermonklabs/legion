@@ -19,9 +19,9 @@ import (
 // These checks do not read the guide. They read eviction_doc_extract.txt, this package's own copy
 // of the regions in the guide's bytes, which internal/textcheck's
 // TestTheKubernetesDocExtractsAreTheGuidesOwnLines holds to the guide's lines between the same
-// markers. The split is what keeps docs/kubernetes.md out of this job's filter: a declared read
-// applies to every compiled source file of a run, so a test that reads the guide starts the whole
-// daemon Go lane on a documentation-only edit. The copy names each region by the two markers
+// markers. The split keeps docs/kubernetes.md out of this package's test data: a test that reads
+// the guide needs the guide in its Bazel target's data, so a documentation-only edit would rerun
+// every test of that target. The copy names each region by the two markers
 // below, and internal/testdoc fails a check whose markers name no region of it, so a reworded
 // paragraph is its markers changed here, in the copy and in the guide in one commit. The AWS
 // paragraph's start marker is built from doNotDisruptAnnotation, so a changed annotation key is
@@ -50,7 +50,7 @@ import (
 // reader is still the only check on that.
 const (
 	// evictionDocExtract is read from this package's own directory, where the file sits beside
-	// the code it is about and needs no declared read of its own.
+	// the code it is about and is in the test's data through the package's all_files.
 	evictionDocExtract = "eviction_doc_extract.txt"
 
 	microVMAnnotationsStart = "A microVM issue pod carries the annotations a gVisor issue pod carries"

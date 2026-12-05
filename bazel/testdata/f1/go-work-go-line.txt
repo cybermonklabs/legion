@@ -1,0 +1,1499 @@
+# changed: go.work
+# The change: its go line from 1.27.3 to 1.27.4, on bd098a32920e767fc507e39391c7cbbc46e91301; bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03.
+# Each expect line is a label of bazel query --output=label 'kind("^go_test rule$", //...) + tests(rdeps(//..., //:go.work))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
+# expect: //.github/scripts:check_go_work_sum
+# expect: //.github/scripts:check_private_names_port_test
+# expect: //.github/scripts:ci_citations_test
+# expect: //.github/scripts:ci_router_carry_test
+# expect: //.github/scripts:ci_router_outputs_test
+# expect: //.github/scripts:go_test_step_expansion_test
+# expect: //.github/scripts:testcontainers_links
+# expect: //packages/claude-envoy:bun_test_stall
+# expect: //packages/daemon/cmd/legion:legion_test
+# expect: //packages/daemon/internal/admit:admit_test
+# expect: //packages/daemon/internal/api:api_merge_order_test
+# expect: //packages/daemon/internal/api:api_test
+# expect: //packages/daemon/internal/appauth:appauth_test
+# expect: //packages/daemon/internal/backoff:backoff_test
+# expect: //packages/daemon/internal/blockers:blockers_test
+# expect: //packages/daemon/internal/bootprobe:bootprobe_test
+# expect: //packages/daemon/internal/capabilities:capabilities_test
+# expect: //packages/daemon/internal/cipher:cipher_test
+# expect: //packages/daemon/internal/claim:claim_test
+# expect: //packages/daemon/internal/classify:classify_test
+# expect: //packages/daemon/internal/claudebridge:claudebridge_test
+# expect: //packages/daemon/internal/claudelaunch:claudelaunch_test
+# expect: //packages/daemon/internal/clock/clocktest:clocktest_test
+# expect: //packages/daemon/internal/config:config_test
+# expect: //packages/daemon/internal/controller:controller_test
+# expect: //packages/daemon/internal/credential:credential_test
+# expect: //packages/daemon/internal/daemon:daemon_group1_test
+# expect: //packages/daemon/internal/daemon:daemon_group2_test
+# expect: //packages/daemon/internal/daemon:daemon_plugin_pack_test
+# expect: //packages/daemon/internal/daemon:daemon_step_models_chain_test
+# expect: //packages/daemon/internal/daemon:daemon_test
+# expect: //packages/daemon/internal/dispatch:dispatch_test
+# expect: //packages/daemon/internal/envlisting:envlisting_test
+# expect: //packages/daemon/internal/execfile:execfile_test
+# expect: //packages/daemon/internal/experiment:experiment_test
+# expect: //packages/daemon/internal/fixtureenv:fixtureenv_test
+# expect: //packages/daemon/internal/fixturegit:fixturegit_test
+# expect: //packages/daemon/internal/fleetalert:fleetalert_test
+# expect: //packages/daemon/internal/ghbranch:ghbranch_test
+# expect: //packages/daemon/internal/ghconfig:ghconfig_test
+# expect: //packages/daemon/internal/ghrepo:ghrepo_test
+# expect: //packages/daemon/internal/ghroute:ghroute_test
+# expect: //packages/daemon/internal/githubrest:githubrest_test
+# expect: //packages/daemon/internal/githubtest:githubtest_test
+# expect: //packages/daemon/internal/intake:intake_test
+# expect: //packages/daemon/internal/launcher:launcher_norace_test
+# expect: //packages/daemon/internal/launcher:launcher_test
+# expect: //packages/daemon/internal/leakguard:leakguard_test
+# expect: //packages/daemon/internal/lookpath:lookpath_test
+# expect: //packages/daemon/internal/memoryguard:memoryguard_test
+# expect: //packages/daemon/internal/modeltoken:modeltoken_test
+# expect: //packages/daemon/internal/natsauth:natsauth_test
+# expect: //packages/daemon/internal/notify/publishfixture:publishfixture_test
+# expect: //packages/daemon/internal/notify:notify_test
+# expect: //packages/daemon/internal/ompdirs:ompdirs_test
+# expect: //packages/daemon/internal/omplaunch:omplaunch_test
+# expect: //packages/daemon/internal/ompsessions:ompsessions_left_settings_test
+# expect: //packages/daemon/internal/ompsessions:ompsessions_test
+# expect: //packages/daemon/internal/pause:pause_test
+# expect: //packages/daemon/internal/phase:phase_test
+# expect: //packages/daemon/internal/plan:plan_test
+# expect: //packages/daemon/internal/podsafety:podsafety_test
+# expect: //packages/daemon/internal/procgroup:procgroup_test
+# expect: //packages/daemon/internal/programbound:programbound_test
+# expect: //packages/daemon/internal/projection:projection_test
+# expect: //packages/daemon/internal/promptrefs:promptrefs_test
+# expect: //packages/daemon/internal/prompts:prompts_test
+# expect: //packages/daemon/internal/record:record_test
+# expect: //packages/daemon/internal/redact:redact_test
+# expect: //packages/daemon/internal/registry:registry_test
+# expect: //packages/daemon/internal/repocache/fakegcs:fakegcs_test
+# expect: //packages/daemon/internal/repocache:repocache_test
+# expect: //packages/daemon/internal/reviewround:reviewround_test
+# expect: //packages/daemon/internal/rolefile:rolefile_test
+# expect: //packages/daemon/internal/runtime/fake:fake_test
+# expect: //packages/daemon/internal/runtime/sandbox:sandbox_test
+# expect: //packages/daemon/internal/runtime/shellprefix:shellprefix_test
+# expect: //packages/daemon/internal/runtime/tmux:tmux_test
+# expect: //packages/daemon/internal/runtime/workerbin:workerbin_test
+# expect: //packages/daemon/internal/runtime:runtime_test
+# expect: //packages/daemon/internal/sessionproxy:sessionproxy_test
+# expect: //packages/daemon/internal/shim:shim_test
+# expect: //packages/daemon/internal/shimwire:shimwire_test
+# expect: //packages/daemon/internal/store/migrations:migrations_test
+# expect: //packages/daemon/internal/store/storetext:storetext_test
+# expect: //packages/daemon/internal/store:store_test
+# expect: //packages/daemon/internal/stream:stream_test
+# expect: //packages/daemon/internal/subreaper:subreaper_test
+# expect: //packages/daemon/internal/supervise:supervise_table_pins_test
+# expect: //packages/daemon/internal/supervise:supervise_test
+# expect: //packages/daemon/internal/termsafe:termsafe_test
+# expect: //packages/daemon/internal/testbin:testbin_test
+# expect: //packages/daemon/internal/testdoc:testdoc_test
+# expect: //packages/daemon/internal/testenvoy:testenvoy_test
+# expect: //packages/daemon/internal/testfifo:testfifo_test
+# expect: //packages/daemon/internal/testgolden:testgolden_test
+# expect: //packages/daemon/internal/testkernel:testkernel_test
+# expect: //packages/daemon/internal/testnats:testnats_test
+# expect: //packages/daemon/internal/testpg/testdb:testdb_test
+# expect: //packages/daemon/internal/testpg:testpg_test
+# expect: //packages/daemon/internal/testport:testport_test
+# expect: //packages/daemon/internal/testtmp:testtmp_test
+# expect: //packages/daemon/internal/testtypes:testtypes_test
+# expect: //packages/daemon/internal/testwait:testwait_test
+# expect: //packages/daemon/internal/textcheck:textcheck_go_list_test
+# expect: //packages/daemon/internal/textcheck:textcheck_test
+# expect: //packages/daemon/internal/timewords:timewords_test
+# expect: //packages/daemon/internal/volumestat:volumestat_test
+# expect: //packages/daemon/internal/wait:wait_test
+# expect: //packages/daemon/internal/wakepace:wakepace_test
+# expect: //packages/daemon/internal/workflow:workflow_test
+# expect: //packages/daemon/internal/workspace:workspace_test
+# expect: //packages/daemon/internal/yamlerr:yamlerr_test
+# expect: //packages/daemon:go_vet_darwin
+# expect: //packages/daemon:go_vet_e2e
+# expect: //packages/daemon:worker_image
+# expect: //packages/envoy-client:bun_test_ci_report
+# expect: //packages/envoy-client:bun_test_ci_result_refusal_log
+# expect: //packages/envoy-client:bun_test_ci_results
+# expect: //packages/envoy-client:bun_test_comment_mention
+# expect: //packages/envoy-client:bun_test_design_gate_advice
+# expect: //packages/envoy-client:bun_test_dispatch_keyed_resend
+# expect: //packages/envoy-client:bun_test_moved_approval_advice
+# expect: //packages/envoy-client:bun_test_nats_credential
+# expect: //packages/envoy-client:bun_test_nats_stall
+# expect: //packages/envoy-client:bun_test_result_role
+# expect: //packages/envoy-client:bun_test_session_stall
+# expect: //packages/envoy/agentloop:agentloop_test
+# expect: //packages/envoy/awsbody:awsbody_test
+# expect: //packages/envoy/cipheraddr:cipheraddr_test
+# expect: //packages/envoy/clitest:clitest_test
+# expect: //packages/envoy/cmd/architecture-check:architecture-check_test
+# expect: //packages/envoy/cmd/ci-report:ci-report_test
+# expect: //packages/envoy/cmd/cipher-devrelay:cipher-devrelay_test
+# expect: //packages/envoy/cmd/cipher-helper:cipher-helper_test
+# expect: //packages/envoy/cmd/cipher-refgen:cipher-refgen_test
+# expect: //packages/envoy/cmd/cipher:cipher_alone_test
+# expect: //packages/envoy/cmd/cipher:cipher_backend_count_test
+# expect: //packages/envoy/cmd/cipher:cipher_test
+# expect: //packages/envoy/cmd/cipherd:cipherd_test
+# expect: //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test
+# expect: //packages/envoy/cmd/dev-proxy-stands:dev-proxy-stands_test
+# expect: //packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test
+# expect: //packages/envoy/cmd/dispatch-seed:dispatch-seed_test
+# expect: //packages/envoy/cmd/dispatch:dispatch_alone_test
+# expect: //packages/envoy/cmd/dispatch:dispatch_test
+# expect: //packages/envoy/cmd/listener:listener_group1_test
+# expect: //packages/envoy/cmd/listener:listener_test
+# expect: //packages/envoy/cmd/natsprobe:natsprobe_test
+# expect: //packages/envoy/cmd/natstail:natstail_test
+# expect: //packages/envoy/cmd/spec-check:spec-check_test
+# expect: //packages/envoy/dispatchblocks:dispatchblocks_test
+# expect: //packages/envoy/dispatchbody:dispatchbody_test
+# expect: //packages/envoy/fileerr:fileerr_test
+# expect: //packages/envoy/githubrate:githubrate_test
+# expect: //packages/envoy/going:going_test
+# expect: //packages/envoy/httpoutage:httpoutage_test
+# expect: //packages/envoy/infra/aws/rendering:rendering_test
+# expect: //packages/envoy/infra/aws:aws_test
+# expect: //packages/envoy/infra/cmd/envoy-infra:envoy-infra_test
+# expect: //packages/envoy/infra/core:core_test
+# expect: //packages/envoy/infra/gcp:gcp_test
+# expect: //packages/envoy/infra/host/heldportwrapper:heldportwrapper_test
+# expect: //packages/envoy/infra/host:host_test
+# expect: //packages/envoy/infra/internal/providers:providers_test
+# expect: //packages/envoy/infra/internal/pulumitest:pulumitest_test
+# expect: //packages/envoy/infra/internal/textcheck:textcheck_test
+# expect: //packages/envoy/infra/provider:provider_test
+# expect: //packages/envoy/infra/render:render_test
+# expect: //packages/envoy/infra/routes:routes_test
+# expect: //packages/envoy/infra/seed:seed_test
+# expect: //packages/envoy/internal/bus/kvrecords:kvrecords_test
+# expect: //packages/envoy/internal/bus/signedrecord:signedrecord_test
+# expect: //packages/envoy/internal/bus:bus_norace_test
+# expect: //packages/envoy/internal/bus:bus_test
+# expect: //packages/envoy/internal/cipher/answer:answer_test
+# expect: //packages/envoy/internal/cipher/api:api_backend_count_test
+# expect: //packages/envoy/internal/cipher/api:api_test
+# expect: //packages/envoy/internal/cipher/approval:approval_test
+# expect: //packages/envoy/internal/cipher/awssdk:awssdk_test
+# expect: //packages/envoy/internal/cipher/ciphertest:ciphertest_test
+# expect: //packages/envoy/internal/cipher/config:config_test
+# expect: //packages/envoy/internal/cipher/e2e:e2e_test
+# expect: //packages/envoy/internal/cipher/enroll:enroll_test
+# expect: //packages/envoy/internal/cipher/exchange:exchange_test
+# expect: //packages/envoy/internal/cipher/githubname:githubname_test
+# expect: //packages/envoy/internal/cipher/groups:groups_test
+# expect: //packages/envoy/internal/cipher/helper:helper_test
+# expect: //packages/envoy/internal/cipher/hold:hold_test
+# expect: //packages/envoy/internal/cipher/identity/boot:boot_test
+# expect: //packages/envoy/internal/cipher/identity/github:github_test
+# expect: //packages/envoy/internal/cipher/identity/google:google_test
+# expect: //packages/envoy/internal/cipher/identity/kubernetes:kubernetes_test
+# expect: //packages/envoy/internal/cipher/identity:identity_test
+# expect: //packages/envoy/internal/cipher/judge:judge_test
+# expect: //packages/envoy/internal/cipher/leasetime:leasetime_test
+# expect: //packages/envoy/internal/cipher/logmask:logmask_test
+# expect: //packages/envoy/internal/cipher/machine:machine_test
+# expect: //packages/envoy/internal/cipher/natscallout:natscallout_alone_test
+# expect: //packages/envoy/internal/cipher/natscallout:natscallout_test
+# expect: //packages/envoy/internal/cipher/natshold:natshold_test
+# expect: //packages/envoy/internal/cipher/netaddr:netaddr_test
+# expect: //packages/envoy/internal/cipher/oauth:oauth_test
+# expect: //packages/envoy/internal/cipher/oauthstore:oauthstore_test
+# expect: //packages/envoy/internal/cipher/oauthwire:oauthwire_test
+# expect: //packages/envoy/internal/cipher/policy:policy_test
+# expect: //packages/envoy/internal/cipher/projectaccess:projectaccess_test
+# expect: //packages/envoy/internal/cipher/projectrepos:projectrepos_test
+# expect: //packages/envoy/internal/cipher/proof:proof_test
+# expect: //packages/envoy/internal/cipher/proxy:proxy_test
+# expect: //packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest_test
+# expect: //packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
+# expect: //packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
+# expect: //packages/envoy/internal/cipher/proxyrules:proxyrules_test
+# expect: //packages/envoy/internal/cipher/record:record_test
+# expect: //packages/envoy/internal/cipher/requests:requests_test
+# expect: //packages/envoy/internal/cipher/reread:reread_test
+# expect: //packages/envoy/internal/cipher/rulehost:rulehost_test
+# expect: //packages/envoy/internal/cipher/secrets:secrets_test
+# expect: //packages/envoy/internal/cipher/secretstore/aws/awstest:awstest_test
+# expect: //packages/envoy/internal/cipher/secretstore/aws:aws_test
+# expect: //packages/envoy/internal/cipher/secretstore/backends:backends_test
+# expect: //packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test
+# expect: //packages/envoy/internal/cipher/secretstore/gcp:gcp_test
+# expect: //packages/envoy/internal/cipher/secretstore/memory:memory_test
+# expect: //packages/envoy/internal/cipher/secretstore/secretstoretest:secretstoretest_test
+# expect: //packages/envoy/internal/cipher/secretstore:secretstore_test
+# expect: //packages/envoy/internal/cipher/settingsfields:settingsfields_test
+# expect: //packages/envoy/internal/cipher/store/storetest:storetest_test
+# expect: //packages/envoy/internal/cipher/store:store_test
+# expect: //packages/envoy/internal/cipher/wake:wake_test
+# expect: //packages/envoy/internal/cipherclient:cipherclient_test
+# expect: //packages/envoy/internal/ciphertoken:ciphertoken_test
+# expect: //packages/envoy/internal/cistore:cistore_alone_test
+# expect: //packages/envoy/internal/cistore:cistore_test
+# expect: //packages/envoy/internal/clock/clocktest:clocktest_test
+# expect: //packages/envoy/internal/clock:clock_test
+# expect: //packages/envoy/internal/cmdtest:cmdtest_test
+# expect: //packages/envoy/internal/config:config_test
+# expect: //packages/envoy/internal/contracts:contracts_test
+# expect: //packages/envoy/internal/cputest:cputest_test
+# expect: //packages/envoy/internal/ctxlock:ctxlock_test
+# expect: //packages/envoy/internal/dedupe:dedupe_test
+# expect: //packages/envoy/internal/dispatch/access:access_test
+# expect: //packages/envoy/internal/dispatch/accesslog:accesslog_test
+# expect: //packages/envoy/internal/dispatch/agentstream:agentstream_test
+# expect: //packages/envoy/internal/dispatch/api/apicode:apicode_test
+# expect: //packages/envoy/internal/dispatch/api:api_alone_test
+# expect: //packages/envoy/internal/dispatch/api:api_claim_model_test
+# expect: //packages/envoy/internal/dispatch/api:api_group1_test
+# expect: //packages/envoy/internal/dispatch/api:api_group2_test
+# expect: //packages/envoy/internal/dispatch/api:api_norace_test
+# expect: //packages/envoy/internal/dispatch/api:api_pg_stat_test
+# expect: //packages/envoy/internal/dispatch/api:api_source_guards_test
+# expect: //packages/envoy/internal/dispatch/api:api_test
+# expect: //packages/envoy/internal/dispatch/architecture/notes:notes_test
+# expect: //packages/envoy/internal/dispatch/architecture:architecture_alone_test
+# expect: //packages/envoy/internal/dispatch/architecture:architecture_test
+# expect: //packages/envoy/internal/dispatch/asks:asks_test
+# expect: //packages/envoy/internal/dispatch/asof:asof_test
+# expect: //packages/envoy/internal/dispatch/auth:auth_test
+# expect: //packages/envoy/internal/dispatch/benchtime:benchtime_test
+# expect: //packages/envoy/internal/dispatch/bytelru:bytelru_test
+# expect: //packages/envoy/internal/dispatch/cipher:cipher_test
+# expect: //packages/envoy/internal/dispatch/cireconcile:cireconcile_test
+# expect: //packages/envoy/internal/dispatch/cmd/seed-issue-shape:seed-issue-shape_test
+# expect: //packages/envoy/internal/dispatch/config:config_test
+# expect: //packages/envoy/internal/dispatch/dashboard:dashboard_test
+# expect: //packages/envoy/internal/dispatch/delivery/citebody:citebody_test
+# expect: //packages/envoy/internal/dispatch/delivery/measures:measures_test
+# expect: //packages/envoy/internal/dispatch/delivery:delivery_alone_test
+# expect: //packages/envoy/internal/dispatch/delivery:delivery_test
+# expect: //packages/envoy/internal/dispatch/deliveryaudit:deliveryaudit_test
+# expect: //packages/envoy/internal/dispatch/docs/docstest:docstest_test
+# expect: //packages/envoy/internal/dispatch/docs:docs_alone_test
+# expect: //packages/envoy/internal/dispatch/docs:docs_group1_test
+# expect: //packages/envoy/internal/dispatch/docs:docs_group2_test
+# expect: //packages/envoy/internal/dispatch/docs:docs_norace_test
+# expect: //packages/envoy/internal/dispatch/docs:docs_test
+# expect: //packages/envoy/internal/dispatch/duty:duty_alone_test
+# expect: //packages/envoy/internal/dispatch/duty:duty_test
+# expect: //packages/envoy/internal/dispatch/embed:embed_test
+# expect: //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test
+# expect: //packages/envoy/internal/dispatch/embedqueue:embedqueue_test
+# expect: //packages/envoy/internal/dispatch/envoy:envoy_test
+# expect: //packages/envoy/internal/dispatch/evals/independent:independent_test
+# expect: //packages/envoy/internal/dispatch/events:events_test
+# expect: //packages/envoy/internal/dispatch/files:files_test
+# expect: //packages/envoy/internal/dispatch/githubapi:githubapi_test
+# expect: //packages/envoy/internal/dispatch/githubapp/githubapptest:githubapptest_test
+# expect: //packages/envoy/internal/dispatch/githubapp/ratelimit:ratelimit_test
+# expect: //packages/envoy/internal/dispatch/githubapp:githubapp_test
+# expect: //packages/envoy/internal/dispatch/githubreads:githubreads_test
+# expect: //packages/envoy/internal/dispatch/graphcensus:graphcensus_test
+# expect: //packages/envoy/internal/dispatch/graphstore:graphstore_test
+# expect: //packages/envoy/internal/dispatch/horizontest:horizontest_test
+# expect: //packages/envoy/internal/dispatch/identity:identity_test
+# expect: //packages/envoy/internal/dispatch/itemblocks:itemblocks_test
+# expect: //packages/envoy/internal/dispatch/legion/legiontest:legiontest_test
+# expect: //packages/envoy/internal/dispatch/legion/metrics:metrics_test
+# expect: //packages/envoy/internal/dispatch/legion:legion_test
+# expect: //packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd_test
+# expect: //packages/envoy/internal/dispatch/legionfacts/independent:independent_test
+# expect: //packages/envoy/internal/dispatch/legionfacts:legionfacts_test
+# expect: //packages/envoy/internal/dispatch/mergewindow/conflicts:conflicts_test
+# expect: //packages/envoy/internal/dispatch/mergewindow:mergewindow_test
+# expect: //packages/envoy/internal/dispatch/model:model_test
+# expect: //packages/envoy/internal/dispatch/outbox/copyrule:copyrule_test
+# expect: //packages/envoy/internal/dispatch/outbox:outbox_alone_test
+# expect: //packages/envoy/internal/dispatch/outbox:outbox_test
+# expect: //packages/envoy/internal/dispatch/pmdoc/heavybodies:heavybodies_test
+# expect: //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test
+# expect: //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
+# expect: //packages/envoy/internal/dispatch/pmdoc:pmdoc_test
+# expect: //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
+# expect: //packages/envoy/internal/dispatch/prioritystore:prioritystore_test
+# expect: //packages/envoy/internal/dispatch/processes:processes_test
+# expect: //packages/envoy/internal/dispatch/rank:rank_test
+# expect: //packages/envoy/internal/dispatch/redeliver:redeliver_test
+# expect: //packages/envoy/internal/dispatch/refs:refs_test
+# expect: //packages/envoy/internal/dispatch/retry:retry_test
+# expect: //packages/envoy/internal/dispatch/routefile:routefile_test
+# expect: //packages/envoy/internal/dispatch/routes:routes_test
+# expect: //packages/envoy/internal/dispatch/searchorigin:searchorigin_test
+# expect: //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test
+# expect: //packages/envoy/internal/dispatch/specform/ste:ste_test
+# expect: //packages/envoy/internal/dispatch/specform:specform_test
+# expect: //packages/envoy/internal/dispatch/specgraph/specgraphtest:specgraphtest_test
+# expect: //packages/envoy/internal/dispatch/specgraph:specgraph_test
+# expect: //packages/envoy/internal/dispatch/specreport:specreport_test
+# expect: //packages/envoy/internal/dispatch/specresults:specresults_test
+# expect: //packages/envoy/internal/dispatch/startup:startup_test
+# expect: //packages/envoy/internal/dispatch/store/storetest/collabtest:collabtest_test
+# expect: //packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
+# expect: //packages/envoy/internal/dispatch/store/storetest:storetest_test
+# expect: //packages/envoy/internal/dispatch/store:store_group1_test
+# expect: //packages/envoy/internal/dispatch/store:store_test
+# expect: //packages/envoy/internal/dispatch/testlimits:testlimits_test
+# expect: //packages/envoy/internal/dispatch/text:text_test
+# expect: //packages/envoy/internal/dispatch/texttreefill:texttreefill_test
+# expect: //packages/envoy/internal/dispatch/texttrees:texttrees_test
+# expect: //packages/envoy/internal/dispatch/textversions:textversions_alone_test
+# expect: //packages/envoy/internal/dispatch/textversions:textversions_test
+# expect: //packages/envoy/internal/dispatch/workflowstore:workflowstore_test
+# expect: //packages/envoy/internal/envconf:envconf_test
+# expect: //packages/envoy/internal/explaintest:explaintest_test
+# expect: //packages/envoy/internal/fileowner:fileowner_test
+# expect: //packages/envoy/internal/fold:fold_test
+# expect: //packages/envoy/internal/ghrename:ghrename_test
+# expect: //packages/envoy/internal/googleidentity:googleidentity_test
+# expect: //packages/envoy/internal/goroutinetest:goroutinetest_test
+# expect: //packages/envoy/internal/holdrecord:holdrecord_test
+# expect: //packages/envoy/internal/integration:integration_test
+# expect: //packages/envoy/internal/kvchunk:kvchunk_test
+# expect: //packages/envoy/internal/kvwatch:kvwatch_test
+# expect: //packages/envoy/internal/legionagents:legionagents_alone_test
+# expect: //packages/envoy/internal/legionagents:legionagents_test
+# expect: //packages/envoy/internal/legionclaim:legionclaim_test
+# expect: //packages/envoy/internal/logging:logging_test
+# expect: //packages/envoy/internal/logtest:logtest_test
+# expect: //packages/envoy/internal/mcpbridge:mcpbridge_test
+# expect: //packages/envoy/internal/metrics:metrics_test
+# expect: //packages/envoy/internal/nettimeout:nettimeout_test
+# expect: //packages/envoy/internal/oauthrefusal:oauthrefusal_test
+# expect: //packages/envoy/internal/oidc/oidctest:oidctest_test
+# expect: //packages/envoy/internal/oidc:oidc_test
+# expect: //packages/envoy/internal/pglisten:pglisten_alone_test
+# expect: //packages/envoy/internal/pglisten:pglisten_test
+# expect: //packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test
+# expect: //packages/envoy/internal/pgmigrate:pgmigrate_test
+# expect: //packages/envoy/internal/principal:principal_test
+# expect: //packages/envoy/internal/procgroup:procgroup_test
+# expect: //packages/envoy/internal/ratelimit:ratelimit_test
+# expect: //packages/envoy/internal/redact:redact_test
+# expect: //packages/envoy/internal/roles:roles_test
+# expect: //packages/envoy/internal/routing:routing_test
+# expect: //packages/envoy/internal/runnerlog:runnerlog_test
+# expect: //packages/envoy/internal/serverwait:serverwait_test
+# expect: //packages/envoy/internal/session:session_test
+# expect: //packages/envoy/internal/shellword:shellword_test
+# expect: //packages/envoy/internal/smoke:smoke_test
+# expect: //packages/envoy/internal/stacktest:stacktest_test
+# expect: //packages/envoy/internal/store:store_test
+# expect: //packages/envoy/internal/testcleanup:testcleanup_test
+# expect: //packages/envoy/internal/testnats/cmd/natsd:natsd_test
+# expect: //packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test
+# expect: //packages/envoy/internal/testnats/hooktest:hooktest_test
+# expect: //packages/envoy/internal/testnats:testnats_test
+# expect: //packages/envoy/internal/testpg/testdb:testdb_test
+# expect: //packages/envoy/internal/testport:testport_test
+# expect: //packages/envoy/internal/tests3:tests3_test
+# expect: //packages/envoy/internal/testtmp:testtmp_test
+# expect: //packages/envoy/internal/testwait:testwait_test
+# expect: //packages/envoy/internal/textcheck:textcheck_test
+# expect: //packages/envoy/internal/tlsalert:tlsalert_test
+# expect: //packages/envoy/internal/verify:verify_test
+# expect: //packages/envoy/internal/webhook:webhook_test
+# expect: //packages/envoy/internal/weborigin:weborigin_test
+# expect: //packages/envoy/internal/wirecheck:wirecheck_test
+# expect: //packages/envoy/legiontasks:legiontasks_test
+# expect: //packages/envoy/listenerwire:listenerwire_test
+# expect: //packages/envoy/listenfd:listenfd_test
+# expect: //packages/envoy/loadtest/browsertype:browsertype_test
+# expect: //packages/envoy/loadtest/listenerclient:listenerclient_test
+# expect: //packages/envoy/loadtest:loadtest_alone_test
+# expect: //packages/envoy/loadtest:loadtest_test
+# expect: //packages/envoy/migrationid:migrationid_test
+# expect: //packages/envoy/modelreplay/fixturelock:fixturelock_test
+# expect: //packages/envoy/modelreplay:modelreplay_test
+# expect: //packages/envoy/natsconn:natsconn_test
+# expect: //packages/envoy/natscred:natscred_test
+# expect: //packages/envoy/natsgrant:natsgrant_test
+# expect: //packages/envoy/natsurl:natsurl_test
+# expect: //packages/envoy/natsversion/cmd/natsfloor:natsfloor_test
+# expect: //packages/envoy/natsversion:natsversion_test
+# expect: //packages/envoy/pgdsn:pgdsn_test
+# expect: //packages/envoy/programfile:programfile_test
+# expect: //packages/envoy/roleholder:roleholder_test
+# expect: //packages/envoy/scripts:callout_check_stack_test
+# expect: //packages/envoy/scripts:database_skips_test
+# expect: //packages/envoy/scripts:e2e_local_test
+# expect: //packages/envoy/scripts:e2e_refill
+# expect: //packages/envoy/scripts:forced_order_daemon_test
+# expect: //packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+# expect: //packages/envoy/scripts:forced_order_linked_test
+# expect: //packages/envoy/scripts:forced_order_v2_10_29_test
+# expect: //packages/envoy/scripts:forced_order_v2_15_3_test
+# expect: //packages/envoy/steprecord:steprecord_test
+# expect: //packages/envoy/testexec:testexec_test
+# expect: //packages/envoy/testparallel:testparallel_test
+# expect: //packages/envoy/testpool:testpool_test
+# expect: //packages/envoy/tlstimeout:tlstimeout_test
+# expect: //packages/envoy:go_vet_cipher_no_github
+# expect: //packages/envoy:go_vet_cipher_no_google
+# expect: //packages/envoy:go_vet_cipher_no_kubernetes
+# expect: //packages/envoy:go_vet_darwin
+# expect: //packages/envoy:go_vet_modellive_agentloop
+# expect: //packages/envoy:go_vet_moto_cipher
+# expect: //packages/pi-envoy:bun_test_role_topics
+# expect: //packages/pi-envoy:bun_test_stall
+# expect: //packages/pi-envoy:smoke_role_takeover
+# expect: //packages/pi-legion:bun_test
+# expect: //scripts/e2e/lib:bun_test
+# expect: //scripts/e2e/lib:bun_test_nats_image
+# expect: //scripts/e2e/lib:bun_test_worker_tar
+# expect: //scripts:stage1_skeleton_test
+# expect: //tools/models/cmd/models:models_test
+# expect: //tools/models/internal/checker:checker_test
+# expect: //tools/models/internal/manifest:manifest_test
+# expect: //tools/models/internal/modeltools:modeltools_test
+# expect: //tools/models/internal/report:report_test
+# expect: //tools/models/internal/runner:runner_test
+# expect: //tools/models/internal/selection:selection_test
+# expect: //tools/models/internal/verdict:verdict_test
+# expect: //tools/quality/cmd/quality:quality_test
+# expect: //tools/quality/internal/busy:busy_test
+# expect: //tools/quality/internal/census:census_test
+# expect: //tools/quality/internal/diag:diag_test
+# expect: //tools/quality/internal/gitx:gitx_test
+# expect: //tools/quality/internal/plant:plant_test
+# expect: //tools/quality/internal/replay:replay_test
+# expect: //tools/quality/internal/report:report_test
+# expect: //tools/quality/internal/run:run_test
+# expect: //tools/quality/internal/runs:runs_test
+# expect: //tools/quality/internal/textout:textout_test
+# expect: //tools/quality/internal/tools:tools_test
+//:go.work
+//.github/ci/jobs:lint_go_notices_steps
+//.github/ci/jobs:lint_release_paths_steps
+//.github/scripts:check_go_work_sum
+//.github/scripts:check_private_names_port_test
+//.github/scripts:ci_citations_test
+//.github/scripts:ci_router_carry_test
+//.github/scripts:ci_router_outputs_test
+//.github/scripts:go_test_step_expansion_test
+//.github/scripts:testcontainers_links
+//:all_files
+//:gazelle
+//:gazelle-runner
+//:go_work
+//:tree
+//docs/site:build
+//packages/claude-envoy:bun_test_stall
+//packages/daemon/cmd/legion:legion
+//packages/daemon/cmd/legion:legion_lib
+//packages/daemon/cmd/legion:legion_test
+//packages/daemon/internal/admit:admit
+//packages/daemon/internal/admit:admit_test
+//packages/daemon/internal/api:api
+//packages/daemon/internal/api:api_merge_order_test
+//packages/daemon/internal/api:api_test
+//packages/daemon/internal/api:test_go_srcs
+//packages/daemon/internal/apifixture:apifixture
+//packages/daemon/internal/appauth:appauth
+//packages/daemon/internal/appauth:appauth_test
+//packages/daemon/internal/backoff:backoff
+//packages/daemon/internal/backoff:backoff_test
+//packages/daemon/internal/blockers:blockers
+//packages/daemon/internal/blockers:blockers_test
+//packages/daemon/internal/bootprobe:bootprobe
+//packages/daemon/internal/bootprobe:bootprobe_test
+//packages/daemon/internal/capabilities/capabilitiestest:capabilitiestest
+//packages/daemon/internal/capabilities:capabilities
+//packages/daemon/internal/capabilities:capabilities_test
+//packages/daemon/internal/cipher:cipher
+//packages/daemon/internal/cipher:cipher_test
+//packages/daemon/internal/claim:claim
+//packages/daemon/internal/claim:claim_test
+//packages/daemon/internal/classify:classify
+//packages/daemon/internal/classify:classify_test
+//packages/daemon/internal/claudebridge:claudebridge
+//packages/daemon/internal/claudebridge:claudebridge_test
+//packages/daemon/internal/claudelaunch:claudelaunch
+//packages/daemon/internal/claudelaunch:claudelaunch_test
+//packages/daemon/internal/clock/clocktest:clocktest
+//packages/daemon/internal/clock/clocktest:clocktest_test
+//packages/daemon/internal/clock:clock
+//packages/daemon/internal/config:config
+//packages/daemon/internal/config:config_test
+//packages/daemon/internal/controller:controller
+//packages/daemon/internal/controller:controller_test
+//packages/daemon/internal/credential:credential
+//packages/daemon/internal/credential:credential_test
+//packages/daemon/internal/daemon:daemon
+//packages/daemon/internal/daemon:daemon_group1_test
+//packages/daemon/internal/daemon:daemon_group2_test
+//packages/daemon/internal/daemon:daemon_plugin_pack_test
+//packages/daemon/internal/daemon:daemon_step_models_chain_test
+//packages/daemon/internal/daemon:daemon_test
+//packages/daemon/internal/daemon:test_go_srcs
+//packages/daemon/internal/dispatch:dispatch
+//packages/daemon/internal/dispatch:dispatch_test
+//packages/daemon/internal/envlisting:envlisting
+//packages/daemon/internal/envlisting:envlisting_test
+//packages/daemon/internal/execfile:execfile
+//packages/daemon/internal/execfile:execfile_test
+//packages/daemon/internal/experiment:experiment
+//packages/daemon/internal/experiment:experiment_test
+//packages/daemon/internal/fixtureenv:fixtureenv
+//packages/daemon/internal/fixtureenv:fixtureenv_test
+//packages/daemon/internal/fixturegit:fixturegit
+//packages/daemon/internal/fixturegit:fixturegit_test
+//packages/daemon/internal/fleetalert:fleetalert
+//packages/daemon/internal/fleetalert:fleetalert_test
+//packages/daemon/internal/ghbranch:ghbranch
+//packages/daemon/internal/ghbranch:ghbranch_test
+//packages/daemon/internal/ghconfig:ghconfig
+//packages/daemon/internal/ghconfig:ghconfig_test
+//packages/daemon/internal/ghrepo:ghrepo
+//packages/daemon/internal/ghrepo:ghrepo_test
+//packages/daemon/internal/ghroute/ghroutetest:ghroutetest
+//packages/daemon/internal/ghroute:ghroute
+//packages/daemon/internal/ghroute:ghroute_test
+//packages/daemon/internal/githubrest:githubrest
+//packages/daemon/internal/githubrest:githubrest_test
+//packages/daemon/internal/githubtest:githubtest
+//packages/daemon/internal/githubtest:githubtest_test
+//packages/daemon/internal/intake:intake
+//packages/daemon/internal/intake:intake_test
+//packages/daemon/internal/launcher:launcher
+//packages/daemon/internal/launcher:launcher_norace_test
+//packages/daemon/internal/launcher:launcher_test
+//packages/daemon/internal/leakguard/leakguardtest:leakguardtest
+//packages/daemon/internal/leakguard:leakguard
+//packages/daemon/internal/leakguard:leakguard_test
+//packages/daemon/internal/lookpath:lookpath
+//packages/daemon/internal/lookpath:lookpath_test
+//packages/daemon/internal/memoryguard:memoryguard
+//packages/daemon/internal/memoryguard:memoryguard_test
+//packages/daemon/internal/modeltoken:modeltoken
+//packages/daemon/internal/modeltoken:modeltoken_test
+//packages/daemon/internal/natsauth:natsauth
+//packages/daemon/internal/natsauth:natsauth_test
+//packages/daemon/internal/notify/publishcapture:publishcapture
+//packages/daemon/internal/notify/publishcapture:publishcapture_lib
+//packages/daemon/internal/notify/publishfixture:publishfixture
+//packages/daemon/internal/notify/publishfixture:publishfixture_test
+//packages/daemon/internal/notify:notify
+//packages/daemon/internal/notify:notify_test
+//packages/daemon/internal/ompdirs:ompdirs
+//packages/daemon/internal/ompdirs:ompdirs_test
+//packages/daemon/internal/omplaunch:omplaunch
+//packages/daemon/internal/omplaunch:omplaunch_test
+//packages/daemon/internal/ompsessions:ompsessions
+//packages/daemon/internal/ompsessions:ompsessions_left_settings_test
+//packages/daemon/internal/ompsessions:ompsessions_test
+//packages/daemon/internal/pause:pause
+//packages/daemon/internal/pause:pause_test
+//packages/daemon/internal/phase:phase
+//packages/daemon/internal/phase:phase_test
+//packages/daemon/internal/plan:plan
+//packages/daemon/internal/plan:plan_test
+//packages/daemon/internal/pods:pods
+//packages/daemon/internal/podsafety:podsafety
+//packages/daemon/internal/podsafety:podsafety_test
+//packages/daemon/internal/procgroup:procgroup
+//packages/daemon/internal/procgroup:procgroup_test
+//packages/daemon/internal/programbound:programbound
+//packages/daemon/internal/programbound:programbound_test
+//packages/daemon/internal/projection:projection
+//packages/daemon/internal/projection:projection_test
+//packages/daemon/internal/promptrefs:promptrefs
+//packages/daemon/internal/promptrefs:promptrefs_test
+//packages/daemon/internal/prompts:prompts
+//packages/daemon/internal/prompts:prompts_test
+//packages/daemon/internal/record:record
+//packages/daemon/internal/record:record_test
+//packages/daemon/internal/redact:redact
+//packages/daemon/internal/redact:redact_test
+//packages/daemon/internal/registry:registry
+//packages/daemon/internal/registry:registry_test
+//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:fakegcs
+//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:fakegcs_lib
+//packages/daemon/internal/repocache/fakegcs:fakegcs
+//packages/daemon/internal/repocache/fakegcs:fakegcs_test
+//packages/daemon/internal/repocache:repocache
+//packages/daemon/internal/repocache:repocache_test
+//packages/daemon/internal/reviewround:reviewround
+//packages/daemon/internal/reviewround:reviewround_test
+//packages/daemon/internal/rolefile:rolefile
+//packages/daemon/internal/rolefile:rolefile_test
+//packages/daemon/internal/runtime/fake:fake
+//packages/daemon/internal/runtime/fake:fake_test
+//packages/daemon/internal/runtime/sandbox/rolegitconfig:rolegitconfig
+//packages/daemon/internal/runtime/sandbox/rolegitconfig:rolegitconfig_lib
+//packages/daemon/internal/runtime/sandbox:sandbox
+//packages/daemon/internal/runtime/sandbox:sandbox_test
+//packages/daemon/internal/runtime/shellprefix:shellprefix
+//packages/daemon/internal/runtime/shellprefix:shellprefix_test
+//packages/daemon/internal/runtime/tmux:tmux
+//packages/daemon/internal/runtime/tmux:tmux_test
+//packages/daemon/internal/runtime/workerbin:workerbin
+//packages/daemon/internal/runtime/workerbin:workerbin_test
+//packages/daemon/internal/runtime:runtime
+//packages/daemon/internal/runtime:runtime_test
+//packages/daemon/internal/sessionproxy:sessionproxy
+//packages/daemon/internal/sessionproxy:sessionproxy_test
+//packages/daemon/internal/shim:shim
+//packages/daemon/internal/shim:shim_test
+//packages/daemon/internal/shimwire:shimwire
+//packages/daemon/internal/shimwire:shimwire_test
+//packages/daemon/internal/startwalk:startwalk
+//packages/daemon/internal/stateevent:stateevent
+//packages/daemon/internal/store/migrations:migrations
+//packages/daemon/internal/store/migrations:migrations_test
+//packages/daemon/internal/store/storetext:storetext
+//packages/daemon/internal/store/storetext:storetext_test
+//packages/daemon/internal/store:store
+//packages/daemon/internal/store:store_test
+//packages/daemon/internal/stream:stream
+//packages/daemon/internal/stream:stream_test
+//packages/daemon/internal/subreaper:subreaper
+//packages/daemon/internal/subreaper:subreaper_test
+//packages/daemon/internal/supervise/supervisetest:supervisetest
+//packages/daemon/internal/supervise:supervise
+//packages/daemon/internal/supervise:supervise_table_pins_test
+//packages/daemon/internal/supervise:supervise_test
+//packages/daemon/internal/termsafe:termsafe
+//packages/daemon/internal/termsafe:termsafe_test
+//packages/daemon/internal/testbin:testbin
+//packages/daemon/internal/testbin:testbin_test
+//packages/daemon/internal/testbinary:testbinary
+//packages/daemon/internal/testbuild:testbuild
+//packages/daemon/internal/testdoc:testdoc
+//packages/daemon/internal/testdoc:testdoc_test
+//packages/daemon/internal/testenvoy:testenvoy
+//packages/daemon/internal/testenvoy:testenvoy_test
+//packages/daemon/internal/testfifo:testfifo
+//packages/daemon/internal/testfifo:testfifo_test
+//packages/daemon/internal/testgolden:testgolden
+//packages/daemon/internal/testgolden:testgolden_test
+//packages/daemon/internal/testkernel:testkernel
+//packages/daemon/internal/testkernel:testkernel_test
+//packages/daemon/internal/testlog:testlog
+//packages/daemon/internal/testnats:testnats
+//packages/daemon/internal/testnats:testnats_test
+//packages/daemon/internal/testnkeys:testnkeys
+//packages/daemon/internal/testpg/testdb:testdb
+//packages/daemon/internal/testpg/testdb:testdb_test
+//packages/daemon/internal/testpg:testpg
+//packages/daemon/internal/testpg:testpg_test
+//packages/daemon/internal/testport:testport
+//packages/daemon/internal/testport:testport_test
+//packages/daemon/internal/testtmp:testtmp
+//packages/daemon/internal/testtmp:testtmp_test
+//packages/daemon/internal/testtypes:testtypes
+//packages/daemon/internal/testtypes:testtypes_test
+//packages/daemon/internal/testwait:testwait
+//packages/daemon/internal/testwait:testwait_test
+//packages/daemon/internal/textcheck:textcheck
+//packages/daemon/internal/textcheck:textcheck_go_list_test
+//packages/daemon/internal/textcheck:textcheck_test
+//packages/daemon/internal/timewords:timewords
+//packages/daemon/internal/timewords:timewords_test
+//packages/daemon/internal/tlsalert:tlsalert
+//packages/daemon/internal/treelifecycle:treelifecycle
+//packages/daemon/internal/volumestat:volumestat
+//packages/daemon/internal/volumestat:volumestat_test
+//packages/daemon/internal/wait:wait
+//packages/daemon/internal/wait:wait_test
+//packages/daemon/internal/wakepace:wakepace
+//packages/daemon/internal/wakepace:wakepace_test
+//packages/daemon/internal/workflow:test_go_srcs
+//packages/daemon/internal/workflow:workflow
+//packages/daemon/internal/workflow:workflow_test
+//packages/daemon/internal/workspace:workspace
+//packages/daemon/internal/workspace:workspace_test
+//packages/daemon/internal/yamlerr:yamlerr
+//packages/daemon/internal/yamlerr:yamlerr_test
+//packages/daemon:daemon_pane_go_srcs
+//packages/daemon:go_vet_darwin
+//packages/daemon:go_vet_e2e
+//packages/daemon:legion_go_srcs
+//packages/daemon:worker_image
+//packages/dispatch:e2e_chromium_alone
+//packages/dispatch:e2e_chromium_bus
+//packages/dispatch:e2e_cross_build_first_rollout
+//packages/dispatch:e2e_cross_build_previous
+//packages/dispatch:e2e_data
+//packages/dispatch:e2e_embedder
+//packages/dispatch:e2e_firefox_alone
+//packages/dispatch:e2e_full_shard_1
+//packages/dispatch:e2e_full_shard_2
+//packages/dispatch:e2e_full_shard_3
+//packages/dispatch:e2e_full_shard_4
+//packages/dispatch:e2e_full_shard_5
+//packages/dispatch:e2e_full_shard_6
+//packages/dispatch:e2e_multiprocess
+//packages/dispatch:e2e_pull_request_shard_1
+//packages/dispatch:e2e_pull_request_shard_2
+//packages/dispatch:e2e_pull_request_shard_3
+//packages/dispatch:e2e_pull_request_shard_4
+//packages/dispatch:e2e_pull_request_shard_5
+//packages/dispatch:e2e_pull_request_shard_6
+//packages/dispatch:e2e_references_shard_1
+//packages/dispatch:e2e_references_shard_2
+//packages/dispatch:e2e_references_shard_3
+//packages/dispatch:e2e_references_shard_4
+//packages/dispatch:e2e_references_shard_5
+//packages/dispatch:e2e_references_shard_6
+//packages/dispatch:e2e_visual
+//packages/dispatch:e2e_webkit_alone
+//packages/envoy-client:bun_test_ci_report
+//packages/envoy-client:bun_test_ci_result_refusal_log
+//packages/envoy-client:bun_test_ci_results
+//packages/envoy-client:bun_test_comment_mention
+//packages/envoy-client:bun_test_design_gate_advice
+//packages/envoy-client:bun_test_dispatch_keyed_resend
+//packages/envoy-client:bun_test_moved_approval_advice
+//packages/envoy-client:bun_test_nats_credential
+//packages/envoy-client:bun_test_nats_stall
+//packages/envoy-client:bun_test_result_role
+//packages/envoy-client:bun_test_session_stall
+//packages/envoy/agentloop:agentloop
+//packages/envoy/agentloop:agentloop_test
+//packages/envoy/awsbody:awsbody
+//packages/envoy/awsbody:awsbody_test
+//packages/envoy/cipheraddr:cipheraddr
+//packages/envoy/cipheraddr:cipheraddr_test
+//packages/envoy/cipherclient:cipherclient
+//packages/envoy/ciphertest:ciphertest
+//packages/envoy/clitest:clitest
+//packages/envoy/clitest:clitest_test
+//packages/envoy/cmd/architecture-check:architecture-check
+//packages/envoy/cmd/architecture-check:architecture-check_lib
+//packages/envoy/cmd/architecture-check:architecture-check_test
+//packages/envoy/cmd/ci-report:ci-report
+//packages/envoy/cmd/ci-report:ci-report_lib
+//packages/envoy/cmd/ci-report:ci-report_test
+//packages/envoy/cmd/cipher-devrelay:cipher-devrelay
+//packages/envoy/cmd/cipher-devrelay:cipher-devrelay_lib
+//packages/envoy/cmd/cipher-devrelay:cipher-devrelay_test
+//packages/envoy/cmd/cipher-helper:cipher-helper
+//packages/envoy/cmd/cipher-helper:cipher-helper_lib
+//packages/envoy/cmd/cipher-helper:cipher-helper_test
+//packages/envoy/cmd/cipher-refgen:cipher-refgen
+//packages/envoy/cmd/cipher-refgen:cipher-refgen_lib
+//packages/envoy/cmd/cipher-refgen:cipher-refgen_test
+//packages/envoy/cmd/cipher:cipher
+//packages/envoy/cmd/cipher:cipher_alone_test
+//packages/envoy/cmd/cipher:cipher_backend_count_test
+//packages/envoy/cmd/cipher:cipher_lib
+//packages/envoy/cmd/cipher:cipher_test
+//packages/envoy/cmd/cipherd:cipherd
+//packages/envoy/cmd/cipherd:cipherd_lib
+//packages/envoy/cmd/cipherd:cipherd_test
+//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer
+//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_lib
+//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test
+//packages/envoy/cmd/dev-proxy-stands:dev-proxy-stands
+//packages/envoy/cmd/dev-proxy-stands:dev-proxy-stands_lib
+//packages/envoy/cmd/dev-proxy-stands:dev-proxy-stands_test
+//packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt
+//packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_lib
+//packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test
+//packages/envoy/cmd/dispatch-seed:dispatch-seed
+//packages/envoy/cmd/dispatch-seed:dispatch-seed_lib
+//packages/envoy/cmd/dispatch-seed:dispatch-seed_test
+//packages/envoy/cmd/dispatch:dispatch
+//packages/envoy/cmd/dispatch:dispatch_alone_test
+//packages/envoy/cmd/dispatch:dispatch_lib
+//packages/envoy/cmd/dispatch:dispatch_test
+//packages/envoy/cmd/listener:listener
+//packages/envoy/cmd/listener:listener_group1_test
+//packages/envoy/cmd/listener:listener_lib
+//packages/envoy/cmd/listener:listener_test
+//packages/envoy/cmd/mcp:mcp
+//packages/envoy/cmd/mcp:mcp_lib
+//packages/envoy/cmd/merge-window:merge-window
+//packages/envoy/cmd/merge-window:merge-window_lib
+//packages/envoy/cmd/natsprobe:natsprobe
+//packages/envoy/cmd/natsprobe:natsprobe_lib
+//packages/envoy/cmd/natsprobe:natsprobe_test
+//packages/envoy/cmd/natstail:natstail
+//packages/envoy/cmd/natstail:natstail_lib
+//packages/envoy/cmd/natstail:natstail_test
+//packages/envoy/cmd/spec-check:spec-check
+//packages/envoy/cmd/spec-check:spec-check_lib
+//packages/envoy/cmd/spec-check:spec-check_test
+//packages/envoy/dispatchblocks:dispatchblocks
+//packages/envoy/dispatchblocks:dispatchblocks_test
+//packages/envoy/dispatchbody:dispatchbody
+//packages/envoy/dispatchbody:dispatchbody_test
+//packages/envoy/fileerr:fileerr
+//packages/envoy/fileerr:fileerr_test
+//packages/envoy/githubrate:githubrate
+//packages/envoy/githubrate:githubrate_test
+//packages/envoy/going/goingtest:goingtest
+//packages/envoy/going:going
+//packages/envoy/going:going_test
+//packages/envoy/httpoutage:httpoutage
+//packages/envoy/httpoutage:httpoutage_test
+//packages/envoy/infra/aws/rendering:rendering
+//packages/envoy/infra/aws/rendering:rendering_test
+//packages/envoy/infra/aws:aws
+//packages/envoy/infra/aws:aws_test
+//packages/envoy/infra/cmd/envoy-infra:envoy-infra
+//packages/envoy/infra/cmd/envoy-infra:envoy-infra_lib
+//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test
+//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra
+//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra_lib
+//packages/envoy/infra/core:core
+//packages/envoy/infra/core:core_test
+//packages/envoy/infra/gcp:gcp
+//packages/envoy/infra/gcp:gcp_test
+//packages/envoy/infra/host/heldportwrapper:heldportwrapper
+//packages/envoy/infra/host/heldportwrapper:heldportwrapper_lib
+//packages/envoy/infra/host/heldportwrapper:heldportwrapper_test
+//packages/envoy/infra/host:host
+//packages/envoy/infra/host:host_test
+//packages/envoy/infra/internal/natschart:natschart
+//packages/envoy/infra/internal/providers:providers
+//packages/envoy/infra/internal/providers:providers_test
+//packages/envoy/infra/internal/pulumitest:pulumitest
+//packages/envoy/infra/internal/pulumitest:pulumitest_test
+//packages/envoy/infra/internal/textcheck:textcheck
+//packages/envoy/infra/internal/textcheck:textcheck_test
+//packages/envoy/infra/nats:nats
+//packages/envoy/infra/provider:provider
+//packages/envoy/infra/provider:provider_test
+//packages/envoy/infra/render:render
+//packages/envoy/infra/render:render_test
+//packages/envoy/infra/routes:routes
+//packages/envoy/infra/routes:routes_test
+//packages/envoy/infra/seed:seed
+//packages/envoy/infra/seed:seed_test
+//packages/envoy/internal/alonetest:alonetest
+//packages/envoy/internal/buildversion:buildversion
+//packages/envoy/internal/bus/bustest:bustest
+//packages/envoy/internal/bus/kvrecords:kvrecords
+//packages/envoy/internal/bus/kvrecords:kvrecords_test
+//packages/envoy/internal/bus/signedrecord:signedrecord
+//packages/envoy/internal/bus/signedrecord:signedrecord_test
+//packages/envoy/internal/bus:bus
+//packages/envoy/internal/bus:bus_norace_test
+//packages/envoy/internal/bus:bus_test
+//packages/envoy/internal/cipher/answer:answer
+//packages/envoy/internal/cipher/answer:answer_test
+//packages/envoy/internal/cipher/api:api
+//packages/envoy/internal/cipher/api:api_backend_count_test
+//packages/envoy/internal/cipher/api:api_test
+//packages/envoy/internal/cipher/approval:approval
+//packages/envoy/internal/cipher/approval:approval_test
+//packages/envoy/internal/cipher/awssdk:awssdk
+//packages/envoy/internal/cipher/awssdk:awssdk_test
+//packages/envoy/internal/cipher/ciphertest/podclient:podclient
+//packages/envoy/internal/cipher/ciphertest/requestseed:requestseed
+//packages/envoy/internal/cipher/ciphertest/requestseed:requestseed_lib
+//packages/envoy/internal/cipher/ciphertest:ciphertest
+//packages/envoy/internal/cipher/ciphertest:ciphertest_test
+//packages/envoy/internal/cipher/config:config
+//packages/envoy/internal/cipher/config:config_test
+//packages/envoy/internal/cipher/dispatchread:dispatchread
+//packages/envoy/internal/cipher/e2e:e2e_test
+//packages/envoy/internal/cipher/enroll/enrolltest:enrolltest
+//packages/envoy/internal/cipher/enroll:enroll
+//packages/envoy/internal/cipher/enroll:enroll_test
+//packages/envoy/internal/cipher/exchange:exchange
+//packages/envoy/internal/cipher/exchange:exchange_test
+//packages/envoy/internal/cipher/githubname:githubname
+//packages/envoy/internal/cipher/githubname:githubname_test
+//packages/envoy/internal/cipher/groups/groupstest:groupstest
+//packages/envoy/internal/cipher/groups:groups
+//packages/envoy/internal/cipher/groups:groups_test
+//packages/envoy/internal/cipher/helper:helper
+//packages/envoy/internal/cipher/helper:helper_test
+//packages/envoy/internal/cipher/hold:hold
+//packages/envoy/internal/cipher/hold:hold_test
+//packages/envoy/internal/cipher/identity/boot:boot
+//packages/envoy/internal/cipher/identity/boot:boot_test
+//packages/envoy/internal/cipher/identity/github:github
+//packages/envoy/internal/cipher/identity/github:github_test
+//packages/envoy/internal/cipher/identity/google:google
+//packages/envoy/internal/cipher/identity/google:google_test
+//packages/envoy/internal/cipher/identity/identitytest:identitytest
+//packages/envoy/internal/cipher/identity/kubernetes:kubernetes
+//packages/envoy/internal/cipher/identity/kubernetes:kubernetes_test
+//packages/envoy/internal/cipher/identity:identity
+//packages/envoy/internal/cipher/identity:identity_test
+//packages/envoy/internal/cipher/judge:judge
+//packages/envoy/internal/cipher/judge:judge_test
+//packages/envoy/internal/cipher/leasetime:leasetime
+//packages/envoy/internal/cipher/leasetime:leasetime_test
+//packages/envoy/internal/cipher/logmask:logmask
+//packages/envoy/internal/cipher/logmask:logmask_test
+//packages/envoy/internal/cipher/machine:machine
+//packages/envoy/internal/cipher/machine:machine_test
+//packages/envoy/internal/cipher/natscallout:natscallout
+//packages/envoy/internal/cipher/natscallout:natscallout_alone_test
+//packages/envoy/internal/cipher/natscallout:natscallout_test
+//packages/envoy/internal/cipher/natshold:natshold
+//packages/envoy/internal/cipher/natshold:natshold_test
+//packages/envoy/internal/cipher/netaddr:netaddr
+//packages/envoy/internal/cipher/netaddr:netaddr_test
+//packages/envoy/internal/cipher/oauth:oauth
+//packages/envoy/internal/cipher/oauth:oauth_test
+//packages/envoy/internal/cipher/oauthstore:oauthstore
+//packages/envoy/internal/cipher/oauthstore:oauthstore_test
+//packages/envoy/internal/cipher/oauthwire:oauthwire
+//packages/envoy/internal/cipher/oauthwire:oauthwire_test
+//packages/envoy/internal/cipher/placeholder:placeholder
+//packages/envoy/internal/cipher/policy/policytest:policytest
+//packages/envoy/internal/cipher/policy:policy
+//packages/envoy/internal/cipher/policy:policy_test
+//packages/envoy/internal/cipher/projectaccess/projectaccesstest:projectaccesstest
+//packages/envoy/internal/cipher/projectaccess:projectaccess
+//packages/envoy/internal/cipher/projectaccess:projectaccess_test
+//packages/envoy/internal/cipher/projectrepos:projectrepos
+//packages/envoy/internal/cipher/projectrepos:projectrepos_test
+//packages/envoy/internal/cipher/proof:proof
+//packages/envoy/internal/cipher/proof:proof_test
+//packages/envoy/internal/cipher/proxy:proxy
+//packages/envoy/internal/cipher/proxy:proxy_test
+//packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest
+//packages/envoy/internal/cipher/proxyrules/proxyrulestest:proxyrulestest_test
+//packages/envoy/internal/cipher/proxyrules:proxyrules
+//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
+//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
+//packages/envoy/internal/cipher/proxyrules:proxyrules_test
+//packages/envoy/internal/cipher/record:record
+//packages/envoy/internal/cipher/record:record_test
+//packages/envoy/internal/cipher/requests:requests
+//packages/envoy/internal/cipher/requests:requests_test
+//packages/envoy/internal/cipher/reread:reread
+//packages/envoy/internal/cipher/reread:reread_test
+//packages/envoy/internal/cipher/rulehost:rulehost
+//packages/envoy/internal/cipher/rulehost:rulehost_test
+//packages/envoy/internal/cipher/secrets:secrets
+//packages/envoy/internal/cipher/secrets:secrets_test
+//packages/envoy/internal/cipher/secretstore/aws/awstest:awstest
+//packages/envoy/internal/cipher/secretstore/aws/awstest:awstest_test
+//packages/envoy/internal/cipher/secretstore/aws:aws
+//packages/envoy/internal/cipher/secretstore/aws:aws_test
+//packages/envoy/internal/cipher/secretstore/backends:backends
+//packages/envoy/internal/cipher/secretstore/backends:backends_test
+//packages/envoy/internal/cipher/secretstore/gcp/gcptest:gcptest
+//packages/envoy/internal/cipher/secretstore/gcp:gcp
+//packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test
+//packages/envoy/internal/cipher/secretstore/gcp:gcp_test
+//packages/envoy/internal/cipher/secretstore/memory:memory
+//packages/envoy/internal/cipher/secretstore/memory:memory_test
+//packages/envoy/internal/cipher/secretstore/secretstoretest:secretstoretest
+//packages/envoy/internal/cipher/secretstore/secretstoretest:secretstoretest_test
+//packages/envoy/internal/cipher/secretstore:secretstore
+//packages/envoy/internal/cipher/secretstore:secretstore_test
+//packages/envoy/internal/cipher/settingsfields:settingsfields
+//packages/envoy/internal/cipher/settingsfields:settingsfields_test
+//packages/envoy/internal/cipher/store/storetest:storetest
+//packages/envoy/internal/cipher/store/storetest:storetest_test
+//packages/envoy/internal/cipher/store:store
+//packages/envoy/internal/cipher/store:store_test
+//packages/envoy/internal/cipher/wake:wake
+//packages/envoy/internal/cipher/wake:wake_test
+//packages/envoy/internal/cipher/wire:wire
+//packages/envoy/internal/cipherclient/repeatprobe:repeatprobe
+//packages/envoy/internal/cipherclient:cipherclient
+//packages/envoy/internal/cipherclient:cipherclient_test
+//packages/envoy/internal/ciphertoken/ciphertokentest:ciphertokentest
+//packages/envoy/internal/ciphertoken:ciphertoken
+//packages/envoy/internal/ciphertoken:ciphertoken_test
+//packages/envoy/internal/cistore:cistore
+//packages/envoy/internal/cistore:cistore_alone_test
+//packages/envoy/internal/cistore:cistore_test
+//packages/envoy/internal/clock/clocktest:clocktest
+//packages/envoy/internal/clock/clocktest:clocktest_test
+//packages/envoy/internal/clock:clock
+//packages/envoy/internal/clock:clock_test
+//packages/envoy/internal/cmdtest:cmdtest
+//packages/envoy/internal/cmdtest:cmdtest_test
+//packages/envoy/internal/config:config
+//packages/envoy/internal/config:config_test
+//packages/envoy/internal/contracts:contracts
+//packages/envoy/internal/contracts:contracts_test
+//packages/envoy/internal/cputest:cputest
+//packages/envoy/internal/cputest:cputest_test
+//packages/envoy/internal/ctxlock:ctxlock
+//packages/envoy/internal/ctxlock:ctxlock_test
+//packages/envoy/internal/dedupe:dedupe
+//packages/envoy/internal/dedupe:dedupe_test
+//packages/envoy/internal/dispatch/access:access
+//packages/envoy/internal/dispatch/access:access_test
+//packages/envoy/internal/dispatch/accesslog/accesslogtest:accesslogtest
+//packages/envoy/internal/dispatch/accesslog:accesslog
+//packages/envoy/internal/dispatch/accesslog:accesslog_test
+//packages/envoy/internal/dispatch/agentstream:agentstream
+//packages/envoy/internal/dispatch/agentstream:agentstream_test
+//packages/envoy/internal/dispatch/answerswindow:answerswindow
+//packages/envoy/internal/dispatch/api/apicode:apicode
+//packages/envoy/internal/dispatch/api/apicode:apicode_test
+//packages/envoy/internal/dispatch/api/apitest:apitest
+//packages/envoy/internal/dispatch/api:api
+//packages/envoy/internal/dispatch/api:api_alone_test
+//packages/envoy/internal/dispatch/api:api_claim_model_test
+//packages/envoy/internal/dispatch/api:api_group1_test
+//packages/envoy/internal/dispatch/api:api_group2_test
+//packages/envoy/internal/dispatch/api:api_norace_test
+//packages/envoy/internal/dispatch/api:api_pg_stat_test
+//packages/envoy/internal/dispatch/api:api_source_guards_test
+//packages/envoy/internal/dispatch/api:api_test
+//packages/envoy/internal/dispatch/architecture/notes:notes
+//packages/envoy/internal/dispatch/architecture/notes:notes_test
+//packages/envoy/internal/dispatch/architecture:architecture
+//packages/envoy/internal/dispatch/architecture:architecture_alone_test
+//packages/envoy/internal/dispatch/architecture:architecture_test
+//packages/envoy/internal/dispatch/asks:asks
+//packages/envoy/internal/dispatch/asks:asks_test
+//packages/envoy/internal/dispatch/asof:asof
+//packages/envoy/internal/dispatch/asof:asof_test
+//packages/envoy/internal/dispatch/auth:auth
+//packages/envoy/internal/dispatch/auth:auth_test
+//packages/envoy/internal/dispatch/benchtime:benchtime
+//packages/envoy/internal/dispatch/benchtime:benchtime_test
+//packages/envoy/internal/dispatch/bytelru:bytelru
+//packages/envoy/internal/dispatch/bytelru:bytelru_test
+//packages/envoy/internal/dispatch/cipher:cipher
+//packages/envoy/internal/dispatch/cipher:cipher_test
+//packages/envoy/internal/dispatch/cireconcile:cireconcile
+//packages/envoy/internal/dispatch/cireconcile:cireconcile_test
+//packages/envoy/internal/dispatch/cmd/seed-issue-shape:seed-issue-shape_test
+//packages/envoy/internal/dispatch/config:config
+//packages/envoy/internal/dispatch/config:config_test
+//packages/envoy/internal/dispatch/dashboard:dashboard
+//packages/envoy/internal/dispatch/dashboard:dashboard_test
+//packages/envoy/internal/dispatch/delivery/citebody:citebody
+//packages/envoy/internal/dispatch/delivery/citebody:citebody_test
+//packages/envoy/internal/dispatch/delivery/deliveryseed:deliveryseed
+//packages/envoy/internal/dispatch/delivery/deliverytest:deliverytest
+//packages/envoy/internal/dispatch/delivery/measures:measures
+//packages/envoy/internal/dispatch/delivery/measures:measures_test
+//packages/envoy/internal/dispatch/delivery:delivery
+//packages/envoy/internal/dispatch/delivery:delivery_alone_test
+//packages/envoy/internal/dispatch/delivery:delivery_test
+//packages/envoy/internal/dispatch/deliveryaudit:deliveryaudit
+//packages/envoy/internal/dispatch/deliveryaudit:deliveryaudit_test
+//packages/envoy/internal/dispatch/docs/crafted:crafted
+//packages/envoy/internal/dispatch/docs/docstest/newerversion:newerversion
+//packages/envoy/internal/dispatch/docs/docstest:docstest
+//packages/envoy/internal/dispatch/docs/docstest:docstest_test
+//packages/envoy/internal/dispatch/docs:docs
+//packages/envoy/internal/dispatch/docs:docs_alone_test
+//packages/envoy/internal/dispatch/docs:docs_group1_test
+//packages/envoy/internal/dispatch/docs:docs_group2_test
+//packages/envoy/internal/dispatch/docs:docs_norace_test
+//packages/envoy/internal/dispatch/docs:docs_test
+//packages/envoy/internal/dispatch/duty:duty
+//packages/envoy/internal/dispatch/duty:duty_alone_test
+//packages/envoy/internal/dispatch/duty:duty_test
+//packages/envoy/internal/dispatch/embed/embedtest:embedtest
+//packages/envoy/internal/dispatch/embed:embed
+//packages/envoy/internal/dispatch/embed:embed_test
+//packages/envoy/internal/dispatch/embedqueue:embedqueue
+//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test
+//packages/envoy/internal/dispatch/embedqueue:embedqueue_test
+//packages/envoy/internal/dispatch/envoy:envoy
+//packages/envoy/internal/dispatch/envoy:envoy_test
+//packages/envoy/internal/dispatch/evals/independent/cmd:cmd
+//packages/envoy/internal/dispatch/evals/independent/cmd:cmd_lib
+//packages/envoy/internal/dispatch/evals/independent:independent
+//packages/envoy/internal/dispatch/evals/independent:independent_test
+//packages/envoy/internal/dispatch/events:events
+//packages/envoy/internal/dispatch/events:events_test
+//packages/envoy/internal/dispatch/files/filestest:filestest
+//packages/envoy/internal/dispatch/files:files
+//packages/envoy/internal/dispatch/files:files_test
+//packages/envoy/internal/dispatch/githubapi:githubapi
+//packages/envoy/internal/dispatch/githubapi:githubapi_test
+//packages/envoy/internal/dispatch/githubapp/githubapptest:githubapptest
+//packages/envoy/internal/dispatch/githubapp/githubapptest:githubapptest_test
+//packages/envoy/internal/dispatch/githubapp/ratelimit:ratelimit
+//packages/envoy/internal/dispatch/githubapp/ratelimit:ratelimit_test
+//packages/envoy/internal/dispatch/githubapp:githubapp
+//packages/envoy/internal/dispatch/githubapp:githubapp_test
+//packages/envoy/internal/dispatch/githubreads:githubreads
+//packages/envoy/internal/dispatch/githubreads:githubreads_test
+//packages/envoy/internal/dispatch/graphcensus/censustest:censustest
+//packages/envoy/internal/dispatch/graphcensus:graphcensus
+//packages/envoy/internal/dispatch/graphcensus:graphcensus_test
+//packages/envoy/internal/dispatch/graphstore/graphstoretest:graphstoretest
+//packages/envoy/internal/dispatch/graphstore:graphstore
+//packages/envoy/internal/dispatch/graphstore:graphstore_test
+//packages/envoy/internal/dispatch/horizontest:horizontest
+//packages/envoy/internal/dispatch/horizontest:horizontest_test
+//packages/envoy/internal/dispatch/identity:identity
+//packages/envoy/internal/dispatch/identity:identity_test
+//packages/envoy/internal/dispatch/itemblocks:itemblocks
+//packages/envoy/internal/dispatch/itemblocks:itemblocks_test
+//packages/envoy/internal/dispatch/legion/legionbench/cmd:cmd
+//packages/envoy/internal/dispatch/legion/legionbench/cmd:cmd_lib
+//packages/envoy/internal/dispatch/legion/legionbench:legionbench
+//packages/envoy/internal/dispatch/legion/legiontest:legiontest
+//packages/envoy/internal/dispatch/legion/legiontest:legiontest_test
+//packages/envoy/internal/dispatch/legion/metrics:metrics
+//packages/envoy/internal/dispatch/legion/metrics:metrics_test
+//packages/envoy/internal/dispatch/legion:legion
+//packages/envoy/internal/dispatch/legion:legion_test
+//packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd
+//packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd_lib
+//packages/envoy/internal/dispatch/legionfacts/independent/cmd:cmd_test
+//packages/envoy/internal/dispatch/legionfacts/independent:independent
+//packages/envoy/internal/dispatch/legionfacts/independent:independent_test
+//packages/envoy/internal/dispatch/legionfacts:legionfacts
+//packages/envoy/internal/dispatch/legionfacts:legionfacts_test
+//packages/envoy/internal/dispatch/mergewindow/conflicts:conflicts
+//packages/envoy/internal/dispatch/mergewindow/conflicts:conflicts_test
+//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:mergewindowtest
+//packages/envoy/internal/dispatch/mergewindow:mergewindow
+//packages/envoy/internal/dispatch/mergewindow:mergewindow_test
+//packages/envoy/internal/dispatch/model:model
+//packages/envoy/internal/dispatch/model:model_test
+//packages/envoy/internal/dispatch/outbox/copyrule:copyrule
+//packages/envoy/internal/dispatch/outbox/copyrule:copyrule_test
+//packages/envoy/internal/dispatch/outbox:outbox
+//packages/envoy/internal/dispatch/outbox:outbox_alone_test
+//packages/envoy/internal/dispatch/outbox:outbox_test
+//packages/envoy/internal/dispatch/pmdoc/heavybodies:heavybodies
+//packages/envoy/internal/dispatch/pmdoc/heavybodies:heavybodies_test
+//packages/envoy/internal/dispatch/pmdoc/pmdoctest:pmdoctest
+//packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest:schemanodestest
+//packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes
+//packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test
+//packages/envoy/internal/dispatch/pmdoc:pmdoc
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_test
+//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test
+//packages/envoy/internal/dispatch/prioritystore:prioritystore
+//packages/envoy/internal/dispatch/prioritystore:prioritystore_test
+//packages/envoy/internal/dispatch/processes:processes
+//packages/envoy/internal/dispatch/processes:processes_test
+//packages/envoy/internal/dispatch/rank:rank
+//packages/envoy/internal/dispatch/rank:rank_test
+//packages/envoy/internal/dispatch/redeliver:redeliver
+//packages/envoy/internal/dispatch/redeliver:redeliver_test
+//packages/envoy/internal/dispatch/refs/refstest:refstest
+//packages/envoy/internal/dispatch/refs:refs
+//packages/envoy/internal/dispatch/refs:refs_test
+//packages/envoy/internal/dispatch/retry:retry
+//packages/envoy/internal/dispatch/retry:retry_test
+//packages/envoy/internal/dispatch/routefile:routefile
+//packages/envoy/internal/dispatch/routefile:routefile_test
+//packages/envoy/internal/dispatch/routes:routes
+//packages/envoy/internal/dispatch/routes:routes_test
+//packages/envoy/internal/dispatch/searchorigin:searchorigin
+//packages/envoy/internal/dispatch/searchorigin:searchorigin_test
+//packages/envoy/internal/dispatch/sessionanswers:sessionanswers
+//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_test
+//packages/envoy/internal/dispatch/specform/ste:ste
+//packages/envoy/internal/dispatch/specform/ste:ste_test
+//packages/envoy/internal/dispatch/specform:specform
+//packages/envoy/internal/dispatch/specform:specform_test
+//packages/envoy/internal/dispatch/specgraph/specgraphtest:specgraphtest
+//packages/envoy/internal/dispatch/specgraph/specgraphtest:specgraphtest_test
+//packages/envoy/internal/dispatch/specgraph:specgraph
+//packages/envoy/internal/dispatch/specgraph:specgraph_test
+//packages/envoy/internal/dispatch/specreport:specreport
+//packages/envoy/internal/dispatch/specreport:specreport_test
+//packages/envoy/internal/dispatch/specresults:specresults
+//packages/envoy/internal/dispatch/specresults:specresults_test
+//packages/envoy/internal/dispatch/startup:startup
+//packages/envoy/internal/dispatch/startup:startup_test
+//packages/envoy/internal/dispatch/store/cmd/connections:connections
+//packages/envoy/internal/dispatch/store/cmd/connections:connections_lib
+//packages/envoy/internal/dispatch/store/searchtest:searchtest
+//packages/envoy/internal/dispatch/store/storetest/collabtest:collabtest
+//packages/envoy/internal/dispatch/store/storetest/collabtest:collabtest_test
+//packages/envoy/internal/dispatch/store/storetest/lockstep:lockstep
+//packages/envoy/internal/dispatch/store/storetest:storetest
+//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
+//packages/envoy/internal/dispatch/store/storetest:storetest_test
+//packages/envoy/internal/dispatch/store:store
+//packages/envoy/internal/dispatch/store:store_group1_test
+//packages/envoy/internal/dispatch/store:store_test
+//packages/envoy/internal/dispatch/testlimits:testlimits
+//packages/envoy/internal/dispatch/testlimits:testlimits_test
+//packages/envoy/internal/dispatch/text:text
+//packages/envoy/internal/dispatch/text:text_test
+//packages/envoy/internal/dispatch/texttreefill:texttreefill
+//packages/envoy/internal/dispatch/texttreefill:texttreefill_test
+//packages/envoy/internal/dispatch/texttrees:texttrees
+//packages/envoy/internal/dispatch/texttrees:texttrees_test
+//packages/envoy/internal/dispatch/textversions/textversionstest:textversionstest
+//packages/envoy/internal/dispatch/textversions:textversions
+//packages/envoy/internal/dispatch/textversions:textversions_alone_test
+//packages/envoy/internal/dispatch/textversions:textversions_test
+//packages/envoy/internal/dispatch/workflowstore:workflowstore
+//packages/envoy/internal/dispatch/workflowstore:workflowstore_test
+//packages/envoy/internal/docnumbers:docnumbers
+//packages/envoy/internal/dpopproof/dpopprooftest:dpopprooftest
+//packages/envoy/internal/dpopproof:dpopproof
+//packages/envoy/internal/envconf:envconf
+//packages/envoy/internal/envconf:envconf_test
+//packages/envoy/internal/explaintest:explaintest
+//packages/envoy/internal/explaintest:explaintest_test
+//packages/envoy/internal/fileowner:fileowner
+//packages/envoy/internal/fileowner:fileowner_test
+//packages/envoy/internal/fixtureenv:fixtureenv
+//packages/envoy/internal/fold:fold
+//packages/envoy/internal/fold:fold_test
+//packages/envoy/internal/ghrename:ghrename
+//packages/envoy/internal/ghrename:ghrename_test
+//packages/envoy/internal/githubappjwt:githubappjwt
+//packages/envoy/internal/githubtest:githubtest
+//packages/envoy/internal/googleidentity:googleidentity
+//packages/envoy/internal/googleidentity:googleidentity_test
+//packages/envoy/internal/goroutinetest:goroutinetest
+//packages/envoy/internal/goroutinetest:goroutinetest_test
+//packages/envoy/internal/holdrecord/holdrecordtest:holdrecordtest
+//packages/envoy/internal/holdrecord:holdrecord
+//packages/envoy/internal/holdrecord:holdrecord_test
+//packages/envoy/internal/id:id
+//packages/envoy/internal/integration:integration_test
+//packages/envoy/internal/kvchunk/kvchunktest:kvchunktest
+//packages/envoy/internal/kvchunk:kvchunk
+//packages/envoy/internal/kvchunk:kvchunk_test
+//packages/envoy/internal/kvwatch/kvwatchtest:kvwatchtest
+//packages/envoy/internal/kvwatch:kvwatch
+//packages/envoy/internal/kvwatch:kvwatch_test
+//packages/envoy/internal/legionagents:legionagents
+//packages/envoy/internal/legionagents:legionagents_alone_test
+//packages/envoy/internal/legionagents:legionagents_test
+//packages/envoy/internal/legionclaim:legionclaim
+//packages/envoy/internal/legionclaim:legionclaim_test
+//packages/envoy/internal/logging:logging
+//packages/envoy/internal/logging:logging_test
+//packages/envoy/internal/logtest:logtest
+//packages/envoy/internal/logtest:logtest_test
+//packages/envoy/internal/mcpbridge:mcpbridge
+//packages/envoy/internal/mcpbridge:mcpbridge_test
+//packages/envoy/internal/metrics:metrics
+//packages/envoy/internal/metrics:metrics_test
+//packages/envoy/internal/nettimeout:nettimeout
+//packages/envoy/internal/nettimeout:nettimeout_test
+//packages/envoy/internal/oauthrefusal:oauthrefusal
+//packages/envoy/internal/oauthrefusal:oauthrefusal_test
+//packages/envoy/internal/oidc/oidctest:oidctest
+//packages/envoy/internal/oidc/oidctest:oidctest_test
+//packages/envoy/internal/oidc:oidc
+//packages/envoy/internal/oidc:oidc_test
+//packages/envoy/internal/ordertest:ordertest
+//packages/envoy/internal/pglisten:pglisten
+//packages/envoy/internal/pglisten:pglisten_alone_test
+//packages/envoy/internal/pglisten:pglisten_test
+//packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
+//packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations_lib
+//packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest
+//packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test
+//packages/envoy/internal/pgmigrate:pgmigrate
+//packages/envoy/internal/pgmigrate:pgmigrate_test
+//packages/envoy/internal/principal:principal
+//packages/envoy/internal/principal:principal_test
+//packages/envoy/internal/procgroup:procgroup
+//packages/envoy/internal/procgroup:procgroup_test
+//packages/envoy/internal/ratelimit:ratelimit
+//packages/envoy/internal/ratelimit:ratelimit_test
+//packages/envoy/internal/redact:redact
+//packages/envoy/internal/redact:redact_test
+//packages/envoy/internal/redirects:redirects
+//packages/envoy/internal/roles:roles
+//packages/envoy/internal/roles:roles_test
+//packages/envoy/internal/routing:routing
+//packages/envoy/internal/routing:routing_test
+//packages/envoy/internal/runnerlog:runnerlog
+//packages/envoy/internal/runnerlog:runnerlog_test
+//packages/envoy/internal/serverwait:serverwait
+//packages/envoy/internal/serverwait:serverwait_test
+//packages/envoy/internal/session:session
+//packages/envoy/internal/session:session_test
+//packages/envoy/internal/shapetest:shapetest
+//packages/envoy/internal/shellword:shellword
+//packages/envoy/internal/shellword:shellword_test
+//packages/envoy/internal/smoke/systemroots:systemroots
+//packages/envoy/internal/smoke/systemroots:systemroots_lib
+//packages/envoy/internal/smoke:smoke_test
+//packages/envoy/internal/stacktest:stacktest
+//packages/envoy/internal/stacktest:stacktest_test
+//packages/envoy/internal/store:store
+//packages/envoy/internal/store:store_test
+//packages/envoy/internal/testbaseline:testbaseline
+//packages/envoy/internal/testcleanup:testcleanup
+//packages/envoy/internal/testcleanup:testcleanup_test
+//packages/envoy/internal/testnats/cmd/calloutd:calloutd
+//packages/envoy/internal/testnats/cmd/calloutd:calloutd_lib
+//packages/envoy/internal/testnats/cmd/natsd:natsd
+//packages/envoy/internal/testnats/cmd/natsd:natsd_lib
+//packages/envoy/internal/testnats/cmd/natsd:natsd_test
+//packages/envoy/internal/testnats/cmd/refillrig:refillrig
+//packages/envoy/internal/testnats/cmd/refillrig:refillrig_lib
+//packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test
+//packages/envoy/internal/testnats/hooktest:hooktest
+//packages/envoy/internal/testnats/hooktest:hooktest_test
+//packages/envoy/internal/testnats:testnats
+//packages/envoy/internal/testnats:testnats_test
+//packages/envoy/internal/testpg/testdb:testdb
+//packages/envoy/internal/testpg/testdb:testdb_test
+//packages/envoy/internal/testpg:testpg
+//packages/envoy/internal/testport:testport
+//packages/envoy/internal/testport:testport_test
+//packages/envoy/internal/tests3:tests3
+//packages/envoy/internal/tests3:tests3_test
+//packages/envoy/internal/testsocks5:testsocks5
+//packages/envoy/internal/testtmp:testtmp
+//packages/envoy/internal/testtmp:testtmp_test
+//packages/envoy/internal/testwait:testwait
+//packages/envoy/internal/testwait:testwait_test
+//packages/envoy/internal/textcheck:textcheck
+//packages/envoy/internal/textcheck:textcheck_test
+//packages/envoy/internal/tlsalert/tlsalerttest:tlsalerttest
+//packages/envoy/internal/tlsalert:tlsalert
+//packages/envoy/internal/tlsalert:tlsalert_test
+//packages/envoy/internal/verify:verify
+//packages/envoy/internal/verify:verify_test
+//packages/envoy/internal/webhook:webhook
+//packages/envoy/internal/webhook:webhook_test
+//packages/envoy/internal/weborigin:weborigin
+//packages/envoy/internal/weborigin:weborigin_test
+//packages/envoy/internal/wirecheck:wirecheck
+//packages/envoy/internal/wirecheck:wirecheck_test
+//packages/envoy/legiontasks:legiontasks
+//packages/envoy/legiontasks:legiontasks_test
+//packages/envoy/listenerwire:listenerwire
+//packages/envoy/listenerwire:listenerwire_test
+//packages/envoy/listenfd:listenfd
+//packages/envoy/listenfd:listenfd_test
+//packages/envoy/loadtest/browsertype:browsertype
+//packages/envoy/loadtest/browsertype:browsertype_lib
+//packages/envoy/loadtest/browsertype:browsertype_test
+//packages/envoy/loadtest/listenerclient:listenerclient
+//packages/envoy/loadtest/listenerclient:listenerclient_test
+//packages/envoy/loadtest:loadtest
+//packages/envoy/loadtest:loadtest_alone_test
+//packages/envoy/loadtest:loadtest_lib
+//packages/envoy/loadtest:loadtest_test
+//packages/envoy/lockwaittest:lockwaittest
+//packages/envoy/migrationid:migrationid
+//packages/envoy/migrationid:migrationid_test
+//packages/envoy/modelreplay/fixturelock:fixturelock
+//packages/envoy/modelreplay/fixturelock:fixturelock_test
+//packages/envoy/modelreplay:modelreplay
+//packages/envoy/modelreplay:modelreplay_test
+//packages/envoy/natsconn:natsconn
+//packages/envoy/natsconn:natsconn_test
+//packages/envoy/natscred:natscred
+//packages/envoy/natscred:natscred_test
+//packages/envoy/natsgrant:natsgrant
+//packages/envoy/natsgrant:natsgrant_test
+//packages/envoy/natsurl:natsurl
+//packages/envoy/natsurl:natsurl_test
+//packages/envoy/natsversion/cmd/natsfloor:natsfloor
+//packages/envoy/natsversion/cmd/natsfloor:natsfloor_lib
+//packages/envoy/natsversion/cmd/natsfloor:natsfloor_test
+//packages/envoy/natsversion:natsversion
+//packages/envoy/natsversion:natsversion_test
+//packages/envoy/pgdsn:pgdsn
+//packages/envoy/pgdsn:pgdsn_test
+//packages/envoy/programfile:programfile
+//packages/envoy/programfile:programfile_test
+//packages/envoy/roleholder:roleholder
+//packages/envoy/roleholder:roleholder_test
+//packages/envoy/scripts:callout_check_go_srcs
+//packages/envoy/scripts:callout_check_stack_test
+//packages/envoy/scripts:database_skips_go_srcs
+//packages/envoy/scripts:database_skips_test
+//packages/envoy/scripts:e2e_local_go_srcs
+//packages/envoy/scripts:e2e_local_test
+//packages/envoy/scripts:e2e_refill
+//packages/envoy/scripts:e2e_refill_go_srcs
+//packages/envoy/scripts:forced_order_daemon_test
+//packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+//packages/envoy/scripts:forced_order_go_srcs
+//packages/envoy/scripts:forced_order_linked_test
+//packages/envoy/scripts:forced_order_v2_10_29_test
+//packages/envoy/scripts:forced_order_v2_15_3_test
+//packages/envoy/sessiontiming:sessiontiming
+//packages/envoy/steprecord:steprecord
+//packages/envoy/steprecord:steprecord_test
+//packages/envoy/subjectforms:subjectforms
+//packages/envoy/testcheckout:testcheckout
+//packages/envoy/testexec:testexec
+//packages/envoy/testexec:testexec_test
+//packages/envoy/testnatscallout:testnatscallout
+//packages/envoy/testnatsimages:testnatsimages
+//packages/envoy/testnatsinprocess:testnatsinprocess
+//packages/envoy/testparallel:testparallel
+//packages/envoy/testparallel:testparallel_test
+//packages/envoy/testpool:testpool
+//packages/envoy/testpool:testpool_test
+//packages/envoy/tlstimeout/tlstimeouttest:tlstimeouttest
+//packages/envoy/tlstimeout:tlstimeout
+//packages/envoy/tlstimeout:tlstimeout_test
+//packages/envoy:ci_report_go_srcs
+//packages/envoy:ci_results_stack_go_srcs
+//packages/envoy:dispatch_e2e_binaries
+//packages/envoy:dispatch_stack_go_srcs
+//packages/envoy:envoy_stack_go_srcs
+//packages/envoy:go_vet_cipher_no_github
+//packages/envoy:go_vet_cipher_no_google
+//packages/envoy:go_vet_cipher_no_kubernetes
+//packages/envoy:go_vet_darwin
+//packages/envoy:go_vet_modellive_agentloop
+//packages/envoy:go_vet_moto_cipher
+//packages/envoy:listener_go_srcs
+//packages/envoy:merge_window_image
+//packages/envoy:nats_credential_go_srcs
+//packages/envoy:pi_legion_go_srcs
+//packages/pi-envoy:bun_test_role_topics
+//packages/pi-envoy:bun_test_stall
+//packages/pi-envoy:smoke_role_takeover
+//packages/pi-legion:bun_test
+//scripts/e2e/lib:bun_test
+//scripts/e2e/lib:bun_test_nats_image
+//scripts/e2e/lib:bun_test_worker_tar
+//scripts:stage1_go_srcs
+//scripts:stage1_skeleton_test
+//tools/models/cmd/models:models
+//tools/models/cmd/models:models_lib
+//tools/models/cmd/models:models_test
+//tools/models/internal/buildjob:buildjob
+//tools/models/internal/checker:checker
+//tools/models/internal/checker:checker_test
+//tools/models/internal/manifest:manifest
+//tools/models/internal/manifest:manifest_test
+//tools/models/internal/modeltools:modeltools
+//tools/models/internal/modeltools:modeltools_test
+//tools/models/internal/report:report
+//tools/models/internal/report:report_test
+//tools/models/internal/runner:runner
+//tools/models/internal/runner:runner_test
+//tools/models/internal/selection:selection
+//tools/models/internal/selection:selection_test
+//tools/models/internal/verdict:verdict
+//tools/models/internal/verdict:verdict_test
+//tools/quality/cmd/quality:quality
+//tools/quality/cmd/quality:quality_lib
+//tools/quality/cmd/quality:quality_test
+//tools/quality/internal/busy:busy
+//tools/quality/internal/busy:busy_test
+//tools/quality/internal/census:census
+//tools/quality/internal/census:census_test
+//tools/quality/internal/diag:diag
+//tools/quality/internal/diag:diag_test
+//tools/quality/internal/gitx:gitx
+//tools/quality/internal/gitx:gitx_test
+//tools/quality/internal/plant:plant
+//tools/quality/internal/plant:plant_test
+//tools/quality/internal/replay:replay
+//tools/quality/internal/replay:replay_test
+//tools/quality/internal/report:report
+//tools/quality/internal/report:report_test
+//tools/quality/internal/run:run
+//tools/quality/internal/run:run_test
+//tools/quality/internal/runs:runs
+//tools/quality/internal/runs:runs_test
+//tools/quality/internal/testgit:testgit
+//tools/quality/internal/textout:textout
+//tools/quality/internal/textout:textout_test
+//tools/quality/internal/tools:tools
+//tools/quality/internal/tools:tools_test
