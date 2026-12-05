@@ -372,12 +372,16 @@ func TestAWriteTheServerAppliedButAnsweredTimedOutIsLaunchedUncharged(t *testing
 
 // relabelSandbox is a Sandbox an issue's old tree left, Suspended and labelled with that tree, which
 // a launch of the issue in testTree relabels (ensureSandbox); answer answers each relabel patch sent,
-// counted from 1.
+// counted from 1. The Sandbox already reports itself suspended, as one its old tree left long ago
+// does, so the controller stand-in writes no status to it (reportSuspended). That write would give
+// the Sandbox a new resourceVersion between the launch's read and its relabel, and fail the
+// relabel's fence for a reason no row here means.
 func relabelSandbox(t *testing.T, answer func(sent int32, a k8stesting.Action) (bool, k8sruntime.Object, error)) (*rig, *atomic.Int32) {
 	t.Helper()
 	name := SandboxName(workerToken)
 	old := map[string]string{labelProject: testProject, labelTree: "LEGION-100", labelIssue: testTree}
-	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-moved", modeSuspended, old)})
+	suspended := condition(conditionSuspended, string(metav1.ConditionTrue), "PodTerminated", 2)
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-moved", modeSuspended, old, suspended)})
 	var sent atomic.Int32
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		if !strings.Contains(string(a.(k8stesting.PatchAction).GetPatch()), labelPatchPath(labelTree)) {
