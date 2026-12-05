@@ -334,6 +334,10 @@ Stored entries together are limited to 256 MiB, with least-recently-used entries
 A larger answer still streams to gh in full and is not stored.
 A marker records that a cache write is in progress.
 After an interrupted write, the next store sees the marker, removes abandoned temporary files and recounts stored bytes under the cache lock.
+Once an eligible body has fully streamed, its cache store uses a separate five-second deadline, independent of gh's hangup or relay shutdown.
+This lets concurrent pod cache writers finish without waiting forever on a stuck lock.
+The call waits for that store before its final counts and temporary-directory cleanup; a missed deadline counts as a cache error.
+Upstream work, cache invalidation and last-use updates still end with the request's context.
 Cache read or write errors do not fail the GitHub call.
 
 `github_session_rest_budget` sets each session's positive hourly REST allowance, default 1,500 (see the setting below).
@@ -341,7 +345,7 @@ Before a counted REST request, the process reserves one call under a directory-w
 It keeps each session's hour and count in `$XDG_STATE_HOME/legion-gh/budget/<session>.json`, or under `$HOME/.local/state` when XDG_STATE_HOME is unset.
 Unreadable or unwritable budget state refuses the request rather than assuming free allowance.
 On a known 304 or no answer, the process refunds the reservation, even after cancellation if the lock is free.
-Lock waits end with the request's context.
+Budget lock waits end with the request's context.
 If a refund cannot take a contended lock before cancellation or the request's deadline, the process conservatively keeps the reservation and writes a diagnostic.
 GET /rate_limit, GraphQL and other hosts do not reserve one.
 Reservations and refunds use the UTC clock hour, and a late refund does not change the new hour's count.

@@ -332,7 +332,7 @@ func TestCurlRequestHookStopsAtItsDeadlineWhileTheBudgetLockIsHeld(t *testing.T)
 
 func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []string{"store", "touch", "invalidate", "corrupt", "expire"} {
+	for _, operation := range []string{"touch", "invalidate", "corrupt", "expire"} {
 		for _, canceled := range []bool{true, false} {
 			t.Run(operation+"/canceled="+strconv.FormatBool(canceled), func(t *testing.T) {
 				t.Parallel()
@@ -359,20 +359,12 @@ func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 				finished := make(chan struct{})
 				go func() {
 					defer close(finished)
-					uri := "/locked"
-					if operation == "store" {
-						uri = "/new"
-					}
-					read := cache.request(ghCacheBoundaryRequest(t, uri).WithContext(tracked), func() { cacheErrors++ })
+					read := cache.request(ghCacheBoundaryRequest(t, "/locked").WithContext(tracked), func() { cacheErrors++ })
 					switch operation {
 					case "touch":
 						_, _ = read.response(&http.Response{StatusCode: http.StatusNotModified, Header: http.Header{}, Body: http.NoBody})
 					case "invalidate":
 						_, _ = read.response(&http.Response{StatusCode: http.StatusInternalServerError, Header: http.Header{}, Body: http.NoBody})
-					case "store":
-						_, capture := read.response(&http.Response{StatusCode: http.StatusOK, Header: ghRelayOK().Headers, ContentLength: 3, Body: http.NoBody})
-						_, _ = capture.Write([]byte("new"))
-						capture.store()
 					}
 				}()
 				testwait.Receive(t, "the cache mutation to wait for the other process's lock", tracked.waiting)
@@ -391,12 +383,6 @@ func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 					if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
 						t.Errorf("canceled cache mutation changed the held writer's entry: %v", err)
 					}
-					if operation == "store" {
-						newPath := filepath.Join(cache.dir, ghCacheKey(ghCacheBoundaryRequest(t, "/new")))
-						if _, err := os.Stat(newPath); !os.IsNotExist(err) {
-							t.Errorf("canceled store persisted a new answer: %v", err)
-						}
-					}
 				} else {
 					// Negative control: each mutation completes after the holder releases.
 					held.release()
@@ -404,9 +390,7 @@ func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 					if operation != "corrupt" && cacheErrors != 0 {
 						t.Errorf("released cache mutation failed: %d errors", cacheErrors)
 					}
-					if operation == "store" {
-						ghCacheBoundaryHit(t, cache, "/new", "new")
-					} else if operation != "touch" {
+					if operation != "touch" {
 						if _, err := os.Stat(path); !os.IsNotExist(err) {
 							t.Errorf("released mutation kept an invalid entry: %v", err)
 						}
@@ -414,6 +398,133 @@ func TestTheCacheLockWaitEndsWithItsRequest(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
+	t.Parallel()
+	for _, expired := range []bool{false, true} {
+		t.Run("deadline="+strconv.FormatBool(expired), func(t *testing.T) {
+			t.Parallel()
+			body := strings.Repeat("x", 256<<10)
+			upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("ETag", ghRelayETag)
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				// Flush the last bytes before the handler waits to store them.
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, body)
+			})
+			relays, config := ghRelayPeer(t, roots)
+			call := newGhCallRecord(nil)
+			relays.countWith(call)
+			requestContext := make(chan context.Context, 1)
+			relays.observe = func(kind ghCallKind, request *http.Request, response *http.Response, err error) {
+				call.observe(kind, request, response, err)
+				requestContext <- request.Context()
+			}
+			child := relays.children[0]
+			child.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+			}
+			cache := ghCacheBoundary(t)
+			relays.cache = cache
+			waiting := make(chan struct{})
+			type finalization struct {
+				ctx  context.Context
+				pass func(error)
+			}
+			started := make(chan finalization, 1)
+			cache.finalizeContext = func(parent context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+				if bound != ghCacheFinalizeBound {
+					t.Errorf("finalization bound = %s, want %s", bound, ghCacheFinalizeBound)
+				}
+				if _, hasDeadline := parent.Deadline(); hasDeadline || parent.Done() != nil || parent.Err() != nil {
+					t.Error("completed store inherited the HTTP request's cancellation or deadline")
+				}
+				deadline, pass, cancel := testwait.StandInDeadline(parent)
+				t.Cleanup(cancel)
+				started <- finalization{deadline, pass}
+				return &ghLockWaitContext{Context: deadline, waiting: waiting}, cancel
+			}
+			held := ghHoldRelayLock(t, cache.dir)
+			conn, err := net.Dial("unix", ghRelaySocket(t, config))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			request := ghCacheBoundaryRequest(t, "/repos/acme/widgets/pulls")
+			request.Close = true
+			if err := request.Write(conn); err != nil {
+				t.Fatal(err)
+			}
+			type answer struct {
+				body []byte
+				err  error
+			}
+			received := make(chan answer, 1)
+			go func() {
+				response, err := http.ReadResponse(bufio.NewReader(conn), request)
+				if err != nil {
+					received <- answer{err: err}
+					return
+				}
+				defer response.Body.Close()
+				data, err := io.ReadAll(response.Body)
+				received <- answer{data, err}
+			}()
+			finalizing := testwait.Receive(t, "the completed answer to start finalization", started)
+			testwait.Receive(t, "the completed store to find the other process's lock held", waiting)
+			got := testwait.Receive(t, "gh to receive the complete answer while its store waits", received)
+			if got.err != nil || string(got.body) != body {
+				t.Fatalf("streamed answer has %d bytes, want %d: %v", len(got.body), len(body), got.err)
+			}
+			ctx := testwait.Receive(t, "the observed upstream request's context", requestContext)
+			closed := make(chan struct{})
+			go func() { relays.close(); close(closed) }()
+			testwait.Receive(t, "relay shutdown to cancel its HTTP request", ctx.Done())
+			if err := finalizing.ctx.Err(); err != nil {
+				t.Fatalf("HTTP cancellation ended completed-body finalization: %v", err)
+			}
+			select {
+			case <-closed:
+				t.Fatal("relay shutdown returned before completed-body finalization")
+			default:
+			}
+			if _, err := os.Stat(relays.dir); err != nil {
+				t.Fatalf("relay directory removed before finalization: %v", err)
+			}
+			wantErrors := float64(0)
+			if expired {
+				finalizing.pass(context.DeadlineExceeded)
+				wantErrors = 1
+			} else {
+				// Negative control: the same held lock permits storage before the deadline.
+				held.release()
+			}
+			testwait.Receive(t, "finalization to finish before relay shutdown returns", closed)
+			line := ghReportLine(t, call, true)
+			if line["cache_errors"] != wantErrors {
+				t.Errorf("final counts lost the cache-store outcome: %v", line)
+			}
+			ghRelayWantTotals(t, []map[string]any{line}, 1, 0, 0)
+			if _, err := os.Stat(relays.dir); !os.IsNotExist(err) {
+				t.Errorf("relay directory survived finalization and shutdown: %v", err)
+			}
+			if expired {
+				held.requireHeld(t)
+				if !errors.Is(finalizing.ctx.Err(), context.DeadlineExceeded) {
+					t.Errorf("finalization ended without its deadline: %v", finalizing.ctx.Err())
+				}
+				if _, err := os.Stat(filepath.Join(cache.dir, ghCacheKey(request))); !os.IsNotExist(err) {
+					t.Errorf("expired finalization stored an answer: %v", err)
+				}
+			} else {
+				if !errors.Is(finalizing.ctx.Err(), context.Canceled) {
+					t.Errorf("successful finalization did not release its context: %v", finalizing.ctx.Err())
+				}
+				ghCacheBoundaryHit(t, cache, request.URL.RequestURI(), body)
+			}
+		})
 	}
 }
 

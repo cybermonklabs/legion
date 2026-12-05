@@ -290,6 +290,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	if _, err := io.Copy(body, response.Body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
+	// Stay in this handler: close waits for finalization before final counts and cleanup.
 	capture.store()
 	for name, values := range response.Trailer {
 		w.Header()[name] = values

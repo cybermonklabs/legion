@@ -31,6 +31,8 @@ const (
 	ghCacheTotalBound    = 256 << 20
 	ghCacheLifetime      = time.Hour
 	ghCacheMetadataBound = http.DefaultMaxHeaderBytes
+	// Let concurrent pod writers finish, but cap a completed answer's wait on a stuck lock.
+	ghCacheFinalizeBound = 5 * time.Second
 	// Version, stored Unix seconds and a GCM nonce. All are authenticated additional data.
 	ghCacheHeaderSize = 1 + 8 + 12
 	ghCacheTagSize    = 16
@@ -46,6 +48,8 @@ type ghRelayCache struct {
 	uid                     int
 	now                     func() time.Time
 	answerBound, totalBound int64
+	// Tests advance the completed store's deadline only after it finds a held lock.
+	finalizeContext func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 func newGhRelayCache() *ghRelayCache {
@@ -55,7 +59,7 @@ func newGhRelayCache() *ghRelayCache {
 		dir = filepath.Join(base, "legion-gh")
 	}
 	return &ghRelayCache{dir: dir, uid: os.Getuid(), now: time.Now,
-		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound}
+		answerBound: ghCacheAnswerBound, totalBound: ghCacheTotalBound, finalizeContext: context.WithTimeout}
 }
 
 // bodyBound reserves metadata and its length before subtracting from the complete answer bound.
@@ -375,6 +379,10 @@ func (s *ghCacheCapture) store() {
 	if s == nil || s.data == nil {
 		return
 	}
+	// gh can close after the last byte, and relay shutdown cancels its HTTP context.
+	// Only finalization gets this bound; upstream work and invalidations keep the request context.
+	ctx, cancel := s.read.cache.finalizeContext(context.WithoutCancel(s.read.ctx), ghCacheFinalizeBound)
+	defer cancel()
 	// Transport fills trailer values at EOF, after the initial metadata was encoded.
 	if len(s.answer.Trailer) != 0 {
 		var err error
@@ -403,7 +411,7 @@ func (s *ghCacheCapture) store() {
 		return
 	}
 	s.data = s.read.seal.Seal(s.data[:ghCacheHeaderSize], s.data[9:ghCacheHeaderSize], s.data[ghCacheHeaderSize:], s.data[:ghCacheHeaderSize])
-	s.read.failed(s.read.cache.store(s.read.ctx, s.read.name, s.data))
+	s.read.failed(s.read.cache.store(ctx, s.read.name, s.data))
 }
 
 // withLock serializes stores, the recorded total and eviction across processes. Open the
