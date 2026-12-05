@@ -93,8 +93,8 @@ lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo
 os/user build other files without cgo, so they and every package above them have other keys, and
 on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
-(envoy-smoke, which compiles the smoke tests in packages/envoy's own workspace, and
-envoy-infra's host live tests and plugin in the infra
+(envoy-smoke, whose three go commands build in two workspaces: the smoke test in packages/envoy's
+own, envoy-infra's host live tests and plugin in the infra
 module's; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
@@ -343,8 +343,8 @@ about 3 GB of it. The restore's time is the unpacking: 42 of its 49 s in job 140
 download 7. Two
 restores into one module cache do not both land
 (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
-At the time, the job's own entry, built from nothing with its three go commands, was 592 MB:
-1,095 MB of modules and 3,088 MB of build cache.
+The job's own entry, built from nothing with its three go commands, is 592 MB: 1,095 MB of modules
+and 3,088 MB of build cache.
 
 Measured on CI's runner, ubuntu-24.04, in scratch runs 45994580307 and 45998597537 (branch
 probe/envoy-smoke-time, never merged). Each job ran envoy-smoke's own steps with one restore step

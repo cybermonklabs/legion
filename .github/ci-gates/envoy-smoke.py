@@ -5,20 +5,6 @@
 # of packages/envoy/internal and the RDS bundle are reads of the smoke and live tests
 # themselves. check-image-trigger-paths.sh holds the filter to the image's inputs from the
 # other side, proving the list complete; this gate proves no pattern of the filter is idle.
-TEST_COMPILE_STEP = "Compile the smoke and live test binaries beside the image build"
-TEST_COMPILE_SCRIPT = """\
-lock="$RUNNER_TEMP/test-compile.lock"
-log="$RUNNER_TEMP/test-compile.log"
-status_file="$RUNNER_TEMP/test-compile.status"
-exec 9>"$lock"
-flock 9
-# shellcheck disable=SC2016 # $1 is the inner bash's argument, expanded there
-nohup bash -c '
-  status=0
-  (cd packages/envoy && go test -c -o /dev/null -tags smoke ./internal/smoke/) || status=$?
-  (cd packages/envoy/infra && go test -c -o /dev/null -tags pulumilive ./host/) || status=$?
-  printf "%s\\n" "$status" > "$1"
-' _ "$status_file" </dev/null >"$log" 2>&1 9>&9 &"""
 GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     step_run("envoy-smoke", "Container smoke test (testcontainers)",
              "go test -tags smoke -v -timeout 5m ./internal/smoke/",
@@ -27,12 +13,6 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
              "go test -tags pulumilive -v -timeout 15m ./host/",
              INFRA, ["./host/"], tags="pulumilive"),
 ], exact=[
-    pinned_step("envoy-smoke", TEST_COMPILE_STEP, ".", TEST_COMPILE_SCRIPT, [
-        (ENVOY, ["./internal/smoke/"], "go test -c -o /dev/null -tags smoke ./internal/smoke/",
-         {"tags": "smoke", "mode": "test"}),
-        (INFRA, ["./host/"], "go test -c -o /dev/null -tags pulumilive ./host/",
-         {"tags": "pulumilive", "mode": "test"}),
-    ]),
     pinned_step("envoy-smoke", SCHEMA_STEP, INFRA, SCHEMA_SCRIPT, [
         (INFRA, ["./cmd/pulumi-resource-envoy-infra"], "go build ./cmd/pulumi-resource-envoy-infra", {"mode": "build"}),
     ]),
@@ -57,7 +37,7 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
                                    f"{at('envoy-smoke', BASE_IMAGES_STEP)} reads its FROM lines"),
     (".dockerignore", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} builds with `context: .`, so the root .dockerignore "
                       "decides which of the files below reach any COPY of that Dockerfile"),
-    (".bun-version", "`packages/envoy/docker/Dockerfile#COPY .bun-version .bun-version`, and the RUN right after it holds the bun-deps stage's own Bun to it"),
+    (".bun-version", "`packages/envoy/docker/Dockerfile#COPY .bun-version .bun-version`, and the RUN right after it holds the web stage's own Bun to it"),
     ("package.json", "`packages/envoy/docker/Dockerfile#COPY package.json bun.lock ./`"),
     ("bun.lock", "`packages/envoy/docker/Dockerfile#COPY package.json bun.lock ./`"),
     ("patches/**", "`packages/envoy/docker/Dockerfile#COPY patches patches`"),
@@ -73,9 +53,9 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     ("packages/dispatch/**", "`packages/envoy/docker/Dockerfile#COPY packages/dispatch/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/dispatch packages/dispatch` and `packages/envoy/docker/Dockerfile#RUN bun run build:web` copies the manifest and then the package, which it runs build:web in"),
     ("packages/proof-editor/**", "`packages/envoy/docker/Dockerfile#COPY packages/proof-editor/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/proof-editor/proof-sdk-*.tgz` and `packages/envoy/docker/Dockerfile#COPY packages/proof-editor packages/proof-editor` copies the manifest, the upstream tarball and then the package, which the SPA build aliases"),
     ("scripts/third-party-notices.ts", "`packages/envoy/docker/Dockerfile#COPY scripts/third-party-notices.ts`, which the SPA build writes its notices with"),
-    ("scripts/go-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#COPY scripts/go-third-party-notices.sh`, `packages/envoy/docker/Dockerfile#RUN go-third-party-notices.sh --install` and `packages/envoy/docker/Dockerfile#go-third-party-notices.sh /tmp/go-notices` copies it into the licenses and notices stages and runs it in each"),
-    ("scripts/assemble-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#scripts/assemble-third-party-notices.sh /usr/local/bin/` and `packages/envoy/docker/Dockerfile#assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES` copies it into the notices stage and runs it"),
-    # The image's src stage copies the Envoy module whole
+    ("scripts/go-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#COPY scripts/go-third-party-notices.sh`, `packages/envoy/docker/Dockerfile#RUN go-third-party-notices.sh --install` and `packages/envoy/docker/Dockerfile#go-third-party-notices.sh /tmp/go-notices` copies it and runs it twice"),
+    ("scripts/assemble-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#scripts/assemble-third-party-notices.sh /usr/local/bin/` and `packages/envoy/docker/Dockerfile#assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES` copies it and runs it"),
+    # The image's Go stage copies the Envoy module whole
     # (`packages/envoy/docker/Dockerfile#COPY packages/envoy ./`), and the held-port image's build
     # copies it whole with the envoy-infra module under it
     # (`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`).
@@ -86,8 +66,8 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     # the filter's module pattern as matching unread files without these rows, while
     # check-image-trigger-paths.sh refuses the filter without it: the read is the image
     # builds', and this is where the two checks meet. listenerwire's envelope_generated.go is
-    # among them, which the src stage then replaces with the gen stage's fresh generation
-    # (`packages/envoy/docker/Dockerfile#COPY --from=gen /repo/packages/envoy/listenerwire`).
+    # among them, which the Go stage then replaces with the web stage's fresh generation
+    # (`packages/envoy/docker/Dockerfile#COPY --from=web /repo/packages/envoy/listenerwire`).
     *[(path, "`packages/envoy/docker/Dockerfile#COPY packages/envoy ./`, and "
              "`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`")
       for path in files_but_tests(ENVOY, suffix="", tree=True, skip=(".changes",))

@@ -32,8 +32,10 @@ const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
 // make every binary in the image trust each RDS CA for every TLS connection. The probe is a small
 // static program (systemroots) built here for the image's architecture, which is this host's.
 func TestRDSBundle(t *testing.T) {
-	t.Parallel()
-	image := smokeImage(t)
+	image := os.Getenv("ENVOY_SMOKE_IMAGE")
+	if image == "" {
+		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself; see TestSmoke for the build command.")
+	}
 	ctx := context.Background()
 
 	probe := cmdtest.BuildCommand(t, cmdtest.Command{
@@ -48,10 +50,7 @@ func TestRDSBundle(t *testing.T) {
 		// The image only sleeps while the probe reads its root pool.
 		capped(1, 256),
 	)
-	// PID 1 is sleep, which installs no handler for SIGTERM, and the kernel ignores such a signal
-	// for a PID 1: a default stop waits out its whole 10-s grace (testcontainers.NewTerminateOptions)
-	// before it kills the container, and a stop timeout of 0 kills it at once.
-	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
+	testcontainers.CleanupContainer(t, container)
 	if err != nil {
 		t.Fatalf("start the image: %v", err)
 	}
