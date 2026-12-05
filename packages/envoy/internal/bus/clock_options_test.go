@@ -177,22 +177,25 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 }
 
 // WithRequestWait sets the wait of the JetStream requests nats.go runs for a client, in place of the
-// bus's ten seconds at each such request. The row reads jetStreamWait, the wait the client's call
-// sites (jetStreamOn, ensureStreamOn, newStreamMessageReads) give to nats.MaxWait; no test reads
-// the MaxWait nats.go holds, which nats.go keeps unexported. A client built without the option, or
-// with 0, answers the bus's ten seconds, and so do a zero-value client and a connection no client
+// bus's ten seconds at each such request, and two waits of the bus's own code, in place of their
+// constants. The row reads jetStreamWait, the wait the client's call sites (jetStreamOn,
+// ensureStreamOn, newStreamMessageReads) give to nats.MaxWait; no test reads the MaxWait nats.go
+// holds, which nats.go keeps unexported. It reads confirmedWait, the bound of a requestConfirmed
+// whose ctx has no deadline, and streamReadWait, the bound of the stream read SessionConsumers
+// shares (sendStreamRead). A client built without the option, or with 0, answers the bus's ten
+// seconds, ten seconds and five seconds, and so do a zero-value client and a connection no client
 // owns.
 func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	for _, row := range []struct {
-		name    string
-		options []ConnectOption
-		want    time.Duration
+		name                             string
+		options                          []ConnectOption
+		jetStream, confirmed, streamRead time.Duration
 	}{
-		{name: "without the option", want: 10 * time.Second},
-		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, want: 10 * time.Second},
-		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, want: 50 * time.Millisecond},
+		{name: "without the option", jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
+		{name: "with 0", options: []ConnectOption{WithRequestWait(0)}, jetStream: 10 * time.Second, confirmed: 10 * time.Second, streamRead: 5 * time.Second},
+		{name: "with 50ms", options: []ConnectOption{WithRequestWait(50 * time.Millisecond)}, jetStream: 50 * time.Millisecond, confirmed: 50 * time.Millisecond, streamRead: 50 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -201,16 +204,30 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(func() { closeClient(t, client) })
-			if got := client.jetStreamWait(); got != row.want {
-				t.Fatalf("the client's JetStream requests wait %s for an answer, want %s", got, row.want)
+			if got := client.jetStreamWait(); got != row.jetStream {
+				t.Fatalf("the client's JetStream requests wait %s for an answer, want %s", got, row.jetStream)
+			}
+			if got := client.confirmedWait(); got != row.confirmed {
+				t.Fatalf("the client's requests with no deadline of their own wait %s for an answer, want %s", got, row.confirmed)
+			}
+			if got := client.streamReadWait(); got != row.streamRead {
+				t.Fatalf("the client's shared stream reads wait %s for an answer, want %s", got, row.streamRead)
 			}
 		})
 	}
-	if got := (&Client{}).jetStreamWait(); got != 10*time.Second {
-		t.Fatalf("a zero-value client's JetStream requests wait %s for an answer, want 10s", got)
-	}
-	if got := clientOwning(nil).jetStreamWait(); got != 10*time.Second {
-		t.Fatalf("a connection no client owns waits %s for a stream message read, want 10s", got)
+	for _, waits := range []struct {
+		name   string
+		client *Client
+	}{{"a zero-value client", &Client{}}, {"a connection no client owns", clientOwning(nil)}} {
+		if got := waits.client.jetStreamWait(); got != 10*time.Second {
+			t.Fatalf("%s's JetStream requests wait %s for an answer, want 10s", waits.name, got)
+		}
+		if got := waits.client.confirmedWait(); got != 10*time.Second {
+			t.Fatalf("%s's requests with no deadline of their own wait %s for an answer, want 10s", waits.name, got)
+		}
+		if got := waits.client.streamReadWait(); got != 5*time.Second {
+			t.Fatalf("%s's shared stream reads wait %s for an answer, want 5s", waits.name, got)
+		}
 	}
 }
 
@@ -391,13 +408,24 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			}
 		}},
 		{name: "the largest value's read", call: func(t *testing.T, conn *nats.Conn, _ *testnats.Server) func() error {
-			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, newStuckStreams(conn))
+			streams := newStuckStreams(conn)
+			kv := NewKeyValue(namedBucket{name: "clocked"}, nil, streams)
+			formatted := make(chan error, 1)
+			go func() {
+				formatted <- kv.tooLarge("key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
+			}()
+			// The diagnostic can stop waiting before Stream returns. Let the read start
+			// before the row moves the clock, then read the context's own deadline error.
+			readCtx := testwait.Receive(t, "the largest value's read to receive its request context", streams.started)
+			if _, ok := readCtx.Deadline(); !ok {
+				t.Fatal("the largest value's read received no deadline")
+			}
 			return func() error {
-				err := kv.tooLarge("key", 1, &nats.APIError{ErrorCode: jsStreamMessageExceedsMaximum})
+				err := testwait.Receive(t, "the largest value's diagnostic to return", formatted)
 				if !errors.Is(err, ErrTooLarge) {
 					return fmt.Errorf("the refusal is not ErrTooLarge: %w", err)
 				}
-				return kv.streams.(*stuckStreams).ended
+				return readCtx.Err()
 			}
 		}},
 		{name: "GetFromLeader", freezes: true, call: func(t *testing.T, conn *nats.Conn, server *testnats.Server) func() error {
@@ -584,7 +612,10 @@ func TestABucketCallsRecheckOfAReconnectingConnectionRunsOnItsClientsClock(t *te
 // delivery held in its handler keeps the deliveries draining, and a handler of a subscription the
 // client does not hold, held too, keeps the connection's own drain; each is still waiting while the
 // fake stands just before its end, and Drain answers context.DeadlineExceeded once the fake reaches
-// it.
+// it. Each subtest flushes its client's connection after the subscribe, so the server holds the
+// subscription before a second connection publishes the message to it: a publish the server takes
+// first is dropped, and the row would wait to its give-up. Both flushes wait to the test's
+// give-up (testnats.Context), not nats.go's ten seconds.
 func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const timeout = 10 * time.Second
@@ -619,11 +650,14 @@ func TestADrainsDeadlineRunsOnItsClientsClock(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("subscribe: %v", err)
 			}
+			if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the client's connection, so the server holds the subscription: %v", err)
+			}
 			sender := testnats.Connect(t, testnats.URL(t))
 			if err := sender.Publish(subject, []byte("{}")); err != nil {
 				t.Fatalf("publish: %v", err)
 			}
-			if err := sender.Flush(); err != nil {
+			if err := sender.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush: %v", err)
 			}
 			testwait.Receive(t, "the message to reach the handler the row holds", held)
@@ -816,22 +850,24 @@ func (js *stuckJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 	return nil, errors.New("the row ended")
 }
 
-// stuckStreams is a jetstream context on conn that answers no read of a stream: each read waits for
-// its context to end and returns its error, which ended keeps for the row.
+// stuckStreams is a jetstream context on conn that answers no read of a stream: it reports the
+// read's context on started and returns its error once that context ends.
 type stuckStreams struct {
 	jetstream.JetStream
-	conn  *nats.Conn
-	ended error
+	conn    *nats.Conn
+	started chan context.Context
 }
 
-func newStuckStreams(conn *nats.Conn) *stuckStreams { return &stuckStreams{conn: conn} }
+func newStuckStreams(conn *nats.Conn) *stuckStreams {
+	return &stuckStreams{conn: conn, started: make(chan context.Context, 1)}
+}
 
 func (s *stuckStreams) Conn() *nats.Conn { return s.conn }
 
 func (s *stuckStreams) Stream(ctx context.Context, _ string) (jetstream.Stream, error) {
+	s.started <- ctx
 	<-ctx.Done()
-	s.ended = ctx.Err()
-	return nil, s.ended
+	return nil, ctx.Err()
 }
 
 // namedBucket is a legacy bucket handle that names its bucket and does nothing else.
