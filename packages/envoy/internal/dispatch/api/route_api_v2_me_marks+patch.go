@@ -10,7 +10,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
 			"item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, every " +
-			"target held to exist before anything is written, and " +
+			"target held to exist before anything is written, a document item naming a document its delete marked, " +
+			"or a file or an image a delete took, 410 ARTIFACT_DELETED naming who deleted it and when, and " +
 			"every item written in one transaction, so a refusal of any item writes none of them; or " +
 			"the Inbox's own narrowing of its threads - filter {kind (reply, agent; both by default), priority (P0, P1, P2, P3, none, each matched " +
 			"against the priority the thread's issue resolves to: its own, else that of the nearest issue above it " +

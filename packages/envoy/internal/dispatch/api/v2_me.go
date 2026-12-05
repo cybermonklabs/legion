@@ -37,11 +37,12 @@ var (
 // markTargetRefusals are the refusals of a mark's {kind}/{id}, beside a query key the route does
 // not declare: a kind that is none of the kinds, the 404s of its target, by kind, which must
 // exist, but for an agent mark's session, which keeps the answer /api/v1 gives it, and the 410 of
-// a document its delete marked (requireArtifactV2).
+// a document its delete marked and of a file or an image whose newest version a delete took
+// (requireMarkTarget).
 func markTargetRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, threadMissingRefusal,
-		messageMissingRefusal, askMissingRefusal,
+		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, fileDeletedRefusal,
+		threadMissingRefusal, messageMissingRefusal, askMissingRefusal,
 		{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 	}
 }
@@ -448,7 +449,9 @@ func (s *server) requireThreadV2(w http.ResponseWriter, r *http.Request, id stri
 // requireMarkTarget answers whether a mark's target exists, and where it does not writes its
 // kind's 404 (dispatch://INFRA-4071/spec R7), or 400 INVALID_KIND for a kind that is none of the
 // kinds. An agent mark's target is a session, which keeps the answer /api/v1 gives it (R7): it is
-// not held to exist.
+// not held to exist. A document mark's target is refused 410 ARTIFACT_DELETED where it is a
+// document its delete marked (loadLiveArtifactRowByID) or a file or an image whose newest version
+// a delete took (fileDeletedError), as GET and PUT /api/v1/me/documents/{id}/read refuse it.
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
 	case "issue":
@@ -456,7 +459,11 @@ func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "agent":
 		return true
 	case "document":
-		return s.requireArtifactV2(w, r, id)
+		if _, err := liveFile(loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, id)); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		return true
 	case "thread":
 		return s.requireThreadV2(w, r, id)
 	case "message":
@@ -504,15 +511,14 @@ func defaultMark(kind, id string) markV2 {
 // The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
 // caller's login, and $2 the one target to read, every target where it is null, by target id. A
 // document's mark is left out while its delete marks the document, as every list of documents
-// leaves it out, and comes back with its restore, since the delete keeps it; a read or a write of
-// one such mark by its id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
+// leaves it out, and comes back with its restore, since the delete keeps it; so is the mark of a
+// file or an image whose delete took its newest version, until an upload under its name makes it
+// live again. The mark is read as every read of an artifact row reads it (model.ArtifactMarkOf). A
+// read or a write of one such mark by its id is refused 410 ARTIFACT_DELETED before this is read
+// (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
-	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
-		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
-		  and not exists (select 1 from artifacts a where a.id = r.artifact_id and a.deleted_at is not null)
-		order by r.artifact_id`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
@@ -520,6 +526,14 @@ const (
 	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
 		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
 )
+
+// documentMarksQuery is the caller's document marks, read as the comment above says: a variable,
+// since its test of a deleted artifact is model.ArtifactMarkOf's SQL.
+var documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
+		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
+		  and not exists (select 1 from artifacts a where a.id = r.artifact_id and ` +
+	model.ArtifactMarkOf("a", "deleted_at") + ` is not null)
+		order by r.artifact_id`
 
 // marksOf is the caller's stored marks of kind, on the one target only names or on every target
 // where it is nil, by target id. Each kind's marks are keyed on the login its /api/v1 routes key

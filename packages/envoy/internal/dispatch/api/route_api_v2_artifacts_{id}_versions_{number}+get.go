@@ -19,8 +19,9 @@ var _ = declareRow(func(s *server) routeRow {
 			".md when the stored name has no Markdown extension. A version's author carries proven: true only when the " +
 			"credential of every write that author made to the version proved it. include=blocks adds to a document " +
 			"version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into " +
-			"the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number " +
-			"that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+			"the markdown of the same answer: the version as this build renders it. " + fileDeletedText + " " +
+			fileVersionDeletedText + " 404 VERSION_NOT_FOUND for a number that names no version of it, 404 " +
+			"ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactVersionV2,
 		Resource: "versions", Kind: kindBytes, Key: "{number}",
 		Query: artifactVersionV2Query{},
@@ -36,7 +37,8 @@ var _ = declareRow(func(s *server) routeRow {
 		// its refusal: an element a newer build wrote, or another tree outside the schema. The
 		// route never reaches the document service.
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, versionMissingRefusal, fileStoreDownRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, versionMissingRefusal, fileDeletedRefusal,
+			fileStoreDownRefusal,
 			documentNewerContentRefusal, documentOutsideSchemaRefusal,
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},

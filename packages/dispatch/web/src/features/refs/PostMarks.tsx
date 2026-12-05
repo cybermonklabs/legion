@@ -1,9 +1,9 @@
 import { type ReactNode, useEffect } from "react";
 
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";
 import { POST_MARK_WORDS, type PostDeletion } from "./post-marks";
-import { Timestamp } from "./Timestamp";
+import { exactTimeLabel, Timestamp } from "./Timestamp";
 
 // The marks a post carries that draw none of its text. They live apart from `PostBody.tsx`,
 // which imports `MarkdownBody`, because `MarkdownBody` draws a reference-only body's cards
@@ -68,6 +68,35 @@ export function DeletedBody({
       )}{" "}
       · {marks === undefined ? time : <span {...marks.theirs}>{time}</span>}
     </span>
+  );
+}
+
+/**
+ * The line a deleted file or image, or a deleted version of one, reads where its bytes were:
+ * "<subject> was deleted by <who> at <time>.", the words of the server's `410 ARTIFACT_DELETED`,
+ * `subject` being the file's name or `Version <N> of <name>`, and "<subject> was deleted at
+ * <time>." for a deletion that names nobody. The actor is named as everywhere (`AgentName`), and
+ * the time is the instant itself, which "at" reads. The deleted page of a file
+ * (`DeletedDocument`) and a deleted version's view (`ArtifactBlobView`) both draw it.
+ */
+export function DeletedSubjectLine({
+  deleted,
+  subject,
+}: {
+  readonly deleted: PostDeletion;
+  readonly subject: string;
+}): ReactNode {
+  return (
+    <p className={`text-sm ${textSecondaryOnSurface}`}>
+      {subject} was deleted
+      {deleted.by === null ? null : (
+        <>
+          {" "}
+          by <AgentName actor={deleted.by} inline />
+        </>
+      )}{" "}
+      at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
+    </p>
   );
 }
 

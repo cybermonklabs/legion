@@ -422,7 +422,6 @@ test("ArtifactDetails encodes an author-set block id in the source deep link", a
       ref: "dispatch://CORE-1/artifact/diagram-png",
     }),
   });
-
   try {
     const view = renderDetails(artifact);
     const references = await screen.findByRole("region", { name: "Referenced by" });
@@ -430,6 +429,46 @@ test("ArtifactDetails encodes an author-set block id in the source deep link", a
     expect(source.getAttribute("href")).toContain("#b-two%20words%25");
     view.unmount();
   } finally {
+    getReferences.mockRestore();
+  }
+});
+
+test("ArtifactDetails marks a deleted version row as deleted with no download link or SHA-256", async () => {
+  const user = userEvent.setup();
+  // Version 1 held the bytes version 2 holds (the same size and SHA-256) before its delete, so
+  // only its mark keeps the compare below from reading the two as identical blobs.
+  const withDeleted: Artifact = {
+    ...artifact,
+    versions: [
+      {
+        ...artifact.versions[0],
+        deleted_at: "2026-12-01T10:00:00Z",
+        deleted_by: { id: "alice", kind: "user" },
+        sha256: artifact.versions[1].sha256,
+        size: artifact.versions[1].size,
+      },
+      artifact.versions[1],
+    ],
+  };
+  const getReferences = noReferences(withDeleted);
+  const view = renderDetails(withDeleted);
+
+  try {
+    const versionsSection = screen.getByRole("region", { name: "Versions for diagram.png" });
+    await user.click(within(versionsSection).getByRole("button", { name: "Show all versions" }));
+    expect(versionsSection.textContent).toContain("Version 1 (Deleted)");
+    expect(versionsSection.textContent).toContain("Deleted by alice");
+    expect(within(versionsSection).queryByRole("link", { name: "Download version 1" })).toBeNull();
+    expect(
+      within(versionsSection).getByRole("link", { name: "Download version 2" })
+    ).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    const comparison = await screen.findByLabelText("Blob version comparison");
+    expect(comparison.textContent).toContain("Deleted by alice");
+    expect(comparison.textContent).not.toContain("Identical blobs.");
+  } finally {
+    view.unmount();
     getReferences.mockRestore();
   }
 });

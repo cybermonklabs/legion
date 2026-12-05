@@ -502,13 +502,16 @@ func TestTheDeleteRefusesThePrimaryAndARoleDocument(t *testing.T) {
 	}
 }
 
-// TestTheDeleteRefusesAFile: an image, a file and a file of an agent's conversation are no
-// document, so both deletes and both restores refuse each 400 ARTIFACT_KIND_MISMATCH, and each
-// stays as it was.
-func TestTheDeleteRefusesAFile(t *testing.T) {
+// TestTheDeletesTakeAFileAndAnImageRefuseAConversationsFileAndTheRestoreRefusesEach: both deletes
+// take the image and the file of an issue - the first deletes every version, the second answers
+// 204 as a second delete does - and leave the row's own mark unset, since a file's mark is its
+// newest version's (deleteFileAs); both refuse the file of an agent's conversation 400
+// ARTIFACT_AGENT_OWNED, which stays as it was. None of the three is a document, so both restores
+// refuse each 400 ARTIFACT_KIND_MISMATCH, since a file's delete cannot be undone.
+func TestTheDeletesTakeAFileAndAnImageRefuseAConversationsFileAndTheRestoreRefusesEach(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
-	issue := createInteractionIssue(t, handler, "FILE", "Files the delete refuses", "The spec.\n").Key
+	issue := createInteractionIssue(t, handler, "FILE", "Files the deletes take", "The spec.\n").Key
 	image := uploadImage(t, handler, issue, "diagram.png", "pixels").Artifact
 	uploaded := multipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "data.txt"},
 		"data.txt", "text/plain", []byte("Some data.\n"), "alice")
@@ -522,23 +525,40 @@ func TestTheDeleteRefusesAFile(t *testing.T) {
 		t.Fatalf("upload a file to an agent's conversation: status=%d body=%s", sent.Code, sent.Body.String())
 	}
 	conversation := decodeBody[uploadedArtifact](t, sent).Artifact
-	for _, refused := range []struct {
-		what string
-		id   string
+	for _, row := range []struct {
+		what    string
+		id      string
+		deleted bool
 	}{
-		{"an image", image.ID}, {"a file", file.ID}, {"a file of an agent's conversation", conversation.ID},
+		{"an image", image.ID, true}, {"a file", file.ID, true}, {"a file of an agent's conversation", conversation.ID, false},
 	} {
-		for _, request := range []struct{ method, path string }{
-			{http.MethodDelete, "/api/v1/artifacts/" + refused.id},
-			{http.MethodDelete, "/api/v2/artifacts/" + refused.id},
-			{http.MethodPost, "/api/v1/artifacts/" + refused.id + "/restores"},
-			{http.MethodPost, "/api/v2/artifacts/" + refused.id + "/restores"},
-		} {
-			requireMarkWriteRefused(t, request.method+" "+request.path+" of "+refused.what,
-				dispatchRequest(t, handler, request.method, request.path, nil, "alice"),
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/artifacts/" + row.id
+			response := dispatchRequest(t, handler, http.MethodDelete, path, nil, "alice")
+			if !row.deleted {
+				requireMarkWriteRefused(t, "DELETE "+path+" of "+row.what, response,
+					http.StatusBadRequest, apicode.ArtifactAgentOwned.V1Name(), "conversation")
+				continue
+			}
+			if response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+				t.Fatalf("DELETE %s of %s: status=%d body=%s, want 204 and no body", path, row.what, response.Code, response.Body.String())
+			}
+		}
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/artifacts/" + row.id + "/restores"
+			requireMarkWriteRefused(t, "POST "+path+" of "+row.what,
+				dispatchRequest(t, handler, http.MethodPost, path, nil, "alice"),
 				http.StatusBadRequest, apicode.ArtifactKindMismatch.V1Name(), "only a document of an issue or a project")
 		}
-		requireLive(t, database, refused.id)
+		requireLive(t, database, row.id)
+		var live int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from artifact_versions where artifact_id = $1 and deleted_at is null`, row.id).Scan(&live); err != nil {
+			t.Fatalf("count the live versions of %s: %v", row.what, err)
+		}
+		if row.deleted != (live == 0) {
+			t.Fatalf("%s holds %d live versions after the deletes and the restores; want every version deleted: %t", row.what, live, row.deleted)
+		}
 	}
 }
 

@@ -6,19 +6,21 @@ import {
   type QueryObserverResult,
   type QueryStatus,
   queryOptions,
+  replaceEqualDeep,
   type UseQueryOptions,
   type UseQueryResult,
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
-import { useContext } from "react";
+import { useContext, useRef } from "react";
 
-import { ApiError, api, artifactVersionPath, isArtifactDeleted, isRefusal } from "../../api/client";
+import { ApiError, api, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import {
   issueCollaboratorsQuery,
   issueQuery,
-  referenceTargetsQuery,
+  type ReferenceTargetsAnswer,
+  referenceTargetQuery,
   usersQuery,
 } from "../../api/queries";
 import type {
@@ -48,6 +50,13 @@ import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
+import {
+  holdsBack,
+  pictureNamesAddress,
+  pictureState,
+  summaryAnswersDeleted,
+  type WatchedPicture,
+} from "./picture-state";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
@@ -144,6 +153,28 @@ export function standsFailed(state: {
   return state.data === undefined && state.errorUpdateCount > 0;
 }
 
+/**
+ * Whether `read`, which this reference observes under `key`, holds its picture back
+ * (`holdsBack`): the read's first render under that key starts from whether it was stale then
+ * (`isStale`), and a later key is observed afresh, as the read's own observer under it is
+ * (`useReferenceQuery`). False while there is no read.
+ */
+function useReadHeld(
+  read: Pick<QueryObserverResult, "isFetchedAfterMount" | "isStale" | "isSuccess"> | undefined,
+  key: string | undefined
+): boolean {
+  const observed = useRef<{ readonly held: boolean; readonly key: string } | undefined>(undefined);
+  if (read === undefined || key === undefined) {
+    return false;
+  }
+  const held = holdsBack(
+    observed.current?.key === key ? observed.current.held : read.isStale,
+    read
+  );
+  observed.current = { held, key };
+  return held;
+}
+
 export interface ReferenceTarget {
   /** What the target is called: its title, or for an ask, a comment, a message or a block the
    *  head of its own text, cut (`linkTitleMax`), which a card heads it with (`Unfurl`), and a
@@ -166,7 +197,11 @@ export interface ReferenceTarget {
    *  text. `undefined` while loading or for a target with nothing to say. */
   readonly description: string | undefined;
   /** The deletion of the document, comment or issue message a reference names, whether it names
-   *  the whole record or a block of it. Null for other targets and for one nobody deleted. */
+   *  the whole record or a block of it, or the mark of the delete of the file or image it names,
+   *  or of the one version of a file or image it pins (`artifactDeletion`), once read; null for
+   *  every other target and for one nobody deleted. A deleted post's body is cleared, and no read
+   *  answers a deleted document's text, so a card that drew `description` alone would say
+   *  nothing at all. */
   readonly deleted: PostDeletion | null;
   /** When the author of that comment or issue message last replaced its body, once read; null
    *  for every other target and for a post nobody edited. */
@@ -514,23 +549,32 @@ export interface ReferenceData {
    *  an issue's artifacts with neither the slug nor, for a document, the name an artifact
    *  reference writes (`artifactAtAddress`), missing while the names read is out,
    *  after it fails and when it answers the address gone, and not missing only once it answers the
-   *  document with the mark of a delete (`documentDeletion`), a project's architecture without the
-   *  component, Dispatch's record of sessions without the session (one the registry lists, and
-   *  one that ended, are both known), the registry without a session that holds the role and the
-   *  record's issue's collaborators without it. False while loading and for any other failure, so
-   *  a reference that names a real target never loses its link to a slow or dropped read. The
-   *  document editor reads the same answer (`document-references.tsx`, through
+   *  document, file or image with the mark of a delete (`artifactDeletion`), a project's
+   *  architecture without the component, Dispatch's record of sessions without the session (one
+   *  the registry lists, and one that ended, are both known), the registry without a session that
+   *  holds the role and the record's issue's collaborators without it. False while loading and for
+   *  any other failure, so a reference that names a real target never loses its link to a slow or
+   *  dropped read. The document editor reads the same answer (`document-references.tsx`, through
    *  `useReferenceTarget`), so a comment and the editor cannot disagree. */
   readonly missing: boolean;
   /** The deletion of a block's document, comment or message: from its graph node, the
    *  document's 410 refusal, or the post's own read after a 404. Null when no delete is known. */
   readonly blockDeletion: PostDeletion | null;
-  /** The delete of the whole document a document reference names: the mark the names read
-   *  answers for its address (`ReferenceTarget.deleted_at`, `deleted_by`), read only where the
-   *  summary that lists the document leaves it out (an issue's) or answers
-   *  `410 ARTIFACT_DELETED` (a project's), since neither carries a deleted document. Null for a
-   *  document that stands, while that read loads, and for every other target. */
-  readonly documentDeletion: PostDeletion | null;
+  /** The mark of the delete the names read answers for the artifact a document, file or image
+   *  reference names (`ReferenceTarget.deleted_at`, `deleted_by`): the delete of the whole
+   *  document, file or image, read where the summary that lists it leaves it out (an issue's) or
+   *  answers `410 ARTIFACT_DELETED` (a project's), since neither carries a deleted artifact; or the
+   *  delete of the one version of a live file or image a reference pins (`@vN`), which no summary
+   *  marks. Null for an artifact and a version that stand, while that read loads, and for every
+   *  other target. */
+  readonly artifactDeletion: PostDeletion | null;
+  /** The bytes route of the thumbnail a reference to an image draws beside its words, by the one
+   *  rule for a picture (`pictureState`, as a thumbnail): the version it pins, else the latest its
+   *  summary lists, once the reads it rests on answer them standing - the summary that lists the
+   *  file or image, the names read of a pinned version, neither one held (`holdsBack`). Undefined
+   *  until then, for a deleted image or version, for an artifact that is no image, and for every
+   *  other target. */
+  readonly picture: string | undefined;
   /** Whether Dispatch refused a read of the post the reference names: the read of an ask, a
    *  comment, a message or a block, or the read that resolves a short id, answered a 4xx - a
    *  record that does not exist, an id no record can carry, a short id that names no one item, a
@@ -805,35 +849,63 @@ export function useReferenceData(
         : route?.kind === "artifact"
           ? artifactAtAddress(issue?.data?.documents, route.slug)
           : undefined;
-  // A whole document its issue's summary leaves out, or whose project summary answers
-  // `410 ARTIFACT_DELETED`, may be one a delete marked, which keeps its address and every link to
-  // it: neither summary carries a deleted document, and the names read answers its mark
-  // (`ReferenceTarget.deleted_at`, `deleted_by`). It is read only then, for that one address,
-  // unpinned, since the mark is the document's whatever version a link pins, and kept fresh by
-  // events as the summaries are (`EVENT_FRESH`): `artifact.removed` and `artifact.restored`
-  // refresh it. The issue's summary that leaves the document out is the answer that it does not
-  // exist, so the link reads missing while this read is out, after it fails and when it answers
-  // the address gone; only its answer naming the document with a delete's mark makes the link a
-  // deleted document's (`missing` below).
-  const absentDocument =
-    route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
+  // The read that lists the document, file or image the reference names: the issue's summary, the
+  // project document's, or a conversation's artifact read.
+  const listing =
+    route?.kind === "artifact" ? issue : document !== undefined ? projectDocument : sessionArtifact;
+  // A whole document or file its summary answers deleted (`summaryAnswersDeleted`: an issue's
+  // summary leaves it out, a project document's answers `410 ARTIFACT_DELETED`) may be one a
+  // delete marked, which keeps its address and every link to it: no summary carries a deleted
+  // artifact, and the names read answers its mark (`ReferenceTarget.deleted_at`, `deleted_by`).
+  // That read is of the address unpinned, since the mark is the artifact's whatever version a link
+  // pins. A reference pinned to a version of a live file or image (`@vN`) may also name a deleted
+  // version while the file itself is live; the names read answers that version's mark (`gone:
+  // true` with `deleted_at` and `deleted_by`) when asked with the version kept. It is read once
+  // the summary names a live file or image: an artifact the summary answers deleted is read
+  // unpinned as above. A picture a text embeds pinned to a version reads that version's names read
+  // alone, before any summary (`usePinnedPicture`). Kept fresh by events as the summaries are
+  // (`EVENT_FRESH`): `artifact.removed` and `artifact.restored` refresh it.
+  const summaryDeleted = summaryAnswersDeleted(listing, artifact);
+  const absentArtifact = !summaryDeleted
+    ? undefined
+    : route?.kind === "artifact"
       ? route
-      : document !== undefined && isArtifactDeleted(projectDocument?.error)
-        ? document
-        : undefined;
+      : document;
+  const pinnedRoute =
+    version !== undefined && (route?.kind === "artifact" || document !== undefined)
+      ? (document ?? route)
+      : undefined;
+  const pinnedLiveFile =
+    artifact === undefined || artifact.kind === "doc" ? undefined : pinnedRoute;
+  const markReference =
+    absentArtifact !== undefined
+      ? buildDispatchReference({ ...absentArtifact, version: undefined })
+      : pinnedLiveFile === undefined
+        ? undefined
+        : buildDispatchReference(pinnedLiveFile);
   const names = useReferenceQuery(
-    absentDocument === undefined
+    markReference === undefined
       ? undefined
-      : {
-          ...referenceTargetsQuery([
-            buildDispatchReference({ ...absentDocument, version: undefined }),
-          ]),
-          ...EVENT_FRESH,
-        }
+      : { ...referenceTargetQuery(markReference), ...EVENT_FRESH }
   );
-  const namedDocument = names?.data?.targets[0];
-  const documentDeletion =
-    namedDocument?.kind === "artifact" && !namedDocument.gone ? postDeletion(namedDocument) : null;
+  // The summary that lists the file or image, and its names read, each of which holds back the
+  // reference's thumbnail while it holds an answer from before this reference observed it
+  // (`useReadHeld`).
+  const summaryHeld = useReadHeld(
+    listing,
+    route?.kind === "artifact"
+      ? summaryKey
+      : document === undefined
+        ? undefined
+        : `${document.project}/${document.slug}`
+  );
+  const namesHeld = useReadHeld(names, markReference);
+  const namedArtifact = names?.data?.targets[0];
+  // A deleted document is not gone (`!namedArtifact.gone`) and carries `deleted_at`; a deleted
+  // file or a pinned deleted version of a live file is `gone: true` and carries `deleted_at` and
+  // `deleted_by`. Both read their mark through `postDeletion`.
+  const artifactDeletion = namedArtifact?.kind === "artifact" ? postDeletion(namedArtifact) : null;
+  const named = route === undefined ? undefined : referencedArtifact(route);
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
   );
@@ -961,10 +1033,21 @@ export function useReferenceData(
       (route?.kind === "artifact" &&
         issue?.data !== undefined &&
         artifact === undefined &&
-        documentDeletion === null),
+        artifactDeletion === null),
     block: blockData,
     blockDeletion,
-    documentDeletion,
+    artifactDeletion,
+    picture:
+      named === undefined
+        ? undefined
+        : pictureState({
+            embedded: false,
+            held: summaryHeld || namesHeld,
+            named,
+            summary: artifact,
+            summaryDeleted,
+            target: namedArtifact,
+          }).src,
     refused:
       (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
       [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
@@ -1056,7 +1139,7 @@ export function useReferenceTarget(
     block,
     blockDeletion,
     comment,
-    documentDeletion,
+    artifactDeletion,
     component,
     issue,
     markdown,
@@ -1064,6 +1147,7 @@ export function useReferenceTarget(
     message,
     missing,
     personKnown,
+    picture,
     refused,
     roleKnown,
     sessionKnown,
@@ -1101,7 +1185,7 @@ export function useReferenceTarget(
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted =
-    kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
+    kind === "block" ? blockDeletion : kind === "document" ? artifactDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
   const author =
     kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
@@ -1165,12 +1249,11 @@ export function useReferenceTarget(
     };
   } else {
     const text = markdown !== undefined && markdown.trim() !== "" ? markdown : undefined;
-    const named = route === undefined ? undefined : referencedArtifact(route);
     shown = {
       title: issueOrDocumentTitle(route, issue, artifact),
       description: text ?? (artifact === undefined ? issue?.status : undefined),
       descriptionTree: text === undefined ? undefined : markdownTree,
-      picture: named === undefined ? undefined : picturePath(named, artifact),
+      picture,
     };
   }
   // Only a session can exist with no title of its own: every other target's title says it does.
@@ -1318,81 +1401,167 @@ export function useReferenceLabel(
   };
 }
 
-/** The bytes route of the picture `named` shows: the version it pins, else `artifact`'s latest.
- *  Undefined unless `artifact` (the document the reference names, once read) is an image with a
- *  version, since a document or another file is no picture the browser can draw. */
-function picturePath(
-  named: ReferencedArtifact,
-  artifact: Pick<ReferenceArtifact, "kind" | "latest_version"> | undefined
-): string | undefined {
-  const version = named.version ?? artifact?.latest_version;
-  return artifact?.kind !== "image" || !version
+/**
+ * The bytes route a picture a rendered body embeds pinned to a version (`@vN`) draws
+ * (`DispatchPicture`), by the one rule for a picture (`pictureState`, as an embedded one): that
+ * version's, once the names read of its address with the version kept (`pictureNamesAddress`, the
+ * read a link to it shares) answers it standing, and never while that read holds an answer from
+ * before the picture observed it (`holdsBack`). It reads no summary: an embedded picture draws a
+ * pinned version's bytes whatever the artifact holds, and bytes the browser cannot draw fail to
+ * load, which the picture reads as its reference. A version of a conversation's artifact, which no
+ * delete marks, is drawn at once with no read. Undefined for a route that pins no version of an
+ * artifact.
+ */
+export function usePinnedPicture(route: DispatchReferenceRoute | undefined): string | undefined {
+  const named = route === undefined ? undefined : referencedArtifact(route);
+  const address = route === undefined ? undefined : pictureNamesAddress(route, false);
+  const names = useReferenceQuery(
+    address === undefined ? undefined : { ...referenceTargetQuery(address), ...EVENT_FRESH }
+  );
+  const held = useReadHeld(names, address);
+  return named?.version === undefined
     ? undefined
-    : artifactVersionPath(named.owner, named.slug, version);
+    : pictureState({
+        embedded: true,
+        held,
+        named,
+        summary: undefined,
+        summaryDeleted: false,
+        target: names?.data?.targets[0],
+      }).src;
 }
 
-/** Calls `onPicture` with the picture path a summary's data gives, now and whenever the summary
- *  query changes (an event refreshes it, a failed read recovers), until the returned function
- *  unsubscribes. Undefined while the summary is unread or unreadable. The picture is a drawn
- *  reference, so its read is observed as one (`REFERENCE_READ`). */
-function observePicturePath<TData, TKey extends QueryKey>(
+/**
+ * Calls `onPicture` with what the picture of `named` that a document editor embeds shows, by the
+ * one rule for a picture (`pictureState`, as an embedded one), now and whenever a read it rests on
+ * changes (an event refreshes it, a failed read recovers), until the returned function
+ * unsubscribes. Those reads are the summary that lists the artifact (`options`, read through
+ * `artifactOf`), for a picture of its latest version alone, and the names read of its address
+ * where it pins a version or the summary answers it deleted (`pictureNamesAddress`), observed from
+ * the first look that needs it. A picture pinned to a version reads no summary, as a body's does
+ * (`usePinnedPicture`): the names read of its address answers the file's mark and the version's,
+ * and names its link, and a version of a conversation's artifact, which no delete marks, reads
+ * nothing and its link reads its short form. Each read holds the picture back from the moment
+ * this watch first looks at it (`holdsBack`), as a hook's read does from its first render. A
+ * state equal to the last one reported, every field of it, is not reported again.
+ */
+function observePictureState<TData, TKey extends QueryKey>(
   queryClient: QueryClient,
   options: QueryObserverOptions<TData, Error, TData, TData, TKey>,
   artifactOf: (data: TData) => ReferenceArtifact | undefined,
   named: ReferencedArtifact,
-  onPicture: (path: string | undefined) => void
+  route: DispatchReferenceRoute,
+  onPicture: (state: WatchedPicture) => void
 ): () => void {
-  const observer = new QueryObserver(queryClient, { ...options, ...REFERENCE_READ });
-  const report = (result: QueryObserverResult<TData, Error>) =>
-    onPicture(result.data === undefined ? undefined : picturePath(named, artifactOf(result.data)));
-  const unsubscribe = observer.subscribe(report);
-  report(observer.getCurrentResult());
-  return unsubscribe;
+  const summaryObserver =
+    named.version === undefined
+      ? new QueryObserver(queryClient, { ...options, ...REFERENCE_READ })
+      : null;
+  let summaryHeld = summaryObserver?.getCurrentResult().isStale ?? false;
+  let namesObserver: QueryObserver<
+    ReferenceTargetsAnswer,
+    Error,
+    ReferenceTargetsAnswer,
+    ReferenceTargetsAnswer,
+    (string | string[])[]
+  > | null = null;
+  let namesHeld = false;
+  let unsubscribeNames = () => {};
+  let shown: WatchedPicture | undefined;
+
+  const evaluate = () => {
+    const summaryRead = summaryObserver?.getCurrentResult();
+    const summary = summaryRead?.data === undefined ? undefined : artifactOf(summaryRead.data);
+    const summaryDeleted = summaryAnswersDeleted(summaryRead, summary);
+    const address = pictureNamesAddress(route, summaryDeleted);
+    if (address !== undefined && namesObserver === null) {
+      // Set before the subscription, which can call `evaluate` again before it returns.
+      namesObserver = new QueryObserver(queryClient, {
+        ...referenceTargetQuery(address),
+        ...EVENT_FRESH,
+        ...REFERENCE_READ,
+      });
+      namesHeld = namesObserver.getCurrentResult().isStale;
+      unsubscribeNames = namesObserver.subscribe(evaluate);
+    }
+    const namesRead = address === undefined ? undefined : namesObserver?.getCurrentResult();
+    if (summaryRead !== undefined) {
+      summaryHeld = holdsBack(summaryHeld, summaryRead);
+    }
+    if (namesRead !== undefined) {
+      namesHeld = holdsBack(namesHeld, namesRead);
+    }
+    const state = pictureState({
+      embedded: true,
+      held: summaryHeld || (namesRead !== undefined && namesHeld),
+      named,
+      summary,
+      summaryDeleted,
+      target: namesRead?.data?.targets[0],
+    });
+    if (shown !== undefined && replaceEqualDeep(shown, state) === shown) {
+      return;
+    }
+    shown = state;
+    onPicture(state);
+  };
+
+  const unsubscribeSummary = summaryObserver?.subscribe(evaluate) ?? (() => {});
+  evaluate();
+  return () => {
+    unsubscribeSummary();
+    unsubscribeNames();
+  };
 }
 
-/** `useReferenceTarget`'s `picture`, for a caller outside React (the document editors' picture
- *  node view): it observes the same summary queries through `queryClient`, so every picture of
- *  one issue shares one summary read with the links and cards on the page, and follows the
- *  summary as an event refreshes it - a new version uploaded, a failed read recovered. Calls
- *  `onPicture` at once and on every change, with undefined for a reference to anything but an
- *  image artifact or while its summary is unread or unreadable; the returned function stops. */
+/** What the picture a document editor embeds shows (`WatchedPicture`), for a caller outside React
+ *  (the editors' picture node view): it observes through `queryClient` the summary and the names
+ *  read that a body's picture and a link to it read, so every picture of one issue shares one
+ *  summary read with the links and cards on the page, and a picture pinned to a version reads its
+ *  names read alone, as a body's does (`usePinnedPicture`), for an issue's or a project's artifact,
+ *  and nothing for a conversation's (`observePictureState`). It draws by the one rule for a picture
+ *  (`pictureState`), and follows events as they arrive - a new version uploaded, a delete, a
+ *  failed read recovered. Calls `onPicture` at once and on every change; the returned function
+ *  stops. */
 export function watchPicturePath(
   queryClient: QueryClient,
   route: DispatchReferenceRoute,
-  onPicture: (path: string | undefined) => void
+  onPicture: (state: WatchedPicture) => void
 ): () => void {
   const named = referencedArtifact(route);
   if (named !== undefined && route.kind === "document") {
-    return observePicturePath(
+    return observePictureState(
       queryClient,
       documentSummaryQuery(route.project, route.slug),
       (summary) => summary,
       named,
+      route,
       onPicture
     );
   }
   if (named !== undefined && route.kind === "agent-artifact") {
-    return observePicturePath(
+    return observePictureState(
       queryClient,
       agentArtifactQuery(route.session, route.slug),
       agentReferenceArtifact,
       named,
+      route,
       onPicture
     );
   }
   if (named !== undefined && route.kind === "artifact") {
-    return observePicturePath(
+    return observePictureState(
       queryClient,
       issueSummaryQuery(route.key),
       (summary) => artifactAtAddress(summary.documents, route.slug),
       named,
+      route,
       onPicture
     );
   }
-  onPicture(undefined);
+  onPicture({ deleted: null, src: undefined });
   return () => {};
 }
-
 /** Whether a reference's path waits on its issue: a block of an issue's spec pinned to a version
  *  opens that version under the spec's own slug, which only the issue names. */
 export function needsSpecSlug(

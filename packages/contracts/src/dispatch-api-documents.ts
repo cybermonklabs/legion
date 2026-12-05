@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ArtifactReferences } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import { ActorSchema, InboundWriterSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
@@ -27,6 +28,11 @@ export const versionFields = {
    *  prints for it. Absent on a document's version, whose token is its live tree's (`/text`), and
    *  from a server that predates it. */
   token: z.string().optional(),
+  /** When this version of a file or an image was deleted, and who deleted it, set together. A
+   *  deleted version keeps its number, size and type and holds no bytes and no hash, so it carries
+   *  neither `sha256` nor `token`. Absent on every live version and on every document version. */
+  deleted_at: z.string().optional(),
+  deleted_by: ActorSchema.optional(),
 };
 
 export const VersionSchema = z.strictObject(versionFields).readonly();
@@ -130,10 +136,12 @@ export const artifactFields = {
   versions: z.array(VersionSchema),
   /** Document approval, derived from version-pinned reviews; absent for non-document artifacts. */
   approval: ArtifactApprovalSchema.optional(),
-  /** When the document was deleted, and who deleted it: the mark a delete writes and a restore
-   *  clears. Only a list read with `include_deleted=true` carries a deleted document, so both are
-   *  absent on every other read and on a live document. A read of a deleted document by its id,
-   *  slug or filename is refused `410 ARTIFACT_DELETED`, whose body carries the same two members. */
+  /** When the document, file or image was deleted, and who deleted it: for a document, the mark a
+   *  delete writes and a restore clears; for a file or an image, the mark of its latest version
+   *  once a delete took it (an upload under its name makes the file live again). Only a list read
+   *  with `include_deleted=true` carries a deleted artifact, so both are absent on every other read
+   *  and on a live artifact. A read of a deleted artifact by its id, slug or filename is refused
+   *  `410 ARTIFACT_DELETED`, whose body carries the same two members. */
   deleted_at: z.string().optional(),
   deleted_by: ActorSchema.optional(),
 };
@@ -168,13 +176,15 @@ export const ArtifactRenamedEventPayloadSchema = z
 
 export type ArtifactRenamedEventPayload = z.output<typeof ArtifactRenamedEventPayloadSchema>;
 
-/** `artifact.removed`: a document of an issue or a project was deleted. `artifact` is the
- *  document as it stood before the delete, and the event's actor and time say who deleted it and
- *  when. Dispatch keeps its rows: `artifact.restored` brings it back. */
+/** `artifact.removed`: a document, a file or an image of an issue or a project was deleted, or
+ *  one earlier version of a file or an image was deleted. `artifact` is the artifact as it stood
+ *  before the delete, and the event's actor and time say who deleted it and when. For a document,
+ *  Dispatch keeps its rows and `artifact.restored` brings it back; for a file or an image, the
+ *  bytes are gone and cannot be restored. `version` names the version number on a one-version
+ *  delete and is absent on a whole-artifact delete. */
 export const ArtifactRemovedEventPayloadSchema = z
-  .strictObject({ artifact: ArtifactSchema })
+  .strictObject({ artifact: ArtifactSchema, version: z.number().int().optional() })
   .readonly();
-
 export type ArtifactRemovedEventPayload = z.output<typeof ArtifactRemovedEventPayloadSchema>;
 
 /** `artifact.restored`: a deleted document came back with every version, comment, ask, review
@@ -185,6 +195,29 @@ export const ArtifactRestoredEventPayloadSchema = z
   .readonly();
 
 export type ArtifactRestoredEventPayload = z.output<typeof ArtifactRestoredEventPayloadSchema>;
+
+/** The `dispatch://` reference of each item that links to a file or an image, as its references
+ *  answer (`GET /api/v1/artifacts/{id}/references`) names it: each edge of `referenced_by` by the
+ *  `ref` Dispatch built for it, a comment or an ask of a project document under that document
+ *  among them, then each check result of `screenshots` by the `ref` of its check's block. An edge
+ *  with no `ref` - a message of no issue, which has no address, or an answer of a Dispatch older
+ *  than the member - reads `<kind> <id>`. The dashboard's file delete dialog links each and
+ *  `dispatch artifact-delete` prints each, so the two list the same items alike. */
+export function linkedItemReferences(references: ArtifactReferences): string[] {
+  return [
+    ...(references.referenced_by ?? []).map((item) => item.ref ?? `${item.kind} ${item.id}`),
+    ...(references.screenshots ?? []).map((shot) => shot.ref),
+  ];
+}
+
+/** The line that heads the list of the items that link to a file or an image, `count` of them,
+ *  in the spec's words: `Nothing links to this file.` where none does, else
+ *  `1 item links to this file:` or `<count> items link to this file:`. The dashboard's file
+ *  delete dialog and `dispatch artifact-delete` both print it. */
+export function linkedItemsCountLine(count: number): string {
+  if (count === 0) return "Nothing links to this file.";
+  return count === 1 ? "1 item links to this file:" : `${count} items link to this file:`;
+}
 
 export const artifactVersionEventPayloadFields = {
   artifact_id: z.string(),

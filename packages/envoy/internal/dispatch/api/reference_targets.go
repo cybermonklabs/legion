@@ -28,7 +28,8 @@ import (
 // set at the cap costs one statement per node kind (refs.TargetNames), not one per reference.
 // The ids that the set writes short cost one statement per kind of item (refs.ResolvePrefixes),
 // except the blocks of a document, which cost two: one for the blocks of the latest version of
-// each document, and one for the blocks of the versions that the references pin.
+// each document, and one for the blocks of the versions that the references pin. The versions of
+// files that the references pin cost one more (pinnedVersionMarks).
 //
 // The other bound on a batch is the request line itself, which this server sets no limit of its
 // own on. A proxy in front of the server can set one; 16 KB is one known such limit, an AWS load
@@ -37,6 +38,17 @@ import (
 // gives its value and the reason for it. Those 247 references encode to about 17 KB of query
 // string, so that budget splits such a load into two requests where the cap splits none.
 const referenceTargetsMax = contracts.ReferenceTargetsMax
+
+// deletedArtifactTargetText is what GET /api/v1/reference-targets and GET
+// /api/v2/reference-targets say of a member naming an artifact a delete took: a document its
+// delete marked, which is not gone (refs.TargetName), a file or an image a delete took, which is
+// gone, and a version of a live file that a delete took and the member pins (pinnedVersionMarks).
+const deletedArtifactTargetText = "A member naming a document its delete marked is not gone, keeps its name and " +
+	"carries deleted_at and deleted_by, who deleted it and when. A member naming a file or an image a delete took " +
+	"is gone, keeps its name, which the delete keeps, and carries deleted_at and deleted_by; so does a member whose " +
+	"reference pins a version of a live file or image that a delete took (@v<N>, or a dashboard page's ?v= or " +
+	"?version=), with that version's deleted_at and deleted_by. A member pinning a live version of a live file is " +
+	"live."
 
 // getReferenceTargets resolves many dispatch:// references in one read. For each ?ref= it answers
 // what that reference points at: its kind, the words a reader is shown for its target in place of
@@ -81,7 +93,12 @@ const referenceTargetsMax = contracts.ReferenceTargetsMax
 // member naming a recorded block of it is not gone either: it carries the same deleted_at and
 // deleted_by, with no name and no text_tree (refs.DeletedDocumentBlockNames), until the restore
 // brings both back as they were; a block the document never held or the reader may not see stays
-// gone.
+// gone. A member naming a file or an image a delete took is gone, since no byte of it is served
+// and no restore brings it back, and is named by its name, which the delete keeps, beside the
+// delete's deleted_at and deleted_by, its newest version's (refs.TargetName); so is a member that
+// pins a version of a live file or image that a delete took, with that version's mark
+// (pinnedVersionMarks), so a link or a picture pinned to it draws Deleted. A member that pins a
+// live version of a live file is live.
 //
 // A reference whose item id or block id is written short is read as GET /api/v1/references reads
 // its ?to= (wholeReferences): as the one item that carries the prefix among the items of the
@@ -147,12 +164,20 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		return nil, countExceededError(apicode.CapExceeded, "ref", len(raw), referenceTargetsMax)
 	}
 	parsed := make([]text.Ref, len(raw))
+	// versions is the version each member pins, allocated at the first member that pins one.
+	var versions []int
 	for index, value := range raw {
-		ref, err := parseRequestRef(strings.TrimSpace(value), s.deps.Origins)
+		ref, version, err := parseRequestRef(strings.TrimSpace(value), s.deps.Origins)
 		if err != nil {
 			return nil, err
 		}
 		parsed[index] = ref
+		if version > 0 {
+			if versions == nil {
+				versions = make([]int, len(raw))
+			}
+			versions[index] = version
+		}
 	}
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
 	if err != nil {
@@ -189,6 +214,9 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			unresolvedAnswers = append(unresolvedAnswers, index)
 		}
 	}
+	if err := s.pinnedVersionMarks(ctx, versions, named, names, answers); err != nil {
+		return nil, err
+	}
 	deleted, err := refs.DeletedDocumentBlockNames(ctx, s.deps.Store.Pool, who, unresolved)
 	if err != nil {
 		return nil, err
@@ -201,6 +229,68 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		return nil, err
 	}
 	return answers, nil
+}
+
+// pinnedVersionMarks marks gone each member that pins a version of a live file or image that a
+// delete took (removeArtifactVersion), with that version's deleted_at and deleted_by: no byte of
+// the version is served, where the file the member names stands live (refs.TargetName). versions
+// is the version each member pins, as its parse answered it beside the reference
+// (parseRequestRef), and nil where none pins one: refs.TargetOf keys a file and every version of
+// it as one target, the key of each stored edge to it. The version's mark is read here, in one
+// statement for every member of the set that pins a version of a file named for the reader
+// (refs.TargetName.File), and in none where no member does. A member pinning a live version, or
+// a version the file does not have, stays as the file stands. A member naming a document is not
+// read, since no delete takes one version of a document; nor is one naming a file a delete took,
+// which is gone already with its newest version's mark. The reader may see each file read, since
+// refs.TargetNames named it for the reader, so the statement binds no visibility predicate of its
+// own.
+func (s *server) pinnedVersionMarks(
+	ctx context.Context, versions []int, named []refs.Target, names map[refs.Target]refs.TargetName,
+	answers []model.ReferenceTarget,
+) error {
+	var members, numbers []int
+	var keys []string
+	for index, number := range versions {
+		name, found := names[named[index]]
+		if number == 0 || !found || !name.File || name.Gone {
+			continue
+		}
+		members, keys, numbers = append(members, index), append(keys, named[index].ID), append(numbers, number)
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select v.deleted_at, v.deleted_by
+		from unnest($1::text[], $2::int[]) with ordinality pinned (ref_key, number, member)
+		left join lateral (
+			select v.deleted_at, v.deleted_by from artifacts a
+			join artifact_versions v on v.artifact_id = a.id and v.number = pinned.number
+			where a.ref_key = pinned.ref_key
+		) v on true
+		order by pinned.member
+	`, keys, numbers)
+	if err != nil {
+		return fmt.Errorf("read the marks of the pinned versions: %w", err)
+	}
+	defer rows.Close()
+	for position := 0; rows.Next(); position++ {
+		var at *time.Time
+		var by []byte
+		if err := rows.Scan(&at, &by); err != nil {
+			return fmt.Errorf("read the mark of a pinned version: %w", err)
+		}
+		deletedAt, deletedBy, err := model.DeletedPostMark(at, by)
+		if err != nil {
+			return fmt.Errorf("decode the mark of a pinned version: %w", err)
+		}
+		if deletedAt == nil || position >= len(members) {
+			continue
+		}
+		answer := &answers[members[position]]
+		answer.Gone, answer.DeletedAt, answer.DeletedBy = true, deletedAt, deletedBy
+	}
+	return rows.Err()
 }
 
 // wholeReferences writes, in place, the whole id into each of references whose item id or block

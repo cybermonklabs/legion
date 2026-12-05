@@ -37,6 +37,11 @@ var (
 	// delete marked, or of an upload under the name or the slug that document holds
 	// (artifactDeletedError), which every /api/v2 row that answers it declares.
 	documentDeletedRefusal = apicode.Refusal{Condition: apicode.DocumentDeleted, Code: apicode.ArtifactDeleted}
+	// fileDeletedRefusal is the 410 ARTIFACT_DELETED of a read or a write of a file or an image
+	// whose delete took every version, or of one version a delete took, after the route's own
+	// refusals (fileDeletedError, fileVersionDeletedError), which every /api/v2 row that answers it
+	// declares.
+	fileDeletedRefusal = apicode.Refusal{Condition: apicode.FileDeleted, Code: apicode.ArtifactDeleted}
 )
 
 // envoyListenerRefusals are the refusals of a route that needs the Envoy listener's list of

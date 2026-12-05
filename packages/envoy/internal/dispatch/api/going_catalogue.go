@@ -98,6 +98,7 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
 	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
+	{"dispatch_artifact_delete", "dispatch_artifact_delete deletes a file, whose delete cannot be undone"},
 }
 
 // goingToolsLeftOutNames lists the tools goingToolsLeftOut names as a sentence does.
@@ -339,13 +340,9 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
-	// The delete of a document and its restore, each by the document's id. The delete marks the
-	// row and the restore clears the mark, and neither writes an edge: the document's references
-	// stay as they were.
-	"dispatch_artifact_delete": {{
-		Method: http.MethodDelete, Pattern: "/api/v1/artifacts/{id}",
-		Path: map[string]string{"id": "artifact"},
-	}},
+	// The restore of a deleted document, by the document's id: it clears the mark and writes no
+	// edge, since the document's references stay as they were. The delete has no row:
+	// dispatch_artifact_delete deletes a file too, whose delete cannot be undone (goingToolsLeftOut).
 	"dispatch_artifact_restore": {{
 		Method: http.MethodPost, Pattern: "/api/v1/artifacts/{id}/restores",
 		Path: map[string]string{"id": "artifact"},
@@ -534,10 +531,6 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 			Path: map[string]string{"session_id": goingCallerSession},
 		},
 	},
-	"dispatch_artifact_delete": {{
-		Method: http.MethodDelete, Pattern: "/api/v2/artifacts/{id}",
-		Path: map[string]string{"id": "artifact"},
-	}},
 	"dispatch_artifact_restore": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
 		Path: map[string]string{"id": "artifact"},

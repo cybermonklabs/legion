@@ -363,7 +363,7 @@ func cutReferences(body string, origins Origins) []cutReference {
 		if raw == "" {
 			continue
 		}
-		if ref, ok := locateSpan(raw, origins, true); ok && ref.Kind != "url" {
+		if ref, _, ok := locateSpan(raw, origins, true); ok && ref.Kind != "url" {
 			add(start, start+len(raw), ref)
 		}
 	}

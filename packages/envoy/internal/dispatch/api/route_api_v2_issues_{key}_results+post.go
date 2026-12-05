@@ -34,7 +34,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"Retry-After a rate limit carries. An issue that resolves to no repository takes any commit, and one " +
 			"whose repository, or an attributed pull request's repository, Dispatch cannot read takes it unless such a " +
 			"linked read did not answer. A result at the commit of a linked or an attributed pull request's repository " +
-			"keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. " +
+			"keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. A screenshot names an image " +
+			"document of the recording issue or of the check's issue (400 RESULT_INPUT otherwise); one that names an " +
+			"image a delete took is 410 ARTIFACT_DELETED, naming who deleted it and when, and so is one pinned to a " +
+			"version of a live image that a delete took (@v<N>), naming that version beside who deleted it and when; " +
+			"neither records anything. " +
 			"A closed issue takes a result only for an after_merge or default_branch check " +
 			"(409 ISSUE_CLOSED). A check reworded by a document version at each of the two attempts this write makes " +
 			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, " +
@@ -49,6 +53,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: checkResultRefusals(issueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
+		Refusals: checkResultRefusals(issueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended},
+			fileDeletedRefusal),
 	}
 })

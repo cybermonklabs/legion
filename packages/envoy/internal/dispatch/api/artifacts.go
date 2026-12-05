@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -713,10 +712,14 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // as the insert will leave it: numbered and dated by the ledger (docs.Ledger.NextVersion), with
 // its uploader as its one author. The bytes are written to the row only where no file store holds
 // them (putUploadedFile), or while a live server process has no bucket and so serves a file only
-// from its row (fleetServesFilesFromRows, read here in the read phase through db).
+// from its row (fleetServesFilesFromRows, read here in the read phase through tx).
+//
+// Where a file store holds the bytes, it first, in tx and before every other read here, makes the
+// transaction's one store write, files.KeepForUpload's, whose comment gives the order of an
+// upload and a removal pass on one hash.
 func (s *server) queueFileVersion(
 	ctx context.Context,
-	db processes.Querier,
+	tx pgx.Tx,
 	ledger *docs.Ledger,
 	artifactID string,
 	input artifactUploadInput,
@@ -727,6 +730,13 @@ func (s *server) queueFileVersion(
 	authors, err := encodeJSON([]model.Actor{actor})
 	if err != nil {
 		return model.Version{}, err
+	}
+	if s.deps.Files != nil {
+		if err := files.KeepForUpload(ctx, tx, s.deps.Files, sha, input.contentType, input.content, func(sql string, args ...any) error {
+			return queueExec(ledger, sql, args...)
+		}); err != nil {
+			return model.Version{}, err
+		}
 	}
 	number, createdAt, err := ledger.NextVersion(ctx, artifactID)
 	if err != nil {
@@ -743,7 +753,7 @@ func (s *server) queueFileVersion(
 	}
 	content := input.content
 	if s.deps.Files != nil {
-		keep, err := fleetServesFilesFromRows(ctx, db)
+		keep, err := fleetServesFilesFromRows(ctx, tx)
 		if err != nil {
 			return model.Version{}, err
 		}
@@ -892,7 +902,10 @@ func (s *server) storeArtifact(
 	} else if refusal := artifactDeletedError(artifact); refusal != nil {
 		// A deleted document keeps its name and its slug, so an upload under either would be the
 		// next version of a document no reader is shown: it is refused, naming the restore that
-		// brings the document back, read under the owner's lock the delete takes too.
+		// brings the document back, read under the owner's lock the delete takes too. A deleted
+		// file is not refused (artifactDeletedError refuses a row of kind doc alone): the upload
+		// is its next version, live, which makes the file live again, and the project file's
+		// owner check below reads its row's own mark, which a file's row never carries.
 		s.writeHandlerError(w, r, refusal)
 		return
 	} else if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, &artifact, ""); err != nil {
@@ -1034,10 +1047,20 @@ func (s *server) storeArtifact(
 			return
 		}
 		version, err = s.queueFileVersion(r.Context(), tx, ledger, artifact.ID, input, sha, documentSummary, actor)
+		if errors.Is(err, files.ErrStoreFailed) {
+			s.writeUploadStoreFailure(w, r, sha, len(input.content), err)
+			return
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A file is deleted only while its newest version is (docs.ArtifactColumns), and the
+		// version this upload queued is live. So the row in hand, read under the owner's lock
+		// before that version, no longer carries the mark of the delete that took its versions:
+		// an upload under a deleted file's name answers the file live, as every read after its
+		// commit does.
+		artifact.DeletedAt, artifact.DeletedBy = nil, nil
 	}
 	var diff *string
 	if !created && kind == "doc" {
@@ -1200,11 +1223,16 @@ func (s *server) storeArtifact(
 	}
 }
 
+// getArtifact answers GET /api/v1/artifacts/{id} and the reads of one artifact by its slug, of an
+// issue, a project or an agent's conversation: the artifact with its versions and its approval. A
+// document its delete marked is refused by the read (loadArtifactForRequest), and a file or an
+// image whose newest version a delete took after it, 410 ARTIFACT_DELETED (fileDeletedError),
+// since its row is read as a live file's is.
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	artifact, err := liveFile(s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1622,10 +1650,43 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // `include=blocks`. What the version stores decides how it is served, not the artifact's kind: a
 // document holds a version that stores bytes and no Markdown when an upload made a file or an image
 // that document (storeArtifact), and that version is served as the file it was.
+//
+// A version of a file or an image that a delete took holds no bytes, and is refused 410
+// ARTIFACT_DELETED once the number is known to name one of the file's versions, as every other
+// number is answered as for a live file: in the file's words where the delete took the whole file
+// (fileDeletedError), and in the version's, with its number, where it took that version alone
+// (fileVersionDeletedError), the file's newest version staying live. The artifact's row and its
+// versions are two reads (loadArtifactRow, then loadArtifactDetails), so a whole delete that
+// commits between them leaves a row read live beside versions read deleted, and a version only
+// that delete took is then refused in the version's words, with its number, in place of the
+// file's: still 410 ARTIFACT_DELETED, naming who deleted it and when. A version's own mark refuses
+// it whatever the artifact's kind is now: a deleted file at a role's slug that a Markdown upload
+// then made that role's document keeps the versions the delete took, which store no Markdown, and
+// a version that stores Markdown never carries a mark.
+//
+// Nothing locks the version between the read of the artifact's versions and the read of its bytes,
+// so a delete can take it in between, and the removal pass of its hash can remove its object
+// after that: the bytes read reads the file's and the version's marks beside its bytes, and
+// refuses the read in the file's or the version's words where a delete took either since
+// (fileVersionBytesRead, deletedVersionRefusal), and the store's answer that it holds no object is
+// read the same way where those marks, read again, say a delete took it (serveFileVersion,
+// refuseVersionDeletedSince). So a read a delete races answers 410, never the 500 FILE_MISSING of
+// bytes the store lost, and writes no error line.
 func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool) {
 	latest := 0
 	for _, version := range artifact.Versions {
 		latest = max(latest, version.Number)
+		if version.Number != number {
+			continue
+		}
+		refusal := fileDeletedError(artifact)
+		if refusal == nil {
+			refusal = fileVersionDeletedError(artifact, version)
+		}
+		if refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
 	}
 	// A document's version is read with its Markdown, which is nil for a version that stores a
 	// file's bytes instead; a version of a file or an image stores bytes.
@@ -1691,17 +1752,32 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
+	if s.betweenVersionReads != nil {
+		s.betweenVersionReads(r.Context(), artifact.ID, number)
+	}
 	var content []byte
 	var contentType, sha *string
 	var size *int64
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		select content, mime, sha256, size from artifact_versions where artifact_id = $1 and number = $2
-	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size); err != nil {
+	var marks versionMarks
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), fileVersionBytesRead, artifact.ID, number).Scan(
+		marks.after(&content, &contentType, &sha, &size)...,
+	); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
+	if refusal := deletedVersionRefusal(artifact, number, marks); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	s.serveFileVersion(w, r, artifact, filename, number, download, content, contentType, sha, size)
 }
+
+// fileVersionBytesRead reads what serves version $2 of the artifact $1 as a file: the bytes its
+// row holds, their type, the hash its object is stored under and its size, and the file's and
+// version's marks for a racing delete (versionMarksRead, serveArtifactVersion).
+var fileVersionBytesRead = `
+	select v.content, v.mime, v.sha256, v.size,
+	       ` + versionMarksRead
 
 // versionsMarkdown is the stored markdown of each of numbers that the document has, by number, in
 // one read; a number the document has no version of has no entry. The change set reads named
@@ -2188,25 +2264,27 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 }
 
 // issueArtifactsStatement lists an issue's artifacts, $1 the issue key, in the order every
-// reader of the issue shows them, a document its delete marked left out; collectArtifacts reads
-// its rows. The issue read queues it in a batch with its other reads (getIssue), so the statement
-// and the scan live apart from the sequential loader that every other route calls. At a cut the
-// mark is the one the document held then (the artifacts shadow), so a document deleted after the
-// cut is listed as it stood.
-const issueArtifactsStatement = `
+// reader of the issue shows them, a deleted artifact left out (model.ArtifactLiveOf): a document
+// its delete marked, and a file or an image whose newest version a delete took; collectArtifacts
+// reads its rows. The issue read queues it in a batch with its other reads (getIssue), so the
+// statement and the scan live apart from the sequential loader that every other route calls. At a
+// cut the mark is the one the document held then (the artifacts shadow), so a document deleted
+// after the cut is listed as it stood.
+var issueArtifactsStatement = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and deleted_at is null order by created_at, id
+		from artifacts where issue_key = $1 and ` + model.ArtifactLiveOf("artifacts") + ` order by created_at, id
 	`
 
-// issueArtifactsWithDeletedStatement is issueArtifactsStatement with every deleted document
+// issueArtifactsWithDeletedStatement is issueArtifactsStatement with every deleted artifact
 // listed too, each carrying its mark: the list GET /api/v1/issues/{key}/artifacts?include_deleted=true
-// answers, through which a reader finds a deleted document to restore.
-const issueArtifactsWithDeletedStatement = `
+// answers, through which a reader finds a deleted document to restore and who deleted a file and
+// when, its versions holding no bytes.
+var issueArtifactsWithDeletedStatement = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts where issue_key = $1 order by created_at, id
 	`
 
-// loadArtifacts is the issue's artifacts as its list answers them, every deleted document among
+// loadArtifacts is the issue's artifacts as its list answers them, every deleted artifact among
 // them where includeDeleted holds.
 func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string, includeDeleted bool) ([]model.Artifact, error) {
 	statement := issueArtifactsStatement
@@ -2709,7 +2787,7 @@ const artifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_i
 // the same reference would also name. An owner that already holds two such artifacts (one whose
 // slug and another whose name it is, which uploads stored before this lookup read slugs) gets the
 // one whose slug it is, the one a read by that reference resolves to (resolveDocumentReference).
-const (
+var (
 	artifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts where ` + artifactOwnerKey +
 		` = $1 and $2 in (name, slug) order by slug = $2 desc limit 1`
 	artifactSlugTakenSQL = `select exists(select 1 from artifacts where ` + artifactOwnerKey + ` = $1 and slug = $2)`
@@ -2737,8 +2815,11 @@ func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactT
 
 // versionColumns is the column list a version read selects over artifact_versions aliased v, in
 // the order scanned into model.Version: number, named, summary, authors, created_at, size, mime,
-// sha256. The size never reads a document's markdown (model.VersionSize).
-const versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + model.VersionSize + `, v.mime, v.sha256`
+// sha256, and the deleted mark of a version a delete took (deleted_at, deleted_by; migration
+// 20261201174845_artifact_versions_deleted), which a live version holds neither of. The size never
+// reads a document's markdown (model.VersionSize).
+const versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + model.VersionSize +
+	`, v.mime, v.sha256, v.deleted_at, v.deleted_by`
 
 // artifactVersionsStatement reads the versions of every artifact in $1 at once, so a list of
 // artifacts costs one statement rather than one per artifact. Ordering by the artifact first
@@ -2750,14 +2831,15 @@ const artifactVersionsStatement = `
 	`
 
 // scanVersion reads versionColumns from row; extra receives the columns after them. It states no
-// token: the caller, which knows the artifact's kind, does (model.StateFileTokens).
+// token: the caller, which knows the artifact's kind, does (model.StateFileTokens), and a deleted
+// version, whose row holds no hash, gets none.
 func scanVersion(row pgx.Row, extra ...any) (model.Version, error) {
 	var version model.Version
-	var authors []byte
-	targets := make([]any, 0, 8+len(extra))
+	var authors, deletedBy []byte
+	targets := make([]any, 0, 10+len(extra))
 	targets = append(targets,
 		&version.Number, &version.Named, &version.Summary, &authors,
-		&version.CreatedAt, &version.Size, &version.MIME, &version.SHA256,
+		&version.CreatedAt, &version.Size, &version.MIME, &version.SHA256, &version.DeletedAt, &deletedBy,
 	)
 	targets = append(targets, extra...)
 	if err := row.Scan(targets...); err != nil {
@@ -2765,6 +2847,10 @@ func scanVersion(row pgx.Row, extra ...any) (model.Version, error) {
 	}
 	if err := json.Unmarshal(authors, &version.Authors); err != nil {
 		return model.Version{}, fmt.Errorf("decode version authors: %w", err)
+	}
+	var err error
+	if version.DeletedAt, version.DeletedBy, err = model.DeletedPostMark(version.DeletedAt, deletedBy); err != nil {
+		return model.Version{}, fmt.Errorf("decode the actor that deleted version %d: %w", version.Number, err)
 	}
 	return version, nil
 }

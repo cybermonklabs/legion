@@ -17,7 +17,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { whoAmIQuery } from "../../api/queries";
+import { type ReferenceTargetsAnswer, whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { refocus } from "../issue-page/window-focus-fixture";
@@ -924,7 +924,7 @@ test("watchPicturePath reports an image's latest version and follows its summary
   const stop = watchPicturePath(
     queryClient,
     { key: "CORE-1", kind: "artifact", slug: "shot-png" },
-    (path) => reported.push(path)
+    (state) => reported.push(state.src)
   );
 
   // A summary already read answers at once, so the picture draws with no link before it.
@@ -949,8 +949,8 @@ test("watchPicturePath reports an image's latest version and follows its summary
 
 test("watchPicturePath answers undefined at once for a reference to no artifact", () => {
   const reported: (string | undefined)[] = [];
-  watchPicturePath(new QueryClient(), { id: "ask-1", key: "CORE-1", kind: "ask" }, (path) =>
-    reported.push(path)
+  watchPicturePath(new QueryClient(), { id: "ask-1", key: "CORE-1", kind: "ask" }, (state) =>
+    reported.push(state.src)
   );
   expect(reported).toEqual([undefined]);
 });
@@ -1068,4 +1068,210 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     title: undefined,
   });
   expect(listAgents).not.toHaveBeenCalled();
+});
+
+test("a deleted file, a pinned deleted version, and a pinned live version read their mark and picture state", async () => {
+  const reads = spyReads();
+  reads.getReferenceTargets.mockImplementation((refs) => {
+    const ref = refs[0] ?? "";
+    if (ref === "dispatch://CORE-1/artifact/gone-tar-gz") {
+      return Promise.resolve({
+        targets: [
+          {
+            deleted_at: "2026-12-01T10:00:00Z",
+            deleted_by: { id: "alice", kind: "user" },
+            gone: true,
+            kind: "artifact",
+            name: "gone.tar.gz",
+            ref,
+          },
+        ],
+      });
+    }
+    if (ref === "dispatch://CORE-1/artifact/shot-png@v1") {
+      return Promise.resolve({
+        targets: [
+          {
+            deleted_at: "2026-12-01T11:00:00Z",
+            deleted_by: { id: "bob", kind: "user" },
+            gone: true,
+            kind: "artifact",
+            name: "shot.png",
+            ref,
+          },
+        ],
+      });
+    }
+    return Promise.resolve({
+      targets: [{ gone: false, kind: "artifact", name: "shot.png", ref }],
+    });
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
+    documents: [
+      {
+        id: "shot",
+        kind: "image",
+        latest_version: 2,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  } satisfies IssueReferenceSummary);
+
+  // 1. Deleted file (gone: true with deleted_at/deleted_by)
+  const deletedFile = renderTarget(queryClient, {
+    key: "CORE-1",
+    kind: "artifact",
+    slug: "gone-tar-gz",
+  });
+  try {
+    await waitFor(() =>
+      expect(deletedFile.result.current.deleted).toEqual({
+        at: "2026-12-01T10:00:00Z",
+        by: { id: "alice", kind: "user" },
+      })
+    );
+    expect(deletedFile.result.current.missing).toBe(false);
+  } finally {
+    deletedFile.unmount();
+  }
+
+  // 2. Pinned deleted version of a live file (gone: true with version's mark; no picture)
+  const pinnedDeleted = renderTarget(queryClient, {
+    key: "CORE-1",
+    kind: "artifact",
+    slug: "shot-png",
+    version: 1,
+  });
+  try {
+    await waitFor(() =>
+      expect(pinnedDeleted.result.current.deleted).toEqual({
+        at: "2026-12-01T11:00:00Z",
+        by: { id: "bob", kind: "user" },
+      })
+    );
+    expect(pinnedDeleted.result.current.picture).toBeUndefined();
+  } finally {
+    pinnedDeleted.unmount();
+  }
+
+  // 3. Pinned live version of a live file (live, picture path offered)
+  const pinnedLive = renderTarget(queryClient, {
+    key: "CORE-1",
+    kind: "artifact",
+    slug: "shot-png",
+    version: 2,
+  });
+  try {
+    await waitFor(() =>
+      expect(pinnedLive.result.current.picture).toBe(
+        "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2"
+      )
+    );
+    expect(pinnedLive.result.current.deleted).toBeNull();
+    expect(pinnedLive.result.current.missing).toBe(false);
+  } finally {
+    pinnedLive.unmount();
+  }
+});
+
+// Each pinned file or picture a page draws asks the names read of its own address, under that
+// address's own key, and the reads that start in one tick go out as one request
+// (`referenceTargetQuery`), each reference given the member whose `ref` is its address.
+test("the names reads of two pinned references drawn in one commit are one request, each answered its own member", async () => {
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
+    async (refs) => ({
+      targets: refs.map((ref) =>
+        ref.endsWith("@v1")
+          ? {
+              deleted_at: "2026-12-01T11:00:00Z",
+              deleted_by: { id: "bob", kind: "user" },
+              gone: true,
+              kind: "artifact",
+              name: "shot.png",
+              ref,
+            }
+          : { gone: false, kind: "artifact", name: "shot.png", ref }
+      ),
+    })
+  );
+  restore = () => {
+    getReferenceTargets.mockRestore();
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
+    documents: [
+      {
+        id: "shot",
+        kind: "image",
+        latest_version: 2,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  } satisfies IssueReferenceSummary);
+  const hook = renderHook(
+    () => [
+      useReferenceTarget(
+        { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 },
+        { text: false }
+      ),
+      useReferenceTarget(
+        { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 2 },
+        { text: false }
+      ),
+    ],
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    }
+  );
+  try {
+    await waitFor(() =>
+      expect(hook.result.current[1]?.picture).toBe(
+        "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2"
+      )
+    );
+    expect(hook.result.current[0]?.deleted).toEqual({
+      at: "2026-12-01T11:00:00Z",
+      by: { id: "bob", kind: "user" },
+    });
+    expect(hook.result.current[0]?.picture).toBeUndefined();
+    expect(hook.result.current[1]?.deleted).toBeNull();
+    expect(getReferenceTargets).toHaveBeenCalledTimes(1);
+    expect([...(getReferenceTargets.mock.calls[0]?.[0] ?? [])].sort()).toEqual([
+      "dispatch://CORE-1/artifact/shot-png@v1",
+      "dispatch://CORE-1/artifact/shot-png@v2",
+    ]);
+    // Each address keeps the key a set read of it alone has, which the event refresh's rules name.
+    expect(
+      queryClient.getQueryData<ReferenceTargetsAnswer>([
+        "reference-targets",
+        ["dispatch://CORE-1/artifact/shot-png@v2"],
+      ])
+    ).toEqual({
+      targets: [
+        {
+          gone: false,
+          kind: "artifact",
+          name: "shot.png",
+          ref: "dispatch://CORE-1/artifact/shot-png@v2",
+        },
+      ],
+    });
+  } finally {
+    hook.unmount();
+    queryClient.clear();
+  }
 });

@@ -9,6 +9,7 @@ import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { dropPendingEdits, lastReadDeleteCount } from "../doc/connection";
 import { AgentName } from "../refs/AgentName";
+import { DeletedSubjectLine } from "../refs/PostMarks";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
 import { exactTimeLabel } from "../refs/Timestamp";
 import { RestoreDocument } from "./DocumentWayBack";
@@ -36,12 +37,19 @@ export type DeletedDocumentOwner = { readonly issue: string } | { readonly proje
  * every row where this tab has read none. A row at a higher count was written by a tab that
  * read the document after a restore this tab has not heard of, and that tab keeps it. An editor
  * whose own admission read is answered `410` drops them itself (`ProofDocument`).
+ *
+ * A deleted file or image draws this page too, reading "<name> was deleted by <who> at <time>.",
+ * with no Restore, since a file's delete cannot be undone, and drops nothing, since no editor
+ * holds a file's edits.
  */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);
+  const isDocument = artifact.kind === "doc";
   useEffect(() => {
-    void dropPendingEdits(artifact.id, lastReadDeleteCount(artifact.id));
-  }, [artifact.id]);
+    if (isDocument) {
+      void dropPendingEdits(artifact.id, lastReadDeleteCount(artifact.id));
+    }
+  }, [artifact.id, isDocument]);
   return (
     <section aria-label={artifact.name} className="space-y-4" data-testid="deleted-document">
       <header
@@ -51,7 +59,7 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
           <h2 className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}>
             {artifact.name}
           </h2>
-          {deleted === null ? null : (
+          {deleted === null ? null : isDocument ? (
             <p className={`text-sm ${textSecondaryOnSurface}`}>
               {deleted.by === null ? (
                 POST_MARK_WORDS.deleted
@@ -62,11 +70,14 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
               )}{" "}
               at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
             </p>
+          ) : (
+            <DeletedSubjectLine deleted={deleted} subject={artifact.name} />
           )}
         </div>
         {/* Keyed by the document: the control holds its restore and what became of it, that
-            document's alone, as the delete beside a live document's title is. */}
-        <RestoreDocument artifact={artifact} key={artifact.id} />
+            document's alone, as the delete beside a live document's title is. Files and images
+            cannot be restored. */}
+        {isDocument ? <RestoreDocument artifact={artifact} key={artifact.id} /> : null}
       </header>
     </section>
   );

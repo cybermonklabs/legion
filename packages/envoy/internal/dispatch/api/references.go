@@ -607,8 +607,10 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 	}
 	questions, read, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
 	if err == nil {
+		// The mark the map's statement reads is the document row's own (refs.QuestionDocument),
+		// which no file's row carries: a file's mark is its newest version's.
 		err = artifactDeletedError(model.Artifact{
-			Slug: read.Slug, Name: read.Name, DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy,
+			Slug: read.Slug, Name: read.Name, Kind: "doc", DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy,
 		})
 	}
 	if err != nil {
@@ -901,25 +903,27 @@ func pinsAMessageBlock(raw string, origins text.Origins) bool {
 }
 
 // parseRequestRef reads one reference a request names - a ?to= or ?from=, or one ?ref= of the
-// batched read - by text.ParseRef, so a node is read whatever the length of its name: the target
-// bound decides only what text indexes, and a node no index holds an edge to simply has fewer
-// edges. Anything else is 400 INVALID_REFERENCE naming the value, with its own sentence for a
-// pinned block of a message, which the grammar reads as no reference at all. So is a party - an
-// agent's session, a role or a person - which the grammar reads but the graph holds no node for
-// (refs.TargetOf): each caller reads the graph, which has no edge of one in either direction and
-// no name for one, so every reference this answers has a target.
-func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
-	ref, ok := text.ParseRef(raw, origins)
+// batched read - by text.ParseRefVersion, so a node is read whatever the length of its name: the
+// target bound decides only what text indexes, and a node no index holds an edge to simply has
+// fewer edges. It answers beside the reference the version a reference to an artifact pins, 0
+// where it pins none, which the graph does not key (text.Ref) and only the batched read reads
+// (pinnedVersionMarks). Anything else is 400 INVALID_REFERENCE naming the value, with its own
+// sentence for a pinned block of a message, which the grammar reads as no reference at all. So is
+// a party - an agent's session, a role or a person - which the grammar reads but the graph holds
+// no node for (refs.TargetOf): each caller reads the graph, which has no edge of one in either
+// direction and no name for one, so every reference this answers has a target.
+func parseRequestRef(raw string, origins text.Origins) (text.Ref, int, error) {
+	ref, version, ok := text.ParseRefVersion(raw, origins)
 	if !ok {
 		if pinsAMessageBlock(raw, origins) {
-			return text.Ref{}, errorf(apicode.InvalidReference, "%q pins a block of a message, which records no revisions; name the block without @v<N>", raw)
+			return text.Ref{}, 0, errorf(apicode.InvalidReference, "%q pins a block of a message, which records no revisions; name the block without @v<N>", raw)
 		}
-		return text.Ref{}, errorf(apicode.InvalidReference, "%q is not a dispatch:// reference to an issue, document, block, ask, comment, message, or component", raw)
+		return text.Ref{}, 0, errorf(apicode.InvalidReference, "%q is not a dispatch:// reference to an issue, document, block, ask, comment, message, or component", raw)
 	}
 	if _, stored := refs.TargetOf(ref); !stored {
-		return text.Ref{}, errorf(apicode.InvalidReference, "%q names a %s, which the reference graph holds no node for", raw, ref.Kind)
+		return text.Ref{}, 0, errorf(apicode.InvalidReference, "%q names a %s, which the reference graph holds no node for", raw, ref.Kind)
 	}
-	return ref, nil
+	return ref, version, nil
 }
 
 // parseReferencesQuery turns ?to=|?from=, ?kind=, and ?since= into an edge query addressed the
@@ -956,7 +960,7 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	if from != "" {
 		raw, direction = from, "out"
 	}
-	ref, err := parseRequestRef(raw, origins)
+	ref, _, err := parseRequestRef(raw, origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
 	}
@@ -1241,6 +1245,12 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 	return closure, err
 }
 
+// getArtifactReferences answers GET /api/v1/artifacts/{id}/references: the reference edges out of
+// the artifact (refs.Outgoing) and the items citing it (refs.ReferencedBy), and for an image the
+// check results whose screenshots name it (artifactScreenshots), which no edge records, each for
+// the reader and the one project its credential names (callerProject). An artifact a delete took
+// answers as it did live: the delete changes no record that links to it, and the page and
+// dispatch artifact-delete list these before a file's delete.
 func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -1256,12 +1266,151 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, who, artifact.RefKey, s.deps.Origins)
+	caller, _ := s.callerProject(r)
+	referencedBy, err := seenReferencedBy(r.Context(), s.deps.Store.Pool, who, caller, artifact, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
+	screenshots, err := artifactScreenshots(r.Context(), s.deps.Store.Pool, who, caller, artifact)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy, Screenshots: screenshots})
+}
+
+// seenReferencedBy is the items citing artifact (refs.ReferencedBy), read as who reads them with
+// origins, without each citing item of a private project that caller, the one project the
+// request's credential names, does not name (seenBy), as artifactScreenshots leaves out such
+// results. A caller whose credential names no project, "", sees every edge with no extra read.
+// Each edge carries its node's own project (refs.ReferencedBy), so one statement reads which of
+// those projects are private: it answers each project once however often the edges name it, and
+// an edge of no project, "", matches no row.
+func seenReferencedBy(ctx context.Context, q queryer, who model.Actor, caller string, artifact model.Artifact, origins text.Origins) ([]model.ReferencedBy, error) {
+	edges, err := refs.ReferencedBy(ctx, q, who, artifact.RefKey, origins)
+	if err != nil || caller == "" || len(edges) == 0 {
+		return edges, err
+	}
+	projects := make([]string, len(edges))
+	for index, edge := range edges {
+		projects[index] = edge.Project
+	}
+	rows, err := q.Query(ctx, `
+		select key from projects where key = any($1) and visibility = 'private'
+	`, projects)
+	if err != nil {
+		return nil, fmt.Errorf("read the visibility of citing items' projects: %w", err)
+	}
+	defer rows.Close()
+	private := make(map[string]bool)
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, fmt.Errorf("scan a private project key: %w", err)
+		}
+		private[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the visibility of citing items' projects: %w", err)
+	}
+	return seenBy(caller, edges, func(edge model.ReferencedBy) (string, bool) { return edge.Project, private[edge.Project] }), nil
+}
+
+// artifactScreenshots is the screenshots member of an artifact's references answer (GET
+// /api/v1/artifacts/{id}/references, and /api/v2's with direction=in): nil for an artifact that
+// is no image, which no check result can name, so its answer carries no such member; for an
+// image of a project or of an agent's conversation, which no result can name either
+// (refuseResultScreenshots holds each screenshot to an image of an issue), an empty list read
+// from nothing; and for an image of an issue, each check result whose screenshots name it, newest
+// first. Such a result is recorded on the image's issue or proves a check of that issue, so the
+// read takes only those, through check_results_issue and check_results_check, the index of a
+// check's results keyed by its document's id, over the issue's documents; check_issue_key has no
+// index of its own. A result names the image where one of its screenshots names it as
+// screenshotImage reads it, the reading the record held the screenshot to, so a screenshot pinned
+// to a version names it too. Each entry carries the check's block reference, which the page and
+// dispatch artifact-delete link the result by. One statement.
+//
+// An entry names the issue the result was recorded on, the issue of its check and the check's
+// block, and either issue can be another project's, a private one among them: a result's event
+// goes to its check's issue, and a check can be an ancestor's of another project
+// (resolveCheck). So each entry is held to what the reader may see, as the items citing the image
+// are: the node of the issue the result was recorded on and the node of its check's document,
+// each one who may see (refs.VisibleKind, bound in the statement); and for caller, the one
+// project the request's credential names, "" for one that names none, neither issue in a private
+// project caller does not name (seenBy). A reader learns nothing of a result it may not see.
+func artifactScreenshots(ctx context.Context, q queryer, who model.Actor, caller string, artifact model.Artifact) (*[]model.ArtifactScreenshot, error) {
+	if artifact.Kind != "image" {
+		return nil, nil
+	}
+	screenshots := []model.ArtifactScreenshot{}
+	if artifact.IssueKey == nil {
+		return &screenshots, nil
+	}
+	rows, err := q.Query(ctx, `
+		select c.id::text, c.issue_key, c.check_issue_key, c.check_block_id, c.screenshots,
+		       d.issue_key, coalesce(d.project_key, ''), d.session_id, d.slug, d.kind, d.is_primary,
+		       coalesce(recording.project_key, ''), coalesce(recording_project.visibility = 'private', false),
+		       coalesce(check_project.visibility = 'private', false)
+		from check_results c
+		join artifacts d on d.id = c.check_artifact_id
+		left join issues recording on recording.key = c.issue_key
+		left join projects recording_project on recording_project.key = recording.project_key
+		left join projects check_project on check_project.key = d.project_key
+		where (c.issue_key = $1 or c.check_artifact_id = any(array(select a.id from artifacts a where a.issue_key = $1)))
+		  and cardinality(c.screenshots) > 0
+		  and `+refs.VisibleKind("issue", "c.issue_key", "$2")+`
+		  and `+refs.VisibleKind("artifact", "d.ref_key", "$2")+`
+		order by c.created_at desc, c.id
+	`, *artifact.IssueKey, refs.VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("read the screenshots of %s: %w", artifact.ID, err)
+	}
+	defer rows.Close()
+	var named []screenshotRow
+	for rows.Next() {
+		var row screenshotRow
+		var shots []string
+		var check struct {
+			issueKey, session   *string
+			project, slug, kind string
+			primary             bool
+		}
+		if err := rows.Scan(&row.entry.ResultID, &row.entry.IssueKey, &row.entry.CheckIssueKey, &row.entry.CheckBlockID, &shots,
+			&check.issueKey, &check.project, &check.session, &check.slug, &check.kind, &check.primary,
+			&row.recordedIn, &row.recordedPrivate, &row.checkPrivate); err != nil {
+			return nil, fmt.Errorf("read a screenshot of %s: %w", artifact.ID, err)
+		}
+		row.checkIn = check.project
+		for _, shot := range shots {
+			if key, slug, _, ok := screenshotImage(shot); ok && key == *artifact.IssueKey && slug == artifact.Slug {
+				document := refs.ArtifactRef(check.issueKey, check.project, check.session, check.slug, check.kind, check.primary)
+				row.entry.Ref, row.entry.Screenshot = refs.BlockRef(document, row.entry.CheckBlockID), shot
+				named = append(named, row)
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the screenshots of %s: %w", artifact.ID, err)
+	}
+	if caller != "" {
+		named = seenBy(caller, named, func(row screenshotRow) (string, bool) { return row.recordedIn, row.recordedPrivate })
+		named = seenBy(caller, named, func(row screenshotRow) (string, bool) { return row.checkIn, row.checkPrivate })
+	}
+	for _, row := range named {
+		screenshots = append(screenshots, row.entry)
+	}
+	return &screenshots, nil
+}
+
+// screenshotRow is one entry of artifactScreenshots with the project of the issue its result was
+// recorded on (recordedIn) and the project of its check's document (checkIn), each with whether
+// that project is private, which seenBy reads.
+type screenshotRow struct {
+	entry                         model.ArtifactScreenshot
+	recordedIn, checkIn           string
+	recordedPrivate, checkPrivate bool
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.
@@ -1297,7 +1446,12 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
 // order, or with latestOnly only its latest version. A document with no version is absent. A
 // document its delete marked is read with its mark (DeletedAt, DeletedBy), as its graph node
-// carries it: the reference to it stands, and the mark says why its text is not shown.
+// carries it: the reference to it stands, and the mark says why its text is not shown. So is a
+// file or an image whose delete took its newest version, with that version's mark: the mark is
+// read as every read of an artifact row reads it, its present one at a cut too
+// (model.ArtifactMarkFrom, over the newest version's mark a file's row joins once,
+// model.NewestVersionMarkJoin, not once per version row), and each version carries its own
+// (versionColumns).
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
 	artifacts := make(map[string]*model.Artifact, len(refKeys))
 	if len(refKeys) == 0 {
@@ -1311,9 +1465,10 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, a.deleted_at, a.deleted_by,
+		       a.created_by, a.created_at, `+model.ArtifactMarkFrom("a", "newest", "deleted_at")+`, `+model.ArtifactMarkFrom("a", "newest", "deleted_by")+`,
 		       `+versionColumns+`
 		from artifacts a
+		`+model.NewestVersionMarkJoin("a", "newest")+`
 		`+versions+`
 		where a.ref_key = any($1)
 		order by a.ref_key, v.number
@@ -1328,7 +1483,7 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	authorsByJSON := map[string][]model.Actor{}
 	for rows.Next() {
 		var artifact model.Artifact
-		var createdBy, authors, deletedBy []byte
+		var createdBy, authors, deletedBy, versionDeletedBy []byte
 		var deletedAt *time.Time
 		var version model.Version
 		if err := rows.Scan(
@@ -1353,17 +1508,22 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 			&version.Size,
 			&version.MIME,
 			&version.SHA256,
+			&version.DeletedAt,
+			&versionDeletedBy,
 		); err != nil {
 			return nil, err
+		}
+		var err error
+		if version.DeletedAt, version.DeletedBy, err = model.DeletedPostMark(version.DeletedAt, versionDeletedBy); err != nil {
+			return nil, fmt.Errorf("decode the deleted mark of version %d of %s: %w", version.Number, artifact.ID, err)
 		}
 		current, found := artifacts[artifact.RefKey]
 		if !found {
 			if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 				return nil, fmt.Errorf("decode artifact author: %w", err)
 			}
-			var err error
 			if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-				return nil, fmt.Errorf("decode the deleted mark of document %s: %w", artifact.ID, err)
+				return nil, fmt.Errorf("decode the deleted mark of artifact %s: %w", artifact.ID, err)
 			}
 			current = &artifact
 			artifacts[artifact.RefKey] = current

@@ -145,9 +145,10 @@ var (
 	ApprovalWaitsOnHuman               = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
 	ApproverMeOnly                     = both("APPROVER_ME_ONLY", http.StatusBadRequest)
 	ArtifactAgentOwned                 = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	// ArtifactDeleted refuses a read or a write of a document its delete marked: its body names who
-	// deleted the document and when beside the code and the message, which says how it comes back
-	// (dispatch artifact-restore).
+	// ArtifactDeleted refuses a read or a write of a document its delete marked, or of a file or
+	// an image whose delete took every version, or of one version a delete took: its body names who
+	// deleted it and when beside the code and the message, and a document's message says how it
+	// comes back (dispatch artifact-restore), where a file's and a version's name no way back.
 	ArtifactDeleted      = both("ARTIFACT_DELETED", http.StatusGone)
 	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
@@ -155,11 +156,19 @@ var (
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
 	// ArtifactNotDeletable refuses the delete of an issue's primary document and of a document
 	// that plays a role, naming which.
-	ArtifactNotDeletable           = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
-	ArtifactNotFound               = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
-	ArtifactPrimary                = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
-	ArtifactReferenceAmbiguous     = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
-	ArtifactRoleName               = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
+	ArtifactNotDeletable       = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
+	ArtifactNotFound           = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
+	ArtifactPrimary            = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
+	ArtifactReferenceAmbiguous = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
+	ArtifactRoleName           = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
+	// ArtifactVersionDocument refuses the delete of one version of a document, live or deleted:
+	// a document's versions are its history, and only a file's or an image's version is deleted
+	// alone (DELETE /api/v1/artifacts/{id}/versions/{number}).
+	ArtifactVersionDocument = both("ARTIFACT_VERSION_DOCUMENT", http.StatusConflict)
+	// ArtifactVersionLatest refuses the delete of the latest live version of a file or an image
+	// alone: a file always shows a live latest version or reads as deleted, so its message says to
+	// upload a new version first or to delete the whole file.
+	ArtifactVersionLatest          = both("ARTIFACT_VERSION_LATEST", http.StatusConflict)
 	AskAnswerChanged               = both("ASK_ANSWER_CHANGED", http.StatusConflict)
 	AskAnswered                    = both("ASK_ANSWERED", http.StatusConflict)
 	AskApprovalReview              = both("ASK_APPROVAL_REVIEW", http.StatusConflict)

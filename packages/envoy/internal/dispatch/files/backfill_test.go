@@ -138,7 +138,7 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 	// The bucket refuses the second row: the pass names it, moves the rows either side of it, and
 	// leaves the second holding its bytes, which the server keeps serving.
 	var out strings.Builder
-	report, err := files.BackfillRows(ctx, database.Pool, refusing{Store: memory, sha: files.SHA256(secondBody)}, &out)
+	report, err := files.BackfillRows(ctx, database.Pool, refusing{Store: memory, sha: files.SHA256(secondBody)}, &out, files.PassOptions{})
 	if err != nil {
 		t.Fatalf("BackfillRows against a bucket refusing one row: %v", err)
 	}
@@ -153,11 +153,11 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 	}
 
 	// The next pass moves the one row left, and a pass after that moves nothing.
-	report, err = files.BackfillRows(ctx, database.Pool, memory, &out)
+	report, err = files.BackfillRows(ctx, database.Pool, memory, &out, files.PassOptions{})
 	if err != nil || report.Done != 1 || report.Bytes != int64(len(secondBody)) || len(report.Failed) != 0 {
 		t.Fatalf("second pass: report %+v, err %v, want the second row's %d bytes alone", report, err, len(secondBody))
 	}
-	report, err = files.BackfillRows(ctx, database.Pool, memory, &out)
+	report, err = files.BackfillRows(ctx, database.Pool, memory, &out, files.PassOptions{})
 	if err != nil || report.Done != 0 || len(report.Failed) != 0 {
 		t.Fatalf("third pass: report %+v, err %v, want nothing to do", report, err)
 	}
@@ -170,7 +170,7 @@ func TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot(t *testing.T) {
 		t.Errorf("progress output does not name the moved versions:\n%s", out.String())
 	}
 
-	verified, err := files.VerifyRows(ctx, database.Pool, memory, &out)
+	verified, err := files.VerifyRows(ctx, database.Pool, memory, &out, files.PassOptions{})
 	if err != nil || verified.Done != 3 || len(verified.Failed) != 0 {
 		t.Fatalf("VerifyRows: %+v, %v, want the three files checked and the document skipped", verified, err)
 	}
@@ -188,7 +188,7 @@ func TestBackfillPassesOverARowWhoseBytesDoNotMatchTheirHash(t *testing.T) {
 		t.Fatalf("corrupt the row: %v", err)
 	}
 	memory := filestest.NewMemory()
-	report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{})
+	report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{})
 	if err != nil {
 		t.Fatalf("BackfillRows: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestBackfillNamesARowWithNoHashAndMovesARowWithNoType(t *testing.T) {
 		t.Fatalf("clear the hash: %v", err)
 	}
 	memory := filestest.NewMemory()
-	report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{})
+	report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{})
 	if err != nil {
 		t.Fatalf("BackfillRows: %v", err)
 	}
@@ -231,19 +231,83 @@ func TestBackfillNamesARowWithNoHashAndMovesARowWithNoType(t *testing.T) {
 }
 
 // A row's bytes are its only copy until the store reads them back under their hash, so a store that
-// acknowledged a write it did not keep must leave the row as it was.
+// acknowledged a write it did not keep must leave the row as it was, and a live row owes nothing.
 func TestBackfillKeepsARowsBytesUntilTheStoreReadsThemBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	id := seedFileVersion(t, database, "kept", []byte("the only copy"))
 	store := altering{Store: filestest.NewMemory(), sha: files.SHA256([]byte("the only copy"))}
-	report, err := files.BackfillRows(ctx, database.Pool, store, &strings.Builder{})
+	report, err := files.BackfillRows(ctx, database.Pool, store, &strings.Builder{}, files.PassOptions{})
 	if err != nil {
 		t.Fatalf("BackfillRows: %v", err)
 	}
 	if report.Done != 0 || len(report.Failed) != 1 || !strings.Contains(report.Failed[0], id) || !bytes.Equal(rowBytes(t, database, id), []byte("the only copy")) {
 		t.Fatalf("a write the store did not keep cleared the row: report %+v", report)
+	}
+	if removalOwed(t, database, files.SHA256([]byte("the only copy"))) {
+		t.Fatal("a live row whose read-back failed owed its hash's removal")
+	}
+}
+
+// deleteVersion tombstones the version id as a delete of its file does, its bytes and its hash
+// cleared, and stands the removal of its hash sha as made, as a removal pass that ran after the
+// delete leaves it: what a backfill that read the row before the delete finds after its read.
+func deleteVersion(t *testing.T, database *store.Store, id, sha string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		update artifact_versions set content = null, sha256 = null, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'
+		where id = $1
+	`, id); err != nil {
+		t.Fatalf("delete version %s: %v", id, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_object_removals (sha256, removed_at) values ($1, now())`, sha); err != nil {
+		t.Fatalf("remove the object of version %s: %v", id, err)
+	}
+}
+
+// removalOwed reports whether the removal of sha's object is owed: a row of
+// artifact_object_removals not marked removed, which the next removal pass reads.
+func removalOwed(t *testing.T, database *store.Store, sha string) bool {
+	t.Helper()
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select from artifact_object_removals where sha256 = $1 and removed_at is null)
+	`, sha).Scan(&owed); err != nil {
+		t.Fatalf("read the removal of %s: %v", sha, err)
+	}
+	return owed
+}
+
+// A row a delete took between the backfill's read and its write is no failure when the store then
+// fails the Put or the read-back: either may have left the object in the store after the pass
+// removed it, so the move owes the hash's removal again, and the next pass deletes whatever stands
+// once no version holds the hash.
+func TestBackfillOwesTheHashOfARowDeletedBeforeTheStoreFailed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	unreadBody, unwrittenBody := []byte("read back wrong"), []byte("never written")
+	unreadSHA, unwrittenSHA := files.SHA256(unreadBody), files.SHA256(unwrittenBody)
+	unread := seedFileVersion(t, database, "unread", unreadBody)
+	unwritten := seedFileVersion(t, database, "unwritten", unwrittenBody)
+	// The read-back of the first row's object fails, and the Put of the second's.
+	failing := refusing{Store: altering{Store: filestest.NewMemory(), sha: unreadSHA}, sha: unwrittenSHA}
+	hashes := map[string]string{unread: unreadSHA, unwritten: unwrittenSHA}
+	var out strings.Builder
+	report, err := files.BackfillRows(ctx, database.Pool, failing, &out, files.PassOptions{
+		BetweenReadAndWrite: func(_ context.Context, versionID string) {
+			deleteVersion(t, database, versionID, hashes[versionID])
+		},
+	})
+	if err != nil || report.Done != 0 || len(report.Failed) != 0 {
+		t.Fatalf("BackfillRows over rows deleted before the store failed: %+v, %v; want nothing moved and no failure:\n%s", report, err, out.String())
+	}
+	for id, sha := range hashes {
+		if !removalOwed(t, database, sha) {
+			t.Errorf("the removal of version %s's object %s is not owed again", id, sha)
+		}
 	}
 }
 
@@ -255,13 +319,13 @@ func TestVerifyNamesARowWhoseObjectIsMissingOrWrong(t *testing.T) {
 	lost := seedFileVersion(t, database, "lost", []byte("lost bytes"))
 	altered := seedFileVersion(t, database, "altered", []byte("altered bytes"))
 	memory := filestest.NewMemory()
-	if report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}); err != nil || len(report.Failed) != 0 {
+	if report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{}); err != nil || len(report.Failed) != 0 {
 		t.Fatalf("BackfillRows: %+v, %v", report, err)
 	}
-	memory.Delete(files.SHA256([]byte("lost bytes")))
+	memory.Drop(files.SHA256([]byte("lost bytes")))
 
 	var out strings.Builder
-	report, err := files.VerifyRows(ctx, database.Pool, altering{Store: memory, sha: files.SHA256([]byte("altered bytes"))}, &out)
+	report, err := files.VerifyRows(ctx, database.Pool, altering{Store: memory, sha: files.SHA256([]byte("altered bytes"))}, &out, files.PassOptions{})
 	if err != nil {
 		t.Fatalf("VerifyRows: %v", err)
 	}
@@ -286,13 +350,13 @@ func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T)
 	kept := seedFileVersion(t, database, "kept", []byte("kept bytes"))
 	lost := seedFileVersion(t, database, "lost", []byte("lost bytes"))
 	memory := filestest.NewMemory()
-	if report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}); err != nil || report.Done != 2 {
+	if report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{}); err != nil || report.Done != 2 {
 		t.Fatalf("BackfillRows: %+v, %v", report, err)
 	}
-	memory.Delete(files.SHA256([]byte("lost bytes")))
+	memory.Drop(files.SHA256([]byte("lost bytes")))
 
 	var out strings.Builder
-	report, err := files.RestoreRows(ctx, database.Pool, memory, &out)
+	report, err := files.RestoreRows(ctx, database.Pool, memory, &out, files.PassOptions{})
 	if err != nil {
 		t.Fatalf("RestoreRows: %v", err)
 	}
@@ -307,10 +371,10 @@ func TestRestoreWritesTheBytesBackIntoEveryRowWhoseObjectReadsBack(t *testing.T)
 	}
 	// A second restore has nothing to do for the kept row, and the object is still in the store,
 	// so a backfill moves it out again.
-	if report, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{}); err != nil || report.Done != 0 {
+	if report, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{}); err != nil || report.Done != 0 {
 		t.Fatalf("second restore: %+v, %v", report, err)
 	}
-	if report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}); err != nil || report.Done != 1 || rowBytes(t, database, kept) != nil {
+	if report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{}); err != nil || report.Done != 1 || rowBytes(t, database, kept) != nil {
 		t.Fatalf("backfill after a restore: %+v, %v", report, err)
 	}
 }
@@ -335,18 +399,18 @@ func TestThePassesKeepAConvertedDocumentsFileVersions(t *testing.T) {
 	}
 	memory := filestest.NewMemory()
 
-	moved, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{})
+	moved, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{})
 	if err != nil || moved.Done != 1 || len(moved.Failed) != 0 || rowBytes(t, database, file) != nil {
 		t.Fatalf("BackfillRows: %+v, %v; want the converted document's file version moved out of its row", moved, err)
 	}
 	if got := storedBytes(t, memory, files.SHA256(body)); !bytes.Equal(got, body) {
 		t.Fatalf("the store holds %q for the file version, want %q", got, body)
 	}
-	verified, err := files.VerifyRows(ctx, database.Pool, memory, &strings.Builder{})
+	verified, err := files.VerifyRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{})
 	if err != nil || verified.Done != 1 || len(verified.Failed) != 0 {
 		t.Fatalf("VerifyRows: %+v, %v; want the converted document's file version checked", verified, err)
 	}
-	restored, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{})
+	restored, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{})
 	if err != nil || restored.Done != 1 || !bytes.Equal(rowBytes(t, database, file), body) {
 		t.Fatalf("RestoreRows: %+v, %v; want the converted document's file version's bytes back in its row", restored, err)
 	}
@@ -371,17 +435,17 @@ func TestASecondPassIsRefusedWhileOneHoldsTheLock(t *testing.T) {
 	if err := holder.QueryRow(ctx, `select pg_try_advisory_lock(x'4c4547494f4e3532'::bigint)`).Scan(&held); err != nil || !held {
 		t.Fatalf("hold the lock: %v (%t)", err, held)
 	}
-	if _, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}); !errors.Is(err, files.ErrAnotherPassRunning) {
+	if _, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{}); !errors.Is(err, files.ErrAnotherPassRunning) {
 		t.Fatalf("BackfillRows while the lock is held: %v, want ErrAnotherPassRunning", err)
 	}
-	if _, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{}); !errors.Is(err, files.ErrAnotherPassRunning) {
+	if _, err := files.RestoreRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{}); !errors.Is(err, files.ErrAnotherPassRunning) {
 		t.Fatalf("RestoreRows while the lock is held: %v, want ErrAnotherPassRunning", err)
 	}
 	if _, err := holder.Exec(ctx, `select pg_advisory_unlock_all()`); err != nil {
 		t.Fatalf("release the lock: %v", err)
 	}
 	holder.Release()
-	if report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}); err != nil || report.Done != 1 {
+	if report, err := files.BackfillRows(ctx, database.Pool, memory, &strings.Builder{}, files.PassOptions{}); err != nil || report.Done != 1 {
 		t.Fatalf("BackfillRows once the lock is released: %+v, %v", report, err)
 	}
 }

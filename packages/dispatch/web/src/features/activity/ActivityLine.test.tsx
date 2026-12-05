@@ -180,6 +180,28 @@ test("a restored document's line says restored and links its name to the documen
   } finally {
     deleted.cleanup();
   }
+
+  const removedVersion: DispatchEvent = {
+    ...restored,
+    id: 7,
+    payload: { artifact: uploaded, version: 1 },
+    seq: 7,
+    type: "artifact.removed",
+  };
+  expect(activityDescription(removedVersion)).toEqual([
+    "removed version 1 of cu-update-2026-09-15.md",
+  ]);
+  const deletedVersion = renderLine(removedVersion, [
+    "removed version 1 of cu-update-2026-09-15.md",
+  ]);
+  try {
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText(/^removed version 1/).textContent).toBe(
+      "removed version 1 of cu-update-2026-09-15.md"
+    );
+  } finally {
+    deletedVersion.cleanup();
+  }
 });
 
 test("a saved version's name links to that version once the issue's artifacts are known", async () => {

@@ -38,9 +38,13 @@ const (
 // added under /artifacts/{id} or /artifacts/{slug} fails that test until it is classed here,
 // and an entry whose route goes fails it until it is taken out.
 var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
-	// A document by its id, at /api/v1 and at /api/v2. The restore is one routeRow, served in both.
+	// A document by its id, at /api/v1 and at /api/v2. The restore is one routeRow, served in both,
+	// and so is the delete of one version, which refuses a document's version 409
+	// ARTIFACT_VERSION_DOCUMENT by the artifact's kind, whether the document is live or deleted.
 	"DELETE /api/v1/artifacts/{id}":                          answerDelete,
 	"POST /api/v1/artifacts/{id}/restores":                   answerRestore,
+	"DELETE /api/v1/artifacts/{id}/versions/{number}":        answerLive,
+	"DELETE /api/v2/artifacts/{id}/versions/{number}":        answerLive,
 	"GET /api/v1/artifacts/{id}":                             answer410,
 	"PATCH /api/v1/artifacts/{id}":                           answer410,
 	"POST /api/v1/artifacts/{id}/approval-requests":          answer410,

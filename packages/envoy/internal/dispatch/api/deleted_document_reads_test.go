@@ -340,6 +340,7 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/artifacts/{id}/text":                        byID("v1", "/text", nil),
 	"POST /api/v1/artifacts/{id}/versions":                   byID("v1", "/versions", fixed(walkVersion)),
 	"GET /api/v1/artifacts/{id}/versions/{number}":           byID("v1", "/versions/1", nil),
+	"DELETE /api/v1/artifacts/{id}/versions/{number}":        byID("v1", "/versions/1", nil),
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":  byID("v1", "/versions/2/reviews", fixed(walkReview)),
 	"GET /api/v2/artifacts/{id}":                             byID("v2", "", nil),
 	"PATCH /api/v2/artifacts/{id}":                           byID("v2", "", rename),
@@ -360,6 +361,7 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/artifacts/{id}/changes":                     byID("v2", "/changes?version_from=1&version_to=2", nil),
 	"GET /api/v2/artifacts/{id}/versions":                    byID("v2", "/versions", nil),
 	"GET /api/v2/artifacts/{id}/versions/{number}":           byID("v2", "/versions/1", nil),
+	"DELETE /api/v2/artifacts/{id}/versions/{number}":        byID("v2", "/versions/1", nil),
 	"GET /api/v2/artifacts/{id}/subscribers":                 byID("v2", "/subscribers", nil),
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": byID("v2", "/subscribers/ses-walk-0123456789", nil),
 

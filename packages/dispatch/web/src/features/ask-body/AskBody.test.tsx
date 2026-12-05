@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
+import { answerTargetsStanding } from "../../__tests__/standing-targets";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
@@ -140,6 +141,25 @@ const NO_TOOLTIPS: PageWords = {
 };
 
 test("the question is drawn whole, with its picture", async () => {
+  // The picture pins its version, whose names read it waits on before it draws, answered
+  // standing; until then it is its reference, which reads CORE-1's summary.
+  const getReferenceTargets = answerTargetsStanding();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [
+      {
+        id: "artifact-rollout",
+        kind: "image",
+        latest_version: 1,
+        name: "rollout.png",
+        primary: false,
+        slug: "rollout-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
   const view = draw(
     <Body
       ask={openAsk({
@@ -155,6 +175,8 @@ test("the question is drawn whole, with its picture", async () => {
     expect(await body.findByRole("img", { name: "Rollout map" })).toBeTruthy();
   } finally {
     view.unmount();
+    getIssueSummary.mockRestore();
+    getReferenceTargets.mockRestore();
   }
 });
 

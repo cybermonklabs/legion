@@ -133,13 +133,15 @@ Each item below names a variable, then its purpose.
 
   - `gs://<bucket>` is a Google Cloud Storage bucket, reached through the JSON API with Application Default Credentials (on GKE, the pod's Workload Identity principal;
     elsewhere `GOOGLE_APPLICATION_CREDENTIALS` or a gcloud login).
-    The principal needs `storage.objects.create` and `storage.objects.get` on the bucket and nothing more (`roles/storage.objectCreator` and `roles/storage.objectViewer`):
-    an upload reads the key's metadata first and writes nothing when the bucket already holds it, then writes in one request with `ifGenerationMatch=0`, carrying the body's CRC32C and MD5, which GCS checks, so no object is ever overwritten and none is deleted;
+    The principal needs `storage.objects.create`, `storage.objects.get` and `storage.objects.delete` on the bucket and nothing more (`roles/storage.objectCreator` and `roles/storage.objectViewer` cover the first two, and the third takes a role that holds it, such as a custom role of that one permission):
+    an upload reads the key's metadata first and writes nothing when the bucket already holds it, then writes in one request with `ifGenerationMatch=0`, carrying the body's CRC32C and MD5, which GCS checks, so no object is ever overwritten;
     a write that loses that precondition to a concurrent writer of the same key is an object already held.
+    An object is deleted only by the removal pass, once no version holds its hash (Background loops, below), and the delete names the object's key and no generation, so in a bucket that keeps noncurrent versions (Object Versioning) the object becomes noncurrent and the bucket's own lifecycle rules decide when it goes.
+    Without `storage.objects.delete` each delete fails, the removal stays owed, and the pass logs it at each try.
     A value after `gs://` that is not a Cloud Storage bucket name (a path after the bucket among them) refuses the boot.
 
   - Any other value is an S3 bucket's name.
-    The credential chain on Fargate is the task role, which needs `s3:GetObject` and `s3:PutObject` on `files/*` and `s3:ListBucket` on the bucket:
+    The credential chain on Fargate is the task role, which needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `files/*` and `s3:ListBucket` on the bucket:
     without `ListBucket`, S3 answers a missing object 403, which Dispatch reads as a store failure.
     The SDK must also find a region (`AWS_REGION`, or the shared config); without one the boot is refused.
 
@@ -1219,6 +1221,14 @@ Two writing passes at once (`backfill-files` and `--restore`, in any pairing) ar
 lock`).
 `--verify-only` reads back every cleared row against its hash, moves nothing, takes no lock (it runs beside either pass, reading only what that pass has finished), and exits 1 naming each row whose object is missing or wrong.
 
+A delete of a file can take a row while a pass runs (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes below): its tombstone clears the row's bytes and its hash, and owes the removal of the hash's object.
+So each pass reads a row again before it acts on what it read, and counts a row a delete took since as no failure:
+the move clears a row's bytes only while the row still holds the hash it stored them under, in a transaction that takes that hash's lock first (`files.LockHash`), the lock the removal pass and an upload of the same bytes take, and where a delete took the row since its read it owes the hash's removal again (`artifact_object_removals`), so an object its write put back leaves the bucket once no version holds the hash;
+`--restore` writes bytes only into a row that still holds the hash it read the object under, so it writes none into a deleted row;
+and `--verify-only` reads a row again before it names the row's object missing or wrong, and passes over a row a delete took since.
+An earlier build's `--restore` that read a row before this build deleted it stops at that row with nothing written into it, since the check `artifact_versions_deleted_holds_no_bytes` refuses bytes or a hash in a deleted row from any build (Database migrations, below).
+An earlier build's move of such a row puts its object back and owes no removal, so the object then stays in the bucket: run `backfill-files` of this build or a later one.
+
 While a live server process has no bucket (a process without `DISPATCH_FILE_STORE_BUCKET`, or one of a build that writes a `server_processes` row with no `file_store`), that process serves a file only from its row.
 So an upload to a process with a bucket keeps its bytes in its row as well as in the bucket, and the move refuses before it touches a row, with exit 1 and a line that names each such process by its instance id, its build and when it started.
 `--verify-only` and `--restore` take no bytes out of a row and run beside such a process.
@@ -2214,6 +2224,24 @@ So for each surface the two builds share, this is what build N+1 may change whil
   - An owed settlement of a copy of a deleted document's block ask that it runs shows the withdrawn source as resolved.
     The copy's next settlement on this build opens the copy's own ask.
 
+- **A deleted file.**
+  The delete of a file, or of one version of it, keeps every row and clears each deleted version's bytes and hash (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes below).
+  A build before migration `20261201174845_artifact_versions_deleted` does not read a version's mark (Database migrations, below), so this is what an earlier build does with a deleted file while a release rolls:
+
+  - It lists a deleted file and reads it as live, until it stops.
+
+  - It cannot serve a byte of a deleted version: the row holds no bytes and no hash, so its version route answers an error (`500 FILE_MISSING` with a bucket, `503 FILE_STORE_UNAVAILABLE` with none), whether or not the object is still in the bucket.
+
+  - Its upload under a deleted file's name is the file's next version, and this build reads the file live again, its deleted versions still deleted.
+    That upload takes no hash lock, so it takes no part in the order of an upload and a removal pass on one hash (`files.KeepForUpload`): a pass that deleted the object between that upload's write of it and its commit would leave a live version naming an object the bucket does not hold.
+
+  - So each process registers whether its uploads take part (`server_processes.file_removal`, migration `20261201174959_server_processes_file_removal`): this build 1 (`processes.FileRemoval`), and an earlier build's row reads the column's default, 0.
+    The removal pass deletes no object while a row at 0 has heartbeated within the last 10 minutes (`processes.EarlierFileRemoval`, `store.OwnerLockLegacyWindow`), a read it makes in each hash's own transaction, so a process of an earlier build that registers during a pass is seen; it leaves each removal owed and tries again at its next pass (Background loops, below).
+    The window is the prune age and not the 15-second live window, because a process whose heartbeat lapsed still drains its requests for about 30 seconds before its row goes, and an upload it drains can commit then.
+
+  - A build before migration `0135_server_processes` registers no row, so no read of the column sees it, as no other fleet decision does (Settings, below).
+    While such a build serves, the pass can delete the object of that build's upload before its version commits, and the version then names an object the bucket does not hold: this release keeps that known limit.
+
 - **NATS.**
   The settings of the stream `ENVOY_NOTIFICATIONS` and of the delivery durables carry a generation in their metadata (`dispatch.stream-generation`, `dispatch.consumer-generation`).
   A change to the stream's `MaxAge`, `Duplicates` or subjects, or to a durable's config, takes a new generation (`streamConfigGeneration` in `internal/bus/stream.go`, `consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`, each pinned by a test row).
@@ -2298,7 +2326,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes and, for a row a delete took during its move, that hash's owed removal, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
   The production deployment runs two of them as Jobs from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and neither writes an owner's row.
   `census` runs before the server's Deployment moves to that image, and runs again only when the Job's template changes, a new image among them, or after a run that failed (`declareCensusJob`): so a roll forward runs the later build's census beside the earlier server, and a rollback the earlier build's census beside the later server.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
@@ -2324,6 +2352,8 @@ It deletes a document through this build while the previous build holds the docu
 This build answers each read of the document `410 ARTIFACT_DELETED` meanwhile, and its restore brings back each write of the previous build.
 Beside this tree built as the previous build, the previous build refuses its own writes `410 ARTIFACT_DELETED` instead.
 It also deletes a document that holds an open block ask, and the previous build closes the issue and reopens it: the ask stays `document_deleted` until this build's restore opens it.
+With one bucket that both builds share, a fake S3 endpoint, it deletes a file and one version of it through this build, and holds the previous build to serving no byte of either, its upload under the deleted file's name to making the file live on this build, and this build's removal pass to deleting no object while the previous build is in the fleet and to deleting it once that build has stopped (`twobuild_files_test.go`).
+Beside this tree built as the previous build, which registers `file_removal` 1, that last row skips.
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 It also runs the page admission across the earlier build's departure.
@@ -2374,7 +2404,7 @@ Dispatch's background loops come in three shapes, so that a database nobody writ
 
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
 With nothing written and nothing due they hold no timer and send no statement.
-The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package.
+The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package; and the removal pass of deleted files' objects, which replaced none either, holds no gap, so a pass follows each delete's commit.
 
 - The embedding queue (`embedqueue.Run`) scans when a write enqueues a row:
   the issue trigger's `embeddings_enqueue` (migration `0151`) and each indexer's `embeddings_enqueue_window` (migration `20261102233625`) notify `dispatch_embeddings` for a new row or a text whose hash changed, and a write that leaves the text as it was notifies nothing.
@@ -2415,6 +2445,16 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   Like the embedding queue, it takes no lease:
   the cursor row each page holds is what serialises two processes woken by one commit, the first pass included, since the row is there from `0154` with a null `event_id`.
   The second process's page waits on the row and then reads the cursor the first advanced, so it judges what the first did not rather than the same page twice, and no wake is given up to another process's pass.
+
+- The removal pass of deleted files' objects (`files.RemovalPass`, `fileRemovalLoop`) runs only in a process with a file store (`DISPATCH_FILE_STORE_BUCKET`): a process with none runs no pass and registers no wake, and the removals a delete owes meanwhile wait for a process that has one.
+  It is woken by a row trigger on `artifact_object_removals` (`20261201174912`) that notifies `dispatch_object_removals_owed` (`files.RemovalsOwedChannel`) for each hash a commit owes a removal, whichever build or command wrote it: the delete of a file or of one version, and `backfill-files`' move of a row a delete took.
+  Each pass also asks for the next 5 minutes on (`files.RemovalPeriod`), its one timer, since a removal that a failed try or the fleet gate left owed announces nothing.
+  A pass reads the owed hashes, oldest first, and settles each in a transaction of its own: it takes the hash's lock (`files.LockHash`), then the owed row `for update`, passing over one that is gone or already removed, then reads the fleet gate, then whether a row of `artifact_versions` holds the hash (`artifact_versions_sha256`, `20261201174935`), which a deleted version does not.
+  Where one does, the removal is moot and its row goes with no object deleted; where none does, the pass deletes the object, within 30 s, and marks the row removed (`removed_at`).
+  It keeps a removed row 24 hours, so an upload that wrote the object before the pass deleted it and commits after finds the row and writes the object again (`files.KeepForUpload`), and a later pass deletes the row once it is older.
+  While a process of an earlier build is in the fleet (Two builds at once, above), it deletes no object and leaves every removal owed.
+  A delete the store fails keeps the row owed with `tried_at` and `last_error`, writes one ERROR line, `dispatch: delete a file's object no version holds` with `sha256` and `error`, wakes no pass, and is tried again at the next.
+  It takes no lease: the hash's lock and its owed row keep two processes' passes apart on one hash, so the second finds the removal made, and a lease would cost a connection the lease pool does not hold spare.
 
 - The delivery settings both GitHub intakes route by are one cache per process (`delivery.SettingsCache`), read at start and again when `delivery_settings` changes:
   `delivery_settings_changed` notifies `dispatch_delivery_settings` (`0156`) for a change to any column but the freshness ones every GitHub event and reconcile pass rewrite.
@@ -3766,7 +3806,7 @@ a `references` makes the census size the table it points at, and when this migra
 Today the census still sizes the table a `references` points at, and it holds that table to the limit unless the migration is exempt ("Pre-deploy census" below), which needs the census to admit every statement of the migration.
 Nothing is lost by leaving it out, because every reader joins `artifacts` on `a.kind = 'doc'`, so a row whose document no longer exists cannot surface.
 No trigger deletes a row of it.
-This build deletes no artifact and no version: the delete of a document marks its row and keeps the rest (`DELETE /api/v1/artifacts/{id}`, Routes below).
+This build deletes no row of `artifacts` or of `artifact_versions`: the delete of a document marks its row and keeps the rest, and the delete of a file, or of one version of it, keeps each version's row as a tombstone that holds no bytes, and writes no document's version, so this table has nothing to follow (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes below).
 The removal of a document that an earlier build serves deletes the document's row of this table itself, in the removal's own transaction.
 Both statements lock only the table this same migration creates, which no other session can reach before the commit, so the transaction holds nothing of `artifacts` or `artifact_versions` and takes milliseconds.
 Its census answers `0`: the table is new and holds no row, and the migration reads no other table.
@@ -4169,6 +4209,31 @@ Migration `20261130142333_events_artifact_deleted` builds `events_artifact_delet
 A read at a past time finds through it whether a document was deleted at the cut, from the newest of those two events of the document at or before the cut (`asof.ArtifactDeletedTypes`).
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on, and the census does not apply its size limit to it (Pre-deploy census, below).
 A build that fails leaves an invalid index, which the next boot drops and builds again.
+Its census answers `0`.
+
+Migration `20261201174845_artifact_versions_deleted` adds `artifact_versions.deleted_at` and `artifact_versions.deleted_by`, nullable and with no default, and two checks, each `not valid`: `artifact_versions_deleted_together`, which holds the two columns set together or null together, and `artifact_versions_deleted_holds_no_bytes`, which holds a deleted version to no `content` and no `sha256`.
+The delete of a file or of one version of it sets the mark and clears the bytes and the hash in one statement (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes below), so every version stored before this release reads live, and a file reads deleted while its newest version does: no write of a file's delete sets `artifacts.deleted_at`.
+The second check refuses a write of bytes or a hash into a deleted row from any build (`23514`), so an earlier build's `backfill-files --restore` that read a row before this build deleted it stops at that row (Moving uploaded files to the bucket, above).
+Neither check is validated, since `VALIDATE CONSTRAINT` would scan `artifact_versions`, past the census's size limit, and no stored row can break either, both columns being added null.
+The statement writes the catalog alone, and it holds `artifact_versions` in `ACCESS EXCLUSIVE` only for the migration's short transaction.
+The release before this one names neither column and deletes no version, so both builds run together, and "A deleted file" in "Two builds at once" (above) says what that release does with a deleted file.
+Its census answers `0`.
+
+Migration `20261201174912_artifact_object_removals` creates `artifact_object_removals`, one row for each hash whose object in the files bucket a delete owes a removal: `sha256`, the object's key; `owed_at`; `removed_at`, null while the removal is owed; and `tried_at` and `last_error`, the last failed try.
+A delete owes each hash its tombstones cleared, in its own transaction and in `sha256` order, and owes again a hash already there (`files.OweRemovals`); the removal pass deletes the object once no version holds the hash, marks the row removed, and deletes the row 24 hours later (Background loops, above).
+It declares no foreign key: one object serves every version that holds its hash, and a key to `artifact_versions` would make the census size that table.
+Its row trigger `artifact_object_removals_owed_notify` notifies `dispatch_object_removals_owed` at each insert, and at each update of `owed_at` or `removed_at` that leaves the row owed, which wakes the pass.
+A new table, its function and its trigger: nothing existing is read, locked or rewritten, the release before neither reads nor writes the table, and its census answers `0`.
+
+Migration `20261201174935_artifact_versions_sha256` builds `artifact_versions_sha256` concurrently, on `artifact_versions (sha256)` where `sha256` is not null, the versions of files and images that hold their bytes' hash: the removal pass reads through it whether a version still holds a hash.
+The build reads the table's main fork twice under `SHARE UPDATE EXCLUSIVE`, which no ordinary read or write of `artifact_versions` waits on, and not its TOAST, where the bytes are, so its time grows with the number of versions and not with their bytes; a start applies it before the process serves, so it adds to that boot.
+The census does not apply its size limit to it (Pre-deploy census, below).
+A build that fails leaves an invalid index, which the next boot drops and builds again.
+Its census answers `0`.
+
+Migration `20261201174959_server_processes_file_removal` adds `server_processes.file_removal`, `integer not null default 0`: whether the process's upload of a file takes the lock of its object's hash and puts the object again over a removal that stands, which this build registers as 1 (`processes.FileRemoval`).
+The removal pass deletes no object while a row at 0 has heartbeated within the last 10 minutes (`processes.EarlierFileRemoval`; Two builds at once, above).
+The constant default rewrites no row, so the ALTER holds `server_processes` `ACCESS EXCLUSIVE` for the catalog write alone, and a row of the release before, which names its columns in every statement on the table, reads 0.
 Its census answers `0`.
 
 Migration `20261203020029_artifacts_delete_count` adds `artifacts.delete_count`, `bigint not null default 0`: how many times the document has been deleted.
@@ -8093,6 +8158,7 @@ Each item below names a path with its method and identity, then its purpose.
     After the write, the read-through of the pull requests GitHub names for the commit reads the repository the commit is taken to be of, that linked repository or the issue's own, so the pull request of a linked repository is learned from that repository.
 
   - A screenshot names an image document of the recording issue or of the check's issue.
+    One that names an image a delete took, or that pins a version of a live image a delete took, is `410 ARTIFACT_DELETED` (Document errors below).
 
   The result is appended as `result.recorded` on the check's own issue, naming the recording issue.
   A closed issue, the recording one or the check's, takes a result only for a check whose `when` is `after_merge` or `default_branch` — the production check after the merge
@@ -8305,13 +8371,20 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/artifacts/{id}` (DELETE; cookie, trusted header, or bearer)
 
-  Delete a document of an issue or of a project, on an open or a closed issue, written in or not, with an optional body `{actor?}`.
-  Any credential that may write the document's project deletes it: a read-only token is `403 READ_ONLY_TOKEN`, and a token that does not cover a private project is `403 PROJECT_SCOPE`.
+  Delete a document, a file or an image of an issue or of a project, on an open or a closed issue, a document written in or not, with an optional body `{actor?}`.
+  Any credential that may write the artifact's project deletes it: a read-only token is `403 READ_ONLY_TOKEN`, and a token that does not cover a private project is `403 PROJECT_SCOPE`.
   A session names itself in `actor` where its credential proves none, and a person's own credential (a browser cookie, or a personal token) is that person and names nothing.
-  Dispatch keeps every row of the document: its versions, comments, asks, reviews, check results and links.
-  It marks the document deleted with who deleted it and when (`artifacts.deleted_at` and `deleted_by`), adds one to the document's count of deletes (`artifacts.delete_count`) in the same statement, answers `204` with no body, and appends `artifact.removed` to the issue's history, or to a project document's own events.
-  A second delete of a deleted document answers `204` and appends nothing.
-  The issue's primary document and a document that plays a role are `409 ARTIFACT_NOT_DELETABLE`, which says which, and a file, an image and a file of an agent's conversation are `400 ARTIFACT_KIND_MISMATCH`.
+  It answers `204` with no body, and appends `artifact.removed` with `{artifact}`, the artifact as it stood, to the issue's history, or to a project artifact's own events.
+  Dispatch keeps every row of a document: its versions, comments, asks, reviews, check results and links.
+  It marks the document deleted with who deleted it and when (`artifacts.deleted_at` and `deleted_by`), and adds one to the document's count of deletes (`artifacts.delete_count`) in the same statement.
+  A file or an image is deleted with every version, and its delete cannot be undone (`deleteFileAs`).
+  Each live version becomes a tombstone in one transaction: it keeps its row, its number, its size and its type, with who deleted it and when (`artifact_versions.deleted_at` and `deleted_by`), and holds no bytes and no hash.
+  The same transaction owes the removal of each hash those versions held (`artifact_object_removals`), whether or not a process has a file store, and the removal pass deletes the object once no live version holds the hash.
+  The file's own row keeps no mark: a file reads deleted while its newest version is deleted, and an upload under its name makes its next version, live, and the file with it.
+  The delete changes no record that links to the file.
+  A second delete of a deleted document or file answers `204` and appends nothing.
+  The issue's primary document and a document that plays a role are `409 ARTIFACT_NOT_DELETABLE`, which says which, and a file of an agent's conversation is `400 ARTIFACT_AGENT_OWNED`.
+  On an issue Legion runs, the delete of a file stored under the slug of its Verification document, as an upload of a file under the name `verification.md` once stored one, from a writer that is no person and no architect of the issue or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT`, the answer that upload gets, whether the file is live or deleted (Document errors below).
   Its `/api/v2` successor is `DELETE /api/v2/artifacts/{id}`, the same delete (`deleteArtifactAs`).
 
   - While the document is deleted, every route keyed by it answers `410 ARTIFACT_DELETED` (Document errors below), but for its events, comments, asks, reviews, check results and references, which answer as for a live document.
@@ -8327,6 +8400,16 @@ Each item below names a path with its method and identity, then its purpose.
     While the release rolls, a process of the build before that publishes such an event from the outbox marks its envelope `quiet: false` and sends it to the ask's followers, since it does not know the mark, and the stored `notify` false still wakes no route, claimant or author; a Legion daemon of the build before reads it as a person's close of an ask it already holds closed.
     The issue's reopen and the ask repair open no `document_deleted` ask.
     The delete marks owed the settlement of each other document that shows a copy of an open block ask of the deleted document, and that settlement opens an ask of its own for the copy.
+
+- `/api/v1/artifacts/{id}/versions/{number}` (DELETE; cookie, trusted header, or bearer)
+
+  Delete one version of a file or an image of an issue or of a project, on an open or a closed issue, while a later version of it is live, with an optional body `{actor?}`.
+  It takes the credentials of the delete of a whole file (`DELETE /api/v1/artifacts/{id}`, above).
+  The version becomes a tombstone as the whole delete's versions do, the removal of its hash is owed, and the other versions do not change.
+  It answers `204` with no body, and appends `artifact.removed` with `{artifact, version}`, the file as it stood and the number of the version, to the issue's history, or to a project file's own events.
+  Its delete cannot be undone, and a second delete of a deleted version answers `204` and appends nothing.
+  The refusals come in this order, after the owner's lock: a file of an agent's conversation is `400 ARTIFACT_AGENT_OWNED`; a document's version, live or deleted, is `409 ARTIFACT_VERSION_DOCUMENT`, decided by the artifact's kind; on an issue Legion runs, a version of a file stored under the slug of its Verification document, from a writer that is no person and no architect of the issue or of an issue above it, is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below); a `{number}` that is no whole number from 1 to 2147483647 is `400 INVALID_VERSION`; a number the file has no version of is `404 VERSION_NOT_FOUND`; the latest live version is `409 ARTIFACT_VERSION_LATEST`, which says to upload a new version first or to delete the whole file.
+  `DELETE /api/v2/artifacts/{id}/versions/{number}` is the same row (`removeArtifactVersion`).
 
 - `/api/v1/artifacts/{id}/restores` (POST; cookie, trusted header, or bearer)
 
@@ -8802,7 +8885,10 @@ Each item below names a path with its method and identity, then its purpose.
 
   Read an artifact's outgoing and incoming reference edges.
   A link a block of the artifact holds is outgoing from the artifact, a block target listed with its document as `artifact` while a current version holds the block;
-  every item and document citing the artifact or one of its current blocks is listed once, a document as itself.
+  every item and document citing the artifact or one of its current blocks is listed once, a document as itself, each in `referenced_by` with `ref`, its `dispatch://` reference as the graph read names its node (an ask or a comment of a project document under that document), absent for an item that has none, such as a message of no issue.
+  For an image of an issue the answer adds `screenshots`, each check result whose screenshots name it, newest first, with its check's block reference (`ref`), which no reference edge records; it is empty for an image of a project or of an agent's conversation, which no result can name, and absent for any other artifact.
+  A result is listed only where the caller may see the issue it was recorded on and its check's document, as an item citing the artifact is listed, and, for a credential that names one project, only where neither that issue nor the check's issue is in a private project the credential does not name.
+  A file a delete took answers as it did live, since the delete changes no record that links to it, and the page and `dispatch artifact-delete` list its `referenced_by` and its `screenshots` before a file's delete.
 
 - `/api/v1/issues/{key}/artifacts/{slug}` (GET; cookie, trusted header, or bearer)
 
@@ -9167,7 +9253,7 @@ Each item below names a status and code, then its meaning.
   The chain climbs only to a parent of the issue's own project, so it ends at the first ancestor of another project, as at a root.
   Legion runs an issue when it or an issue of its own project above it carries the label `legion`, in any case.
   Each route that writes such a version refuses every other writer with this code, before it stores anything or appends an event, and the server logs one line for each refusal:
-  an upload, an edit or a named version of the document, a file uploaded to the issue under the name `verification.md` among them;
+  an upload, an edit or a named version of the document, a file uploaded to the issue under the name `verification.md` among them, and the delete of a file at its slug or of one of its versions;
   the reword, the retraction or the resolution of a block ask in it;
   a create under a parent, which writes the new issue's spec;
   and a close and a reopen, which write the asks in the spec, a move under a parent, which changes who can write it, and a `labels` or `parent` write that takes the issue out of Legion, after which any session can write it (`PATCH /api/v1/issues/{key}`, `POST /api/v1/issues/{key}/status-change`).
@@ -9243,10 +9329,23 @@ Each item below names a status and code, then its meaning.
   Every route keyed by the document answers it, but for its events, comments, asks, reviews, check results and references, and so does an upload under its name or its slug.
   The body carries `deleted_at` and `deleted_by` beside `code` and `error`, and the message names the document, who deleted it and when, and says that `dispatch artifact-restore` brings it back.
   The answer carries `Cache-Control: no-store`: a browser may keep a `410` that carries no cache header, and would then read a restored document as deleted.
+  A refusal of a deleted file or image, or of a deleted version of one (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes above), carries the same body, with `version` beside it where the refusal is of one version.
+  Its message is `<name> was deleted by <actor> at <time>.`, or for a version `Version <N> of <name> was deleted by <actor> at <time>.`, the actor its kind and id and the time RFC 3339 in UTC, and names no way back: the delete of a file or a version cannot be undone.
 
   Once the restore has committed, the document websocket (`/ws/doc/{room}`) closes a connection whose page read the document before a delete with code `4410` (reason `DOC_DELETED_SINCE_OPENED`, `DOCUMENT_DELETED_CLOSE_CODE` and `DOCUMENT_DELETED_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync, as it closes a room outside the Proof schema with `4409`, and one that joined a stale room once its token arrives.
   While the document is still deleted its socket is answered `404`, which a browser does not expose: the page learns of the delete from this `410`, or from the event.
   The dashboard reads `4410` as "this document was deleted since you opened it": it drops its copy of the document and reads the document again, and the connection that follows drops the edits its browser kept at a lower count (Running more than one process, above).
+
+- `409 ARTIFACT_VERSION_LATEST`
+
+  The delete of one version (`DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes above) named the file's latest live version, which only the delete of the whole file takes, so a file always shows a live latest version or reads as deleted.
+  The message says to upload a new version first, or to delete the whole file.
+  Nothing was written.
+
+- `409 ARTIFACT_VERSION_DOCUMENT`
+
+  The delete of one version named a version of a document, live or deleted, decided by the artifact's kind: a document's versions are its history, and only a file's or an image's version is deleted alone.
+  Nothing was written.
 
 ## Comment errors
 

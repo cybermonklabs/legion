@@ -19883,6 +19883,16 @@ describe("executeDispatchTool", () => {
             created_at: "2026-09-09T00:11:00Z",
             payload: { artifact: { id: "artifact-2", slug: "design-md", name: "design.md" } },
           },
+          {
+            seq: 12,
+            type: "artifact.removed",
+            actor: { kind: "session", id: "s1" },
+            created_at: "2026-09-09T00:12:00Z",
+            payload: {
+              artifact: { id: "artifact-3", slug: "diagram-png", name: "diagram.png" },
+              version: 1,
+            },
+          },
         ]);
       }
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -19913,6 +19923,7 @@ describe("executeDispatchTool", () => {
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
         "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
+        "- #12 artifact.removed · session s1 · 2026-09-09T00:12:00Z · diagram.png v1",
       ].join("\n"),
       details: { issue: "DSP-42" },
     });

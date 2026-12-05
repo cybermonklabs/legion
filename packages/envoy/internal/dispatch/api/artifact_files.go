@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,9 +21,12 @@ import (
 )
 
 // The file store's touchpoints on the artifact routes: an upload's object write before the
-// transaction (putUploadedFile), whether its row keeps the bytes too (fleetServesFilesFromRows),
+// transaction (putUploadedFile), the answer of an upload whose object the store did not take
+// (writeUploadStoreFailure), whether its row keeps the bytes too (fleetServesFilesFromRows),
 // and a version's download (serveFileVersion). storeArtifact and getArtifactVersion
-// (artifacts.go) call them; the rows they read and write are theirs.
+// (artifacts.go) call them; the rows they read and write are theirs. The upload's transaction
+// itself makes at most one store write, files.KeepForUpload's (queueFileVersion, artifacts.go),
+// only where a removal of the hash stands.
 
 // putUploadedFile writes an upload's bytes to the file store under sha before storeArtifact opens
 // its transaction, and answers the request itself when the upload is refused or the store refuses
@@ -34,15 +38,20 @@ import (
 // made first, from the pool and locking nothing (refuseUploadBeforeItsObject, the writer's check of
 // who writes an issue's Verification document among them, and refuseFileBase for a token the upload
 // names, against the version newestFileVersion reads; an issue that is closed or missing is refused
-// before the body is spooled or parsed, refuseUploadToAClosedIssue): nothing deletes an object,
-// and one a refused upload left would be named by no row. Deleting it on refusal instead is not
-// safe, since the store is keyed by the bytes' hash and another version, or another upload in
-// flight, can name the same object. The transaction's own checks still decide: an upload this
-// check passes that a concurrent write then makes refusable (another upload taking its name with
-// another kind, the issue closing, a role-holder publication), or whose insert fails, leaves an
-// object no row names, which a later upload of the same bytes reuses. The row records the hash the
-// object is keyed by, and the bytes too only while a live server process has no bucket
-// (fleetServesFilesFromRows).
+// before the body is spooled or parsed, refuseUploadToAClosedIssue): an object a refused upload
+// left would be named by no row, and by no owed removal either, so no removal pass would delete it
+// (files.RemovalPass deletes the object of a hash a file's delete owes, and no other). Deleting
+// it on refusal instead is not safe, since the store is keyed by the bytes' hash and another
+// version, or another upload in flight, can name the same object. The transaction's own checks
+// still decide: an upload this check passes that a concurrent write then makes refusable (another
+// upload taking its name with another kind, the issue closing, a role-holder publication), or whose
+// insert fails, leaves an object no row names, which a later upload of the same bytes reuses. The
+// row records the hash the object is keyed by, and the bytes too only while a live server process
+// has no bucket (fleetServesFilesFromRows).
+//
+// The transaction makes at most one store write, files.KeepForUpload's (queueFileVersion), only
+// where a removal of the hash stands; its comment gives the order of an upload and a removal pass
+// on one hash.
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer specWriter, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true
@@ -63,15 +72,29 @@ func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer 
 		}
 	}
 	if err := s.deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
-		// A request its client closed while the store wrote is no fault of the store's: its line
-		// says 499 and logs no ERROR line (accesslog.ClosedByClient), and it is answered as any other.
-		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", len(input.content), "error", err)
-		}
-		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
+		s.writeUploadStoreFailure(w, r, sha, len(input.content), err)
 		return false
 	}
+	// The test seam between the upload's two steps (server afterUploadPut): the object is in the
+	// store and the transaction has not opened. Nothing but a test sets it.
+	if s.afterUploadPut != nil {
+		s.afterUploadPut(r.Context(), sha)
+	}
 	return true
+}
+
+// writeUploadStoreFailure answers an upload of size bytes whose object, stored under sha, the
+// file store did not take, with the store's error err: 502 FILE_STORE_UNAVAILABLE, and one error
+// line naming the hash, the size and the error. It is the answer of both of an upload's Puts: the
+// one before its transaction (putUploadedFile) and the one its transaction makes again over a
+// removal of the hash (queueFileVersion, whose error files.ErrStoreFailed matches). A request its
+// client closed while the store wrote is no fault of the store's: its line says 499 and logs no
+// ERROR line (accesslog.ClosedByClient), and it is answered as any other.
+func (s *server) writeUploadStoreFailure(w http.ResponseWriter, r *http.Request, sha string, size int, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		slog.Error("dispatch: store an uploaded file", "sha256", sha, "size", size, "error", err)
+	}
+	writeError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
 }
 
 // refuseUploadBeforeItsObject answers, from the pool and locking nothing, the refusal
@@ -105,6 +128,9 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 	created := false
 	switch {
 	case err == nil:
+		// A deleted document is refused; a deleted file is not: artifactDeletedError refuses a
+		// row of kind doc alone, and an upload under a deleted file's name is its next version,
+		// which makes the file live again (deleteFileAs).
 		if refusal := artifactDeletedError(artifact); refusal != nil {
 			return "", refusal
 		}
@@ -175,6 +201,10 @@ const (
 // short; a body that fails after that, or does not hash to the row's hash, aborts the response
 // mid-stream rather than ending it as if whole.
 //
+// A store that holds no object under the row's hash answers 500 FILE_MISSING with an error line,
+// bytes the store lost, unless refuseVersionDeletedSince finds a delete raced the read
+// (serveArtifactVersion).
+//
 // The answer is named filename (versionFilename, attachmentDisposition), so a saved file keeps
 // the artifact's name rather than the version number the address ends in. A version's bytes
 // never change, so at the version address a browser keeps them for a year without asking again:
@@ -184,7 +214,7 @@ const (
 // `-v<number>` once a newer version arrives, which the year-long cache would hide. `private`
 // either way, since the route is authenticated and no shared cache may hold them. A version that
 // stores Markdown is not served here (serveArtifactVersion).
-func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
+func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, filename string, number int, download bool, content []byte, contentType, sha *string, size *int64) {
 	headers := func(length int64) {
 		w.Header().Set("Content-Type", cmp.Or(deref(contentType), "application/octet-stream"))
 		if sha != nil {
@@ -205,27 +235,31 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		return
 	}
 	if s.deps.Files == nil {
-		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
+		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifact.ID, "version", number, "sha256", deref(sha))
 		writeError(w, r, apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
 		return
 	}
 	if sha == nil {
-		slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
+		slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifact.ID, "version", number)
 		writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 		return
 	}
 	object, err := s.deps.Files.Get(r.Context(), *sha)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
+			if refusal := s.refuseVersionDeletedSince(r.Context(), artifact, number); refusal != nil {
+				s.writeHandlerError(w, r, refusal)
+				return
+			}
 			// The row names an object the bucket does not hold: not an outage a retry mends, a
 			// restore from the bucket's versioning.
-			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifact.ID, "version", number, "sha256", *sha, "error", err)
 			writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 			return
 		}
 		// A request its client closed while the store opened the object, as putUploadedFile's.
 		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: read a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			slog.Error("dispatch: read a file version from the file store", "artifact", artifact.ID, "version", number, "sha256", *sha, "error", err)
 		}
 		writeError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")
 		return
@@ -236,7 +270,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	// the hash as the bytes go and holds the last of them back until it has, so a wrong body
 	// leaves the client short of Content-Length rather than whole.
 	if size != nil && object.Size != *size {
-		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
+		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifact.ID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
 		writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 		return
 	}
@@ -245,9 +279,20 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		if r.Context().Err() != nil {
 			return // The client went away; nothing to tell it.
 		}
-		slog.Error("dispatch: stream a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+		slog.Error("dispatch: stream a file version from the file store", "artifact", artifact.ID, "version", number, "sha256", *sha, "error", err)
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// refuseVersionDeletedSince reads the marks of artifact and of its version number again, in a
+// statement of its own, and answers deletedVersionRefusal where a delete took either since an
+// earlier read found it live, nil where both are still live, or the read's own failure.
+func (s *server) refuseVersionDeletedSince(ctx context.Context, artifact model.Artifact, number int) error {
+	var marks versionMarks
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select `+versionMarksRead, artifact.ID, number).Scan(marks.after()...); err != nil {
+		return fmt.Errorf("read the mark of version %d of %s again: %w", number, artifact.ID, err)
+	}
+	return deletedVersionRefusal(artifact, number, marks)
 }
 
 // versionFilename is the name a version saves under, before safeFilename makes it safe for the

@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  A person or an agent deletes an uploaded file or image of an issue or a project, whole
+  (`DELETE /api/v1/artifacts/{id}`) or one earlier version of it
+  (`DELETE /api/v1/artifacts/{id}/versions/{number}`, and the same paths under `/api/v2`), on an
+  open or a closed issue, with any credential that may write the project. Each version deleted
+  keeps its row, its number, its size and its type, with who deleted it and when, and loses its
+  bytes and its hash. The file reads deleted while its newest version is: each route that answers
+  a live file with a success answers it `410 ARTIFACT_DELETED` with who and when, a deleted
+  version's answer names its number, the owner's lists leave it out unless asked
+  `include_deleted=true`, and an upload under its name makes its next version and the file live
+  again. The latest live version is refused `409 ARTIFACT_VERSION_LATEST`, a document's version
+  `409 ARTIFACT_VERSION_DOCUMENT` and a file of an agent's conversation `400 ARTIFACT_AGENT_OWNED`;
+  the restore still refuses every file, since a file's delete cannot be undone. Each delete appends
+  one `artifact.removed`, with `version` for one version, and changes no record that links to the
+  file. A removal pass, in each process with a file store, deletes the object of each hash a
+  delete owes once no version holds the hash, after each delete's commit and every 5 minutes, and
+  deletes nothing while a process of an earlier build is in the fleet; the bucket's principal needs
+  `storage.objects.delete`, or `s3:DeleteObject` on S3. Migrations `20261201174845` to
+  `20261201174959` add the versions' mark, the table of owed removals, a concurrent index on
+  `artifact_versions.sha256` and `server_processes.file_removal`. `backfill-files` counts a row a
+  delete took during its run as no failure. A file's page shows Delete, and an earlier version's
+  page Delete version N, each with one confirmation that lists what links to the file, and each
+  link and picture of a deleted file or version shows Deleted.
+time: 2026-12-03T04:47:01Z
+custom:
+    Issue: INFRA-4892

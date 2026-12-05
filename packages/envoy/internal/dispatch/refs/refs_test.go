@@ -611,8 +611,8 @@ func TestReferencedByIncludesArtifactSources(t *testing.T) {
 	}
 	issueKey := "CORE-1"
 	want := []model.ReferencedBy{
-		{Kind: "artifact", ID: d1ID, Project: "CORE", Excerpt: "d1", RefKey: d1RefKey},
-		{Kind: "comment", ID: commentID, IssueKey: &issueKey, Project: "CORE", Excerpt: "reference"},
+		{Kind: "artifact", ID: d1ID, Project: "CORE", Excerpt: "d1", RefKey: d1RefKey, Ref: "dispatch://CORE/artifact/d1"},
+		{Kind: "comment", ID: commentID, IssueKey: &issueKey, Project: "CORE", Excerpt: "reference", Ref: "dispatch://CORE-1/comment/" + commentID},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("referenced by = %#v; want %#v", got, want)
@@ -640,7 +640,7 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 		t.Fatalf("read the citers of %s: %v", refKey, err)
 	}
 	issueKey := "CORE-1"
-	want := []model.ReferencedBy{{Kind: "ask", ID: ask.ID, IssueKey: &issueKey, Project: "CORE", Excerpt: "Which transport?"}}
+	want := []model.ReferencedBy{{Kind: "ask", ID: ask.ID, IssueKey: &issueKey, Project: "CORE", Excerpt: "Which transport?", Ref: "dispatch://CORE-1/ask/" + ask.ID}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("referenced by = %#v; want %#v", got, want)
 	}

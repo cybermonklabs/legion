@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 // documentOwnerForHandler is the owner documentOwnerFromRequest answers for the path's project
 // document, a deleted one answered as deleted says, writing its refusal itself where it answers
@@ -45,11 +49,15 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, reads)
 }
 
+// createArtifactAsk answers POST /api/v1/artifacts/{id}/asks: an ask on the project document or
+// file the path's {id} names (createAskFor). A new ask is keyed by that document or file, so a
+// deleted file is refused after the refusals of an issue's artifact and a conversation's, as a
+// deleted document is before them (refusesAnyDeleted), and again under the owner's lock (openAsk).
 func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
+	owner, ok := s.documentOwnerForHandler(w, r, refusesAnyDeleted)
 	if !ok {
 		return
 	}
@@ -70,15 +78,41 @@ func (s *server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
 	s.answerCommentList(w, r, owner, "", r.PathValue("id"))
 }
 
+// createArtifactComment answers POST /api/v1/artifacts/{id}/comments: a comment on the project
+// document or file the path's {id} names, its body read off the request (writeArtifactComment).
 func (s *server) createArtifactComment(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
-	if !ok {
+	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, refusesDeleted)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.createCommentFor(w, r, owner)
+	var input commentInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeArtifactComment(w, r, artifact, owner, input)
+}
+
+// writeArtifactComment writes the comment input asks on owner, the project document or file
+// artifact (writeComment): the work of POST /api/v1/artifacts/{id}/comments and POST
+// /api/v2/artifacts/{id}/comments, once documentOwnerFromRequest refused a deleted document, an
+// issue's artifact and a conversation's file. A comment that replies to nothing is keyed by the
+// file alone, so a deleted file refuses it, 410 ARTIFACT_DELETED (fileDeletedError), here and
+// again under the owner's lock (writeComment); a reply is keyed by the comment or the ask it
+// answers, which already hangs on the file and which its delete left as it was, so a deleted
+// project file takes it, as it takes an answer or a resolution of its asks.
+func (s *server) writeArtifactComment(w http.ResponseWriter, r *http.Request, artifact model.Artifact, owner owner, input commentInput) {
+	if input.repliesToNothing() {
+		if refusal := fileDeletedError(artifact); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
+	}
+	s.writeComment(w, r, owner, input)
 }
 
 func (s *server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {

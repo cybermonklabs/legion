@@ -102,8 +102,21 @@ func (m *Memory) MIME(sha string) string {
 	return m.objects[sha].mime
 }
 
-// Delete removes sha, so a test can stand in for an object that went missing from the bucket.
-func (m *Memory) Delete(sha string) {
+// Delete removes the object under sha, as the bucket's delete does: a store that holds no object
+// under sha answers nil, and the failure SetFailure set fails it and keeps the object.
+func (m *Memory) Delete(_ context.Context, sha string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failure != nil {
+		return m.failure
+	}
+	delete(m.objects, sha)
+	return nil
+}
+
+// Drop removes sha whatever SetFailure set, so a test can stand in for an object that went
+// missing from the bucket with no delete of Dispatch's own.
+func (m *Memory) Drop(sha string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.objects, sha)

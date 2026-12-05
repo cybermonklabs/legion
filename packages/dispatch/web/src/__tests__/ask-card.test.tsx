@@ -33,6 +33,7 @@ import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
+import { answerTargetsStanding } from "./standing-targets";
 import { userOnFakeClock } from "./user";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -129,6 +130,34 @@ function emptyThread(input: Ask): () => Promise<AskRead> {
     route_holder: null,
     route_status_reason: null,
   });
+}
+
+/** The reads the picture an upload lands in a draft makes, answered as Dispatch answers them for
+ *  CORE-1's `shot.png`: its version's names read standing, which the picture waits on before it
+ *  draws, and CORE-1's summary listing it, which the picture's reference reads until then. Hands
+ *  back the restore of both. */
+function answerLandedPicture(): () => void {
+  const getReferenceTargets = answerTargetsStanding();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [
+      {
+        id: "artifact-shot",
+        kind: "image",
+        latest_version: 1,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  return () => {
+    getIssueSummary.mockRestore();
+    getReferenceTargets.mockRestore();
+  };
 }
 
 function renderCard(node: ReactNode) {
@@ -743,6 +772,7 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
   const input = ask();
+  const restorePicture = answerLandedPicture();
   const { queryClient, view } = renderCard(
     <AskCard
       ask={input}
@@ -801,6 +831,7 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
     realClock();
     view.unmount();
     uploadArtifact.mockRestore();
+    restorePicture();
   }
 });
 
@@ -1104,6 +1135,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
   const input = ask();
+  const restorePicture = answerLandedPicture();
   const { view } = renderCard(
     <AskCard
       answerAsk={async (_id, submission) => {
@@ -1168,6 +1200,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    restorePicture();
   }
 });
 
@@ -3714,6 +3747,7 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
     return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
   });
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const restorePicture = answerLandedPicture();
   const { view } = renderCard(
     <AskCard
       answerAsk={async (_id, submission) => {
@@ -3764,5 +3798,6 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+    restorePicture();
   }
 });

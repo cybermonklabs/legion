@@ -36,8 +36,9 @@ func writes(requests []string) []string {
 	return posts
 }
 
-// The store needs storage.objects.create and storage.objects.get and nothing more: the whole
-// round trip runs with only those two granted.
+// An upload and a read need storage.objects.create and storage.objects.get and nothing more: the
+// whole round trip runs with only those two granted. Only the removal pass's delete needs
+// storage.objects.delete (TestFileDeleteGCS).
 func TestGCSStoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)

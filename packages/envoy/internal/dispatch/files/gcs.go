@@ -18,10 +18,12 @@ import (
 	storage "google.golang.org/api/storage/v1"
 )
 
-// GCS is a Store over one Google Cloud Storage bucket, through the JSON API. It needs exactly two
-// permissions on the bucket, storage.objects.create and storage.objects.get (roles/storage.objectCreator
-// and roles/storage.objectViewer cover them), and never overwrites or deletes an object: every
-// write carries a create-only precondition, and no call it makes deletes.
+// GCS is a Store over one Google Cloud Storage bucket, through the JSON API. It needs exactly
+// three permissions on the bucket, storage.objects.create, storage.objects.get and
+// storage.objects.delete (roles/storage.objectCreator and roles/storage.objectViewer cover the
+// first two; the third needs a role that carries it). It never overwrites an object: every write
+// carries a create-only precondition. It deletes an object only when the removal pass asks it to
+// (Delete, RemovalPass), once no version holds the object's hash.
 type GCS struct {
 	objects *storage.ObjectsService
 	bucket  string
@@ -140,6 +142,21 @@ func (s *GCS) Healthy(ctx context.Context) error {
 		return nil
 	}
 	return fmt.Errorf("read an object's metadata in bucket %s: %w", s.bucket, err)
+}
+
+// Delete removes the object under sha, within WriteTimeout. GCS answers a delete of an object it
+// does not hold 404 notFound with the message "No such object: <bucket>/<object>"
+// (filestest/testdata/gcs-delete-404.http), which is the object gone and answers nil; a missing
+// bucket, which GCS answers 404 notFound too (isGCSNotFound), and a caller without
+// storage.objects.delete, which it answers 403, are failures.
+func (s *GCS) Delete(ctx context.Context, sha string) error {
+	ctx, cancel := context.WithTimeout(ctx, WriteTimeout)
+	defer cancel()
+	key := Key(sha)
+	if err := s.objects.Delete(s.bucket, key).Context(ctx).Do(); err != nil && !isGCSNotFound(err) {
+		return fmt.Errorf("delete object %s: %w", key, err)
+	}
+	return nil
 }
 
 // gcsStatus is the HTTP status of a GCS error, or 0 for an error that carries none.

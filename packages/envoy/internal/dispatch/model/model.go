@@ -1686,10 +1686,12 @@ type Artifact struct {
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
-	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
-	// when, and the actor that deleted it. Both are set together and cleared together by its
-	// restore (artifacts_deleted_together), and a live document carries neither, so its JSON is
-	// what it was before documents were deleted.
+	// DeletedAt and DeletedBy mark a deleted artifact (DELETE /api/v1/artifacts/{id}): when, and
+	// the actor that deleted it. A document's are its own row's, set together and cleared together
+	// by its restore (artifacts_deleted_together). A file's or an image's are its newest version's
+	// (Version.DeletedAt, read by docs.ArtifactColumns), set by the delete that took every
+	// version and cleared by the next upload under its name, which adds a live newest version. A
+	// live artifact carries neither, so its JSON is what it was before artifacts were deleted.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	Versions  []Version  `json:"versions"`
@@ -2621,6 +2623,14 @@ type Version struct {
 	// carries none here, since a document's token is its live tree's (GET
 	// /api/v1/artifacts/{id}/text, GET /api/v2/artifacts/{id}?include=text).
 	Token *string `json:"token,omitempty"`
+	// DeletedAt and DeletedBy mark a version of a file or an image a delete took (DELETE
+	// /api/v1/artifacts/{id}/versions/{number}, or the delete of the whole file): when, and the
+	// actor that deleted it, set together (artifact_versions_deleted_together). The version keeps
+	// its number, its size and its type, and holds no bytes and no hash, so it carries no SHA256
+	// and no Token. A live version carries neither, so its JSON is what it was before versions
+	// were deleted, and a client of the release before reads it as it did.
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 }
 
 // FileVersionToken is the token of a file's or an image's version whose bytes have the SHA-256
@@ -2653,6 +2663,68 @@ func StateFileTokens(kind string, versions []Version) {
 // takes from the stored value's header, so reading a document's size neither renders the document
 // nor reads its markdown, out of TOAST or otherwise.
 const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
+
+// ArtifactMarkOf is the SQL an artifact's deleted mark is read with, column deleted_at or
+// deleted_by, over the artifacts row a statement names alias. A document's mark is its own row's
+// (migration 20261130142332_artifacts_deleted), which its delete and its restore write. A file's
+// or an image's is its newest version's, the row of artifact_versions with the highest number,
+// read through the unique index on (artifact_id, number) (migration
+// 20261201174845_artifact_versions_deleted): a file is deleted while its newest version is, since
+// the delete of one version never takes the latest live one, so the newest version deleted and no
+// version live are the same state, and an upload under its name, from any build, makes it live
+// again with a live newest version. No write sets artifacts.deleted_at on a row that is no
+// document, which the upload of the release before refuses under, so a file's own row never
+// carries a mark. The case reads the versions only for a row that is no document.
+//
+// A file's mark is its present one at every cut, so the versions are read as public.artifact_versions,
+// which a read at a cut does not give its shadow (asof.Bind): the shadow holds only the versions
+// made by the cut, whose newest can be one a later delete took - version 1 of a file whose
+// version 2 came after the cut, or the newest version of a file a later upload made live again -
+// and the file would read deleted at that cut. A deleted file reads deleted at every cut and a
+// live one live, as its bytes are gone or served now; a document's own row is read through the
+// artifacts shadow, as it stood at the cut.
+//
+// It is the one spelling of that read: the artifact column list selects both columns through it
+// (docs.ArtifactColumns), and each statement that filters on the mark (ArtifactLiveOf) or reads
+// it outside that list reads it here too, or through ArtifactMarkFrom where the statement joins
+// the newest version's mark once (NewestVersionMarkJoin), so no reader of a file's mark reads its
+// own row's.
+func ArtifactMarkOf(alias, column string) string {
+	return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column +
+		` else (select newest.` + column + ` from public.artifact_versions newest where newest.artifact_id = ` + alias +
+		`.id order by newest.number desc limit 1) end`
+}
+
+// NewestVersionMarkJoin is the join of the newest version's mark of the artifacts row a statement
+// names alias, under the alias newest, which ArtifactMarkFrom reads: a lateral join of
+// public.artifact_versions on alias.id, ordered by number descending and limited to one row, for
+// a row that is no document alone. It reads the present versions at every cut, as ArtifactMarkOf
+// does and for its reason, so a statement that also reads a version as it stood at the cut (its
+// authors, its time) reads that version through a join of its own.
+func NewestVersionMarkJoin(alias, newest string) string {
+	return `left join lateral (
+			select mark.deleted_at, mark.deleted_by from public.artifact_versions mark
+			where mark.artifact_id = ` + alias + `.id order by mark.number desc limit 1
+		) ` + newest + ` on ` + alias + `.kind <> 'doc'`
+}
+
+// ArtifactMarkFrom is ArtifactMarkOf over a statement that joins the newest version's mark of the
+// artifacts row it names alias under the alias it names newest (NewestVersionMarkJoin). It reads
+// the same mark, a document's from its own row and a file's or an image's from that newest
+// version, through the join in place of a subquery of its own for each column, so a statement
+// that reads both columns, or reads them on every version row, reads the newest version once per
+// artifact (api's loadArtifactsByRefKey, refs' loadArtifactNodes).
+func ArtifactMarkFrom(alias, newest, column string) string {
+	return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column + ` else ` + newest + `.` + column + ` end`
+}
+
+// ArtifactLiveOf is the SQL condition that holds for a live artifact, over the artifacts row a
+// statement names alias: one whose deleted mark (ArtifactMarkOf) is unset, a document its delete
+// did not mark or a file or an image whose newest version is live. Each list of an owner's
+// artifacts leaves a deleted one out by it, unless the list is asked include_deleted=true.
+func ArtifactLiveOf(alias string) string {
+	return ArtifactMarkOf(alias, "deleted_at") + ` is null`
+}
 
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
@@ -4636,7 +4708,13 @@ type ProjectPlans struct {
 	FinishedTotal *int            `json:"finished_total,omitempty"`
 }
 
-// ReferencedBy identifies a post or artifact that mentions an artifact.
+// ReferencedBy identifies a post or artifact that mentions an artifact. Ref is the citing item's
+// dispatch:// address, as the graph read names its node (GraphNode.Ref): an issue's item under its
+// issue, an ask or a comment of a project document under that document
+// (`dispatch://<project>/artifact/<slug>/comment/<id>`), a document under its owner. A client
+// links and prints the item by it, so none rebuilds an address from the other members, which name
+// no document an item hangs on. It is absent for an item that has no address: a message of no
+// issue, and an item of an artifact whose owner a later schema adds.
 type ReferencedBy struct {
 	Kind     string  `json:"kind"`
 	ID       string  `json:"id"`
@@ -4644,6 +4722,7 @@ type ReferencedBy struct {
 	Project  string  `json:"project"`
 	Excerpt  string  `json:"excerpt"`
 	RefKey   string  `json:"ref_key,omitempty"`
+	Ref      string  `json:"ref,omitempty"`
 }
 
 // ReferenceVia identifies the item or artifact through which a reference was reached.
@@ -4692,10 +4771,32 @@ type OutgoingReference struct {
 	Artifact *Artifact `json:"artifact,omitempty"`
 }
 
-// ArtifactReferences describes an artifact's outgoing and incoming reference edges.
+// ArtifactReferences describes an artifact's outgoing and incoming reference edges, and on an image
+// the check results that name it as a screenshot, which no edge records.
 type ArtifactReferences struct {
 	Outgoing     []OutgoingReference `json:"outgoing"`
 	ReferencedBy []ReferencedBy      `json:"referenced_by"`
+	// Screenshots is, on an image, each check result whose screenshots name it
+	// (check_results.screenshots), which the reference graph keeps no edge of: a result recorded
+	// on the image's issue, or one whose check is that issue's, newest first, and [] where none
+	// does, as on a project's image, which no result can name. It is absent on a document and on
+	// a file, which no result names either, so their answer is what it was before this member.
+	Screenshots *[]ArtifactScreenshot `json:"screenshots,omitempty"`
+}
+
+// ArtifactScreenshot is one check result whose screenshots name an image, as the image's
+// references answer lists it (ArtifactReferences.Screenshots), with what a reader links it by:
+// ResultID, the result's id; IssueKey, the issue it is recorded on; CheckIssueKey, the issue whose
+// document holds the check it proves, and CheckBlockID, that check's block id; Ref, the
+// dispatch:// reference of that check block, since a result has no reference of its own; and
+// Screenshot, the reference to the image as the result wrote it, a version it pins included.
+type ArtifactScreenshot struct {
+	ResultID      string `json:"result_id"`
+	IssueKey      string `json:"issue_key"`
+	CheckIssueKey string `json:"check_issue_key"`
+	CheckBlockID  string `json:"check_block_id"`
+	Ref           string `json:"ref"`
+	Screenshot    string `json:"screenshot"`
 }
 
 // GraphNode is one end of a reference-graph edge. IssueKey and Project locate it; an artifact an
@@ -4720,13 +4821,15 @@ type ArtifactReferences struct {
 // DeletedAt and DeletedBy mark a comment or a message its author deleted, as the reads of the
 // post itself carry them (Comment, Message): the body is cleared, so the node carries no text and
 // the edge naming it no excerpt at all, and the mark is what tells a reader why. They mark an
-// artifact node too, a document its delete marked (Artifact's DeletedAt and DeletedBy): the node
-// keeps its name and its references, no block of it resolves until its restore, and the mark is
-// what tells a reader why. Nil on a post that stands, on a live document and on every node of
-// another kind, none of which a delete marks. EditedAt is the time the author of a comment or a
-// message last edited it, nil on a post never edited and on every node of another kind. A block of
-// a comment or a message carries its post's EditedAt and mark too, so a block quoted from a
-// corrected post says so.
+// artifact node too, as every read of the artifact carries its mark (Artifact's DeletedAt and
+// DeletedBy): a document its delete marked, whose node keeps its name and its references, no block
+// of it resolving until its restore, and a file or an image whose delete took its newest version,
+// whose node keeps its name and its references for good, since no restore brings a file back. The
+// mark is what tells a reader why. Nil on a post that stands, on a live document or file and on
+// every node of another kind, none of which a delete marks. EditedAt is the time the author of a
+// comment or a message last edited it, nil on a post never edited and on every node of another
+// kind. A block of a comment or a message carries its post's EditedAt and mark too, so a block
+// quoted from a corrected post says so.
 type GraphNode struct {
 	Kind           string      `json:"kind"`
 	ID             string      `json:"id"`
@@ -4810,12 +4913,15 @@ type GraphReferences struct {
 // reference as the request named it, Kind, the kind of node it names (a GraphNode kind), Name,
 // the words a reader is shown for the target in place of its text (refs.TargetNames), and Gone,
 // whether nothing answers to that reference now. A gone target carries no name: its node was
-// deleted, so there is nothing left to name it by. Status is the issue's status as its
-// issues.status column stores it ("in_progress", "done"), read beside its name
-// (refs.TargetNames): only a member whose Kind is issue and which is not gone carries one, and
-// the key is left out of every other member. Ambiguous says why a member is gone when its
-// reference writes a short id that two or more items carry: the read answers that member gone
-// and answers every other member, where GET /api/v1/references refuses such an id with a 409.
+// deleted, so there is nothing left to name it by. A file or an image a delete took is gone too,
+// since no byte of it is served, and so is a version of a live one that the reference pins and a
+// delete took; such a member keeps the file's name, which the delete keeps, beside the delete's
+// mark (DeletedAt, DeletedBy). Status is the issue's status as its issues.status column stores it
+// ("in_progress", "done"), read beside its name (refs.TargetNames): only a member whose Kind is
+// issue and which is not gone carries one, and the key is left out of every other member.
+// Ambiguous says why a member is gone when its reference writes a short id that two or more items
+// carry: the read answers that member gone and answers every other member, where GET
+// /api/v1/references refuses such an id with a 409.
 // TextTree is a block's whole text as the tree a reader is shown, every link and dispatch://
 // reference kept and nothing cut, where Name stops at the block's stored excerpt: a typed
 // block's is of its own content, what stands between its opening line and its closing one, read
@@ -4865,9 +4971,14 @@ type ReferenceTarget struct {
 	// the post carries them (Comment, Message). A member naming the post is not gone, since the
 	// post keeps its place, and its name is "", the body the delete cleared; a member naming a
 	// block of it is gone, with no name and no tree, since the delete removed every block, and
-	// the mark says why. A deleted document and its blocks are not gone and carry the same
-	// mark. The document keeps its name, but its blocks have no name or tree.
-	// Both fields are absent on live targets and on other kinds.
+	// the mark says why. They mark a member naming a document its delete marked too, which is not
+	// gone and keeps its name; a member naming a block of such a document is not gone either and
+	// carries the same mark, with no name or tree. They mark a member naming a file or an image
+	// whose delete took its newest version, with that version's mark, and one pinning a version of
+	// a live file or image that a delete took (`@v<N>`, or a dashboard page's ?v= or ?version=),
+	// with that version's mark; either is gone and keeps the file's name. Both are absent on a post
+	// that stands, on a live document, on a live file and a live version a member pins, and on
+	// every other kind.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Author is the actor that made the target, on a member naming a comment, a message or an

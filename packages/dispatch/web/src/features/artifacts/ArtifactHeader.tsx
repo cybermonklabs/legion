@@ -25,7 +25,9 @@ import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import { DeletedSubjectLine } from "../refs/PostMarks";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { postDeletion } from "../refs/post-marks";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import {
@@ -35,6 +37,7 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
+import { fileRemovalIsOffered, RemoveFile, versionRemovalIsOffered } from "./FileDelete";
 
 export function artifactVersionUrl(
   artifactID: string,
@@ -62,7 +65,8 @@ export function formatArtifactBytes(bytes: number | undefined): string {
 
 export function versionLabel(version: Version): string {
   // A version's summary, as its writer gave it: the reading list's `artifact-version-summary`.
-  return `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
+  const base = `Version ${version.number}${version.summary === null ? "" : ` — ${version.summary}`}`;
+  return version.deleted_at === undefined ? base : `${base} (Deleted)`;
 }
 
 /** A copy of `versions` ordered latest first, the order every version list and picker shows. */
@@ -107,6 +111,7 @@ export function ArtifactHeader({
   // when Dispatch answers it, by when the reader may have moved on, so its way back reads this
   // rather than the document the header drew when Delete was pressed (`onRemoved`).
   const drawn = useRef<string | undefined>(undefined);
+  const fileRemovable = fileRemovalIsOffered(artifact);
 
   useEffect(() => {
     drawn.current = artifact.id;
@@ -191,7 +196,7 @@ export function ArtifactHeader({
             </div>
           )}
         </div>
-        {showVersionPicker || toolbar !== undefined ? (
+        {showVersionPicker || toolbar !== undefined || fileRemovable ? (
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             {showVersionPicker ? (
               // The words beside the list are its trigger's name, which a screen reader hears
@@ -303,6 +308,34 @@ export function ArtifactHeader({
                 </div>
               </div>
             )}
+            {fileRemovable ? (
+              <div className="flex flex-wrap items-center gap-3">
+                {versionRemovalIsOffered(artifact, version) ? (
+                  <RemoveFile
+                    artifact={artifact}
+                    key={`version:${artifact.id}:${version}`}
+                    version={version}
+                  />
+                ) : null}
+                <RemoveFile
+                  artifact={artifact}
+                  key={`file:${artifact.id}`}
+                  onRemoved={(removed) => {
+                    // After a whole-file delete, take the reader back to the owner's list:
+                    // the issue's Artifacts tab for an issue file, or the project's documents
+                    // list for a project file.
+                    if (drawn.current === removed.id) {
+                      navigate(
+                        removed.issue_key === null
+                          ? buildProjectPath({ kind: "documents", project: removed.project })
+                          : buildIssuePath({ key: removed.issue_key, kind: "artifacts" }),
+                        { replace: false }
+                      );
+                    }
+                  }}
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
       </header>
@@ -333,10 +366,21 @@ export function ArtifactBlobView({
       </p>
     );
   }
-
+  // A deleted version keeps its number, size and upload time, and holds no bytes: its view says
+  // who deleted it where the picture would be, and offers no download.
+  const deleted = postDeletion(selected);
   return (
-    <section aria-label={`${artifact.name} version ${selected.number}`} className="space-y-3">
-      {artifact.kind === "image" ? (
+    <section
+      aria-label={`${artifact.name} version ${selected.number}`}
+      className="space-y-3"
+      data-testid={deleted === null ? undefined : "deleted-version"}
+    >
+      {deleted !== null ? (
+        <DeletedSubjectLine
+          deleted={deleted}
+          subject={`Version ${selected.number} of ${artifact.name}`}
+        />
+      ) : artifact.kind === "image" ? (
         <img
           alt={`${artifact.name} version ${selected.number}`}
           className={`h-auto w-full rounded-lg border ${borderDefault}`}
@@ -358,13 +402,15 @@ export function ArtifactBlobView({
       <p className={`text-sm ${textMutedOnCanvas}`}>
         Uploaded <Timestamp at={selected.created_at} />
       </p>
-      <a
-        className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
-        download=""
-        href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
-      >
-        Download version {selected.number}
-      </a>
+      {deleted !== null ? null : (
+        <a
+          className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
+          download=""
+          href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
+        >
+          Download version {selected.number}
+        </a>
+      )}
     </section>
   );
 }

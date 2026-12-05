@@ -2213,6 +2213,21 @@ describe("dispatchToolSpecs", () => {
     );
   });
 
+  test("dispatch_artifact_delete accepts an optional version >= 1", () => {
+    const schema = schemaFor("dispatch_artifact_delete");
+    expect(schema.safeParse({ issue: "DSP-1", artifact: "diagram.png", version: 1 }).success).toBe(
+      true
+    );
+    expect(schema.safeParse({ project: "CORE", artifact: "report.pdf", version: 2 }).success).toBe(
+      true
+    );
+    for (const bad of [0, -1, 1.5, "1"]) {
+      expect(
+        schema.safeParse({ issue: "DSP-1", artifact: "diagram.png", version: bad }).success,
+        String(bad)
+      ).toBe(false);
+    }
+  });
   test("no tool result subscribes the session to an issue; following an ask is the write's side effect", () => {
     expect(dispatchToolSpecs.every((spec) => !("subscribes" in spec))).toBe(true);
   });

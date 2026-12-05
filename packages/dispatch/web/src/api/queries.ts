@@ -246,6 +246,81 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
   });
 };
 
+/** A read of one address's names member waiting on the request that carries it
+ *  (`referenceTargetQuery`). */
+interface WaitingTarget {
+  readonly resolve: (answer: ReferenceTargetsAnswer) => void;
+  readonly reject: (error: unknown) => void;
+}
+
+/** The addresses `referenceTargetQuery` was asked for since the last flush, each with every read
+ *  waiting on it. */
+let waitingTargets: Map<string, WaitingTarget[]> | undefined;
+
+/**
+ * Reads the names of every address `referenceTargetQuery` was asked for in the tick that just
+ * ended, in the batches `referenceTargetsQuery` reads a set in (`referenceTargetBatches`), and
+ * answers each read its own member, matched by the `ref` the answer echoes as the request wrote
+ * it. Every reference a page draws mounts in one commit, whose effects start their reads in one
+ * run of the page's code, so the names reads of every pinned file or image it draws, and every one
+ * an event refreshes at once, go out as one request, or as few as the bounds of one request allow,
+ * rather than one each (`api.getReferenceTargets`). The flush runs as a microtask, before the page
+ * does anything else, so no read waits on a task of its own. A failed request fails every read it
+ * carried, and no other.
+ */
+function flushWaitingTargets(): void {
+  const taken = waitingTargets;
+  waitingTargets = undefined;
+  if (taken === undefined) {
+    return;
+  }
+  for (const batch of referenceTargetBatches([...taken.keys()])) {
+    api.getReferenceTargets(batch).then(
+      (answer) => {
+        const members = new Map((answer.targets ?? []).map((target) => [target.ref, target]));
+        for (const ref of batch) {
+          const member = members.get(ref);
+          const reply = { targets: member === undefined ? [] : [member] };
+          for (const waiting of taken.get(ref) ?? []) waiting.resolve(reply);
+        }
+      },
+      (error: unknown) => {
+        for (const ref of batch) {
+          for (const waiting of taken.get(ref) ?? []) waiting.reject(error);
+        }
+      }
+    );
+  }
+}
+
+/** The names of the one address `ref`, read in the next flush (`flushWaitingTargets`). */
+function readReferenceTarget(ref: string): Promise<ReferenceTargetsAnswer> {
+  if (waitingTargets === undefined) {
+    waitingTargets = new Map();
+    queueMicrotask(flushWaitingTargets);
+  }
+  const { promise, reject, resolve } = Promise.withResolvers<ReferenceTargetsAnswer>();
+  const list = waitingTargets.get(ref);
+  if (list === undefined) {
+    waitingTargets.set(ref, [{ reject, resolve }]);
+  } else {
+    list.push({ reject, resolve });
+  }
+  return promise;
+}
+
+/** The names read of one `dispatch://` address (`GET /api/v1/reference-targets`), under the key
+ *  `referenceTargetsQuery` gives a set of that one address, so the event refresh's rules for names
+ *  reads (`api/event-refresh.ts`) and a set read of it name the same entry. Its answer is that of
+ *  a set read of the address alone, but the reads of many such addresses started in one tick go
+ *  out together (`flushWaitingTargets`): a page drawing many pinned files and pictures makes about
+ *  one request per `REFERENCE_TARGETS_MAX` of them, not one each. */
+export const referenceTargetQuery = (ref: string) =>
+  queryOptions({
+    queryKey: ["reference-targets", [ref]],
+    queryFn: () => readReferenceTarget(ref),
+  });
+
 /** The viewer's per-agent conversation state: each session's Clear, read mark, count of unread
  *  replies to the viewer's direct messages, and `pinned_at` where the viewer pinned it
  *  (`features/agents/pins.ts`). The navigation, the Agents page, and the live view all read this

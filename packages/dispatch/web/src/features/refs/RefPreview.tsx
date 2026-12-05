@@ -493,7 +493,22 @@ function documentOwner(route: DispatchReferenceRoute): ReactNode {
 }
 
 function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
-  const { artifact, markdown, markdownTree } = useReferenceData(route, { text: true });
+  const { artifact, artifactDeletion, markdown, markdownTree } = useReferenceData(route, {
+    text: true,
+  });
+  if (artifactDeletion !== null) {
+    return (
+      <>
+        <Heading>{artifact === undefined ? shortForm(route) : artifact.name}</Heading>
+        <Body
+          deleted={artifactDeletion}
+          markdown=""
+          source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
+          tree={undefined}
+        />
+      </>
+    );
+  }
   if (artifact === undefined) {
     return <Heading>{shortForm(route)}</Heading>;
   }
