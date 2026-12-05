@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The merger merges on a merge-window success titled `Could not judge, holds nothing: <why>`,
+  which Dispatch's merge window posts when it gives way and holds no head.
+time: 2026-12-05T11:44:48Z
+custom:
+    Issue: INFRA-7905

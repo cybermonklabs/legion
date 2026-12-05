@@ -9,10 +9,12 @@ import (
 )
 
 // The copy of the merge-window check run: its titles, and each pull request's line of its
-// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix).
+// summary. skills and role prompts read the titles' prefixes (heldPrefix, notJudgedPrefix and
+// gaveWayPrefix, a success the merger may merge on).
 const (
 	heldPrefix      = "Held by "
 	notJudgedPrefix = "Not judged: "
+	gaveWayPrefix   = "Could not judge, holds nothing: "
 	mergeGroupTitle = "Merge group: the queued pull requests land"
 )
 
@@ -23,7 +25,8 @@ const MaxSummaryBytes = 60_000
 const maxTitleBytes = 255
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder;
-// else an unread fact names the first; else a pass names a pull request, preferring a top one.
+// else the first unread fact or give-way names its reason; else a pass names a pull request,
+// preferring a top one.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -41,8 +44,17 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		return clipTitle(heldPrefix, pullNames(holders, nil))
 	}
 	for _, v := range verdicts {
-		if v.Kind == NotJudged && len(v.Unread) > 0 {
-			title, _ := text.HeadBytes(notJudgedPrefix+v.Unread[0], maxTitleBytes)
+		var prefix string
+		switch v.Kind {
+		case NotJudged:
+			prefix = notJudgedPrefix
+		case GivesWay:
+			prefix = gaveWayPrefix
+		default:
+			continue
+		}
+		if len(v.Unread) > 0 {
+			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
 			return title
 		}
 	}
@@ -197,6 +209,8 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		return name + ": " + b.String() + shared
 	case NotJudged:
 		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
+	case GivesWay:
+		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + shared
 }

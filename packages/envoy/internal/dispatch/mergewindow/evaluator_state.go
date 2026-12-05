@@ -24,18 +24,24 @@ type passState struct {
 	retryAt            time.Time
 	failures           int
 	observe            bool
+	// watched is the row's watched_at, and stored whether the repository has a row.
+	watched time.Time
+	stored  bool
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
 	var s passState
 	var retry *time.Time
-	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures,
+	// watched_at is when the window began reading repo. For a repository never read whole the
+	// window counts GitHubReadBound from this stored time, so every replica posts one verdict.
+	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures, watched_at,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3))
-		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.observe)
+		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched, &s.observe)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
+	s.stored = err == nil
 	if retry != nil {
 		s.retryAt = *retry
 	}
