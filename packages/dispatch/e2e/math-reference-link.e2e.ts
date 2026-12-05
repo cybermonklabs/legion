@@ -1,4 +1,4 @@
-/** The staged server stores a formula inside a Dispatch reference link, and only a real body paint
+/** @stack real The staged server stores a formula inside a Dispatch reference link, and only a real body paint
  *  runs the reference decoration that must keep that formula drawn, as it keeps strong words. */
 import { createComment, createIssue, createProject } from "./api";
 import { conversationTurn, referenceAgent } from "./reference-surfaces";

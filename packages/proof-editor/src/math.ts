@@ -2,7 +2,7 @@ import { Fragment, type Mark, type Node as ProseMirrorNode } from "@milkdown/kit
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import { AddMarkStep } from "@milkdown/kit/prose/transform";
 import type { NodeSchema } from "@milkdown/kit/transformer";
-import { $nodeSchema, $prose, $remark } from "@milkdown/kit/utils";
+import { $nodeSchema, $prose } from "@milkdown/kit/utils";
 import type { Literal, Root } from "mdast";
 import type { Extension as FromMarkdownExtension } from "mdast-util-from-markdown";
 import { mathFromMarkdown } from "mdast-util-math";
@@ -215,15 +215,6 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
     walk(tree);
   };
 }
-
-export const mathRemarkPlugin = (schema: BlockSchema | undefined) =>
-  $remark(
-    "dispatchMath",
-    () =>
-      function (this: Processor) {
-        return remarkMath.call(this, { enabled: mathCreatable(schema) });
-      }
-  );
 
 function mathSchema(name: "math_inline" | "math_block") {
   const inline = name === "math_inline";

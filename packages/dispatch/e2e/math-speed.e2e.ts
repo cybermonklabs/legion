@@ -1,4 +1,4 @@
-/** Explicit base/math timing runs measure real production assets and server responses through
+/** @stack real Explicit base/math timing runs measure real production assets and server responses through
  *  the last formula's drawing; a recording cannot measure either build's load cost. */
 import { writeFile } from "node:fs/promises";
 import { createIssue, createProject } from "./api";

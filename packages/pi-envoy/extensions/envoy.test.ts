@@ -28,12 +28,22 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_WATCH_TTL_MS,
+  type AgentStreamInterruptAnswer,
+  type AgentStreamTurnFrame,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
   canonicalTopic,
   type Envelope,
   EnvelopeSchema,
   githubDefaultBranchWorkflowSubject,
   IDEMPOTENCY_KEY_COMMITTED,
+  isAgentStreamTurnFrame,
   legacyDispatchIssueSubject,
+  parseAgentStreamInterruptAnswer,
   type SessionAnswer,
   SHELL_INPUT_CAPABILITY,
   uncapturedTopicWarning,
@@ -144,6 +154,7 @@ import {
   topLevelSession,
   useExtensionHarness,
   withEnvoyTimings,
+  withSessionAbort,
 } from "../test/extension-harness";
 import {
   currentRow,
@@ -437,6 +448,7 @@ async function bootDirectSession(
     /** The host's `pi.getCommands`. */
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
+    readonly abort?: SessionContext["abort"];
     /** The host's `ctx.getContextUsage`, which a host that predates it lacks. */
     readonly contextUsage?: () => ContextUsage | undefined;
     /** The host's own session id, read live: the fixture's fixed `ses_delivery` by default, and
@@ -577,24 +589,27 @@ async function bootDirectSession(
   });
   const prior = options.entries ?? [];
   const base = sessionContext("ses_delivery");
-  const context: SessionContext = {
-    ...base,
-    ...(options.idle !== undefined && { isIdle: options.idle }),
-    ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
-    ...(options.cwd !== undefined && { cwd: options.cwd }),
-    ...(options.sideTurn !== undefined && {
-      runEphemeralTurn: async ({ promptText }: { readonly promptText: string }) => ({
-        replyText: (await options.sideTurn?.(promptText)) ?? "",
+  const context = withSessionAbort(
+    {
+      ...base,
+      ...(options.idle !== undefined && { isIdle: options.idle }),
+      ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
+      ...(options.cwd !== undefined && { cwd: options.cwd }),
+      ...(options.sideTurn !== undefined && {
+        runEphemeralTurn: async ({ promptText }: { readonly promptText: string }) => ({
+          replyText: (await options.sideTurn?.(promptText)) ?? "",
+        }),
       }),
-    }),
-    sessionManager: {
-      ...base.sessionManager,
-      getBranch: () => options.branch ?? [...prior, ...fixture.entries],
-      getEntries: () => [...prior, ...fixture.entries],
-      ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
-      ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
+      sessionManager: {
+        ...base.sessionManager,
+        getBranch: () => options.branch ?? [...prior, ...fixture.entries],
+        getEntries: () => [...prior, ...fixture.entries],
+        ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
+        ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
+      },
     },
-  };
+    options.abort
+  );
   // Inside the row's scope, so the session's work carries this row (`rowScope`).
   await rowScope.run(currentRow, async () => {
     await fixture.handlers.get("session_start")?.({}, context);
@@ -627,6 +642,404 @@ async function bootDirectSession(
     sends,
   };
 }
+
+describe("the live view's stop", () => {
+  const session = "ses_delivery";
+  const protocol = AGENT_STREAM_PROTOCOL;
+  const cannotAbort = "This Oh My Pi build gives its extensions no abort.";
+  const stopped = { outcome: "stopped", v: protocol, withdrawn: [] };
+  const nothingToStop = { outcome: "nothing_to_stop", v: protocol };
+
+  const packets = (subject: string): unknown[] =>
+    natsState.published
+      .filter((packet) => packet.subject === subject)
+      .map((packet) => JSON.parse(new TextDecoder().decode(packet.data)));
+
+  function frames(id = session): AgentStreamTurnFrame[] {
+    const turns: AgentStreamTurnFrame[] = [];
+    for (const packet of packets(agentStreamFramesSubject(id))) {
+      if (typeof packet !== "object" || packet === null || !("kind" in packet)) continue;
+      if (packet.kind !== "turn") continue;
+      if (!isAgentStreamTurnFrame(packet))
+        throw new Error(`Invalid turn: ${JSON.stringify(packet)}`);
+      turns.push(packet);
+    }
+    return turns;
+  }
+
+  function answers(subject: string): AgentStreamInterruptAnswer[] {
+    return packets(subject).map((packet) => {
+      const answer = parseAgentStreamInterruptAnswer(packet);
+      if (answer === null) throw new Error(`Invalid interrupt answer: ${JSON.stringify(packet)}`);
+      return answer;
+    });
+  }
+
+  function control(id = session) {
+    const subscribed = natsState.controls.get(agentStreamControlSubject(id));
+    if (subscribed === undefined) throw new Error(`No control subscription for ${id}`);
+    return subscribed;
+  }
+
+  async function watch(id = session): Promise<void> {
+    control(id).push(JSON.stringify({ type: "watch", v: protocol }));
+    await settle();
+  }
+
+  async function interrupt(turnId: string, reply: string): Promise<void> {
+    control().push(JSON.stringify({ type: "interrupt", turnId, v: protocol }), reply);
+    await settle();
+  }
+
+  function running(id = session): string {
+    const last = frames(id).at(-1);
+    if (last?.running !== true) throw new Error(`No running turn for ${id}`);
+    return last.turnId;
+  }
+
+  async function bootStop(name: string, options?: Parameters<typeof bootDirectSession>[1]) {
+    const { fixture, context } = await bootDirectSession(`stop-${name}`, options);
+    const emit = (name: string, event: unknown = {}, at = context) => {
+      const handler = fixture.handlers.get(name);
+      if (handler === undefined) throw new Error(`No host handler for ${name}`);
+      return handler(event, at);
+    };
+    return { context, emit };
+  }
+
+  test("session start reports idle, and agent_start creates one id for the run and its continuation", async () => {
+    const { emit } = await bootStop("start", { abort: () => undefined });
+    await watch();
+    expect(frames()).toEqual([expect.objectContaining({ running: false, stoppable: true })]);
+    await emit("agent_start");
+    const turnId = running();
+    expect(turnId).toMatch(/^[0-9a-f-]{36}$/);
+    await emit("agent_start");
+    expect(running()).toBe(turnId);
+    expect(frames()).toHaveLength(2);
+  });
+
+  test.each(["session start", "session switch", "reset"] as const)(
+    "%s clears the old turn and answers its held stop on the old reply subject",
+    async (transition) => {
+      const abort = mock(() => undefined);
+      const { context, emit } = await bootStop(transition, { abort });
+      await watch();
+      await emit("agent_start");
+      const old = running();
+      await interrupt(old, "old-stop");
+      expect(answers("old-stop")).toEqual([]);
+      if (transition === "session start") {
+        await emit("session_start");
+      } else if (transition === "session switch") {
+        await emit("session_switch", { reason: "resume" }, sessionContext("ses_other"));
+        await watch("ses_other");
+        expect(frames("ses_other")).toEqual([expect.objectContaining({ running: false })]);
+      } else {
+        // Reloading the same conversation emits a switch without changing its id.
+        await emit("session_switch", { reason: "resume" }, context);
+      }
+      expect(frames().map((frame) => frame.running)).toEqual([false, true, false]);
+      expect(answers("old-stop")).toEqual([stopped]);
+      expect(abort).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test("agent_end keeps the id and held reply through a continuation, then answers on settlement", async () => {
+    const { emit } = await bootStop("continue", { abort: () => undefined });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "continuing");
+    await emit("agent_end", { willContinue: true });
+    await emit("agent_start");
+    expect(answers("continuing")).toEqual([]);
+    expect(running()).toBe(id);
+    expect(frames()).toHaveLength(2);
+    await emit("agent_end");
+    expect(answers("continuing")).toEqual([stopped]);
+    expect(frames().at(-1)?.running).toBe(false);
+  });
+
+  test("agent_end awaiting async work settles even with willContinue, and a repeated end sends nothing", async () => {
+    const { emit } = await bootStop("async-settled", { abort: () => undefined });
+    await watch();
+    await emit("agent_start");
+    await interrupt(running(), "async-stop");
+    await emit("agent_end", { awaitingAsyncWork: true, willContinue: true });
+    expect(answers("async-stop")).toEqual([stopped]);
+    expect(frames().at(-1)?.running).toBe(false);
+    await emit("agent_end");
+    expect(answers("async-stop")).toEqual([stopped]);
+    expect(frames()).toHaveLength(3);
+  });
+
+  test("an interrupt calls the host abort once and answers stopped with no withdrawals at the end", async () => {
+    const returned = Promise.withResolvers<void>();
+    let receiver: string | undefined;
+    const abort = mock(function (this: SessionContext) {
+      receiver = this.sessionManager.getSessionId();
+      return returned.promise;
+    });
+    const { context, emit } = await bootStop("abort", { abort });
+    expect(Object.hasOwn(context, "abort")).toBe(false);
+    await watch();
+    await emit("agent_start");
+    const first = running();
+    await interrupt(first, "held-stop");
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(receiver).toBe(session);
+    expect(answers("held-stop")).toEqual([]);
+    expect(running()).toBe(first);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    expect(answers("held-stop")).toEqual([stopped]);
+    expect(frames().at(-1)?.running).toBe(false);
+    // A queued Send can start the next turn before the abort promise resolves.
+    await emit("agent_start");
+    expect(running()).not.toBe(first);
+    expect(frames().map((frame) => frame.running)).toEqual([false, true, false, true]);
+    returned.resolve();
+  });
+
+  test("two interrupts join one abort, and both are answered stopped", async () => {
+    const abort = mock(() => undefined);
+    const { emit } = await bootStop("twice", { abort });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "first-stop");
+    await interrupt(id, "second-stop");
+    expect(answers("first-stop")).toEqual([]);
+    expect(answers("second-stop")).toEqual([]);
+    expect(abort).toHaveBeenCalledTimes(1);
+    await emit("agent_end");
+    expect(answers("first-stop")).toEqual([stopped]);
+    expect(answers("second-stop")).toEqual([stopped]);
+  });
+
+  test("an abort that emits agent_end synchronously answers the held reply", async () => {
+    let end: (() => void) | undefined;
+    const { emit } = await bootStop("sync-end", { abort: () => end?.() });
+    end = () => {
+      void emit("agent_end");
+    };
+    await watch();
+    await emit("agent_start");
+    await interrupt(running(), "sync-end");
+    expect(answers("sync-end")).toEqual([stopped]);
+    expect(frames().at(-1)?.running).toBe(false);
+  });
+
+  test("an interrupt without a matching running turn answers nothing_to_stop immediately", async () => {
+    const abort = mock(() => undefined);
+    const { emit } = await bootStop("stale-id", { abort });
+    await watch();
+    await interrupt("no-turn", "idle-stop");
+    expect(answers("idle-stop")).toEqual([nothingToStop]);
+    await emit("agent_start");
+    const old = running();
+    await emit("agent_end");
+    await emit("agent_start");
+    const next = running();
+    await interrupt(old, "stale-stop");
+    expect(answers("stale-stop")).toEqual([nothingToStop]);
+    expect(running()).toBe(next);
+    expect(abort).not.toHaveBeenCalled();
+  });
+
+  test("a control queued for the old session cannot abort during a session switch", async () => {
+    let host = session;
+    const abort = mock(() => undefined);
+    const { emit } = await bootStop("stale-subject", { abort, hostSessionID: () => host });
+    await watch();
+    await emit("agent_start");
+    const old = running();
+    control().push(JSON.stringify({ type: "interrupt", turnId: old, v: protocol }), "old-subject");
+    host = "ses_other";
+    await settle();
+    expect(answers("old-subject")).toEqual([]);
+    expect(abort).not.toHaveBeenCalled();
+    await emit("session_switch", { reason: "resume" });
+    await watch(host);
+    await emit("agent_start");
+    expect(running(host)).not.toBe(old);
+  });
+
+  test("idle session_compact settles a running slot and answers its held reply", async () => {
+    let idle = false;
+    const { emit } = await bootStop("compact", { abort: () => undefined, idle: () => idle });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "compacting");
+    await emit("session_compact");
+    expect(running()).toBe(id);
+    expect(answers("compacting")).toEqual([]);
+    idle = true;
+    await emit("session_compact");
+    expect(frames().at(-1)?.running).toBe(false);
+    expect(answers("compacting")).toEqual([stopped]);
+  });
+
+  test("an interrupt clears a running slot when the host is already idle", async () => {
+    let idle = false;
+    const abort = mock(() => undefined);
+    const { emit } = await bootStop("host-idle", { abort, idle: () => idle });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "first-running");
+    idle = true;
+    await interrupt(id, "already-idle");
+    expect(answers("first-running")).toEqual([stopped]);
+    expect(answers("already-idle")).toEqual([nothingToStop]);
+    expect(frames().at(-1)?.running).toBe(false);
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+
+  test("shutdown drops held replies without sending a turn frame", async () => {
+    const { emit } = await bootStop("shutdown", { abort: () => undefined });
+    await watch();
+    await emit("agent_start");
+    await interrupt(running(), "shutdown-stop");
+    await emit("session_shutdown");
+    expect(answers("shutdown-stop")).toEqual([]);
+    expect(frames().map((frame) => frame.running)).toEqual([false, true]);
+  });
+
+  test("a host with no abort publishes an unstoppable turn and answers cannot_stop", async () => {
+    const { emit } = await bootStop("no-abort");
+    await watch();
+    await emit("agent_start");
+    expect(frames().at(-1)).toMatchObject({ reason: cannotAbort, stoppable: false });
+    await interrupt(running(), "no-abort");
+    expect(answers("no-abort")).toEqual([
+      { outcome: "cannot_stop", reason: cannotAbort, v: protocol },
+    ]);
+  });
+
+  test("an abort that throws answers cannot_stop with its message, within the wire limit", async () => {
+    const detail = "🦊".repeat(AGENT_STREAM_LIMITS.stopReasonChars);
+    const abort = mock(() => {
+      throw new Error(detail);
+    });
+    const { emit } = await bootStop("throws", { abort });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "throws");
+    await interrupt(id, "throws-again");
+    const prefix = "Oh My Pi's abort failed: ";
+    const reason = prefix + "🦊".repeat(AGENT_STREAM_LIMITS.stopReasonChars - prefix.length);
+    const failure = { outcome: "cannot_stop", reason, v: protocol };
+    expect(answers("throws")).toEqual([failure]);
+    expect(answers("throws-again")).toEqual([failure]);
+    expect(abort).toHaveBeenCalledTimes(1);
+    await emit("agent_end");
+    expect(answers("throws")).toEqual([failure]);
+  });
+
+  test("a later abort rejection is logged and the turn's end still answers stopped", async () => {
+    const rejection = Promise.withResolvers<void>();
+    const warn = spyOn(logger, "warn");
+    try {
+      const { emit } = await bootStop("rejects", { abort: () => rejection.promise });
+      await watch();
+      await emit("agent_start");
+      await interrupt(running(), "rejected");
+      rejection.reject(new Error("late failure"));
+      await settle();
+      expect(warn).toHaveBeenCalledWith("envoy: Oh My Pi's abort rejected", {
+        error: "late failure",
+        sessionID: session,
+      });
+      expect(answers("rejected")).toEqual([]);
+      await emit("agent_end");
+      expect(answers("rejected")).toEqual([stopped]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("ignored interrupts and a valid interrupt arm no viewer", async () => {
+    const abort = mock(() => undefined);
+    const { emit } = await bootStop("no-viewer", { abort });
+    await watch();
+    await emit("agent_start");
+    const turn = running();
+    const before = frames();
+    jest.useFakeTimers();
+    try {
+      // Let the watch expire while keeping the turn id we read from it.
+      jest.advanceTimersByTime(AGENT_STREAM_WATCH_TTL_MS);
+      control().push(JSON.stringify({ type: "interrupt", turnId: turn, v: protocol }));
+      control().push('{"type":"interrupt","v":1}', "malformed");
+      await settle();
+      expect(answers("malformed")).toEqual([]);
+      expect(abort).not.toHaveBeenCalled();
+      await interrupt(turn, "not-armed");
+      expect(abort).toHaveBeenCalledTimes(1);
+      expect(answers("not-armed")).toEqual([]);
+      await emit("agent_end");
+      expect(answers("not-armed")).toEqual([stopped]);
+      expect(frames()).toEqual(before);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("held replies are bounded and expire without calling abort again", async () => {
+    const abort = mock(() => undefined);
+    const warn = spyOn(logger, "warn");
+    try {
+      const { emit } = await bootStop("limits", { abort });
+      await watch();
+      await emit("agent_start");
+      const id = running();
+      jest.useFakeTimers();
+      for (let i = 0; i < 17; i += 1) await interrupt(id, `bounded-${i}`);
+      expect(warn).toHaveBeenCalledWith("envoy: dropped the oldest agent stream stop reply", {
+        sessionID: session,
+      });
+      await emit("agent_end");
+      expect(answers("bounded-0")).toEqual([]);
+      for (let i = 1; i < 17; i += 1) expect(answers(`bounded-${i}`)).toEqual([stopped]);
+
+      await emit("agent_start");
+      const next = running();
+      await interrupt(next, "expires");
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS - 1);
+      await interrupt(next, "not-yet-expired");
+      jest.advanceTimersByTime(1);
+      expect(warn).toHaveBeenCalledWith("envoy: an agent stream stop reply expired", {
+        sessionID: session,
+      });
+      expect(abort).toHaveBeenCalledTimes(2);
+      await emit("agent_end");
+      expect(answers("expires")).toEqual([]);
+      expect(answers("not-yet-expired")).toEqual([stopped]);
+    } finally {
+      jest.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  test("a subagent instance publishes no turn frame and opens no stream control", async () => {
+    // Load after the harness installs its host mocks, as bootDirectSession does.
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?stop-subagent");
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    const context = sessionContext("ses_sub");
+    testAgentRoster().push({ id: "Scout", kind: "sub", session: context, sessionFile: null });
+    for (const name of ["session_start", "agent_start", "agent_end"]) {
+      const handler = fixture.handlers.get(name);
+      if (handler === undefined) throw new Error(`No host handler for ${name}`);
+      await handler({}, context);
+    }
+    expect(natsState.controls.has(agentStreamControlSubject("ses_sub"))).toBe(false);
+    expect(frames("ses_sub")).toEqual([]);
+  });
+});
 
 /** Waits for the old handoff itself, since closing the relay sends its `nak` before a read ends. */
 function deliveryHandback(eventID: string): Promise<void> {

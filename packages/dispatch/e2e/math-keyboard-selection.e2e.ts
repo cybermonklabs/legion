@@ -1,4 +1,4 @@
-/** A person selects from a formula's edge with the keyboard and makes the selection bold; only a
+/** @stack real A person selects from a formula's edge with the keyboard and makes the selection bold; only a
  *  real editor's selection handling and the server's stored text show what the mark covers. */
 import { createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";

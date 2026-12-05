@@ -1,4 +1,4 @@
-/** The staged server parses and stores math on every real host; recordings cannot prove that
+/** @stack real The staged server parses and stores math on every real host; recordings cannot prove that
  *  the editor, immutable version and streamed turn read the same source or retain previews. */
 import type { ElementHandle } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";

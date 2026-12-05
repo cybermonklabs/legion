@@ -16,6 +16,10 @@
  * parsed mdast tree to Milkdown's `ParserState`, and no rehype package is installed here, so a
  * test that compiled HTML would assert on a pipeline no reader runs.
  *
+ * The parsers are the engine's own, so each registers the list the engine registers,
+ * `MARKDOWN_REMARK_PLUGINS` of `src/remark-plugins.ts`, and `tests/parse-order.test.ts` holds
+ * that the engine's parser registers that list under every policy, a body's `rawHtml: 'text'`
+ * among them.
  */
 
 import { expect, test } from "bun:test";

@@ -1,5 +1,5 @@
+import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
 import { drawMath } from "@legion/proof-editor/math";
-import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
 import {
   type ReactNode,
   type RefObject,

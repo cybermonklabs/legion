@@ -1,4 +1,4 @@
-/** Two real browser clients edit the same stored document and the actual CLI reads its bytes.
+/** @stack real Two real browser clients edit the same stored document and the actual CLI reads its bytes.
  *  A recording cannot apply or persist either browser's source edits. */
 
 import { mkdtempSync, rmSync } from "node:fs";

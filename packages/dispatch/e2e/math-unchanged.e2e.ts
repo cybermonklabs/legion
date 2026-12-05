@@ -1,4 +1,4 @@
-/** The actual CLI writes and reads all four object kinds against ordinary base/head servers.
+/** @stack real The actual CLI writes and reads all four object kinds against ordinary base/head servers.
  *  Recorded responses cannot prove stored bytes or the real document upload disposition. */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

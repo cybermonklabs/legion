@@ -1,4 +1,4 @@
-/** A person moves the caret past a stored formula with the arrow keys and types; only a real
+/** @stack real A person moves the caret past a stored formula with the arrow keys and types; only a real
  *  editor's key handling and the server's stored text show whether the formula survives. */
 import { createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
