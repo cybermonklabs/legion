@@ -60,7 +60,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -1366,15 +1365,14 @@ func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.
 	if err != nil {
 		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	claims, err := r.store.Claims(ctx)
+	stored, found, err := r.store.ReadClaim(ctx, token)
 	if err != nil {
 		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	index := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
-	if index < 0 || claims[index].Locator == nil {
+	if !found || stored.Locator == nil {
 		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
 	}
-	loc := *claims[index].Locator
+	loc := *stored.Locator
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {
 		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
