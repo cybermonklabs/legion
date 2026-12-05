@@ -117,7 +117,7 @@ export function watchedWorkflowsKept(
  * notice of a watched topic fails the claim. */
 function tellWatched(pi: PiApi, content: string): void {
   try {
-    pi.sendMessage(
+    void pi.sendMessage(
       { customType: WATCHED_WORKFLOWS_NOTICE, content, display: true },
       { deliverAs: "steer", triggerTurn: false }
     );

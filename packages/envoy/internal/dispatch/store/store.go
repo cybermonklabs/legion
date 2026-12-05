@@ -37,6 +37,10 @@ type Store struct {
 	// statements take, sets a bound past any run, so a loaded machine that takes longer over a
 	// batch fails no correct run on a statement's time.
 	TextVersionsStatementBound time.Duration
+	// IssueSessionsFillRows is how many rows of events one batch of FillIssueSessions reads. Zero,
+	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
+	// smaller value so a small fixture spans several batches.
+	IssueSessionsFillRows int
 	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
 	// once its statement has returned and before its version is recorded, and its error fails
 	// that migration. Only a test sets it: the runner closes that connection before Migrate

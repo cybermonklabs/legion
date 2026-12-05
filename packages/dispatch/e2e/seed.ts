@@ -51,6 +51,12 @@ const tables = [
   // foreign key reaches it, so the closure below does not find it: a title a row stored would
   // otherwise name a session of the same id in the next row's Delivery and Pipeline pages.
   "session_titles",
+  // Each (issue, session) pair a session event names, with the first time of the session's
+  // events on the issue (migration 20261204124950), which triggers on events keep, as they keep
+  // session_titles. The reset below is a DELETE FROM, which fires events_issue_sessions_deleted,
+  // so issue_sessions is emptied with events whatever this list says; the entry is a second guard
+  // beside that trigger.
+  "issue_sessions",
   // Each issue's stored Legion facts, the facts consumer's cursors, the build that last read each
   // project whole (migrations 20261117100000 and 20261117100003), which no foreign key reaches, so
   // the closure below does not find them: a row a scenario stored would show its issue's facts on
