@@ -660,6 +660,43 @@ test("Done's header and Open's first row stay where they are through a narrowing
   }
 });
 
+// R8 and the Design (spec v127, "Clear filters and Save view are drawn as main's one control bar
+// draws them"), found by INFRA-3221's tester in round 10: "Clear filters is the bar's own: it
+// shows while a narrowing differs from the view's own, and below 640 px of the bar's width it is
+// in the Filters panel with the chips." Verification v88's k3 presses Clear filters at 390 px
+// too. On a phone the Filters panel holds the narrowing's chip and Clear filters beside it, and
+// Clear filters takes Done back to its own rows.
+// SLOW(>=2s): ACME seeded, and Done narrowed and cleared at 390 px.
+test("below 640 px the Filters panel holds Clear filters with the chips, and its press takes Done back to its own rows", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const daemon = await seedMeasuredAcme(page);
+  try {
+    await seedDone(ACME, "A finished urgent fix", 0);
+    const done = await listIssuesWhere({ project: ACME, sort: "-closed_at", status: ["done"] });
+    const urgent = done.filter((issue) => issue.priority === 0);
+    const table = issuesTable(page);
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(`/projects/${ACME}/issues?view=done&f.priority=0`);
+    await expect(page.getByRole("tablist", { name: "Views" })).toBeVisible();
+    await expect.poll(() => rowKeys(table)).toEqual(urgent.map((issue) => issue.key));
+    const panel = await openFilterPanel(page, page.getByTestId("main-content"));
+    await expect(
+      panel.getByRole("button", { exact: true, name: "Remove Priority: P0 filter" })
+    ).toBeVisible();
+    const clear = panel.getByRole("button", { exact: true, name: "Clear filters" });
+    await expect(clear, "the Filters panel at 390 px holds no Clear filters").toBeVisible();
+    await clear.click();
+    await expect.poll(() => new URL(page.url()).searchParams.getAll("f.priority")).toEqual([]);
+    await expect.poll(() => rowKeys(table)).toEqual(done.map((issue) => issue.key));
+  } finally {
+    await context.close();
+    await daemon.close();
+  }
+});
+
 test("a view saved from Open with status=triage draws as a tab after Done and lists the Triage issues", async ({
   browser,
 }) => {
