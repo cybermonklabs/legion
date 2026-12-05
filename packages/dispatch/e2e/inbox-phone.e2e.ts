@@ -14,7 +14,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { control } from "./filters";
-import { inboxSearchBox } from "./inbox-filter";
+import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
 import {
   backToList,
   headControls,
@@ -27,7 +27,6 @@ import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { settledState } from "./settled";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -454,11 +453,9 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   }
 });
 
-// A list narrowed by an address - the Agents page's pill, `/replies`, a filter set and the
-// options closed - says so on the phone's list: its chips and Clear filters stand under the bar,
-// outside the options. Clear filters takes away the agent, the assignee and the fields at once,
-// and keeps the search, which is no filter chip.
-test("on a phone a narrowed Inbox shows its filter chips and Clear filters under the bar @phone @phone-only", async ({
+// An address-narrowed list counts the filters on Inbox options while it is closed. The chips
+// stand in Filter, not under the bar. Removing them there leaves the search text alone.
+test("on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -473,31 +470,30 @@ test("on a phone a narrowed Inbox shows its filter chips and Clear filters under
     await expect(inboxRow(page, seed.longId)).toBeVisible();
     const options = page.getByRole("button", { exact: true, name: "Inbox options" });
     await expect(options).toHaveAttribute("aria-expanded", "false");
-    // The chips line is one line: a chip it has no room for at this width is listed in the
-    // panel its `+N more` opens (`ControlRow`).
-    const more = page.getByRole("button", { name: /^\d+ more filters?$/ });
-    let opened = false;
-    for (const name of ["Type: Question", "Assignee: everyone"]) {
-      const chip = page.getByRole("button", { exact: true, name: `Remove ${name} filter` });
-      const place = await settledState(`the ${name} chip`, [
-        ["line", chip],
-        ["more", more],
-      ]);
-      if (place === "more" && !opened) {
-        await more.click();
-        opened = true;
-      }
-      await expect(chip).toBeVisible();
-    }
-    if (opened) {
-      await page.keyboard.press("Escape");
-      await expect(more).toHaveAttribute("aria-expanded", "false");
-    }
+    await expect(options).toHaveAccessibleDescription("3 active filters");
+    await expect(control(page, CONTROL.chip)).toHaveCount(0);
     const clear = page.getByRole("button", { exact: true, name: "Clear filters" });
-    await expect(clear).toBeVisible();
+    await expect(clear).toHaveCount(0);
+    const panel = await openFilterFields(page);
+    const chips = panel.getByRole("button", { name: /^Remove .* filter$/ });
+    await expect(chips).toHaveCount(3);
+    await expect(clear).toHaveCount(0);
 
-    // The agent's chip stands with the other tokens, so no token left means none of the three.
-    await clear.click();
+    // The agent's chip stands with the other two. Remove it last: its own press also clears Type.
+    for (const name of [
+      "Remove Type: Question filter",
+      "Remove Assignee: everyone filter",
+      /^Remove Asks from .* filter$/,
+    ]) {
+      const chip = panel.getByRole("button", { exact: true, name });
+      await expect(chip).toBeVisible();
+      await chip.click();
+      await expect(chip).toHaveCount(0);
+    }
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await hidePhoneOptions(page);
+    await expect(options).toHaveAccessibleDescription("");
     await expect(control(page, CONTROL.chip)).toHaveCount(0);
     await expect(rows).toHaveCount(2);
     await expect(inboxRow(page, seed.thread)).toBeVisible();
