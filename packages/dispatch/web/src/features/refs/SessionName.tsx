@@ -307,11 +307,22 @@ export function SessionAgentName({
   // for a session nothing names is one run as it was.
   const parts = fallbackMark === undefined ? splitKeyTail(name) : undefined;
   const cut = oneLine ? parts : undefined;
+  // A host that cuts the name cuts it inside its own run, so what follows the name on that line
+  // - the state mark of a byline that draws it after the name - stays whole beside the cut: a
+  // name the host cut as one nowrap run took the mark past the run's end, and the box clipped
+  // it (`layout-rule.stub.e2e.ts`'s `clipped [aria-label="Running"]`, the Inbox's approval card
+  // and the Conversation at 360 and 1280 px; the layout rule's 2).
   const shownName =
     fallbackMark !== undefined ? (
       <span {...fallbackMark}>{name}</span>
     ) : parts === undefined ? (
-      name
+      oneLine ? (
+        <span className="min-w-0 truncate" data-name-cut="">
+          {name}
+        </span>
+      ) : (
+        name
+      )
     ) : cut === undefined ? (
       <>
         {parts.lead}
@@ -329,6 +340,8 @@ export function SessionAgentName({
         </span>
       </>
     );
+  // Whether the name stands in a run of its own that gives way inside the host's line.
+  const ownRun = oneLine && fallbackMark === undefined;
   const state = registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
@@ -358,7 +371,7 @@ export function SessionAgentName({
     named = (
       <WorkspaceLink
         className={`${inline ? `${linkClass} dispatch-inline-link underline` : linkClass}${
-          cut === undefined ? "" : " inline-flex min-w-0 max-w-full items-baseline align-bottom"
+          ownRun ? " inline-flex min-w-0 max-w-full items-baseline align-bottom" : ""
         }`}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
@@ -379,7 +392,7 @@ export function SessionAgentName({
   return (
     <span
       className={`${className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}${
-        cut === undefined ? "" : " inline-flex max-w-full items-baseline"
+        ownRun ? " inline-flex max-w-full items-baseline" : ""
       }`}
       data-agent-name={sessionId}
       data-agent-state={state}

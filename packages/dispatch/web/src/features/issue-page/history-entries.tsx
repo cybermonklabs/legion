@@ -11,12 +11,7 @@ import {
   pageStateText,
   pageStatusProgressText,
 } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
@@ -52,13 +47,14 @@ import { useThreadsOpen } from "./threads-open";
 // The entries of the issue's history as `IssueHistory.tsx` draws them: each kind of entry, and
 // the key each run of uploads is drawn under.
 
-/** One entry, the prototype's `.hev`: 12 px on 18 px in the muted grey, 12 px from a 2 px rule
- *  at its left in the page's line, the rule 4 px from the column's edge, 4 px above and 8 px
- *  below. Every step is the design language's spacing scale (Part 3, 15): the prototype's 6 px
- *  and 14 px are off it, and the history stands in the sidebar now, which the audits read
- *  (`e2e/header-ask-card.e2e.ts`). The prototype's rule is #EEEAE3, which no page token holds;
- *  `page-line` is #ECEAE7. */
-const ENTRY = `ml-1 border-l-2 pt-1 pb-2 pl-3 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
+/** One entry, the prototype's `.hev`: 12 px on 18 px in the muted grey, 4 px above and 8 px
+ *  below, on the column's content edge. The prototype set it 12 px from a 2 px rule 4 px in
+ *  from that edge: about 18 px in, on no edge of the design's grid, behind a rule that
+ *  separated nothing (the design's Part 5, 21.2 rules 1 and 8; the triage's item 59). Every
+ *  step is the design language's spacing scale (Part 3, 15): the prototype's 6 px is off it,
+ *  and the history stands in the sidebar now, which the audits read
+ *  (`e2e/header-ask-card.e2e.ts`). */
+const ENTRY = `pt-1 pb-2 text-xs leading-[18px] ${pageMutedText}`;
 
 /** When an entry was made, which opens it (`.ht`), 8 px before what follows, the scale's step:
  *  the quiet grey, as the prototype's #A8A29E reads 2.52:1 on the paper, under the 4.5:1 text

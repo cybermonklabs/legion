@@ -1148,6 +1148,9 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
         () => new Promise(() => {})
       );
       const summary = spyOn(api, "getIssueSummary").mockImplementation(() => new Promise(() => {}));
+      // The captured approval covers two documents, and the card reads the second one's place
+      // for its link (`AskApprovalLink`'s `CoveredDocumentLink`); its words stand until then.
+      const artifact = spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {}));
       const view = drawOpenedRecord(capturedRecord(clean), { ask: clean });
       try {
         await waitFor(() =>
@@ -1162,6 +1165,7 @@ describe("the approved record frame (REC, BOX, U2 to U5)", () => {
         view.unmount();
         references.mockRestore();
         summary.mockRestore();
+        artifact.mockRestore();
       }
     }
   });

@@ -1,3 +1,5 @@
+/** @stack real runs the real `dispatch open-asks` against the server and reads the person it names,
+ *  which the server's own expression answers, before and after a hand-on made in a browser */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

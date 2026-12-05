@@ -78,6 +78,10 @@ export interface AskCardProps {
   documentLink?: boolean;
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: (id: string) => void;
+  /** Called each time a change form this card opened closes (`useAskAnswerForm`'s
+   *  `onChangeClosed`), saved, cancelled or refused: Done's card, whose record draws Change
+   *  answer, passes it. Every other host draws its Change answer in the card and passes none. */
+  onChangeClosed?: () => void;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
   mode?: "answer" | "change";
   /** The pressed row's one chance to give its focus to the form opened in `change` mode. */
@@ -121,6 +125,11 @@ export interface AskCardProps {
   pictureRuns?: PictureRuns;
   /** Threads' full references. The default preserves every other host's compact references. */
   referenceStyle?: ReferenceStyle;
+  /** Done's record of the reader's answers and replies on the ask (`DoneRecord.tsx`; the panels
+   *  design, 6.5), drawn between the question and the thread in every state of the card. With it
+   *  the card draws neither its own Change answer nor its earlier answers' fold, which the
+   *  record holds. Every other host draws none. */
+  record?: ReactNode;
 }
 
 /**
@@ -173,6 +182,7 @@ function AskCardContent({
   initialSelected,
   documentLink = true,
   onAnswered,
+  onChangeClosed,
   mode = "answer",
   takeInitialChangeFocus,
   markRead = false,
@@ -184,6 +194,7 @@ function AskCardContent({
   documentPanel,
   questionTestId,
   pictureRuns,
+  record,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
     answer,
@@ -195,6 +206,7 @@ function AskCardContent({
     initiallyChanging: mode === "change",
     initiallySelected: initialSelected,
     onAnswered,
+    onChangeClosed,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -364,6 +376,7 @@ function AskCardContent({
       pictureRuns={pictureRuns}
       questionTestId={questionTestId}
       recipients={recipients}
+      record={record}
       renderText={markdownText}
       threadWithBox={completed === null ? threadWithBox : undefined}
       urgencyWord={false}

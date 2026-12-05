@@ -1,16 +1,17 @@
-/** The Inbox's reading column over one fixed list: the two shapes of card it draws, the keys
+/** @stack stub
+ *  The Inbox's reading column over one fixed list: the two shapes of card it draws, the keys
  *  and the address that drive the selection, the row the narrow widths read in place of the
  *  list, and the card the drawer keeps.
  *
  *  Each reads what the page draws, so each runs against a recording rather than against a
- *  harness (packages/dispatch/README.md, "The stubbed layer"). The rows that answer or approve,
- *  the two the server withdraws a question under, the refusal that reads the Inbox back, and the
- *  two that read a decision block out of the live document editor stayed in
+ *  harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that answer
+ *  or approve, the two the server withdraws a question under, the refusal that reads the Inbox
+ *  back, and the two that read a decision block out of the live document editor stayed in
  *  `inbox-reading-pane.e2e.ts`.
  */
 import { expect, type Page } from "@playwright/test";
 
-import { peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import {
   ADDED_WORD,
@@ -148,10 +149,15 @@ test("below the split width the Inbox reads the row it opens in place of the lis
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   await expect(drawer).toBeVisible();
   await expect(drawer.getByTestId("inbox-pane")).toHaveCount(0);
+  // The drawer's rows are closed short rows, and the one row a press opens is its card (the
+  // design's Part 2, 9.1; `header-ask-card.e2e.ts` row 58), so each card is read once its row
+  // is opened, one at a time, as `inbox-drawer.e2e.ts` opens it.
+  await openDrawerRow(page, scene.decisionAskId);
   const drawerCard = drawer.getByTestId(`ask-${scene.decisionAskId}`);
   await expect(drawerCard.locator("[data-ask-answer]")).toBeVisible();
   await expect(drawerCard.getByRole("link", { name: "Open in document" })).toBeVisible();
 
+  await openDrawerRow(page, scene.approvalAskId);
   const approvalCard = drawer.getByTestId(`ask-${scene.approvalAskId}`);
   await approvalCard.getByRole("button", { name: "Show diff" }).click();
   const diff = approvalCard.getByTestId("change-view");

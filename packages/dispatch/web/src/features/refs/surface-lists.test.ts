@@ -10,7 +10,7 @@ import {
 } from "@legion/contracts";
 import * as ts from "typescript";
 
-import { referencesLaneFiles } from "../../../../e2e/reference-lane";
+import { referencesLaneFiles } from "../../__tests__/reference-lane";
 import { stripComments } from "../../__tests__/strip-comments";
 
 /**
@@ -2176,9 +2176,10 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "option.label",
   },
   {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "a count of the group's agents, from the page's own selection of sessions",
-    written: "groupCountLabel(agents, selected)",
+    file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
+    holds:
+      "the host's own words for why a held section takes no press (`DisplayMenuSection`'s `held.reason`), as the Inbox's Done says why its Sort and Group are held",
+    written: "reason",
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
@@ -2246,6 +2247,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/inbox/ComposeDialog.tsx`,
     holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
     written: "prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DoneRecord.tsx`,
+    holds:
+      "the page's own heading of Done's record of the reader's answers and replies (`DONE_WORDS.record.heading`), as its region's name and its heading",
+    written: "WORDS.heading",
   },
   {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,

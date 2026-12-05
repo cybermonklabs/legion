@@ -27,6 +27,12 @@ type myAnswerRowRead struct {
 		ID   string `json:"id"`
 		Body string `json:"body"`
 	} `json:"reply"`
+	Priority         *int    `json:"priority"`
+	ResolvedPriority *int    `json:"resolved_priority"`
+	PriorityFrom     *string `json:"priority_from"`
+	Urgency          string  `json:"urgency"`
+	WaitingOnPerson  string  `json:"waiting_on_person"`
+	BlockID          *string `json:"block_id"`
 }
 
 type myAnswersRead struct {
@@ -339,6 +345,78 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 	}
 	if earlier.Answer == nil || earlier.Answer.Selected[0] != "Ship" || earlier.Current {
 		t.Fatalf("earlier answer row = %#v, want replaced Ship", earlier)
+	}
+}
+
+// TestListMyAnswersCarriesWhatTheInboxNarrowsAnAskBy holds each answer row to what the Inbox's
+// Done narrows an answered ask by (INFRA-6758, the panels design's 6.8), read as the Inbox's own
+// read reads an ask row: the priority the ask's issue resolves to through its parents, with the
+// issue's own priority and the issue the resolved one comes from; the ask's urgency; and the
+// person it waits on, whoever it was handed to. A reply row carries the same, since it is a row of
+// the same ask. An ask on an issue that resolves no priority leaves the three priority fields
+// out, and an ask in no decision block leaves its block out.
+func TestListMyAnswersCarriesWhatTheInboxNarrowsAnAskBy(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	parent := createInteractionIssue(t, handler, "TEST", "Narrowing parent", "A spec")
+	setIssuePriority(t, handler, parent.Key, 1)
+	child := createChildIssue(t, handler, "TEST", parent.Key, "A child spec")
+	plain := createAnswerListIssue(t, handler, "Narrowing plain")
+	inherited := createAnswerListAsk(t, handler, child.Key, "Inherited question")
+	if edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+inherited.ID, map[string]any{
+		"actor": sessionActor(), "urgency": "high",
+	}); edited.Code != http.StatusOK {
+		t.Fatalf("raise the ask's urgency: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	handAskOn(t, handler, inherited.ID, "bob", "alice")
+	unprioritised := createAnswerListAsk(t, handler, plain.Key, "Plain question")
+	// Raising the urgency is an edit of the ask, so each answer names the revision it read, as the
+	// card does.
+	for _, ask := range []model.Ask{inherited, unprioritised} {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+			"text": "An answer.", "expected_edited_at": readBlockAsk(t, handler, ask.ID).EditedAt,
+		}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("answer %q: status=%d body=%s", ask.Question, response.Code, response.Body.String())
+		}
+	}
+	replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/comments", map[string]string{
+		"ask_id": inherited.ID,
+		"body":   "A reply on the inherited ask.",
+	}, "alice")
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("write ask reply: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+
+	answers := getMyAnswers(t, handler, "alice", "")
+	if len(answers.Rows) != 3 {
+		t.Fatalf("answer page = %#v, want two answers and a reply", answers)
+	}
+	for _, row := range answers.Rows {
+		if row.BlockID != nil {
+			t.Errorf("row %#v carries a block, want none for an ask in no decision block", row)
+		}
+		switch row.AskID {
+		case inherited.ID:
+			if row.Priority != nil || row.ResolvedPriority == nil || *row.ResolvedPriority != 1 ||
+				row.PriorityFrom == nil || *row.PriorityFrom != parent.Key {
+				t.Errorf("%s row of the child's ask: priority=%v resolved=%v from=%v, want none of its own and P1 from %s",
+					row.Kind, row.Priority, row.ResolvedPriority, row.PriorityFrom, parent.Key)
+			}
+			if row.Urgency != "high" || row.WaitingOnPerson != "bob" {
+				t.Errorf("%s row of the child's ask: urgency=%q person=%q, want high and bob", row.Kind, row.Urgency, row.WaitingOnPerson)
+			}
+		case unprioritised.ID:
+			if row.Priority != nil || row.ResolvedPriority != nil || row.PriorityFrom != nil {
+				t.Errorf("row of the plain ask: priority=%v resolved=%v from=%v, want all three left out",
+					row.Priority, row.ResolvedPriority, row.PriorityFrom)
+			}
+			if row.Urgency == "" || row.WaitingOnPerson == "" {
+				t.Errorf("row of the plain ask: urgency=%q person=%q, want the ask's own and its issue's holder", row.Urgency, row.WaitingOnPerson)
+			}
+		default:
+			t.Errorf("row %#v names an ask this test did not answer", row)
+		}
 	}
 }
 

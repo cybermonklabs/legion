@@ -87,18 +87,18 @@ A band draws 50 rows. Where it holds more, **Show more** under it draws the next
 **View**, near the end of the bar (an item of **More** where the bar is narrower than 640 px,
 or in **Inbox options** on a phone), changes all of that:
 
-- **Sort by**: **Newest first**, the default, or Priority, Urgency, Type, Project, or Assignee.
-  Whichever you pick, rows that match on it are newest first within it.
-- **Group by**: the same five fields, plus **Waiting on** and **None**. **None** is one list with
-  no headings. A band is drawn only when it holds a row, and a snoozed ask is in **Later**
-  whatever you group by.
-- **Show**: **Inbox**, the default, or **Dismissed**, the threads you have taken out of the
-  Inbox. A thread stays in the Inbox, read or not, until you dismiss it.
-- **Thread order**: whether a thread's replies read **Oldest first**, the default, or **Newest
-  first**. This choice is yours everywhere: it sets the order of every thread in Dispatch, not
-  only the ones in the Inbox.
+View holds two groups, each choice a row you press to open its options under it:
 
-The sort, the grouping and the **Show** switch are part of the page's address, so a link
+- **List**, with **Sort**: **Newest first**, the default, or Priority, Urgency, Type, Project, or
+  Assignee. Whichever you pick, rows that match on it are newest first within it. And **Group**:
+  the same five fields, plus **Waiting on** and **None**. **None** is one list with no headings.
+  A band is drawn only when it holds a row, and a snoozed ask is in **Later** whatever you group
+  by. In **Done** both are held, since Done lists what you handled newest first.
+- **Threads**, with **Thread order**: whether a thread's replies read **Oldest first**, the
+  default, or **Newest first**. This choice is yours everywhere: it sets the order of every thread
+  in Dispatch, not only the ones in the Inbox.
+
+The sort, the grouping and whether **Done** is showing are part of the page's address, so a link
 carries the view you are looking at. The thread order, the column width and the bands you folded
 are kept for your browser instead.
 
@@ -125,22 +125,24 @@ one's age, for example `Blocked on you: 2 items, oldest 6h`. Choose it to narrow
 asks waiting on you: it takes the filters and the search text off, keeps the sort, the grouping
 and the view, and the credential requests stay above the list. **All** takes this choice off.
 The choice is in the address, as `?section=needs-you`; it draws no chip, and **Filter** does not
-count it. The switch is not shown in the **Dismissed** view or while the list is narrowed to one
+count it. The switch is not shown in **Done** or while the list is narrowed to one
 agent's asks, and choosing either of those takes **Blocked on you** off.
 
-**Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
-Project and Assignee. Each opens a list you can search, and every value in it carries how many
-rows it holds, counted inside what the other four fields have already narrowed — so a value that
-reads 3 has three rows behind it, and picking it never empties the list.
+**Filter**, after the switch, opens five field rows: Priority, Urgency, Type, Project and Assignee.
+Each shows its current values; press it to open its choices underneath. Priority, Urgency and Type
+show all five choices without a search box. Project and Assignee have a search line. Each value
+counts the rows the other fields keep. The panel scrolls in a short window; its rows keep their height.
 
 Type is the field that tells the kinds apart: Question, Decision, Approval, Reply and Agent
 message.
 
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
-Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
+Use **Clear filters**, the × beside **Filter** on the wide bar or the row at the panel's foot,
+to remove all five field filters and any agent narrowing at once.
 It leaves the search text, sort, grouping, view and switch as they are.
-Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
-At any width, open **Filter** to see every chip and remove one at a time with its ×.
+Below 640 px, the chips leave the bar and **Filter** shows their count on its icon. On a phone,
+**Inbox options** counts them instead and opens the fields directly. Untick a value inside its
+field to remove it, or choose **Clear ‹field›** to clear that field alone.
 The filters are in the address as well, so you can link to the narrowed list.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
@@ -165,16 +167,19 @@ across it, the rows stay put until the pointer rests, leaves the list, or you cl
 
 Every ask waits on one person: whoever it was handed to, else the assignee of its issue, else the
 project's default assignee. Every project names a default assignee, so every ask reaches
-somebody. The **Assignee** field inside
-**Filter** picks whose asks the Inbox holds. Its button reads `Assignee · you` while it is on you, and
-the list it opens offers **Unassigned** and everyone who has signed in to Dispatch. Pick as many
-people as you like; the button then names the one you picked, or how many.
+somebody. The **Assignee** field inside **Filter** picks whose asks the Inbox holds. Its value
+reads **You** by default. Its choices offer you, **Unassigned** and everyone who has signed in,
+plus any person the address names. Pick as many people as you like; the row names them or shows
+a count. Clear the field to see **Everyone**.
 
 - The Inbox opens on your own asks every visit: the asks waiting on you. Dispatch
   remembers nothing between visits.
 - **Unassigned** holds the asks Dispatch names no person for, and there are none of those while
   every project names a default assignee, so it shows an empty list.
 - Clear the filter to see every open ask.
+
+In **Done**, **You** keeps every ask you answered or replied to, whoever it waits on now.
+Picking another person narrows those asks to the ones waiting on that person.
 
 The **Assign to me** button is on an ask Dispatch names no person for, so no ask carries it while
 every project names a default assignee. Choosing it makes the issue yours, so the ask is in your
@@ -193,7 +198,7 @@ The filter is part of the page's address: one `?assignee=` value per person, eac
 word `unassigned`, so a link carries the list you are looking at. `?assignee=everyone` is the
 cleared filter, and an address with no `assignee` is your own asks.
 
-The header line between **Inbox** and **Answered by you** holds the **Search asks** box. Type into
+The header line between **Inbox** and **Done** holds the **Search asks** box. Type into
 it and the list keeps the asks that hold every word you typed, wherever each word sits: in the
 issue key, in the issue's title, in the question itself, or in who asked it — a person's login,
 and for an agent the session it wrote from, the title that session started under and the person
@@ -223,9 +228,10 @@ None of them follows the filter, so a widened filter lists more asks than the nu
 Inbox.
 
 The Agents page links each agent's asks too. Its **Needs you** and **Waiting on agent** pills open
-the Inbox narrowed to that agent's asks, under an `Asks from <agent>` chip that **Filter** counts
-and lists at the top of its panel. Choose the chip's **×** to remove the narrowing, or the **↗**
-beside it to open the agent's [live view](/legion/dispatch/agents/#the-live-view).
+the Inbox narrowed to that agent's asks. The bar shows an `Asks from <agent>` chip, and Filter
+shows an **Agent** row with its own **×** and a **Live conversation** link. On a phone these rows
+stand in **Inbox options**, so the agent's [live view](/legion/dispatch/agents/#the-live-view)
+and the control to remove its narrowing remain reachable there.
 
 ### Later and snooze
 
@@ -258,7 +264,7 @@ To tick many rows at once, tick one row's checkbox and then shift-click another'
 list draws between the two takes the clicked row's new state, ticked or unticked, asks and
 threads alike. The range runs from the last row you ticked or unticked without the shift key,
 in the order the list draws its rows now, so a folded band, rows behind **Show more** and rows a
-filter or the search hides are not in it; in the **Dismissed** view it runs over every row the
+filter or the search hides are not in it; in **Done** it runs over every row the
 view has loaded. A second shift-click from the same row gives its own range, and the rows of the
 first it leaves out go back to how they stood. After **Select all** or **Clear selection** the
 next shift-click ticks or unticks its own row alone, which the range then runs from. From the
@@ -296,10 +302,10 @@ card where there is no second column. The key `e` dismisses the row you are on, 
 selected the selection bar dismisses all of them at once. A question has no **Dismiss**: you
 answer or snooze an ask instead.
 
-What you dismissed is behind **View → Show → Dismissed**, newest dismissal first, where the same
-control reads **Move to Inbox** and one press puts the thread back. Somebody else writing in a
-thread you dismissed brings it back to the Inbox, unread, on its own; a reply you send from the
-**Dismissed** view leaves the thread where it is.
+What you dismissed is in **Done**, newest first, where the same control reads **Move to Inbox**
+and one press puts the thread back. Somebody else writing in a thread you dismissed brings it
+back to the Inbox, unread, on its own; a reply you send from **Done** leaves the thread where it
+is.
 
 When **Dismiss**, **Snooze**, or **Move to Inbox** on the selection bar removes rows, keyboard focus moves to the row after the last one you acted on.
 If no row follows, focus moves to the nearest row before it that you did not act on.
@@ -414,15 +420,19 @@ is rewritten with the new answer.
 If someone changed the answer after you opened the card, Dispatch keeps theirs and shows it, so
 you can decide again from the current answer.
 
-### Answered by you
+### Done
 
-**Answered by you**, beside the Inbox heading, opens a page of every answer you gave and every
-reply you wrote on an ask, newest first. Each row shows when, the issue or document, the question,
-and your answer or reply. **Open** takes you to the ask: an ask on a document opens that document
-with the ask selected, and any other opens its turn in the issue's Conversation. An answer that is
-no longer the ask's current one reads **Changed since**. Your current answers have **Change
-answer**, which opens the ask's card under the row; after you save, the new answer heads the list
-and the card stays open with both answers.
+**Done**, at the end of the Inbox's head line (on a phone, the first row of **Inbox options**),
+shows what you handled: every thread you dismissed and every ask you answered or replied to,
+each once, newest first, each row saying how it got there (Dismissed, Answered, Replied,
+Approved, Changes requested, Answer changed) and "In Inbox" where the Inbox lists it too. Press
+**Done** again to go back to the Inbox. `/answers` and an older `?show=dismissed` link open Done.
+
+An ask opens as its card, with **Your answers and replies**: every answer and reply of yours on
+it, newest first. An answer reads "current", "replaced" when you changed it later, or "no longer
+current". **Change answer** on your current answer opens the card's form; after you save, the
+record shows the new answer current and the old one replaced. A reply's line under it shows that
+reply in the card's thread.
 
 ### Ask back
 
@@ -530,7 +540,7 @@ without losing your place. The page underneath keeps its state, a half-typed mes
 so a reply you were drafting is still there when you close the drawer.
 
 The drawer carries the same bar, with choices of its own. Its header holds the title, the search
-box and **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**,
+box, **Done** and **Close**. Where its bar is narrower than 640 px, it holds the switch, **Filter**,
 **More** with **View** and **Mark all read**, and **New message** as its ✎ alone. It opens on
 your own work, and what you pick there changes the drawer alone: the address of the page
 underneath never moves. The **Search asks** box is the drawer's own in the same way: the drawer
@@ -546,14 +556,14 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 On a phone, and in any window narrower than 1024 px, the Inbox page has one bar, 44 px tall, which
 scrolls away with the list: **☰** for the navigation, **Inbox** with its count, **Inbox search**,
-which opens the search box in the bar, **Inbox options**, which opens **Answered by you**, the
-**All** / **Blocked on you** switch, **Filter**, **Mark all read** and **View** in a panel over
-the list, and **New message** last as its filled icon. The options panel does not move the list.
-`Escape` or a tap outside closes it. **Inbox options** shows the number of narrowings on its
-icon, and the chips of a narrowed list are inside **Filter**. The first row starts right under
-the bar, and the first band has no heading over it, so it cannot be folded there; each row still
-shows its priority and its issue or document. While the Inbox loads, or if it fails to load, the
-Dispatch bar and its **Menu** stay at the top.
+which opens the search box in the bar, **Inbox options**, which opens **Done**, the **All** /
+**Blocked on you** switch, the five filter fields, **Mark all read** and View's rows in a panel
+over the list, and **New message** last as its filled icon. The options panel does not move the
+list. `Escape` or a tap outside closes it. **Inbox options** shows the number of narrowings on
+its icon, and each narrowing is the value of its own field inside it. The first row starts right
+under the bar, and the first band has no heading over it, so it cannot be folded there; each row
+still shows its priority and its issue or document. While the Inbox loads, or if it fails to
+load, the Dispatch bar and its **Menu** stay at the top.
 
 Each row holds, on its first line, who wrote, the issue's key (the document's name for a question
 on a project document), how long ago, and the urgency mark of an urgent question; under that, the

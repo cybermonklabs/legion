@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -66,6 +67,7 @@ import { replyRow } from "../threads/replies-fixture";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { URGENCY_LABELS } from "./ask-urgency";
+import { DONE_WORDS } from "./done-words";
 import { Inbox } from "./Inbox";
 import {
   FIXTURE_PROJECT_DEFAULT,
@@ -2101,6 +2103,20 @@ test("a row held after a server edit took it out of the typed search goes once t
   }
 });
 
+test("pasting past the Inbox search cap drops an emoji that would be split in the address", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const { unmount } = renderInbox();
+  try {
+    await user.click(await screen.findByRole("searchbox", { name: "Search asks" }));
+    await user.paste(`${"x".repeat(SEARCH_QUERY_MAX - 1)}😀y`);
+    expect(address()).toBe(`/?q=${"x".repeat(SEARCH_QUERY_MAX - 1)}`);
+  } finally {
+    unmount();
+    getInbox.mockRestore();
+  }
+});
+
 test("after the reader's own answer fails, an answer from elsewhere still holds the row they are in", async () => {
   const user = userEvent.setup();
   const askA = issueAsk({ id: "ask-a" });
@@ -2256,6 +2272,15 @@ async function filterTrigger(user: UserEvent): Promise<HTMLElement> {
   return screen.getByRole("button", { name: "Filter by assignee" });
 }
 
+/** What the Assignee row says it holds, on its value track (the panels design, 4.3): "You" for
+ *  the reader's own list, "Everyone" for the cleared filter, else the people picked, and the whole
+ *  list in its `title`. The row's face is its label, its value and its mark (`FieldRowFace`). */
+async function assigneeShown(user: UserEvent): Promise<HTMLElement> {
+  const value = (await filterTrigger(user)).querySelectorAll<HTMLElement>(":scope > span")[1];
+  if (value === undefined) throw new Error("the Assignee row draws no value");
+  return value;
+}
+
 /** Opens the assignee filter if it is shut and toggles one of its rows. The popover is portalled
  *  onto the body, so its options are reached from the screen rather than from the list, and from
  *  its own listbox rather than from the screen: every open ask's card carries a people picker of
@@ -2348,7 +2373,7 @@ test("an address without ?assignee= lists the reader's own questions alone, unde
     await screen.findByText("Which approach?");
     expect(rowIds()).toEqual(["ask-mine"]);
     expect(headings()).toEqual(["Waiting on you (1)"]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · you");
+    expect((await assigneeShown(user)).textContent).toBe("You");
     // The Mine/Everyone switch is gone; the filter is the only way to change who the list is for.
     expect(screen.queryByRole("button", { name: "Mine" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Everyone" })).not.toBeInTheDocument();
@@ -2398,7 +2423,7 @@ test("?assignee=everyone lists every open question, the document ones included",
     await screen.findByText("Bob's question?");
     // Which rows, not their order: the order is the reader's own Sort by (newest first here).
     expect([...rowIds()].sort()).toEqual(["ask-1", "ask-bob", "ask-mine", "ask-orphan"]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · everyone");
+    expect((await assigneeShown(user)).textContent).toBe("Everyone");
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2417,7 +2442,7 @@ test("?assignee=unassigned lists nothing, and the two rows nobody was handed are
     // its project's default - so the filter for what nobody holds keeps no row at all.
     expect(await screen.findByText("Nothing matches this filter")).toBeTruthy();
     expect(rowIds()).toEqual([]);
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · Unassigned");
+    expect((await assigneeShown(user)).textContent).toBe("Unassigned");
   } finally {
     unheld.unmount();
   }
@@ -2451,7 +2476,7 @@ test("an address naming somebody who has never signed in lists nothing and refus
     expect(rowIds()).toEqual([]);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     // A filter read from the address says what it is filtering by, listed person or not.
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · zoe@example.com");
+    expect((await assigneeShown(user)).textContent).toBe("zoe@example.com");
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2481,7 +2506,7 @@ async function assigneeOptionTexts(): Promise<string[]> {
     .map((option) => option.textContent ?? "");
 }
 
-test("the assignee control's trigger counts a selection of several rather than naming one", async () => {
+test("the assignee control's row says a selection of several rather than naming one", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -2489,7 +2514,11 @@ test("the assignee control's trigger counts a selection of several rather than n
   const { unmount } = renderInbox("/?assignee=alice&assignee=bob");
   try {
     await screen.findByText("Bob's question?");
-    expect((await filterTrigger(user)).textContent).toBe("Assignee · 2");
+    // Joined where both fit the 140 px track, else the first and "+1", else a count (the panels
+    // design, 4.3); the whole list is the value's title either way.
+    const value = await assigneeShown(user);
+    expect(value.textContent).toMatch(/^(You, bob|You \+1|2 people)$/);
+    expect(value.title).toBe("You, bob");
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2686,13 +2715,15 @@ test("the Type list draws no count for the thread kinds while the thread read is
 });
 
 // A count beside a value is drawn only once the read the listed rows come from has answered,
-// never as a 0 that stands for "not read yet". The Dismissed view's bar does not wait for its
-// thread read: while that read is out, and once it is refused, the Type list offers each thread
-// kind with no count; once it answers, it counts the threads it lists. The Dismissed view lists
-// no ask, whatever that read says, and the asks' own read answered before the bar was drawn,
-// so each ask kind keeps its count of 0 throughout.
+// never as a 0 that stands for "not read yet". Done waits for both of its reads (the panels
+// design, 8: Done loading draws skeleton rows and "Loading your answers"), so while the thread
+// read is out it draws no bar. Done's asks come from both reads - an answered ask from the
+// answers read, a dismissed ask's thread from the thread read - so once the thread read is
+// refused no Type value has a count it can say whole, and each is offered with no count, never an
+// asks-only count; once it answers, the ask kinds count the answers read's asks, here none, and
+// the thread kinds the threads it lists.
 test.each(["out", "refused", "answered"] as const)(
-  "the Dismissed view drops Blocked on you and counts the types with known counts when its read is %s",
+  "Done drops Blocked on you and counts the types with known counts when its thread read is %s",
   async (how) => {
     const user = userEvent.setup();
     const rows = [issueAsk()];
@@ -2702,6 +2733,12 @@ test.each(["out", "refused", "answered"] as const)(
     // own comments, are read as well.
     const getIssue = mockIssueReads();
     const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue({
+      limit: 50,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
       if (how === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
       if (how === "out") return new Promise<never>(() => {});
@@ -2718,11 +2755,10 @@ test.each(["out", "refused", "answered"] as const)(
       // The column beside the list opens the first row and draws its question too, so the words
       // stand twice on the page: the list's own rows say the read has landed.
       await waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
-      await user.click(screen.getByRole("button", { name: "View" }));
-      await user.click(screen.getByRole("radio", { name: "Dismissed" }));
+      await user.click(document.querySelector("[data-done-control]") as HTMLElement);
       // What the switch changes: the view and the section. The column beside the list opens a
       // row of its own and names it in the address (`item=`), whichever row the view holds.
-      expect(address()).toContain("show=dismissed");
+      expect(address()).toContain("show=done");
       expect(address()).toContain("group=none");
       expect(address()).not.toContain("section=");
       expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
@@ -2730,19 +2766,26 @@ test.each(["out", "refused", "answered"] as const)(
       await waitFor(() =>
         expect(queryClient.getQueryState(dismissedThreadsQuery().queryKey)?.status).toBe(status)
       );
+      if (how === "out") {
+        expect(screen.getByLabelText(DONE_WORDS.loading)).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Filter" })).not.toBeInTheDocument();
+        return;
+      }
       if (how === "answered") {
         await waitFor(() => expect(rowIds()).toHaveLength(2));
       }
+      const counted = how === "answered";
       expect(await fieldOptionNames(user, "Type")).toEqual([
-        "Question, 0 rows",
-        "Decision, 0 rows",
-        "Approval, 0 rows",
-        how === "answered" ? "Reply, 2 rows" : "Reply",
-        how === "answered" ? "Agent message, 0 rows" : "Agent message",
+        counted ? "Question, 0 rows" : "Question",
+        counted ? "Decision, 0 rows" : "Decision",
+        counted ? "Approval, 0 rows" : "Approval",
+        counted ? "Reply, 2 rows" : "Reply",
+        counted ? "Agent message, 0 rows" : "Agent message",
       ]);
     } finally {
       unmount();
       listMyReplies.mockRestore();
+      listMyAnswers.mockRestore();
       listComments.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
@@ -6294,6 +6337,7 @@ test("from the split width the Inbox is two columns: short rows in the list, the
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
+  setSystemTime(new Date(Date.parse(first.created_at) + 90 * 60_000));
   const { unmount } = renderInbox();
 
   try {
@@ -6312,12 +6356,14 @@ test("from the split width the Inbox is two columns: short rows in the list, the
     expect(within(row).getByRole("img", { name: "Question" })).toBeTruthy();
     expect(within(row).getByText("CORE-1")).toBeTruthy();
     expect(row.querySelector("time")?.getAttribute("datetime")).toBe(first.created_at);
+    expect(row.querySelector("time")?.textContent).toBe("1h");
     // The first row is selected when the Inbox opens, and the address says so.
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
     expect(shortRow("ask-b").getAttribute("data-inbox-selected")).toBeNull();
   } finally {
     unmount();
+    setSystemTime();
     narrow();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -6351,15 +6397,17 @@ test("at the split width the head's one row and the list stay whole when an item
     // No page title here: the shell's compact top bar already says Inbox, and the head is the
     // bar's one row (row 27).
     expect(screen.queryByRole("heading", { level: 1, name: "Inbox" })).not.toBeInTheDocument();
-    const answers = screen.getByRole("link", { name: "Answered by you" });
+    const done = document.querySelector<HTMLElement>("[data-done-control]");
+    if (done === null) throw new Error("the head draws no Done control");
+    expect(done).toHaveTextContent(DONE_WORDS.name);
     const search = screen.getByRole("searchbox", { name: "Search asks" });
     const list = screen.getByTestId("inbox-list");
 
     await user.click(shortRow("ask-b"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     await screen.findByTestId("inbox-pane");
-    expect(answers.isConnected).toBe(true);
-    expect(answers.closest("[hidden]")).toBeNull();
+    expect(done.isConnected).toBe(true);
+    expect(done.closest("[hidden]")).toBeNull();
     expect(search.isConnected).toBe(true);
     expect(search.closest("[hidden]")).toBeNull();
     expect(list.isConnected).toBe(true);
@@ -7537,8 +7585,10 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
     });
-    const kept = within(screen.getByTestId("inbox-pane"));
-    expect(kept.getByTestId("ask-resolution-badge").textContent).toBe("Retracted");
+    // The reviewed card head says the closed state in its own place (`data-ask-state`), where
+    // `main`'s card drew its resolution badge (`ask-card.test.tsx`'s Retracted row).
+    const kept = screen.getByTestId("inbox-pane");
+    expect(kept.querySelector("[data-ask-state]")?.textContent).toBe("Retracted");
     await afterFrameAndTasks();
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
@@ -11242,7 +11292,7 @@ test("the header line's search box shows its f hint, and f focuses it", async ()
       [
         screen.getByRole("heading", { level: 1, name: "Inbox" }),
         wrapper,
-        screen.getByRole("link", { name: "Answered by you" }),
+        document.querySelector("[data-done-control]") as HTMLElement,
       ]
     );
     expect(box.closest('[data-control="control-row"]')).toBeNull();
@@ -11356,6 +11406,7 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
   try {
     const options = screen.getByRole("button", { name: "Inbox options" });
     expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+    expect(document.querySelector("[data-done-control]")).toBeNull();
     const before = flowAboveList();
     await user.click(options);
     const panel = screen.getByRole("dialog", { name: "Inbox options" });
@@ -11367,7 +11418,8 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
       panel.compareDocumentPosition(shortRow("ask-a")) & Node.DOCUMENT_POSITION_PRECEDING
     ).toBe(Node.DOCUMENT_POSITION_PRECEDING);
     expect(flowAboveList()).toEqual(before);
-    expect(within(panel).getByRole("link", { name: "Answered by you" })).toBeTruthy();
+    // The sheet is one field list (the panels design, 9): Done first, where Answered by you stood.
+    expect(panel.querySelector("[data-done-control]")).toHaveTextContent(DONE_WORDS.name);
     const section = within(panel).getByRole("group", { name: "Inbox section" });
     expect(within(section).getByRole("button", { name: "All" })).toHaveAttribute(
       "aria-pressed",
@@ -11377,8 +11429,13 @@ test("on a phone, Inbox options opens its panel over the list, and nothing above
       name: /^Blocked on you: 2 items/,
     });
     expect(blocked).toHaveTextContent("Blocked on you 2");
-    expect(within(panel).getByRole("button", { name: "Filter" })).toBeTruthy();
-    expect(within(panel).getByRole("button", { name: "View" })).toBeTruthy();
+    // The Filter fields and View's groups stand in the sheet themselves, under their headings,
+    // with no Filter or View trigger.
+    for (const name of ["Filter", "List", "Threads"]) {
+      expect(within(panel).getByRole("group", { name })).toBeTruthy();
+    }
+    expect(within(panel).queryByRole("button", { name: "Filter" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "View" })).toBeNull();
   } finally {
     done();
   }
@@ -11409,44 +11466,36 @@ test("on a phone, Escape and a press outside close Inbox options' panel, and Esc
   }
 });
 
-// Filter, opened from the panel, nests in it as the shared panels nest (`AnchoredPanel`): a press
-// in the Filter panel, or in a list opened from it, is no press outside Inbox options' panel, and
-// each Escape closes the innermost one alone, the focus going back to the control that opened it.
-test("on a phone, Filter opened from Inbox options nests in its panel: a press in it keeps both, and each Escape closes the innermost", async () => {
+// A field opened in Inbox options opens its choices in place, inside the sheet (the panels
+// design, 9): a press in its list is no press outside the sheet, and each Escape closes the
+// innermost one alone, the focus going back to the control that opened it.
+test("on a phone, a field of Inbox options opens in place: a press in it keeps the sheet, and each Escape closes the innermost", async () => {
   const user = userEvent.setup();
   const done = await renderPhoneInbox();
   try {
     const options = screen.getByRole("button", { name: "Inbox options" });
     await user.click(options);
-    const filter = within(screen.getByRole("dialog", { name: "Inbox options" })).getByRole(
-      "button",
-      { name: "Filter" }
-    );
-    await user.click(filter);
-    const fields = screen.getByRole("dialog", { name: "Filter" });
-    const type = within(fields).getByRole("button", { name: pickNamed("Filter by type") });
+    const panel = screen.getByRole("dialog", { name: "Inbox options" });
+    const type = within(panel).getByRole("button", { name: pickNamed("Filter by type") });
     await user.click(type);
-    const list = await screen.findByRole("listbox", { name: "Type options" });
+    const list = await within(panel).findByRole("listbox", { name: "Type options" });
     await user.click(within(list).getAllByRole("option")[0] as HTMLElement);
     expect(options).toHaveTextContent("1");
     expect(options).toHaveAttribute("aria-description", "1 active filter");
-    expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
+    // Clear filters stands at the fields' foot while a narrowing is on (the panels design, F12).
+    expect(within(panel).getByRole("button", { name: "Clear filters" })).toBeTruthy();
     expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
 
-    // The list, then the Filter panel, then Inbox options' panel.
+    // The field's choices, then Inbox options' panel.
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox", { name: "Type options" })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
-    act(() =>
-      within(screen.getByRole("dialog", { name: "Filter" }))
-        .getByRole("button", { name: pickNamed("Filter by type") })
-        .focus()
-    );
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
     expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
-    expect(filter).toHaveFocus();
+    expect(
+      within(screen.getByRole("dialog", { name: "Inbox options" })).getByRole("button", {
+        name: pickNamed("Filter by type"),
+      })
+    ).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Inbox options" })).toBeNull();
     expect(options).toHaveFocus();

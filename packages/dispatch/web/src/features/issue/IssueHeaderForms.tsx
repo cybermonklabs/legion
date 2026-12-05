@@ -23,6 +23,7 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonText,
   textMutedHoverToSecondary,
+  textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -251,8 +252,12 @@ interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved" | "ref"> {
  *  quiet button, text that fills on hover, at the one control height - 28 px, 36 px on a phone,
  *  with a finger's 44 px target from `ds-control`). Its padding is the spacing scale's 8 px, and
  *  it stands that far into the label's gap, so its words stand flush on the value's edge as the
- *  design's Part 5, 22.2, fault 13, asks of a ghost control in a field. */
-const quietValue = `ds-control -ml-2 inline-flex h-7 min-w-0 max-w-full items-center rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedHoverBg} ${textPrimaryOnSurface} ${focusVisibleRing}`;
+ *  design's Part 5, 22.2, fault 13, asks of a ghost control in a field. Its colour is each
+ *  caller's: the ink for a value, and for an empty one the quiet grey every empty field of the
+ *  sidebar says its "None" in (`IssueSidebar`'s `EmptyValue`), so Parent's "None" and Messages
+ *  go to's "No route" stand in the one grey of Due date's "None" rather than darker (the
+ *  design's Part 5, 21.2 rule 7, and Part 3, 15.2, Field; the triage's item 58). */
+const quietValue = `ds-control -ml-2 inline-flex h-7 min-w-0 max-w-full items-center rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedHoverBg} ${focusVisibleRing}`;
 
 /**
  * The value of the sidebar's "Messages go to" row. Its groups, in this order: the route - a quiet
@@ -297,7 +302,7 @@ export function IssueRouteDetails({
     <button
       aria-describedby={routeHintId}
       aria-label={routeLabel}
-      className={quietValue}
+      className={`${quietValue} ${route === "" ? textMutedOnSurface : textPrimaryOnSurface}`}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
       ref={handOff.opener}
@@ -374,7 +379,7 @@ export function IssueParentDetails({
         // does not contain the visible text leaves the control out of reach of a voice user
         // (WCAG 2.5.3, axe's `label-content-name-mismatch`).
         aria-label={parent === null ? "None, set parent issue" : "Edit parent issue"}
-        className={`${quietValue} shrink-0`}
+        className={`${quietValue} shrink-0 ${parent === null ? textMutedOnSurface : textPrimaryOnSurface}`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
         ref={handOff.opener}

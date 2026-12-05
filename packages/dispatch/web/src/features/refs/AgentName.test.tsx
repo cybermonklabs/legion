@@ -511,7 +511,23 @@ test("a resolution's description parts name who resolved it and leave the reason
 test("the text API names agents by the cached registry titles and fetches nothing", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const client = newClient();
-  client.setQueryData(["agents"], [listed(LISTED_ID, "Planner Bot")]);
+  const emojiId = "fedcba0987654321";
+  const flagId = "3456789abcdef012";
+  const skinToneId = "456789abcdef0123";
+  const emojiOnlyId = "56789abcdef01234";
+  const accentId = "6789abcdef012345";
+  client.setQueryData(
+    ["agents"],
+    [
+      listed(LISTED_ID, "Planner Bot"),
+      listed(emojiId, "🚀 rocket planner"),
+      listed(flagId, "🇫🇷 Paris ops"),
+      listed(skinToneId, "👍🏽 Go team"),
+      listed(emojiOnlyId, "🇫🇷 👍🏽"),
+      // "école run" with its accent written as a combining mark after the "e".
+      listed(accentId, "e\u0301cole run"),
+    ]
+  );
   const owned: Actor = { id: LISTED_ID, kind: "session", owner: "alice" };
   function Texts(): ReactNode {
     const text = useAgentText();
@@ -519,6 +535,11 @@ test("the text API names agents by the cached registry titles and fetches nothin
       <ul>
         <li>{text.label(owned)}</li>
         <li>{text.initials(owned)}</li>
+        <li>{text.initials({ id: emojiId, kind: "session" })}</li>
+        <li>{text.initials({ id: flagId, kind: "session" })}</li>
+        <li>{text.initials({ id: skinToneId, kind: "session" })}</li>
+        <li>{text.initials({ id: emojiOnlyId, kind: "session" })}</li>
+        <li>{text.initials({ id: accentId, kind: "session" })}</li>
         <li>{text.sessionText("0123456789abcdef", undefined)}</li>
         <li>{text.sessionText(LISTED_ID, "Stored")}</li>
       </ul>
@@ -527,9 +548,17 @@ test("the text API names agents by the cached registry titles and fetches nothin
   const { view } = renderWith(<Texts />, client);
   try {
     await act(async () => {});
+    // A word that opens with an emoji, a flag or a skin-toned emoji names no initial while the
+    // name holds a word of letters (`agentInitials`); a name of emoji alone keeps its first two
+    // graphemes whole, and a decomposed accent stays on its letter.
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Planner Bot (for alice)",
       "PB",
+      "RP",
+      "PO",
+      "GT",
+      "🇫🇷👍🏽",
+      "E\u0301R",
       "session:01234567…",
       "Planner Bot",
     ]);
@@ -543,7 +572,7 @@ test("the text API names agents by the cached registry titles and fetches nothin
 // Step 9's review, visual issue a #12: a Conversation avatar drew "\uFFFD4" and "\uFFFDA",
 // because the initials took the first UTF-16 unit of a title that starts with an emoji and cut
 // the surrogate pair in half (`dashboard-481-new-1440x900.png`, `dashboard-6366-new-*`). The
-// initials are read by code point, and an emoji names no initial where the title holds a word
+// initials are read by grapheme, and an emoji names no initial where the title holds a word
 // that does.
 test("an emoji at the head of a session's title draws no broken glyph in its initials", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
@@ -566,7 +595,7 @@ test("an emoji at the head of a session's title draws no broken glyph in its ini
   try {
     await act(async () => {});
     const drawn = screen.getAllByRole("listitem").map((item) => item.textContent ?? "");
-    // The emoji is passed over where a word of letters follows it, and the whole code point
+    // The emoji is passed over where a word of letters follows it, and the whole grapheme
     // stands where the title is emoji alone; neither draws the replacement character nor a
     // lone surrogate.
     expect(drawn).toEqual(["AT", "🦉"]);

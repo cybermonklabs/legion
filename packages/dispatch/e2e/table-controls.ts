@@ -47,7 +47,7 @@ export type SurfaceName =
 
 /** The eight a recording can answer: the Agents page and the Delivery page are read on the real
  *  stack alone, because a recording freezes a session's last-seen time and the delivery
- *  window's dates (`packages/dispatch/README.md`, "The stubbed layer"). */
+ *  window's dates (`packages/dispatch/e2e/stub/README.md`, "The stubbed layer"). */
 export const STUBBABLE_SURFACES: readonly SurfaceName[] = [
   "Inbox",
   "Inbox drawer",
@@ -775,7 +775,8 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const options = bar.getByRole("button", { name: "Inbox options" });
   const panel = page.getByRole("dialog", { name: "Inbox options" });
   await options.click();
-  await expect(panel.getByRole("link", { name: "Answered by you" })).toBeVisible();
+  // The sheet is one field list (the panels design, 9): Done first, where Answered by you stood.
+  await expect(panel.locator("[data-done-control]")).toBeVisible();
   await expect(panel.getByRole("button", { exact: true, name: "All" })).toHaveAttribute(
     "aria-pressed",
     "true"
@@ -783,8 +784,11 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   const blocked = panel.getByRole("button", { name: `Blocked on you: ${scene.count} items` });
   await expect(blocked).toHaveText(`Blocked on you ${scene.count}`);
   await expect(blocked.getByText(String(scene.count), { exact: true })).toBeVisible();
-  for (const name of ["Filter", "Mark all read", "View"]) {
-    await expect(panel.getByRole("button", { exact: true, name })).toBeVisible();
+  // Mark all read stays a control of the sheet; the Filter fields and View's groups stand in it
+  // themselves, under their headings, with no Filter or View trigger.
+  await expect(panel.getByRole("button", { exact: true, name: "Mark all read" })).toBeVisible();
+  for (const name of ["Filter", "List", "Threads"]) {
+    await expect(panel.getByRole("group", { exact: true, name })).toBeVisible();
   }
   await expect(panel.getByRole("button", { exact: true, name: "New message" })).toHaveCount(0);
 
@@ -794,12 +798,19 @@ export async function expectPhoneInboxBar(page: Page, scene: PhoneBarScene): Pro
   await expect(options.locator("span[aria-hidden=true]")).toHaveText("3");
   await expect(bar.getByRole("button", { name: "Clear filters" })).toHaveCount(0);
   await options.click();
-  const filter = await openFilterPanel(page);
-  const removes = filter.getByRole("button", { name: REMOVE_CHIP });
-  await expect(removes).toHaveCount(3);
-  for (const name of [/Priority.*P0/i, /Urgency.*High/i, /Type.*Question/i]) {
-    await expect(removes.filter({ hasText: name })).toBeVisible();
+  // Each narrowing is the value of its own field in the sheet, with no chip (the panels design,
+  // F14), and Clear filters stands at the fields' foot (F12).
+  await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(0);
+  for (const [field, word] of [
+    ["priority", "P0"],
+    ["urgency", "High"],
+    ["type", "Question"],
+  ] as const) {
+    await expect(
+      panel.getByRole("button", { exact: true, name: `Filter by ${field}` })
+    ).toContainText(word);
   }
+  await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toHaveCount(1);
 }
 
 /** The `data-control` values `root` draws, each once and sorted: what a row compares against
@@ -2157,9 +2168,16 @@ async function expectInboxBar(
   await page.goto(`/?agent=${encodeURIComponent(SURFACE_SESSION.actor.id)}`);
   await settledBar(page, name, bar, 1, `${where}, an agent narrowing on`);
   const panel = await openFilterPanel(page, page.getByTestId("main-content"));
+  // The agent narrowing is the panel's first row, the agent's name with the × that takes it off
+  // (the panels design, 4.3 and F12), where the panel listed its chip before (F14), as
+  // `inbox-phone.e2e.ts` reads it in the phone's sheet.
   await expect(
-    panel.getByRole("button", { name: /^Remove Asks from .+ filter$/ }),
+    panel.locator("[data-inbox-agent-row]"),
     `${where}: the Filter panel does not list the agent narrowing`
+  ).toHaveCount(1);
+  await expect(
+    panel.getByRole("button", { exact: true, name: "Remove agent filter" }),
+    `${where}: the Filter panel's agent narrowing has no control that removes it`
   ).toHaveCount(1);
   await closeControlPanel(page.getByTestId("main-content"));
 }
@@ -2251,15 +2269,38 @@ async function expectFlagAndColumn(
  *  the wide layout the chips that do not fit stand behind one `+N more`, each chip once; in the
  *  narrow one none stands in the line, the trigger's badge says their number and no Clear filters
  *  is drawn; at every width the trigger's panel lists them all at its top, each with the control
- *  that removes it. `at` names the page, its width and the narrowings on. */
+ *  that removes it. An Inbox's panel (`inbox`) is one field list instead: each narrowing is the
+ *  ticked value of its own field, no chip stands in its line or its panel, the trigger counts
+ *  them, and Clear filters stands at the foot of the fields (the panels design, F12 and F14).
+ *  `at` names the page, its width and the narrowings on. */
 async function expectNarrowingsListed(
   page: Page,
   bar: Locator,
   root: Locator,
   count: number,
-  at: string
+  at: string,
+  inbox = false
 ): Promise<void> {
   const many = await readBar(bar);
+  if (inbox) {
+    await expect(
+      control(bar, CONTROL.panelTrigger),
+      `${at}: ${saidOf(many)}, its trigger does not count the narrowings`
+    ).toHaveAccessibleName(`Filter · ${count}`);
+    expect(
+      many.controls.filter((each) => each.control === CONTROL.chip),
+      `${at}: ${saidOf(many)}, chips in the Inbox's line`
+    ).toEqual([]);
+    const fields = await openFilterPanel(page, root);
+    await expect(control(fields, CONTROL.chip), `${at}: the panel draws a chip`).toHaveCount(0);
+    await expect(
+      fields.getByRole("button", { exact: true, name: "Clear filters" }),
+      `${at}: the panel's fields end in no Clear filters`
+    ).toHaveCount(1);
+    await closeControlPanel(root);
+    await expect(control(bar, CONTROL.panelTrigger)).toHaveAttribute("aria-expanded", "false");
+    return;
+  }
   if (many.width < NARROW_BELOW) {
     expect(
       many.controls.find((each) => each.control === CONTROL.panelTrigger)?.words,
@@ -2599,7 +2640,7 @@ export async function expectBarDesign(
   const at = `${where}, ${await narrowBar(page, name, scene, surface, count, phone, where)}`;
   if (phone) await closeControlPanel(surface.root);
   expectControlSizes((await readBar(bar, phone)).controls, at, phone);
-  await expectNarrowingsListed(page, bar, surface.root, count, at);
+  await expectNarrowingsListed(page, bar, surface.root, count, at, INBOXES.includes(name));
 }
 
 /**

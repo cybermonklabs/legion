@@ -1,4 +1,5 @@
-/** Every header it reads is in a state the server derives from the row's own seeded writes - the
+/** @stack real
+ *  Every header it reads is in a state the server derives from the row's own seeded writes - the
  *  agent's turn the reader's reply hands back, and a decision block's ask indexed out of the spec
  *  and answered on an issue the row closes - and the margin card's and the decision block's
  *  headers are drawn inside the live document, whose Yjs socket no recording replays. */
@@ -17,11 +18,12 @@ import {
 import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
-  ASK_BODY_STACKED,
   ASK_BODY_WIDE,
   asker,
   CARD_BYLINE,
   CARD_HEAD,
+  CARD_INSET,
+  cardBodyWidths,
   planner,
   resetToPlanner,
   seedAnsweredBlock,
@@ -420,13 +422,21 @@ test("on a phone the Inbox card's copy control is in its head's menu, the asker'
       await expect(card.getByTestId(`turn-${ask.id}`)).toContainText(turn);
       const line = await cardLine(card);
       expect(line.failures, `${turn}: the phone card's byline at its own width`).toEqual([]);
-      // A phone: an ask body under `ASK_BODY_STACKED`, the byline above the question's words,
-      // where the time takes a line of its own before the name gives up width. The viewport
-      // check does not pick that layout; it says this row reads the card as a phone does.
+      // A phone: the byline above the question's words, on one line at the body's width. The
+      // viewport check does not pick that layout; it says this row reads the card as a phone
+      // does. `main` held the phone card's body under 20rem, where its header stood who asked
+      // and when on a line of their own under the kind (`CardAskHeader`'s
+      // `@max-[20rem]/ask-body`). The byline draws no kind and switches at no 20rem, and the
+      // card fills the phone's width, its body 12 px inside its frame on each side as its head
+      // is (`AskCard`'s `max-md:px-3`; the design's Part 5, 21.2 rule 1): 364 px at 390 px. The
+      // row holds it to that width, the card's frame less its two 12 px content edges read from
+      // the page, so a body narrowed inside its card fails here.
       expect(line.viewport, `${turn}: the viewport is under md`).toBeLessThan(768);
-      expect(line.body, `${turn}: the phone card's body is under 20rem`).toBeLessThan(
-        ASK_BODY_STACKED
-      );
+      const { body, designed } = await cardBodyWidths(card, CARD_INSET.phone);
+      expect(
+        Math.abs(body - designed),
+        `${turn}: the phone card's body is ${body} px, where its frame less its two 12 px content edges is ${designed} px`
+      ).toBeLessThanOrEqual(1);
       await copyControlInMenu(card, `${turn}: the copy control is in the head's menu`);
       await expect(card.locator("[data-ask-byline] [data-one-line-name]")).toContainText(
         author.title

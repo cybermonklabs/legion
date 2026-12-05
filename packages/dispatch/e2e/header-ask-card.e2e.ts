@@ -10,6 +10,9 @@
  * fewer; a row that reads with a finger opens a context with touch.
  * Each row and audit that reads 390 px carries `@phone`, and the `iphone` project reads it at
  * 390 px alone, with touch (`widths`).
+ * @stack real each row seeds its issues, questions and approval requests through the server and
+ * reads back through the API what the header's controls and the ask card write: the issue's
+ * status, priority, title and blockers, and the answer each question records
  */
 import {
   ASK_APPROVAL_WORDS,
@@ -32,7 +35,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
-import { getAsk, getIssue, patchIssue } from "./api";
+import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { documentEditor } from "./editor";
 import { listOf, listTrigger } from "./filters";
@@ -73,6 +76,7 @@ import {
   seedBoxAndBylines,
   seedCardShapes,
   seedCardState,
+  seedChildRows,
   seedClaimedIssue,
   seedDecisionBlock,
   seedDecisionsCards,
@@ -81,6 +85,7 @@ import {
   seedFiveItems,
   seedGatedApprovals,
   seedGatedChild,
+  seedGatedRequestOfTwo,
   seedGatedTree,
   seedHeaderState,
   seedHoverRefs,
@@ -98,6 +103,7 @@ import {
   seedOpenAsk,
   seedR1Shapes,
   seedReferenceInProse,
+  seedReplyRow,
   seedReviewStates,
   seedRootIssue,
   seedRootWithLinks,
@@ -586,6 +592,18 @@ const CONTROLS = "button, a[role='button'], select, input, [role='button']";
  *  they are no roots: the other audits read the parts `ROOTS` names. */
 const GLUED_PARTS = "[data-ask-approval-link], [data-dashboard-more]";
 
+/** Besides the audited parts, the places the text-size check reads: the Dashboard's own group
+ *  headings, the count of what waits on the reader, each tile's numeral, and the heading of a
+ *  section of a document's margin. The Dashboard drew that count at 30 px, its heading at
+ *  16 px and a tile's numeral at 24 px - a fourth and a fifth size beside the design
+ *  language's 12, 14 and 20 - and the margin's heading drew its words in capitals, which the
+ *  design language has none of (the design's Part 3, 15.1, and Part 5, 21.2 rule 4; the
+ *  triage's item 46). No audit read either, since neither the Dashboard nor the margin's
+ *  panel is the card, the header, the sidebar or an Inbox row. They are no roots: the other
+ *  audits read the parts `ROOTS` names. */
+const TYPED_PARTS =
+  "[data-dashboard-heading], [data-dashboard-tile-count], [data-margin-section] > h2";
+
 /** Every control the height audit and the press-square audit read: each design control, each
  *  control inside the roots that is not one, so a control the part did not restyle is read
  *  too, and today's comment composer's own send. That send stands in no root - the composer is
@@ -773,14 +791,19 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       return document.documentElement;
     };
     /** The bar docked over the page that `element` stands in, or null where it stands in the
-     *  page itself: its nearest `position: fixed` box. At 390 px under touch today's
-     *  Conversation docks its composer in one, over the list. A bar stays where it is while
-     *  the reader scrolls and the page under it moves, so a control of the page and a control
-     *  of a bar hold no one layout: what says whether each can be pressed where it is owed is
-     *  whether the list can bring the page's control clear of the bar, which is read below. */
+     *  page itself: its nearest `position: fixed` or `position: sticky` box. At 390 px under
+     *  touch today's Conversation docks its composer in a fixed one, over the list, and the
+     *  card's answer block is docked over the card's own words by a sticky one
+     *  (`inbox/AskThread.tsx`'s `pinnedBlock`). A bar stays where it is while the reader
+     *  scrolls and the page under it moves, so a control of the page and a control of a bar
+     *  hold no one layout: what says whether each can be pressed where it is owed is whether
+     *  the list can bring the page's control clear of the bar, which is read below
+     *  (INFRA-6758's architect, 2026-12-05, and M15e's reading of it: a sticky dock covers
+     *  the words under it exactly as a fixed one does). */
     const layerOf = (element: Element): Element | null => {
       for (let at: Element | null = element; at !== null; at = at.parentElement) {
-        if (getComputedStyle(at).position === "fixed") return at;
+        const position = getComputedStyle(at).position;
+        if (position === "fixed" || position === "sticky") return at;
       }
       return null;
     };
@@ -3247,7 +3270,7 @@ type ScriptCheck = "dots" | "glued" | "icons" | "overflow" | "spacing" | "type";
  *  how many times. */
 async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
   return page.evaluate(
-    ({ check, controls, glued, roots, scale, sizes }) => {
+    ({ check, controls, glued, roots, scale, sizes, typed }) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
       // What a screen reader alone reads stands in a 1 px box that clips it (`sr-only`): it is in
@@ -3342,16 +3365,114 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
             }
           }
         }
+        // The room a reader sees between a sidebar row's label and its value where the value
+        // stands under it (below 761 px): from the label's box to the first line of the value's
+        // words. Rows of one kind take one gap (the design's Part 5, 21.2 rule 2), and these
+        // took two - about 6 px under a value of plain words and about 16 px under one holding
+        // a control, whose box is taller than its words (the triage's item 41). Read on the
+        // rows whose value is one line, which is what the verdict compared ("Due date" and
+        // "None" against "Checklist" and "None"); a value that wraps starts at its box's top
+        // whatever stands in it.
+        const rooms: { name: string; room: number }[] = [];
+        for (const element of elements) {
+          if (!element.matches("[data-sidebar-row]") || !drawn(element)) continue;
+          const label = element.firstElementChild;
+          const value = element.lastElementChild;
+          if (label === null || value === null || label === value) continue;
+          const labelBox = label.getBoundingClientRect();
+          // Beside its label, not under it: the two-column row every width above 760 px draws.
+          if (value.getBoundingClientRect().top < labelBox.bottom) continue;
+          const lines: DOMRect[] = [];
+          const walker = document.createTreeWalker(value, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const words = node.textContent ?? "";
+            const parent = node.parentElement;
+            if (words.trim() === "" || parent === null || !drawn(parent)) continue;
+            range.setStart(node, words.length - words.trimStart().length);
+            range.setEnd(node, words.trimEnd().length);
+            for (const rect of range.getClientRects()) {
+              if (rect.width > 0 && rect.height > 0) lines.push(rect);
+            }
+          }
+          const first = lines.at(0);
+          if (first === undefined) continue;
+          if (lines.some((rect) => Math.abs(rect.top - first.top) > 2)) continue;
+          rooms.push({
+            name: nameOf(element),
+            room: Math.round(first.top - labelBox.bottom),
+          });
+        }
+        // The step each room stands on, within the 4 px that the half-leading of a line box and
+        // the label's own line move it - half of the scale's smallest step: every row of the
+        // list takes one step, and a row farther than that from its own stands on no step of
+        // the scale at all. Under a value of plain words the room was a step of 4 and under one
+        // holding a control a step of 16, which is the two kinds the verdict read.
+        const stepOf = (room: number) =>
+          scale.reduce(
+            (best, each) => (Math.abs(each - room) < Math.abs(best - room) ? each : best),
+            scale[0] ?? 0
+          );
+        const steps = new Set(rooms.map(({ room }) => stepOf(room)));
+        if (steps.size > 1 || rooms.some(({ room }) => Math.abs(stepOf(room) - room) > 4)) {
+          for (const { name, room } of rooms) report(`${name}: ${room} px under its label`);
+        }
       }
 
       if (check === "type") {
+        // Besides the audited parts, the Dashboard's own headings, its count and its tiles'
+        // numerals (`typed`): they stood at 30, 24 and 16 px, a fourth and a fifth size beside
+        // the design language's three (the triage's item 46). They are no roots: the other
+        // audits read the parts `ROOTS` names.
+        for (const part of document.querySelectorAll(typed)) {
+          if (part.closest(roots) !== null) continue;
+          elements.add(part);
+          for (const inside of part.querySelectorAll("*")) elements.add(inside);
+        }
+
+        // A field draws its value and its placeholder in its own size, which no text node of
+        // the page holds, so the check below never read one: the answer box and the version
+        // select stood at 16 px below 1280 px under a mouse (the triage's item 62). It is read
+        // by its own size. Under a finger below 80 rem a field keeps the 16 px floor
+        // `styles.css` gives it, the guard that keeps a phone's browser from zooming into it
+        // as it takes the focus, and that size is the field's own there.
+        const zoomFloor = matchMedia("(width < 80rem) and (any-pointer: coarse)").matches;
+        // An input that draws a mark or a button rather than words a reader types.
+        const unworded = [
+          "button",
+          "checkbox",
+          "color",
+          "file",
+          "hidden",
+          "image",
+          "radio",
+          "range",
+          "reset",
+          "submit",
+        ];
         for (const element of elements) {
+          if (element.matches("input, select, textarea")) {
+            if (element instanceof HTMLInputElement && unworded.includes(element.type)) continue;
+            if (!drawn(element)) continue;
+            const { fontSize } = getComputedStyle(element);
+            if (!sizes.includes(fontSize) && !(zoomFloor && fontSize === "16px")) {
+              report(`${nameOf(element)}: font-size ${fontSize}`);
+            }
+            continue;
+          }
           const text = [...element.childNodes].some(
             (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""
           );
           if (!text || !drawn(element)) continue;
-          const size = getComputedStyle(element).fontSize;
-          if (!sizes.includes(size)) report(`${nameOf(element)}: font-size ${size}`);
+          const style = getComputedStyle(element);
+          if (!sizes.includes(style.fontSize)) {
+            report(`${nameOf(element)}: font-size ${style.fontSize}`);
+          }
+          // No word of the design language is drawn in capitals (the design's Part 3, 15.1):
+          // the margin's section headings and the Dashboard's were set in them by their style,
+          // which no reading of these audits held them to (the triage's item 46).
+          if (style.textTransform === "uppercase") {
+            report(`${nameOf(element)}: drawn in capitals`);
+          }
         }
       }
 
@@ -3567,7 +3688,15 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
       );
       return found.length > 40 ? [...found.slice(0, 40), `and ${found.length - 40} more`] : found;
     },
-    { check, controls: CONTROLS, glued: GLUED_PARTS, roots: AUDITED, scale: SCALE, sizes: SIZES }
+    {
+      check,
+      controls: CONTROLS,
+      glued: GLUED_PARTS,
+      roots: AUDITED,
+      scale: SCALE,
+      sizes: SIZES,
+      typed: TYPED_PARTS,
+    }
   );
 }
 
@@ -5439,6 +5568,20 @@ test("the new page's header and sidebar hold the design's fields @phone", async 
       header.getByRole("button", { name: /^(More|Issue actions)$/ }).first(),
       named('"⋯"')
     ).toBeVisible();
+    // The priority says it opens a list, as the status beside it does: the header drew "P1"
+    // with no chevron at all, so it read as a closed issue's value next to a status that has
+    // one (the design's Part 2, 11.1 row 4, and Part 5, 22.8 fault 7; the triage's item 56).
+    const chevrons = async (control: Locator): Promise<number> =>
+      control.evaluate(
+        (node) => node.querySelectorAll('path[d="M4.5 6.25 8 9.75l3.5-3.5"]').length
+      );
+    const priority = header.locator("[data-issue-priority]").first();
+    await expect(priority, named("the header's priority control")).toBeVisible();
+    expect(await chevrons(priority), named("the chevron on the header's priority")).toBe(1);
+    expect(
+      await chevrons(header.locator("[data-header-status] button").first()),
+      named("the chevron on the header's status")
+    ).toBe(1);
     const group = (name: string) =>
       page
         .locator(`[data-issue-sidebar] [data-sidebar-group="${name}"]`)
@@ -9616,23 +9759,83 @@ test("row 46: the sidebar's rules stand alone and Referenced by keeps the scale'
       `${named}: the sidebar's groups`
     ).toBeVisible();
 
-    // The room above "Referenced by": from the foot of the outline's last row - the last thing
-    // the body draws above it - to the top of its own box, a step of the spacing scale. The
-    // wrapper the outline stands in is 12 px taller than that row (`IssueTree.tsx`'s `mb-3`),
-    // so the room a reader sees is the wrapper's own 12 px and the foot's margin together.
-    const room = await page.evaluate(() => {
-      const refs = document.querySelector<HTMLElement>("[data-issue-references]");
-      const column = document.querySelector<HTMLElement>('[data-testid="issue-column"]');
-      if (refs === null || column === null) return null;
-      const top = refs.getBoundingClientRect().top;
-      const rows = [...column.querySelectorAll<HTMLElement>("[data-node-row]")]
-        .map((row) => row.getBoundingClientRect().bottom)
-        .filter((bottom) => bottom <= top + 1);
-      if (rows.length === 0) return null;
-      return Math.round(top - Math.max(...rows));
-    });
-    expect(room, `${named}: the room above Referenced by, in pixels`).toBe(24);
+    // The room above "Referenced by": from the foot of what the page draws last above it to the
+    // top of its own box, a step of the spacing scale. Above 760 px that is the outline's last
+    // row - the wrapper it stands in is 12 px taller than that row (`IssueTree.tsx`'s `mb-3`),
+    // so the room a reader sees is the wrapper's own 12 px and the foot's margin together; at
+    // 760 px and below the sidebar stands after the body (the design's 11.2) and the page's
+    // foot is under it, so the room is measured from the sidebar's own foot (the triage's
+    // item 42, the assertion moved with the place).
+    const roomAboveReferences = async (): Promise<number | null> =>
+      page.evaluate(() => {
+        const refs = document.querySelector<HTMLElement>("[data-issue-references]");
+        if (refs === null) return null;
+        const top = refs.getBoundingClientRect().top;
+        const above = [
+          ...document.querySelectorAll<HTMLElement>(
+            '[data-testid="issue-column"] [data-node-row], [data-issue-sidebar], [data-decisions-body]'
+          ),
+        ]
+          .map((element) => element.getBoundingClientRect().bottom)
+          .filter((bottom) => bottom <= top + 1);
+        if (above.length === 0) return null;
+        return Math.round(top - Math.max(...above));
+      });
+    expect(await roomAboveReferences(), `${named}: the room above Referenced by, in pixels`).toBe(
+      24
+    );
 
+    // The same room under the Decisions view, where the list's own foot margin was 120 px and
+    // left an empty band of about 160 px above "Referenced by" (the triage's item 42,
+    // `decisions-2947-390x844-whole-34.png`).
+    await page.goto(`/issues/${key}/decisions?issue_page=new`);
+    await expect(
+      page.locator("[data-decisions-body]").first(),
+      `${named}: the Decisions view`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    expect(
+      await roomAboveReferences(),
+      `${named}: the room above Referenced by under the Decisions view, in pixels`
+    ).toBe(24);
+    // At 390 px the page's foot stands under the sidebar, which the design puts after the body
+    // (11.2, 11.3): in the body's column it came between the body and the sidebar.
+    if (width <= 760) {
+      const order = await page.evaluate(() => {
+        const refs = document.querySelector<HTMLElement>("[data-issue-references]");
+        const sidebar = document.querySelector<HTMLElement>("[data-issue-sidebar]");
+        if (refs === null || sidebar === null) return null;
+        return Math.round(
+          refs.getBoundingClientRect().top - sidebar.getBoundingClientRect().bottom
+        );
+      });
+      expect(
+        order,
+        `${named}: Referenced by stands under the sidebar, not above it`
+      ).toBeGreaterThanOrEqual(0);
+    }
+    // Back on the outline, with the groups opened again where this width folds them away: the
+    // reading under this one walks the rules the sidebar draws, and a fold closed by the two
+    // loads above would leave it nothing to walk.
+    await page.goto(`/issues/${key}/conversation?issue_page=new`);
+    await expect(
+      page.getByRole("heading", { level: 1 }).first(),
+      `${named}: the page's title, back on the outline`
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    // The fold is the width's own control, drawn with the page and by no read of this row's,
+    // and the page has settled above: one answer says whether it stands and whether the groups
+    // are open behind it.
+    if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+      await fold.click();
+      await nextFrames(page);
+    }
+    await expect(
+      page.locator("[data-issue-sidebar] [data-sidebar-group]").first(),
+      `${named}: the sidebar's groups, back on the outline`
+    ).toBeVisible();
     // No rule of the sidebar is doubled: every rule it draws across a group stands at least a
     // step of the scale from the next.
     const doubled = await page.evaluate(() => {
@@ -9853,7 +10056,7 @@ test("row 49: a session with no title is named by the page's word, never by its 
 }) => {
   // The block's asking session gives itself no title, so every place that names it falls back
   // to its short address unless the page's own word stands there. The Inbox narrowed to that
-  // session names it in its filter chip, which is drawn whatever the list holds.
+  // session names it in its filter chip, or its Agent field, whatever the list holds.
   const seed = await seedDecisionBlock({ replies: 2 });
   // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
@@ -9861,12 +10064,15 @@ test("row 49: a session with no title is named by the page's word, never by its 
     await at(page, width);
     await page.goto(`/?agent=${seed.sessionId}&assignee=everyone`);
     // From 1280 px the head draws its own line and the narrowing's chips stand in it. Below that
-    // width the head is #6908's one control bar, which keeps the chips inside **Filter** (on a
-    // phone Filter is itself under Inbox options, which `openFilterFields` opens first), so the
-    // reader opens Filter to see what the list is narrowed to.
-    if (width < 1280) await openFilterFields(page);
-    const chip = page.getByText(`Asks from ${ASK_CARD_WORDS.unnamed_agent}`).first();
+    // width the head is #6908's one control bar, whose Filter fields name the agent the list is
+    // narrowed to in their Agent row (the panels design, 4.3 and F7; on a phone the fields stand
+    // in Inbox options, which `openFilterFields` opens), so the reader opens Filter to see it.
+    const chip =
+      width < 1280
+        ? (await openFilterFields(page)).locator("[data-inbox-agent-row]")
+        : page.getByText(`Asks from ${ASK_CARD_WORDS.unnamed_agent}`).first();
     await expect(chip, `${named}: the agent the list is narrowed to`).toBeVisible();
+    await expect(chip).toContainText(ASK_CARD_WORDS.unnamed_agent);
     await page.waitForLoadState("networkidle");
     // And no part of the page draws a session's address in place of a name.
     const addresses = await page.evaluate(() => {
@@ -10650,31 +10856,92 @@ test("row 64: once the header scrolls away the band is one line of the key and t
   }
 });
 
-// The triage's item 4 (VIA 24), a loss against `main`: "Today's tab bar wraps onto 2 rows
-// (1440 px) and 3 rows (390 px), detaching active underline"
-// (`issue-481-today-1440x900.png`, `sidebar-1196-today-1440x900-whole-2.png`). The bar stood
-// in the body's column beside the sidebar this part adds, so it had the page's width less
-// 22 rem; on `main` it had the page's whole width and stood on one row at a desktop width
-// (the design's Part 5, 21.2 rules 1, 8 and 9). Below the width the sidebar stands beside the
-// body the bar wraps as `main`'s did, which the component draws on purpose, so the row reads
-// the desktop width alone.
-test("row 65: at 1440 px today's issue page draws its tab bar on one row", async ({ page }) => {
-  const key = await seedRootIssue();
-  await at(page, 1440);
-  await page.goto(`/issues/${key}`);
-  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
-  await page.waitForLoadState("networkidle");
-  await nextFrames(page);
-  const tops = await page.evaluate(() => {
-    const bar = document.querySelector('[role="tablist"]');
-    if (bar === null) throw new Error("today's page draws no tablist");
-    return [...bar.querySelectorAll('[role="tab"]')].map((tab) =>
-      Math.round(tab.getBoundingClientRect().top)
+// The triage's item 4 (VIA 24) asked for one row: "Today's tab bar wraps onto 2 rows (1440 px)
+// and 3 rows (390 px), detaching active underline" (`issue-481-today-1440x900.png`,
+// `sidebar-1196-today-1440x900-whole-2.png`). One row held eleven tabs only by scrolling inside
+// itself, and beside the sidebar and the review margin the bar is 374 to 688 px wide for 941 px
+// of tabs, so it scrolled at every width: `packages/dispatch/web/src/AGENTS.md`'s rule 4 lets
+// nothing but a code block, a picture, a data table or the board scroll sideways, and a look fix
+// does not override it (INFRA-6758's implementer, 2026-12-05). The bar wraps where one row
+// cannot hold its tabs, as `main`'s does, and the row holds `main`'s rule in place of one row:
+// every tab lies inside the tab list and the window, and neither the bar nor the page scrolls
+// sideways, with the review margin open and closed. The bar still takes the page's whole width
+// above the body (`IssuePage.tsx`), so it wraps no sooner than `main`'s did.
+test("row 65: today's issue tab bar holds every tab inside itself and the window, with nothing scrolling sideways, with the review margin open and closed", async ({
+  page,
+}) => {
+  const seed = await seedMarginCards();
+  for (const width of [360, 1024, 1440]) {
+    const named = `today's issue page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/spec`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+    const rail = page.getByTestId("margin-rail");
+    const railed = (await rail.count()) > 0;
+    await expectTabsInside(
+      page,
+      `${named}, the review margin ${railed ? "collapsed to its rail" : "as the page opens"}`
     );
-  });
-  expect(tops.length, `how many tabs the bar drew: ${tops.join(", ")}`).toBeGreaterThan(4);
-  expect([...new Set(tops)], `the y each tab stands at, ${tops.join(", ")}`).toHaveLength(1);
+    if (width >= 1280) {
+      // From 1280 px the margin is a column beside the body, and Shift+M collapses it to its
+      // rail or opens it again, which gives the bar the other of its two widths.
+      await page.locator("body").focus();
+      await page.keyboard.press("Shift+M");
+      await expect(rail, `${named}: Shift+M did not move the margin`).toHaveCount(railed ? 0 : 1);
+      await nextFrames(page);
+      await expectTabsInside(
+        page,
+        `${named}, the review margin ${railed ? "open" : "collapsed to its rail"}`
+      );
+    } else {
+      // Below 1280 px the margin is a sheet at the foot of the screen, opened by its own control.
+      const sheet = page.getByTestId("margin-sheet");
+      await sheet
+        .getByRole("button", { name: /^Open review panel/ })
+        .first()
+        .click();
+      await expect(
+        sheet.getByRole("button", { name: /^Close review panel/ }).first(),
+        `${named}: the review panel did not open`
+      ).toBeVisible();
+      await nextFrames(page);
+      await expectTabsInside(page, `${named}, the review panel open`);
+    }
+  }
 });
+
+/** Today's issue tab bar under `main`'s rule (row 65): every tab inside the tab list and the
+ *  window, and neither the bar nor the page scrolling sideways. */
+async function expectTabsInside(page: Page, named: string): Promise<void> {
+  const read = await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Issue detail"]');
+    if (bar === null) return null;
+    const box = bar.getBoundingClientRect();
+    const viewport = document.documentElement.clientWidth;
+    const tabs = [...bar.querySelectorAll<HTMLElement>('[role="tab"]')];
+    return {
+      barScrolls: bar.scrollWidth > bar.clientWidth + 0.5,
+      outside: tabs
+        .filter((tab) => {
+          const edge = tab.getBoundingClientRect();
+          return (
+            edge.left < Math.max(box.left, 0) - 0.5 ||
+            edge.right > Math.min(box.right, viewport) + 0.5
+          );
+        })
+        .map((tab) => tab.textContent ?? ""),
+      pageScrolls: document.documentElement.scrollWidth > viewport,
+      tabs: tabs.length,
+    };
+  });
+  expect(read, `${named}: the page draws no tab bar`).not.toBeNull();
+  expect(read?.tabs, `${named}: how many tabs the bar drew`).toBeGreaterThan(4);
+  expect(read?.outside, `${named}: tabs outside the tab list or the window`).toEqual([]);
+  expect(read?.barScrolls, `${named}: the tab bar scrolls sideways`).toBe(false);
+  expect(read?.pageScrolls, `${named}: the page scrolls sideways`).toBe(false);
+}
 
 // The triage's item 14 (CDM 3, VDM 5, BLOCKING): "the margin card runs past the window's right
 // edge, which cuts the question and pushes its '⋯' menu and its Answer button off the screen"
@@ -11306,4 +11573,329 @@ test("row 74: the sidebar draws its parent as one issue, and no key or pull requ
       }
     }
   }
+});
+
+// Row 75, the Review group's chips (`threads-481-390x844-whole-5.png`,
+// `sidebar-1196-today-1440x900-whole-2.png`; the triage's items 39 and 40): where one request
+// covered two documents, every chip of the group held the whole sentence "Awaiting approval of
+// spec.md v22 and verification.md v1" and wrapped it over two centred lines inside its one-line
+// border, and each step's chip began wherever its own label ended, so the three stair-stepped
+// across the group. The design's 22.4 fault 17 gives the chip the state alone - "The chip says
+// 'Awaiting approval'; the documents follow as plain text", which this group does by naming each
+// step and its document itself - and 21.2 rule 6 puts the same field of every row on one column.
+test("row 75: the Review group's chip says the state alone, and every step's chip starts on one column @phone", async ({
+  page,
+}) => {
+  const { issueKey } = await seedGatedRequestOfTwo();
+  // The widths of this run: the project's own name decides them, never the page. From 761 to
+  // 1279 px the sidebar is folded to its groups' line, which rows 44 and 74 leave out too.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${issueKey}?issue_page=new`],
+      ["today's page", `/issues/${issueKey}`],
+    ] as const) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      const review = page.locator('[data-issue-sidebar] [data-testid="issue-review"]').first();
+      await expect(review, `${named}: the sidebar's Review group`).toBeVisible();
+      await expect(
+        review.locator("[data-approval-loading]"),
+        `${named}: the Review group has landed`
+      ).toHaveCount(0);
+      // The two documents the one request covers each draw a chip; the third step's document
+      // has no approval, so it says "Not requested" and is no chip (row 34).
+      const chips = review.locator('[data-approval-step] button[aria-haspopup="dialog"]');
+      await expect(chips, `${named}: the chips the group draws`).toHaveCount(2);
+      expect(
+        (await chips.allInnerTexts()).map((words) => words.replace(/\s+/g, " ").trim()),
+        `${named}: the words each chip says`
+      ).toEqual(["Awaiting approval", "Awaiting approval"]);
+      // One line of the design language's control height: a chip holding the sentence wrapped
+      // its words onto a second line inside the one-line border.
+      const tall = await chips.evaluateAll(
+        (nodes, height) =>
+          nodes
+            .map((node) => ({
+              drawn: Math.round(node.getBoundingClientRect().height),
+              words: (node.textContent ?? "").trim(),
+            }))
+            .filter((chip) => chip.drawn > height + 1)
+            .map((chip) => `"${chip.words}" stands ${chip.drawn} px tall`),
+        controlHeight(width)
+      );
+      expect(tall, `${named}: chips taller than one line`).toEqual([]);
+      // Each step's state begins on the column its label sets, whatever that label is.
+      const columns = await review.locator("[data-approval-step]").evaluateAll((steps) =>
+        steps.map((step) => {
+          const value = step.children.item(1);
+          return value === null ? -1 : Math.round(value.getBoundingClientRect().left);
+        })
+      );
+      expect(
+        [...new Set(columns)],
+        `${named}: the x each step's state starts at, ${columns.join(", ")}`
+      ).toHaveLength(1);
+    }
+  }
+});
+
+// Row 76, a child issue's row in the outline (`conversation-6366-new-1440x900-whole-2.png`; the
+// triage's item 54): the row read "title, then status word, then the key at the end, with no
+// status mark". An issue is its status mark, its key and its title, in that order (the design's
+// 21.2 rule 5), with the status in a word after the key, which one mark cannot say on its own
+// (22.9 fault 1). The key is the row's one link, as it was as the row's tag, and it stands once.
+test("row 76: a child's row draws its status mark, its key and then its title @phone", async ({
+  page,
+}) => {
+  const seed = await seedChildRows();
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    const named = `at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}/conversation?issue_page=new`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    for (const child of [seed.running, seed.blocked]) {
+      const row = page
+        .locator("[data-node-row]")
+        .filter({ has: page.locator(`[data-child-key]`, { hasText: child.key }) })
+        .first();
+      await expect(row, `${named}: the row for ${child.key}`).toBeVisible();
+      // The page has loaded and gone quiet above, so the boxes this read takes are the frame
+      // the row means to read: one answer gives the mark, the key and the title together.
+      const parts = await row.evaluate((node) => {
+        const lead = node.querySelector("[data-child-lead]");
+        const mark = lead?.querySelector("svg") ?? null;
+        const key = lead?.querySelector("[data-child-key]") ?? null;
+        const title = lead?.nextElementSibling ?? null;
+        // The first line box each part is drawn in: a title that wraps stands in a box as wide
+        // as the words' column, which begins at the row's own edge, and the line the title
+        // starts on is what the reader reads after the key.
+        const box = (element: Element | null) => {
+          if (element === null) return { bottom: -1, left: -1, top: -1 };
+          const read = element.getClientRects().item(0) ?? element.getBoundingClientRect();
+          return {
+            bottom: Math.round(read.bottom),
+            left: Math.round(read.left),
+            top: Math.round(read.top),
+          };
+        };
+        const labels = ["the status mark", "its key", "its title"];
+        return {
+          key: box(key),
+          keys: node.querySelectorAll("[data-child-key]").length,
+          lead: (lead?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          mark: box(mark),
+          missing: [mark, key, title]
+            .map((part, index) => (part === null ? labels[index] : ""))
+            .filter((part) => part !== ""),
+          title: box(title),
+          words: (title?.textContent ?? "").trim(),
+        };
+      });
+      expect(
+        parts.missing,
+        `${named}: what ${child.key}'s row does not draw before its title`
+      ).toEqual([]);
+      expect(
+        parts.lead,
+        `${named}: ${child.key} names its key and its status before its title`
+      ).toContain(child.key);
+      expect(parts.keys, `${named}: ${child.key} draws its key once`).toBe(1);
+      expect(parts.words, `${named}: ${child.key} draws its title after its key`).toBe(child.title);
+      // The reader's own order: the mark then the key on the row's first line, and the title
+      // after the key on that line or on a line under it, where a long one wraps.
+      const order: string[] = [];
+      // Two parts stand on one line where their boxes meet across it: a 16 px mark set on the
+      // line of 14 px words sits lower than their box's top, and by how much is the browser's
+      // own (the mark reads 10 px lower under WebKit than under Chromium).
+      const onOneLine = (one: typeof parts.mark, other: typeof parts.key) =>
+        one.top < other.bottom - 1 && other.top < one.bottom - 1;
+      if (!onOneLine(parts.mark, parts.key) || parts.mark.left >= parts.key.left) {
+        order.push(
+          `the mark stands at ${parts.mark.left},${parts.mark.top} and the key at ${parts.key.left},${parts.key.top}`
+        );
+      }
+      if (
+        parts.title.top < parts.key.top - 2 ||
+        (onOneLine(parts.title, parts.key) && parts.title.left <= parts.key.left)
+      ) {
+        order.push(
+          `the key stands at ${parts.key.left},${parts.key.top} and the title at ${parts.title.left},${parts.title.top}`
+        );
+      }
+      expect(
+        order,
+        `${named}: ${child.key} draws its mark, its key and its title in that order`
+      ).toEqual([]);
+    }
+  }
+});
+
+// The triage's item 71 (CIA; CTA 14): "The card's priority is a live control" on a closed issue
+// (`ask-withdrawn-6251-1440x900.png`: "P1 ⌄" on the card, where the header over it reads the
+// priority as a value). The design's Part 2, 11.1 row 4: on a closed issue the priority is a
+// value to read. The card's head holds it as the header does - `aria-disabled`, so it keeps the
+// reader's focus, and a press opens no list - on today's Conversation and on the question's
+// Threads record, the two places of the issue's own page that draw the card with its head.
+test("row 77: on a closed issue the card's priority is a value to read, and a press opens no list @phone", async ({
+  page,
+}) => {
+  const seed = await seedOpenAsk({ replies: 0 });
+  // The close withdraws the open question, whose record the card then draws under its head.
+  await patchIssue(seed.issueKey, { status: "done" });
+  // The widths of this run: the project's own name decides them, never the page.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    await at(page, width);
+    for (const [place, address] of [
+      ["today's Conversation", `/issues/${seed.issueKey}/conversation`],
+      ["the Threads record", `/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`],
+    ] as const) {
+      const named = `${place} at ${width} px`;
+      await page.goto(address);
+      const card = page.locator(`[data-ask-card="${seed.askId}"]`).first();
+      await expect(card, `${named}: the withdrawn question's card`).toBeVisible({
+        timeout: INBOX_READ_WAIT,
+      });
+      const priority = card.locator("[data-ask-card-head] [data-ask-priority] button").first();
+      await expect(priority, `${named}: the card's priority`).toBeVisible();
+      await expect(priority, `${named}: the priority is held on a closed issue`).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      // A held control fails Playwright's own wait for an enabled one (`aria-disabled`), so
+      // the press is made without it: a click at the control's centre, then Enter on it.
+      await priority.click({ force: true });
+      await expect(priority, `${named}: a click on the priority opens no list`).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      await priority.focus();
+      await page.keyboard.press("Enter");
+      await expect(priority, `${named}: Enter on the priority opens no list`).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      await expect(
+        page.getByRole("listbox", { name: `Priority of ${seed.issueKey}` }),
+        `${named}: the priority's list`
+      ).toHaveCount(0);
+    }
+  }
+});
+
+// The triage's item 70 (CIA; CTA 8) and CR-21, which this part took: "an approval request that
+// covers two documents (`spec.md` v19 and `verification.md` v3 on INFRA-455) links `spec.md`
+// alone", on its open card and on its record once it is settled (`AskApprovalLink`, which both
+// draw). The card names each document the one request covers, as a link to that document.
+test("row 78: an approval of two documents links both, on its open card and on its settled record @phone", async ({
+  page,
+}) => {
+  const seed = await seedApprovalOfTwo();
+  const covered = (await getAsk(seed.askId)).ask.approval?.documents ?? [];
+  const documents = await Promise.all(
+    covered.map(async (document) => ({
+      name: `${document.name}, ${ASK_APPROVAL_WORDS.version} ${document.version}`,
+      slug: (await getArtifact(document.artifact_id)).slug,
+    }))
+  );
+  expect(documents.length, "the request covers two documents").toBe(2);
+  /** Reads the card on the question's own Threads record at each width of this run. */
+  const linksBoth = async (state: string) => {
+    for (const width of widths().filter((read) => read !== 1024)) {
+      const named = `the ${state} approval at ${width} px`;
+      await at(page, width);
+      await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
+      const card = page.locator(`[data-ask-card="${seed.askId}"]`).first();
+      await expect(card, `${named}: the request's card`).toBeVisible({ timeout: INBOX_READ_WAIT });
+      for (const document of documents) {
+        // By its words: below 80 rem under a finger a link is an inline flex box (`styles.css`),
+        // and its name is read from its parts there.
+        const link = card.locator("a[data-ask-approval-link]").filter({ hasText: document.name });
+        await expect(link, `${named}: the link to ${document.name}`).toBeVisible();
+        await expect(link, `${named}: where ${document.name} goes`).toHaveAttribute(
+          "href",
+          new RegExp(`/${document.slug}(?:[/?#]|$)`)
+        );
+      }
+    }
+  };
+  await linksBoth("open");
+  await answerAsk(seed.askId, { expected_edited_at: null, selected: ["Approve"] });
+  await linksBoth("settled");
+});
+
+// The Inbox list's item 6 (VI 25): "a copy icon on every row". The design's Part 5, 21.2 rule
+// 8: a row draws its own control where the reader's hand is - the selected row, the row under
+// the pointer, the row that holds the focus - as its Dismiss stands, and the control stays one
+// press away: a Tab reaches it whether it is shown or not, and it shows as it takes the focus.
+test("row 79: a row's Copy reference stands on the selected row and where the reader's hand is, and a Tab reaches it", async ({
+  page,
+}) => {
+  const { open, thread } = await seedReplyRow();
+  await at(page, 1440);
+  await page.goto("/");
+  const rowOf = (id: string) => page.locator(`[data-inbox-row="${id}"]`).first();
+  await expect(rowOf(open.askId), "the open question's row").toBeVisible({
+    timeout: INBOX_READ_WAIT,
+  });
+  await selectRow(page, open.askId);
+  const row = rowOf(`reply:${thread.askId}`);
+  const copy = row.locator("[data-row-copy] button").first();
+  /** How much of the control is drawn: its own opacity times every box's around it. */
+  const drawn = () =>
+    copy.evaluate((button) => {
+      let shown = 1;
+      for (let at: Element | null = button; at !== null; at = at.parentElement) {
+        shown *= Number(getComputedStyle(at).opacity);
+      }
+      return shown;
+    });
+  await page.mouse.move(0, 0);
+  await expect.poll(drawn, { message: "a row that is not selected, at rest" }).toBe(0);
+  await row.hover();
+  await expect.poll(drawn, { message: "the row under the pointer" }).toBe(1);
+  await page.mouse.move(0, 0);
+  await expect.poll(drawn, { message: "the row, the pointer gone" }).toBe(0);
+  await copy.focus();
+  await expect(copy, "the control takes the focus").toBeFocused();
+  await expect.poll(drawn, { message: "the control that holds the focus" }).toBe(1);
+  await selectRow(page, `reply:${thread.askId}`);
+  await page.mouse.move(0, 0);
+  await page.locator("body").focus();
+  await expect.poll(drawn, { message: "the selected row" }).toBe(1);
+});
+
+// The Inbox list's item 2: "Reply rows draw their issue with no status mark, so their issue
+// starts about 24 px left of the ask rows'". The replies read carries the issue's status now, and
+// the reply row draws it as the one icon before the key, as an ask row does (dispatch://INFRA-6758
+// R2), so the keys of both kinds of row stand on one column.
+test("row 80: a reply row draws its issue's status mark, and its key stands on the ask rows' column", async ({
+  page,
+}) => {
+  const { open, thread } = await seedReplyRow();
+  await at(page, 1440);
+  await page.goto("/");
+  const ask = page.locator(`[data-inbox-row="${open.askId}"]`).first();
+  const reply = page.locator(`[data-inbox-row="reply:${thread.askId}"]`).first();
+  await expect(ask, "the open question's row").toBeVisible({ timeout: INBOX_READ_WAIT });
+  await expect(reply, "the reader's thread's row").toBeVisible();
+  await expect(
+    reply.locator("[data-inbox-row-context] [data-status-icon]"),
+    "the reply row's status mark"
+  ).toHaveCount(1);
+  /** Where the row's issue link starts, after its status mark. */
+  const keyAt = (row: Locator) =>
+    row
+      .locator("[data-inbox-row-context] a")
+      .first()
+      .evaluate((link) => link.getBoundingClientRect().left);
+  const [askKey, replyKey] = [await keyAt(ask), await keyAt(reply)];
+  expect(
+    Math.abs(replyKey - askKey),
+    `the reply row's key at ${replyKey} px, the ask row's at ${askKey} px`
+  ).toBeLessThanOrEqual(1);
 });

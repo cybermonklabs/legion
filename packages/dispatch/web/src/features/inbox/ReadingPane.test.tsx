@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { ChangeDecorations } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -41,6 +41,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { SendStoppedError } from "../writes/keyed-write";
 import { APPROVAL_REQUEST_WORDS } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -840,6 +841,168 @@ test("an approval of two documents answers the ask at the revision shown", async
     view.unmount();
     getArtifactVersion.mockRestore();
     answerAsk.mockRestore();
+  }
+});
+
+test("an Inbox approval refreshes the project document list and reference card", async () => {
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
+  const spec = document({
+    approval: { latest_version: 4, state: "approved", version: 4 },
+    issue_key: null,
+    ref_key: "CORE/spec",
+    versions: [version(4)],
+  });
+  const verification = verificationDocument({
+    approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
+    issue_key: null,
+    ref_key: "CORE/verification-md",
+    versions: [version(1), version(2)],
+  });
+  const ask = {
+    ...twoDocumentApproval(),
+    artifact_id: spec.id,
+    document: { name: spec.name, project: spec.project, slug: spec.slug },
+    issue: undefined,
+    issue_key: null,
+  };
+  const projectList = ["project", spec.project, "artifacts"];
+  const referenceCard = ["artifact-ref", spec.ref_key];
+  const { answered, client, view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedDocument(client, spec, { 4: "# Spec\n\nThe spec.\n" });
+      seedDocument(client, verification);
+      client.setQueryData(projectList, [spec, verification]);
+      client.setQueryData(referenceCard, spec);
+    },
+  });
+  const invalidateQueries = spyOn(client, "invalidateQueries");
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answered).toEqual([ask.id]));
+    // The refresh's reads land before the stubs go, so none reaches the network.
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect({
+      projectList: client.getQueryState(projectList)?.isInvalidated,
+      referenceCard: client.getQueryState(referenceCard)?.isInvalidated,
+    }).toEqual({ projectList: true, referenceCard: true });
+    const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    const expected = [
+      ["inbox"],
+      ["projects"],
+      projectList,
+      referenceCard,
+      ["artifact-ref", verification.ref_key],
+      ["artifact", spec.id],
+      ["artifact", verification.id],
+      ["artifact-reviews", spec.id],
+      ["artifact-reviews", verification.id],
+    ];
+    expect(keys).toHaveLength(expected.length);
+    expect(keys).toEqual(expect.arrayContaining(expected));
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
+    invalidateQueries.mockRestore();
+  }
+});
+
+test("a form refusal is shown once when the lead document has an older copy of the request", async () => {
+  const words = "Verification is missing a check for the approval rule.";
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+    new ApiError(409, { code: "SPEC_FORM", error: words })
+  );
+  const ask = twoDocumentApproval();
+  const { view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedTwoDocuments(client);
+      seedDocument(
+        client,
+        document({
+          approval: {
+            ask_id: ask.id,
+            documents: [
+              { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+              {
+                artifact_id: "artifact-v",
+                name: "verification.md",
+                requested_version: 1,
+                version: 1,
+              },
+            ],
+            latest_version: 4,
+            state: "awaiting",
+          },
+          versions: [version(4)],
+        }),
+        { 4: "# Spec\n\nThe spec.\n" }
+      );
+    },
+  });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a stopped approval says it may have been recorded", async () => {
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new SendStoppedError());
+  const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Dispatch has not confirmed your approval: it may have been recorded. Pressing Approve again sends a new approval."
+    );
+    expect(screen.queryByText("Could not send your approval.")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a same-tick double click on Approve sends only one answer", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
+  const ask = twoDocumentApproval();
+  const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
+
+  try {
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await act(async () => {
+      approve.click();
+      approve.click();
+    });
+    await act(async () => answer.resolve({} as Ask));
+    await waitFor(() => expect(answered).toContain(ask.id));
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+  } finally {
+    view.unmount();
+    answer.resolve({} as Ask);
+    answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
   }
 });
 

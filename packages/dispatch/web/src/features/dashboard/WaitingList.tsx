@@ -296,14 +296,22 @@ export function WaitingList({
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p
-            className={`text-3xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            // The design language's three type sizes: the count and the heading beside it are
+            // the largest of them, 20 px, where a 30 px count and a 16 px heading made a fourth
+            // and a fifth (the design's Part 5, 21.2 rule 4; the triage's item 46).
+            className={`text-xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            data-dashboard-heading=""
             data-testid="dashboard-waiting-count"
             {...authorText}
           >
             {items.length}
           </p>
         )}
-        <h2 className={`text-base font-semibold ${pageInkText}`} {...pageChrome}>
+        <h2
+          className={`text-xl font-semibold ${pageInkText}`}
+          data-dashboard-heading=""
+          {...pageChrome}
+        >
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
@@ -318,10 +326,14 @@ export function WaitingList({
               // A question and an approval request are the one ask card, which draws the card's
               // own frame and its own content edge (`issue-page/AskRowCard`): a frame here would
               // nest a second one around those words, where the design draws one card's chrome
-              // (step 9's review, visual issue a #8; 21.2 rules 1 and 8). Every other item draws
-              // no frame of its own, so the list gives it this one.
+              // (step 9's review, visual issue a #8; 21.2 rules 1 and 8). A thread on an ask is
+              // that same card (`ThreadItem`'s `AskThreadItem`), so it draws none either (the
+              // triage's item 44). Every other item draws no frame of its own, so the list
+              // gives it this one.
               className={
-                item.kind === "question" || item.kind === "approval"
+                item.kind === "question" ||
+                item.kind === "approval" ||
+                (item.kind === "thread" && item.row.kind === "ask")
                   ? "min-w-0"
                   : `rounded-xl border p-3 ${pageHairBorder}`
               }

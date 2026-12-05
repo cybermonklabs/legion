@@ -115,10 +115,14 @@ export function AskBlockCard({
               /* The kind with its mark, as every other head draws it: "◆ Decision" (the
                  design's Part 2, 9.2 row 1; Part 5, 21.2 rules 1 and 7). Drawn as a bare word
                  it stood off the head's 28 px indent and said its kind by nothing but the
-                 word (`doc-block-ask-linux1622-1440x900.png`). */
+                 word (`doc-block-ask-linux1622-1440x900.png`). The word gives the pair its
+                 baseline (`self-baseline`), so on the header's one line it stands level with
+                 who asked and when: from the mark's 12 px glyph, at a 20 px default font the
+                 words beside it stood 2 px above "Decision" (`e2e/ask-header-sweep.e2e.ts`, a
+                 closed issue's answered block at 36rem). */
               <span className="inline-flex items-center gap-2">
                 <KindMark kind="decision" />
-                <strong className={textPrimaryOnSurface}>Decision</strong>
+                <strong className={`self-baseline ${textPrimaryOnSurface}`}>Decision</strong>
               </span>
             }
             more={ask === undefined ? undefined : <BlockAskMore ask={ask} owner={owner} />}

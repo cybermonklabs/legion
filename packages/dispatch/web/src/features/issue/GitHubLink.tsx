@@ -1,3 +1,4 @@
+import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -98,13 +99,11 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
   return [...newest.values()];
 }
 
-const GITHUB_REFERENCE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)\/?$/;
-
 /** Whether `link` is a GitHub pull request, read from its address as `GitHubLink` draws it: the
- *  server stores a link the CLI or an agent sends with no kind as `url`, so a pull request
- *  linked that way is told by its address alone. */
+ *  server stores a link the CLI or an agent sends with no kind as `url`, so a pull request linked
+ *  that way is told by its address alone. */
 export function isPullRequestLink(link: ExternalLink): boolean {
-  return safeExternalHref(link.url)?.match(GITHUB_REFERENCE)?.[3] === "pull";
+  return parseGitHubAddress(link.url)?.kind === "pull";
 }
 
 /** The page's own word for a pull request's state, inside `NoTooltips` (the design's 11.1 row
@@ -139,15 +138,15 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   const href = safeExternalHref(link.url);
-  const match = href?.match(GITHUB_REFERENCE) ?? null;
-  const isPullRequest = match?.[3] === "pull";
+  const address = parseGitHubAddress(link.url);
+  const isPullRequest = address?.kind === "pull";
   const githubReference = useQuery({
     ...GITHUB,
-    enabled: match !== null,
+    enabled: address !== undefined,
     queryKey: ["github-link", link.url],
     queryFn: async () => {
       const response = await api.githubRest(
-        `repos/${match?.[1]}/${match?.[2]}/${isPullRequest ? "pulls" : "issues"}/${match?.[4]}`
+        `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`
       );
       return (await response.json()) as GitHubReference;
     },
@@ -159,7 +158,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     enabled: headSHA !== undefined,
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
-      const repositoryPath = `repos/${match?.[1]}/${match?.[2]}`;
+      const repositoryPath = `repos/${address?.owner}/${address?.name}`;
       // Check runs first: a workflow run exists before its check runs, so every suite in the
       // check-run list is in the workflow-run list read after it.
       const allCheckRuns = await readEveryPage<CheckRun>(
@@ -207,7 +206,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       </span>
     );
   }
-  if (match === null) {
+  if (address === undefined) {
     return page === null ? (
       <a
         className={`inline-block max-w-[min(18ch,100%)] truncate text-sm underline sm:max-w-[min(32ch,100%)] ${linkText} ${linkHoverText}`}
@@ -226,8 +225,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       </a>
     );
   }
-  const repository = `${match[1]}/${match[2]}`;
-  const number = `#${match[4]}`;
+  const repository = `${address.owner}/${address.name}`;
+  const number = `#${address.number}`;
   // The reference (title, state) and the checks are separate lookups: a failed check-runs or
   // workflow-runs read shows the checks as unavailable, and never takes the title and state
   // already loaded.
@@ -245,8 +244,12 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       ? link.url
       : `${repository}${number}: ${reference.title}`;
   return (
+    // The parts wrap on both pages: today's page draws the link in the sidebar's column (the
+    // design's 11.2, Code), 312 px wide at 360 px and 384 px in the review margin, where the
+    // repository and number, the title, the state and the checks on one unbroken line ran past
+    // the column and the window (the layout rule's 2 and 4; `layout-rule.stub.e2e.ts`).
     <a
-      className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
+      className={`inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline ${page === null ? `${linkText} ${linkHoverText}` : pageInkText}`}
       href={href}
       title={tooltips ? linkTitle : undefined}
     >

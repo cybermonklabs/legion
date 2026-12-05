@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { plannerAgentRow } from "../threads/replies-fixture";
+import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { issueAsk } from "./inbox-fixture";
 
@@ -59,6 +59,24 @@ test("a phone strip's issue owner has one hidden floor measure and keeps its who
     expect(link.parentElement?.querySelector(':scope > [data-strip-size="I…"]')).toBeNull();
     // The title inside the link keeps its own minimum, the first character and an ellipsis.
     expect(link.querySelector('[data-strip-size="T…"]')).toHaveAttribute("aria-hidden", "true");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a phone strip keeps an opening emoji whole in the owner's floor and in the title's one-character minimum", () => {
+  const view = render(
+    <MemoryRouter>
+      <AskOwnerLink fitStrip owner={{ issue: { key: "🚀 Launch", title: "🚀 Lift-off" } }} />
+    </MemoryRouter>
+  );
+  try {
+    const sizes = [...view.container.querySelectorAll("[data-strip-size]")].map((measure) =>
+      measure.getAttribute("data-strip-size")
+    );
+    // The title's own measures (`StripText`) stand inside the link, before the owner's floor
+    // (`StripTitle`), which is the cell's one measure.
+    expect(sizes).toEqual(["🚀…", "🚀 Lift-off", "🚀 L…"]);
   } finally {
     view.unmount();
   }
@@ -205,6 +223,48 @@ test("an Inbox row read from a server that writes no status draws no status icon
       <InboxOwnerLink
         ask={issueAsk({ issue: { assignee: "alice", key: "CORE-12", title: "Fix the thing" } })}
         rowOwner
+      />
+    </MemoryRouter>
+  );
+  try {
+    expect(view.container.querySelector("[data-status-icon]")).toBeNull();
+    expect(view.getByRole("link").textContent).toContain("CORE-12");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A Reply row's issue draws its status the same way, where the replies read carries it, so the
+// reply row's key stands on the column of the ask rows' keys (the Inbox list's item 2). The
+// status is optional on the row too: a row from a server that writes no status draws the key
+// and the title alone.
+
+test("a Reply row whose issue carries a status draws that status's icon before the key", () => {
+  const view = render(
+    <MemoryRouter>
+      <ThreadOwnerLine
+        className=""
+        thread={replyRow("t1", {
+          issue: { key: "CORE-12", status: "in_progress", title: "Fix the thing" },
+        })}
+      />
+    </MemoryRouter>
+  );
+  try {
+    const icon = view.container.querySelector("[data-status-icon]");
+    expect(icon?.getAttribute("data-status-icon")).toBe("in_progress");
+    expect(view.getByRole("link").textContent).toContain("CORE-12");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a Reply row read from a server that writes no status draws no status icon", () => {
+  const view = render(
+    <MemoryRouter>
+      <ThreadOwnerLine
+        className=""
+        thread={replyRow("t1", { issue: { key: "CORE-12", title: "Fix the thing" } })}
       />
     </MemoryRouter>
   );

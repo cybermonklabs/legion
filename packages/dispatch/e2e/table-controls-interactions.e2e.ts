@@ -1,5 +1,9 @@
 /** The shared table controls under a reader's pointer or keyboard: where chips and pickers draw,
- *  how their panels scroll, and where focus goes when a control or selected row disappears. */
+ *  how their panels scroll, and where focus goes when a control or selected row disappears.
+ *
+ *  @stack real seeds enough live rows to fill and scroll the lists and their pickers, then checks
+ *  focus and layout as writes, held reads, and live updates change the rows and controls the
+ *  reader can reach */
 import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
 import type { Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
@@ -35,13 +39,15 @@ import {
   listOf,
   listTrigger,
   openFilterPanel,
+  openViewField,
   pickFromList,
   rowControls,
+  viewFieldRow,
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { drawer, openDrawerRow, peekTrigger, seedAsk } from "./inbox-drawer";
-import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
+import { hidePhoneOptions, openFilterFields, phoneOptions, showPhoneOptions } from "./inbox-filter";
 import {
   askCard,
   askControls,
@@ -57,7 +63,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, isThreadRow, seedCommentThread } from "./inbox-threads";
-import { drawnIds } from "./inbox-view";
+import { drawnIds, openField } from "./inbox-view";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
 import { focusThePage } from "./issue-page-g";
@@ -118,6 +124,40 @@ async function seedLongInbox(): Promise<void> {
 const NINE_NARROWINGS =
   "/?priority=P0,P1,P2&urgency=blocking,high,med&type=question,approval&project=CORE";
 
+/** The narrowings once repeated as chips in Filter now stand as checked choices in each field
+ * (panels design, F14). Read every one through its field, and keep the old census and whole-word
+ * checks. The default You is not an extra narrowing; an explicit Everyone is one. */
+async function expectInboxNarrowings(page: Page, count: number, where: string): Promise<void> {
+  const panel = await openFilterFields(page);
+  const address = new URL(page.url()).searchParams;
+  let found = 0;
+  for (const field of ["priority", "urgency", "type", "project", "assignee"]) {
+    if (field === "assignee" && !address.has("assignee")) continue;
+    const options = await openField(page, field);
+    const selected = options.getByRole("option", { selected: true });
+    if (field === "assignee" && address.get("assignee") === "everyone") {
+      await expect(panel.getByRole("button", { name: "Filter by assignee" })).toContainText(
+        "Everyone"
+      );
+      found++;
+    } else {
+      found += await selected.count();
+      // The field opened above, and its selected choices follow the address already loaded.
+      for (const choice of await selected.all()) {
+        await choice.scrollIntoViewIfNeeded();
+        const cut = await choice.evaluate((node) => {
+          const words = node.querySelector(".truncate");
+          return words !== null && words.scrollWidth > words.clientWidth + 1;
+        });
+        expect(cut, `${where}: a selected ${field} value is cut short`).toBe(false);
+      }
+    }
+    await page.keyboard.press("Escape");
+    await expect(options).toHaveCount(0);
+  }
+  expect(found, `${where}: the fields do not list all ${count} narrowings`).toBe(count);
+}
+
 // SLOW(>=2s): twenty-two seeded questions, read at three widths with and without nine narrowings.
 // R8: the chips stand in the bar's one line, which never grows. From 640 px of the bar's width
 // the line draws the chips that fit and one `+N more` for the rest; below it no chip stands in
@@ -148,8 +188,13 @@ test("however many narrowings are on, the Inbox's bar stays one line at every wi
 
     await page.goto(NINE_NARROWINGS);
     await expect(firstRow).toBeVisible();
-    await showPhoneOptions(page);
-    await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
+    if (hasReadingPane(page)) {
+      await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
+    } else {
+      await expect(
+        row.getByRole("button", { exact: true, name: "Inbox options" })
+      ).toHaveAccessibleDescription("9 active filters");
+    }
     // Filter's count was waited for above, so the bar is drawn, and its width follows the
     // viewport this turn set at its top.
     const width = await row.evaluate((node) => node.getBoundingClientRect().width);
@@ -174,13 +219,11 @@ test("however many narrowings are on, the Inbox's bar stays one line at every wi
         control(row, CONTROL.chip),
         `${at}: chips stand in the narrow bar's line`
       ).toHaveCount(0);
-      const panel = await openFilterPanel(page, main);
-      await expect(
-        panel.getByRole("button", { name: REMOVE_CHIP }),
-        `${at}: the Filter panel does not list the nine narrowings`
-      ).toHaveCount(9);
-      await closeControlPanel(main);
-      split = "no chip in the line, nine in the Filter panel";
+      const panel = await openFilterFields(page);
+      await expectInboxNarrowings(page, 9, at);
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      split = "no chip in the line, nine values in the Filter fields";
     }
     // Nothing in the bar scrolls sideways. The chips were read above from a settled line, so
     // the boxes read here are the narrowed bar's.
@@ -322,10 +365,15 @@ const READING_WIDTHS = [
  *  lists every chip there, is read by `k-bar`. */
 async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   const page = row.page();
-  await showPhoneOptions(page);
-  await expect(
-    control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger)
-  ).toHaveAccessibleName(/^Filters? · \d+$/);
+  if (hasReadingPane(page)) {
+    await expect(
+      control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger)
+    ).toHaveAccessibleName(/^Filters? · \d+$/);
+  } else {
+    await expect(
+      row.getByRole("button", { exact: true, name: "Inbox options" })
+    ).toHaveAccessibleDescription(/^\d+ active filters?$/);
+  }
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
@@ -691,6 +739,57 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
       // A narrow bar puts removal controls in the Filter panel. Check both directions of
       // the focus transfer and remove the last chip to check the transfer to the first field.
       const barWidth = await row.evaluate((node) => node.getBoundingClientRect().width);
+      if (surface.name === "Inbox" && !hasReadingPane(page)) {
+        await expect(
+          row.getByRole("button", { name: "Inbox options", exact: true })
+        ).toHaveAccessibleDescription("9 active filters");
+        await expect(chips, `${where}: chips stand in the narrow bar's line`).toHaveCount(0);
+        await expect(row.getByRole("button", { name: "Clear filters", exact: true })).toHaveCount(
+          0
+        );
+        const filters = await openFilterFields(page);
+        await expectInboxNarrowings(page, surface.chips, where);
+        for (const field of ["priority", "urgency", "type", "project"]) {
+          const options = await openField(page, field);
+          const selected = options.getByRole("option", { selected: true });
+          // Every narrowing was read through its field above, so this selected count is settled.
+          let remaining = await selected.count();
+          for (let turn = 0; remaining > 0; turn++) {
+            const choice = turn === 0 ? selected.last() : selected.first();
+            // The choice is one of the selected rows counted above; its name is drawn with it.
+            const label = await choice.getAttribute("aria-label");
+            if (label === null)
+              throw new Error(`${where}: the selected ${field} choice has no name`);
+            const value = label.split(",")[0] ?? "";
+            const keptChoice = options.getByRole("option", { name: new RegExp(`^${value},`) });
+            await keptChoice.focus();
+            await page.keyboard.press(turn === 1 ? "Space" : "Enter");
+            await expect(keptChoice, `${where}: the narrowing stayed on`).toHaveAttribute(
+              "aria-selected",
+              "false"
+            );
+            await expect(selected).toHaveCount(--remaining);
+            await expect(
+              keptChoice,
+              `${where}: unticking a field value lost its focus`
+            ).toBeFocused();
+            const sight = await keptChoice.evaluate(shownOf);
+            expect(
+              sight.shown,
+              `${where}: the unticked choice holds focus out of sight`
+            ).toBeGreaterThanOrEqual(sight.width - 1);
+          }
+          await page.keyboard.press("Escape");
+          await expect(filters.getByRole("button", { name: `Filter by ${field}` })).toBeFocused();
+        }
+        await expect(
+          filters.getByRole("button", { name: "Clear filters", exact: true })
+        ).toHaveCount(0);
+        await expect(filters, `${where}: the panel shut as its last narrowing went`).toHaveCount(1);
+        await page.keyboard.press("Escape");
+        await expect(filters).toHaveCount(0);
+        continue;
+      }
       if (barWidth < NARROW_BELOW) {
         if (surface.name === "Inbox") await showPhoneOptions(page);
         const trigger = control(rowControls(main), CONTROL.panelTrigger);
@@ -1414,12 +1513,9 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     await page.setViewportSize(size);
     const at = `${size.width}x${size.height}`;
 
-    // The Inbox's Mark all read, an item of the bar's More, goes once nothing is left unread. In
-    // the wide bar More held it alone and goes with it, handing the focus to the next control in
-    // its place, the bar's main action New message (R6); on a phone it stands in the panel Inbox
-    // options opens, which stays, and the focus goes to the next control in its place there,
-    // View. A thread of its own at each width, since the press at the first marks the first one
-    // read.
+    // In the wide bar, More goes with its last action and hands focus to New message. In the
+    // phone's field list Mark all read is last, so its removal hands focus to Thread order,
+    // the preceding field. A new unread thread at each width makes both removals observable.
     let where = `Inbox at ${at}`;
     const thread = await createIssue({ project: "CORE", title: `Nightly mirror at ${at}` });
     await seedCommentThread(thread.key, "Is the nightly job still at 02:00?", "It moved to 03:00.");
@@ -1456,8 +1552,8 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       await focusOn(
         where,
         "Enter on Mark all read",
-        page.getByRole("dialog", { name: "Inbox options" }).getByRole("button", { name: "View" }),
-        "View in Inbox options"
+        viewFieldRow(phoneOptions(page), "Thread order"),
+        "Thread order in Inbox options"
       );
     } else if (narrowAt) {
       await focusOn(where, "Enter on Mark all read", moreOfBar, "More");
@@ -1652,7 +1748,7 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
 // draws again the control it was made on: the Inbox's reading column at 1440, and the project
 // List, the Delivery page and the Artifacts tab at 1440 and 390.
 // `@firefox` and `@webkit`: a focused control taken away fires no `focusout` in these engines, the
-// clause of `playwright.config.ts` on a focused control taken away.
+// clause of `e2e/README.md`, "The Playwright configuration", on a focused control taken away.
 test("no page-own press on the project List, the Delivery page, the Artifacts tab or the Inbox's reading column drops the keyboard focus onto the page, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -1790,9 +1886,9 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
 // pick closed by Tab or Shift+Tab out of its text box leaves the focus on its trigger, on a page
 // and in a dialog (round 12). `@firefox` and `@webkit`: each engine keeps a Tab order of its own -
 // a stop for each field of a date box, one for a radio group - and the panel follows the engine's,
-// the clause of `playwright.config.ts` on the engine's own Tab order; and each engine takes the
-// focus out of a text box the close removes in its own way, the clause on how the engine takes
-// the focus out of one on Tab.
+// the clause of `e2e/README.md`, "The Playwright configuration", on the engine's own Tab order;
+// and each engine takes the focus out of a text box the close removes in its own way, the clause
+// on how the engine takes the focus out of one on Tab.
 test("Tab and Escape never leave a panel for the page behind it, in a dialog or on a page @firefox @webkit", async ({
   page,
 }) => {
@@ -1839,7 +1935,9 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   await viewTrigger.click();
   const viewMenu = page.getByRole("dialog", { name: "View" });
   await expect(viewMenu).toHaveCount(1);
-  const lastChoice = viewMenu.getByRole("group").last().locator('input[type="radio"]:checked');
+  const lastChoice = (await openViewField(viewMenu, "Thread order")).locator(
+    'input[type="radio"]:checked'
+  );
   await tabOutOf(lastChoice);
   await expect(
     viewMenu,
@@ -1968,7 +2066,7 @@ test("the search bar's key over an open shared panel closes the panel first, and
 // scroll was pushed back at each step, and a Tab onto a control below the cut scrolled it into
 // view only for the clamp to hide it again. `@firefox` and `@webkit`: each engine lays out a
 // scroll box, lands a wheel step's scroll and clamps its scroll its own way, the clause of
-// `playwright.config.ts` on how the engine lays out a scroll box.
+// `e2e/README.md`, "The Playwright configuration", on how the engine lays out a scroll box.
 test("a filter panel cut to a short window scrolls to its last control @firefox @webkit", async ({
   page,
 }) => {
@@ -1978,6 +2076,8 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
   const main = page.getByTestId("main-content");
   const trigger = control(controlRow(main), CONTROL.panelTrigger);
   const panel = await openFilterPanel(page, main);
+  // The compact fields fit when closed. Open Priority so this still reads a cut, scrolling panel.
+  await panel.getByRole("button", { name: "Filter by priority" }).click();
   const measured = await panel.evaluate((node) => ({
     client: node.clientHeight,
     cut: (node as HTMLElement).style.maxHeight,
@@ -2042,7 +2142,7 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
 // architect's rule of 2026-11-19 (13:0xZ): a loss the reader did not cause never lands in a field
 // that takes typed text. A focused control taken away, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus
-// row (e2e/playwright.config.ts).
+// row (e2e/README.md, "The Playwright configuration").
 test("an ask withdrawn while the reader types its answer in the Inbox's list takes none of their next keys as text @firefox @webkit", async ({
   page,
 }) => {
@@ -2157,7 +2257,7 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
 // The architect's rule of 2026-11-19: a loss the reader did not cause moves the focus into no
 // other row of a list. A focused control taken away, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/playwright.config.ts).
+// (e2e/README.md, "The Playwright configuration").
 test("a Conversation turn resolved elsewhere while its Reply holds the focus hands the focus into no other turn @firefox @webkit", async ({
   page,
 }) => {
@@ -2221,7 +2321,8 @@ test("a Conversation turn resolved elsewhere while its Reply holds the focus han
 // next card's controls for controls in the same card. A remote removal leaves focus on the body,
 // but in an open modal dialog, which takes it itself; so it lands in no card. A focused control
 // taken away, for which Firefox and WebKit fire no `focusout`: the clause of the `webkit` and
-// `firefox` projects that names the page-own focus row (e2e/playwright.config.ts).
+// `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
 test("a pinned card unpinned on another device while its Unpin holds the focus hands the focus into no other card @firefox @webkit", async ({
   page,
 }) => {
@@ -2309,7 +2410,7 @@ test("a pinned card unpinned on another device while its Unpin holds the focus h
 // (open-items.md, "The replacement rule, narrowed"): in the reading column the focus goes to the
 // column's own focus stop, whoever caused the loss. A focused control taken away, for which
 // Firefox and WebKit fire no `focusout`: the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/playwright.config.ts).
+// names the page-own focus row (e2e/README.md, "The Playwright configuration").
 test("a Snooze pick in the reading column's head takes none of the reader's next keys as text @firefox @webkit", async ({
   page,
 }) => {
@@ -2361,8 +2462,8 @@ test("a Snooze pick in the reading column's head takes none of the reader's next
 // column's selection rather than the focus, so there it is the selection that must not move.
 // No engine tag: the rule reads the element the key is pressed on, which is the focused element in
 // every engine, and the row reads that the focus is on the menu's radio before it presses `j`, so
-// another engine would repeat what Chromium shows (`playwright.config.ts`, the comment above
-// `tagged`).
+// another engine would repeat what Chromium shows (e2e/README.md, "The Playwright configuration",
+// the paragraph of `phoneTagged`).
 test("a page's single-key shortcuts do not act from inside an open panel", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   // Written one after another, since each takes the last place of the one order.
@@ -2376,6 +2477,13 @@ test("a page's single-key shortcuts do not act from inside an open panel", async
     await trigger.focus();
     await page.keyboard.press("Enter");
     await expect(menu).toHaveCount(1);
+    // The Inbox's choices stand behind their rows; other pages still show their radios at once.
+    const sort = viewFieldRow(menu, "Sort");
+    // The open menu was counted above, and it draws its section rows with it.
+    if (await sort.count()) {
+      await expect(sort).toBeFocused();
+      await page.keyboard.press("Enter");
+    }
     await expect(menu.getByRole("radio").first()).toBeFocused();
   };
   /** Presses `j` and reads, two frames later, whether the focus is still in the View menu and
@@ -3120,10 +3228,14 @@ test("every list of options a reader picks from holds a text box that narrows it
       if (boxes === 1) {
         await expect(box, `${at}: the open list left the focus outside its text box`).toBeFocused();
         if ((page.viewportSize()?.width ?? Number.POSITIVE_INFINITY) < 1280) {
+          // Under a finger the box keeps the 16 px floor `styles.css` gives a field below 80 rem,
+          // the guard that keeps a phone's browser from zooming into it as it takes the focus;
+          // under a mouse it is the design's 14 px (INFRA-6758's second picture round, item 62).
+          const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
           expect(
             await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
-            `${at}: the list's text box is not an input of 16 px`
-          ).toBe("INPUT 16px");
+            `${at}: the list's text box is not an input of ${coarse ? "16 px under a finger" : "14 px under a mouse"}`
+          ).toBe(coarse ? "INPUT 16px" : "INPUT 14px");
         }
         // A row that takes the typed text as it is (the Repository list's `Use "…"`, a single
         // pick's `onCreate`, drawn with a leading `+`) is no option the list holds.
@@ -3499,8 +3611,9 @@ test("a picked value too long for its list's trigger ends in an ellipsis before 
 // and Escape closes the list and gives the focus back to the trigger. Escape unmounts the
 // portalled list while its text box holds the focus, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/playwright.config.ts). By a press of Enter and by a click, at 1440 and 390: the panel
-// stands whole in the window, its text box holds the focus, and Escape returns it to the trigger.
+// (e2e/README.md, "The Playwright configuration"). By a press of Enter and by a click, at 1440 and
+// 390: the panel stands whole in the window, its text box holds the focus, and Escape returns it to
+// the trigger.
 test("Edit priorities opens its list in view with the focus in its text box, and Escape gives the focus back, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -3617,7 +3730,7 @@ test("Edit priorities opens its list in view with the focus in its text box, and
 // above the list in its commit, so the landing's row stands
 // where the row marked last stood. A focused control taken away, for which Firefox and WebKit
 // fire no `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own
-// focus row (e2e/playwright.config.ts).
+// focus row (e2e/README.md, "The Playwright configuration").
 // Measure after the marked rows disappear because removing them moves the destination.
 // The next row itself takes focus. Measure the scroll from the visible edge, not the root's
 // bottom scroll padding, which exists for the page footer.
@@ -3877,7 +3990,8 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
 // position, or that of a box that clips it, differs from what it was at the last read that found
 // it in sight (`focus-place.ts`'s `readSight`), so a move of the page's own draw is handed on.
 // Its engines: a focused control taken away with a parent, for which WebKit fires no `focusout`:
-// the clause of the `webkit` project that names the page-own focus row (e2e/playwright.config.ts).
+// the clause of the `webkit` project that names the page-own focus row (e2e/README.md, "The
+// Playwright configuration").
 test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -4189,11 +4303,15 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     }
     // The List's bar and the Inbox's are on the slots (R8): below 640 px of the bar's width no
     // chip stands in its line, and the trigger's badge stands for every narrowing.
-    await expect(
-      control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
-      `${at}: the trigger does not count the narrowings`
-    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 17" : "Filters · 9");
-    if (name === "Inbox") await hidePhoneOptions(page);
+    if (name === "Inbox") {
+      await expectInboxNarrowings(page, 17, at);
+      await hidePhoneOptions(page);
+    } else {
+      await expect(
+        control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
+        `${at}: the trigger does not count the narrowings`
+      ).toHaveAccessibleName("Filters · 9");
+    }
     await expect(
       control(row, CONTROL.chip),
       `${at}: chips stand in the narrow bar's line`
@@ -4260,7 +4378,8 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
 // 390 from 445 px to 0, though it can scroll to 1650 px. The architect's ruling of 2026-11-21
 // 17:0xZ: a row the reader's own press takes away frees its whole height and nothing scrolls. A
 // focused control taken away, for which Firefox and WebKit fire no `focusout`: the clause of the
-// `webkit` and `firefox` projects that names the page-own focus row (e2e/playwright.config.ts).
+// `webkit` and `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
 test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -4390,7 +4509,7 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @f
 // as forty paragraphs, so the column overflows the 900 px window, and the row fails where the
 // column cannot scroll. The same press takes away the focused Dismiss, so the same clause of the
 // `webkit` and `firefox` projects as the row above: the page-own focus row
-// (e2e/playwright.config.ts).
+// (e2e/README.md, "The Playwright configuration").
 test("a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @firefox @webkit", async ({
   page,
 }) => {
@@ -4465,7 +4584,8 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
 // the focus the decline took, so the row reads the landing at 1440 alone. A focused control
 // disabled under the press, which each engine moves to the body at its own time, and a focused
 // control taken away, for which Firefox and WebKit fire no `focusout`: the clause of the `webkit`
-// and `firefox` projects that names the page-own focus row (e2e/playwright.config.ts).
+// and `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
 test("the Inbox's Decline dialog keeps the keyboard focus inside itself while its write is out, and the reading column keeps it on a control after it lands @firefox @webkit", async ({
   page,
 }) => {
@@ -4584,7 +4704,7 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
 // out is held through components/held-press.ts, never natively disabled, so it keeps the keyboard
 // focus (its own doc comment). A focused control disabled under the press, which each
 // engine moves to the body at its own time: the clause of the `webkit` and `firefox` projects that
-// names the page-own focus row (e2e/playwright.config.ts).
+// names the page-own focus row (e2e/README.md, "The Playwright configuration").
 test("the Inbox card's Referenced by Retry keeps the keyboard focus while its read is out @firefox @webkit", async ({
   page,
 }) => {
@@ -4690,7 +4810,7 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
 // doc comment). A focused control disabled under the press, which each engine moves to the body
 // at its own time, and Confirm taken away with its dialog, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
-// (e2e/playwright.config.ts).
+// (e2e/README.md, "The Playwright configuration").
 test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard focus on a control of the card while their write is out @firefox @webkit", async ({
   page,
 }) => {
@@ -4800,7 +4920,8 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
 // has gone is not read: the round-14 row's check that it lands in the form read a landing the
 // page's focus rescue made, and it left with the rescue (dispatch://INFRA-5564). A focused
 // control taken away, for which Firefox and WebKit fire no `focusout`: the clause of the
-// `webkit` and `firefox` projects that names the page-own focus row (e2e/playwright.config.ts).
+// `webkit` and `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
 test("Change answer opens the answer form with its first choice whole in the window, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -4881,7 +5002,7 @@ test("Change answer opens the answer form with its first choice whole in the win
 // the reader walks with the arrows shows the option it marks active, as the select it replaced
 // did (the round's item 6: every option of an open list can be reached).
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
 test("the issue header's Status list keeps the option its arrows mark active wholly inside the list's box, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -5004,7 +5125,7 @@ test("the issue header's Status list keeps the option its arrows mark active who
 // focused control away and drops the focus onto the body, where its code arms a hand-off, fails
 // (the architect's ruling of 2026-11-23 21:2xZ, open-items.md, "#3729 sheds the rescue").
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
 test("a second Enter on the held Snooze selected asks leaves the focus where the pick alone puts it once the snooze lands and the bar goes, never on the body @firefox @webkit", async ({
   page,
 }) => {
@@ -5141,63 +5262,59 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 // On a narrow bar the removal controls are in Filter. Seed enough chips to require vertical
 // scrolling so the test catches clipping below the panel's visible edge.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
-// SLOW(>=2s): twenty-two seeded questions, ten narrowings, and the Filter panel walked chip by chip.
-test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox @webkit", async ({
+// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
+// SLOW(>=2s): twenty-two seeded questions, ten narrowings, and the field list walked by Tab.
+test("each field the Tab key reaches in the Inbox's Filter sheet stands wholly inside its visible box while it scrolls, at 390 @firefox @webkit", async ({
   page,
 }) => {
   await seedLongInbox();
-  await page.setViewportSize({ height: 664, width: 390 });
+  // The field list is shorter than the old chip list. Keep the short-window scrolling case.
+  await page.setViewportSize({ height: 360, width: 390 });
   const main = page.getByTestId("main-content");
   const row = controlRow(main);
-  const trigger = control(rowControls(main), CONTROL.panelTrigger);
-  // Three priorities, three urgencies, two kinds, the one project and everyone's asks, a chip
-  // each, over the seventeen questions they keep in the needs-you section; neither the text nor
-  // the switch's choice draws one.
+  const trigger = row.getByRole("button", { exact: true, name: "Inbox options" });
+  // Three priorities, three urgencies, two kinds, the one project and everyone's asks: ten
+  // narrowings over seventeen questions. Neither the text nor the switch adds a narrowing.
   await page.goto(
     "/?section=needs-you&q=Item&assignee=everyone&priority=P0,P1,P2&urgency=blocking,high,med&type=question,approval&project=CORE"
   );
   await showPhoneOptions(page);
   expect(
-    await chipsLeaveLine(row, "390x664"),
-    "390x664: the Inbox's bar is 640 px wide or wider"
+    await chipsLeaveLine(row, "390x360"),
+    "390x360: the Inbox's bar is 640 px wide or wider"
   ).toBe(true);
   await expect(
     trigger,
-    "390x664: the trigger does not count the ten narrowings"
-  ).toHaveAccessibleName("Filter · 10");
-  // Opened from the keyboard, the panel takes the focus onto its first control, its first chip.
-  await trigger.focus();
-  await page.keyboard.press("Enter");
-  const panel = page.getByRole("dialog", { name: "Filter" });
-  await expect(
-    panel.getByRole("button", { name: REMOVE_CHIP }),
-    "390x664: the Filter panel does not list every narrowing"
-  ).toHaveCount(10);
-  // The count of listed chips was waited for above, so the names read here are the whole list.
-  const listed = await chipNames(panel);
+    "the trigger does not count the ten narrowings"
+  ).toHaveAccessibleDescription("10 active filters");
+  const panel = await openFilterFields(page);
+  await expectInboxNarrowings(page, 10, "390x360");
+  // The fields replace the panel's repeated chips, with every narrowing checked inside them.
+  const listed = ["priority", "urgency", "type", "project", "assignee"].map(
+    (field) => `Filter by ${field}`
+  );
+  await panel.getByRole("button", { exact: true, name: listed[0] }).focus();
   const standing: {
     name: string;
     above: number;
     below: number;
     left: number;
     right: number;
-    chip: string;
+    field: string;
     box: string;
     scrolled: number;
   }[] = [];
   for (const [index, name] of listed.entries()) {
-    const chip = panel.getByRole("button", { exact: true, name });
-    // The panel opens with the focus on its first chip, and each Tab moves it to the next.
+    const field = panel.getByRole("button", { exact: true, name });
+    // Each Tab moves from one field to the next.
     if (index > 0) await page.keyboard.press("Tab");
     await expect(
-      chip,
-      `390x664: the Tab key did not bring the focus to "${name}" in the Filter panel`
+      field,
+      `390x360: the Tab key did not bring the focus to "${name}" in the Filter sheet`
     ).toBeFocused();
-    // The browser scrolls the panel to the chip as the focus moves onto it, so the boxes read
-    // once the chip holds the focus are where they settle: Firefox's stood the same 600 ms later.
+    // Focus scrolls the field into view. Measure it inside every edge of the sheet.
     // The visible box is the panel's padding box, cut by the window.
-    const reading = await chip.evaluate((node) => {
+    const reading = await field.evaluate((node) => {
       const holder = node.closest('[role="dialog"]') ?? document.documentElement;
       const frame = holder.getBoundingClientRect();
       const top = Math.max(0, frame.top + holder.clientTop);
@@ -5210,28 +5327,28 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
         below: Math.max(0, own.bottom - bottom),
         left: Math.max(0, left - own.left),
         right: Math.max(0, own.right - right),
-        chip: `${Math.round(own.top)}-${Math.round(own.bottom)} px down, ${Math.round(own.left)}-${Math.round(own.right)} px across`,
+        field: `${Math.round(own.top)}-${Math.round(own.bottom)} px down, ${Math.round(own.left)}-${Math.round(own.right)} px across`,
         box: `${Math.round(top)}-${Math.round(bottom)} px down, ${Math.round(left)}-${Math.round(right)} px across`,
         scrolled: Math.round(holder.scrollTop),
       };
     });
     standing.push({ name, ...reading });
   }
-  await test.info().attach("the Filter panel's chips walked by the Tab key at 390x664", {
+  await test.info().attach("the Filter sheet's fields walked by the Tab key at 390x360", {
     body: standing
       .map(
-        ({ name, chip, box, scrolled }) => `${name}: ${chip}, box ${box}, scrolled ${scrolled} px`
+        ({ name, field, box, scrolled }) => `${name}: ${field}, box ${box}, scrolled ${scrolled} px`
       )
       .join("\n"),
     contentType: "text/plain",
   });
-  // The row is about chips that start out of sight, so a panel that never scrolled read none.
+  // The row must exercise controls that start out of sight.
   expect(
     Math.max(...standing.map(({ scrolled }) => scrolled)),
-    `390x664: the Filter panel never scrolled while the Tab key walked ${listed.join(", ")}`
+    `390x360: the Filter sheet never scrolled while the Tab key walked ${listed.join(", ")}`
   ).toBeGreaterThan(0);
   // A pixel of rounding either way is no cut.
-  const cut = standing.flatMap(({ name, above, below, left, right, chip, box, scrolled }) => {
+  const cut = standing.flatMap(({ name, above, below, left, right, field, box, scrolled }) => {
     const sides = [
       [above, "above"],
       [below, "below"],
@@ -5244,12 +5361,10 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
     return out.length === 0
       ? []
       : [
-          `390x664: "${name}" holds the focus with ${out.join(" and ")} the panel's visible box (the chip at ${chip}, the box at ${box}, the panel scrolled ${scrolled} px)`,
+          `390x360: "${name}" holds the focus with ${out.join(" and ")} the panel's visible box (the field at ${field}, the box at ${box}, the panel scrolled ${scrolled} px)`,
         ];
   });
-  // R1, R8 and the keyboard's own promise in ControlRow.tsx: below 640 px every chip is one the
-  // Filter panel lists at its top and the Tab key reaches whole, so a keyboard reader sees which
-  // narrowing Enter takes off.
+  // R1 and R8 still require the control a keyboard reader reaches to be wholly in sight.
   expect(cut, cut.join("; ")).toEqual([]);
 });
 
@@ -5275,9 +5390,9 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 // The panel stays open after its last chip is removed. Check its first field after the list's
 // scroll settles so a later scroll cannot leave the focused control out of view.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-25 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): twenty-three seeded rows, and two presses at 390 px waiting out the list's redraw.
-test("taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @firefox @webkit", async ({
+test("taking off the Inbox's only narrowing in its field at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters in the bar @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -5299,9 +5414,9 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
   }
   const main = page.getByTestId("main-content");
   const row = controlRow(main);
-  const trigger = control(rowControls(main), CONTROL.panelTrigger);
-  const panel = page.getByRole("dialog", { name: "Filter" });
-  const chip = panel.getByRole("button", { name: REMOVE_CHIP });
+  const trigger = row.getByRole("button", { exact: true, name: "Inbox options" });
+  const panel = phoneOptions(page);
+  const choice = panel.getByRole("option", { name: /^Question,/ });
   const clear = row.getByRole("button", { exact: true, name: "Clear filters" });
   const rows = page.locator("[data-inbox-row]");
   const threads = page.locator('[data-inbox-row^="reply:"]');
@@ -5344,13 +5459,12 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
     });
   const wrong: string[] = [];
   for (const offset of [30, 0]) {
-    const where = `Inbox at 390x664, the window at ${offset} px, Enter on the only chip`;
+    const where = `Inbox at 390x664, the window at ${offset} px, Enter on the only chosen value`;
     await page.goto("/?group=none&type=question");
-    await showPhoneOptions(page);
     await expect(
       trigger,
       `${where}: the trigger does not count one narrowing`
-    ).toHaveAccessibleName("Filter · 1");
+    ).toHaveAccessibleDescription("1 active filter");
     await expect(rows.nth(12), `${where}: the list is no longer than the window`).toBeAttached();
     await expect(threads, `${where}: the narrowing lists a thread`).toHaveCount(0);
     // R8: below 640 px of the bar's width no Clear filters stands beside the trigger.
@@ -5359,17 +5473,26 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
     );
     await expect(clear, `${where}: Clear filters stands in the narrow bar`).toHaveCount(0);
     await page.evaluate((top) => window.scrollTo(0, top), offset);
-    // The trigger is focused where it stands, so the focus itself scrolls nothing; Enter opens
-    // the panel with the focus on its first control, the only chip.
+    // Open the sheet, then Type's choices. The narrowing is its checked Question choice.
     await trigger.evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }));
     await page.keyboard.press("Enter");
-    await expect(chip, `${where}: the Filter panel does not list the one narrowing`).toHaveCount(1);
-    await expect(chip, `${where}: the Filter panel opened with the focus elsewhere`).toBeFocused();
+    await panel.getByRole("button", { exact: true, name: "Filter by type" }).click();
+    await expect(choice, `${where}: Type does not hold the narrowing`).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await choice.focus();
+    await expect(choice).toBeFocused();
     // Where the window stands just before the press, read once it has held still after the
     // scroll and the open above; it is only reported, never branched on.
     const before = await settledScrollTop(page);
     await page.keyboard.press("Enter");
-    await expect(chip, `${where}: the narrowing stayed on`).toHaveCount(0);
+    await expect(choice, `${where}: the narrowing stayed on`).toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
+    await expect(choice, `${where}: unticking the last value lost focus`).toBeFocused();
+    await expect(panel.getByRole("button", { name: "Clear filters", exact: true })).toHaveCount(0);
     await expect(threads, `${where}: the list did not draw the threads again`).toHaveCount(3);
     // The commit that drew the threads ran the panel's hand-off and the list's anchor in its
     // layout effects, so the window is read once it has held still after them; it is only
@@ -5411,7 +5534,7 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
 // (the architect's ruling of 2026-11-24 08:07Z on round 25's Status row): the shared list shows the
 // option it marks active, on every list it draws.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-26 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("the shared list keeps the option it marks active wholly inside its box when a typed word narrows it and when the word is cleared, in the issue header's Status and the project List's Labels filter, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
@@ -5568,7 +5691,7 @@ test("the shared list keeps the option it marks active wholly inside its box whe
 // the engine keeps clear of the root's `scroll-padding-bottom: 5rem`, which main sets below
 // 1280 px for the review sheet at the foot of the screen (web/src/styles.css:415).
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-27 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): forty issues and thirty asks seeded, and three Clear selection presses read once the window settles.
 test("at 390 the selection bar's return to the row marked last, with its checkbox cut by the window's bottom edge, scrolls the window no further than the cut, on the project List and the Inbox, as it does with the checkbox cut by the window's top edge @firefox @webkit", async ({
   page,
@@ -5742,7 +5865,7 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
 // Clip the row rather than its checkbox. The next row itself takes focus, so its box
 // determines the least scroll needed after the marked rows leave.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): eighty threads seeded, and two Dismiss presses read once the scroll settles.
 test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom of the reader's sight shows the row now at the place whole by the least scroll, at 1440 and 390 @firefox @webkit", async ({
   page,
@@ -5879,7 +6002,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
 // Measure the cut and landing with the full rows. A visible checkbox does not establish
 // that the focused row is visible.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): thirty asks seeded, and one Snooze read once the list's box settles.
 test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit", async ({
   page,
@@ -6076,7 +6199,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
 // space above the place.
 // Measure the next row itself. A visible checkbox would not catch a cut at the row's foot.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-28 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): eighty threads seeded, and one Dismiss read once the box settles.
 test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's bottom edge shows the row now at the place whole by the least scroll @firefox @webkit", async ({
   page,
@@ -6286,8 +6409,9 @@ test("at 390 an upward scroll after Clear selection keeps the reading strip show
 // dispatch://INFRA-3135/comment/24595f9b-6084-4b5a-891f-136c6a1a8727, condition 4). At 390x664,
 // with one row marked in the list and another open, Clear selection removes the bar while it holds
 // focus. Focus lands on the open row's scroller, wholly in view and unobscured, not in the hidden
-// list. The `webkit` and `firefox` projects include this case (e2e/playwright.config.ts) because
-// those engines remove the focused Clear selection control without firing `focusout`.
+// list. The `webkit` and `firefox` projects include this case (e2e/README.md, "The Playwright
+// configuration") because those engines remove the focused Clear selection control without firing
+// `focusout`.
 // SLOW(>=2s): six asks seeded, and a reading view opened before the press.
 test("at 390 the Inbox selection bar replaces the reading strip, and clearing it focuses the open item's scroller @phone @firefox @webkit", async ({
   page,
@@ -6573,7 +6697,7 @@ test("the Inbox selection bar keeps the last checkbox reachable and Snooze lands
 // is the second case, one bar and one rule on both (the architect, 14:10Z); it ends on the body at
 // both heads.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): thirty threads and thirty asks seeded, and four bar presses with a `j` while the rows
 // the press took are still drawn.
 test("a j while the selection bar's landing is owed leaves the focus on a control of the Inbox list, never the page body, once the rows the bar's Dismiss or Snooze took have gone, at 1024 and 390 @firefox @webkit", async ({
@@ -6709,7 +6833,7 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
 // hand-off reads the Snooze name, which lasts until the row has gone (`snoozedHere`). At 53f87411
 // the same scroll-back happens and the focus is lost to the body (infra-3135-i-b5-fkz95).
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
-// INFRA-3135's round-29 tester pinned (e2e/playwright.config.ts).
+// INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): sixty asks seeded, and one bar Snooze read for two seconds after its landing.
 test("after the Inbox bar's Snooze lands with the pointer travelling over the list, the list's box scrolls by nothing and the landed row and the reader's row stay where the landing left them @firefox @webkit", async ({
   page,
@@ -7209,7 +7333,8 @@ test("a column filter is visible and removable from the row even while its colum
 // misread as uncaused leaves the focus on the page's body, outside that panel. WebKit's date box
 // takes no typed date from Playwright's keys, so the typed case is not read there. A focused
 // control taken away, for which Firefox and WebKit fire no `focusout`: the clause of the `webkit`
-// and `firefox` projects that names the page-own focus row (e2e/playwright.config.ts).
+// and `firefox` projects that names the page-own focus row (e2e/README.md, "The Playwright
+// configuration").
 test("a date the reader gives the search bar's Updated since is their press, so the focus stays in the Filter panel @firefox @webkit", async ({
   browserName,
   page,

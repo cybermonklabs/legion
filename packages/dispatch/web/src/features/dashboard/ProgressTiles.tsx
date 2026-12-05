@@ -219,7 +219,10 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
         </span>
         <span className="flex items-baseline gap-1">
           <span
-            className={`text-2xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            // 20 px, the largest of the design language's three sizes, where 24 px made a
+            // fourth (the design's Part 5, 21.2 rule 4; the triage's item 46).
+            className={`text-xl leading-none font-semibold tabular-nums ${pageInkText}`}
+            data-dashboard-tile-count=""
             {...authorText}
           >
             {tile.count}
@@ -251,7 +254,10 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="space-y-2">
       <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
+        // The group's heading in its own words, in sentence case: the design language draws no
+        // word in capitals (the design's Part 3, 15.1; the triage's item 46).
+        className={`text-xs font-semibold ${pageQuietText}`}
+        data-dashboard-heading=""
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.progress}

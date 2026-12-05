@@ -1,3 +1,5 @@
+import { cutText } from "@legion/contracts/text-cut";
+
 import type { DispatchReferenceRoute } from "../refs/routes";
 import { referenceTargetKind } from "../refs/target-id";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
@@ -31,7 +33,7 @@ export function chipWords(name: string, limit: number = CHIP_LIMIT): string {
   const room = limit - 1;
   const window = whole.slice(0, room + 1);
   const space = window.lastIndexOf(" ");
-  const kept = space <= 0 ? whole.slice(0, room) : whole.slice(0, space);
+  const kept = space <= 0 ? cutText(whole, room) : whole.slice(0, space);
   const words = kept.replace(TRAILING_MARKS, "");
   return `${words === "" ? kept : words}…`;
 }

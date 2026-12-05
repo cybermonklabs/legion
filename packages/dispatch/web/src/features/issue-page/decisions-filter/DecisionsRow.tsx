@@ -415,7 +415,6 @@ export function DecisionsRow({
             state: standing?.token,
             waiting: entry.kind === "decision" ? review : node.waiting,
           }}
-          tabStops={false}
           tone={tone}
           // Where the question's own card stands on the row, the rail stands under it rather
           // than beside it: the row's third column is content-sized, so a rail of its own

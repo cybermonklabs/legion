@@ -2,7 +2,7 @@ import { type ReactNode, useState } from "react";
 import type { IssueDetails } from "../../api/types";
 import { ChevronDownIcon, dsGhostTrigger } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
-import { pageWaitingBg, pageWaitingChip } from "../../theme/classes";
+import { dsOrangeText, pageWaitingBg } from "../../theme/classes";
 import {
   focusVisibleRing,
   pageLineBorder,
@@ -170,9 +170,13 @@ export function IssuePropertiesRow({
       {drawsState ? (
         <>
           {waiting.length > 0 ? (
-            // The prototype's `.waitchip`: a control, because the reader acts on what it counts.
+            // What waits on the reader is an orange dot and orange words, not a filled, ringed
+            // pill: the page's one orange says what waits and nothing else wears it (the
+            // design's Part 5, 22.4 fault 9, which revises 15.2's "The only orange fill", and
+            // 21.2 rules 7 and 8; the triage's item 55). It is a control, because the reader
+            // acts on what it counts (the prototype's `.waitchip`).
             <button
-              className={`ds-control inline-flex h-7 shrink-0 items-center gap-2 rounded-full border px-2 text-xs font-semibold max-md:h-9 ${pageWaitingChip} ${focusVisibleRing}`}
+              className={`ds-control inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold max-md:h-9 ${dsOrangeText} ${focusVisibleRing}`}
               data-testid="issue-whose-turn"
               onClick={pressCount}
               type="button"

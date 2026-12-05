@@ -894,6 +894,18 @@ async function settledAsk(
   return seed;
 }
 
+/** Two rows of the reader's Inbox: an open question, and her own thread under a question she
+ *  declined - a reply row (`reply:<askId>`), which draws Copy reference among its actions (row
+ *  79). */
+export async function seedReplyRow(): Promise<{ open: OpenAskSeed; thread: OpenAskSeed }> {
+  // One after the other: the first seed makes the rows' project, which two at once both make.
+  const open = await seedOpenAsk({ title: "The cap's next review, while the vendor waits" });
+  const thread = await settledAsk(await seedOpenAsk({ replies: 1 }), (ask) =>
+    declineAsk(ask.askId, { note: SETTLED_WORDS.declined })
+  );
+  return { open, thread };
+}
+
 /** The reader's answer to `seedOpenAsk`'s question: `option`, with `text`. */
 function answerWith(seed: OpenAskSeed, option: string, text: string) {
   return answerAsk(seed.askId, { expected_edited_at: null, selected: [option], text });
@@ -2998,6 +3010,59 @@ export async function seedGatedApprovals(): Promise<{ issueKey: string }> {
     })
     .toBe("approved");
   return { issueKey };
+}
+
+/** `seedGatedTree`'s issue with one open approval request that covers its spec and its
+ *  Verification document together (`include_verification`), which is the shape the second
+ *  picture round found the Review group's chips in: each chip held the whole sentence
+ *  "Awaiting approval of spec.md v22 and verification.md v1" and wrapped it over two centred
+ *  lines, and the chips of the three steps stood at three different places across the group
+ *  (`threads-481-390x844-whole-5.png`, `sidebar-1196-today-1440x900-whole-2.png`; the triage's
+ *  items 39 and 40). A request covering one document names none in its chip, so no other seed
+ *  of this file draws the sentence. */
+export async function seedGatedRequestOfTwo(): Promise<{ issueKey: string }> {
+  const { issueKey } = await seedGatedTree();
+  const issue = await getIssue(issueKey);
+  const opened = withOpenedAsk(
+    await requestApproval(
+      issue.primary_artifact_id,
+      { include_verification: true, summary: "The cutover, then the mirror's minute." },
+      asker
+    )
+  );
+  expect(
+    opened.ask.approval?.documents?.length,
+    `${issueKey}: its one request covers both documents`
+  ).toBe(2);
+  return { issueKey };
+}
+
+/** An issue with two children, one in progress and one blocked by another issue: the outline
+ *  draws a row for each (`NodeRow.tsx`'s child row). The second picture round read those rows
+ *  as "title, then status word, then the key at the end, with no status mark"
+ *  (`conversation-6366-new-1440x900-whole-2.png`; the triage's item 54), where the design
+ *  draws an issue as its status mark, its key and its title, in that order (21.2 rule 5). */
+export async function seedChildRows(): Promise<{
+  readonly blocked: { readonly key: string; readonly title: string };
+  readonly issueKey: string;
+  readonly running: { readonly key: string; readonly title: string };
+}> {
+  const parent = await newIssue("The ledger's cutover, with the work under it");
+  const running = await newIssue("The mirror's copy, running tonight", { parent: parent.key });
+  await patchIssue(running.key, { status: "in_progress" });
+  const blocker = await newIssue("The drain the cutover waits on");
+  const blocked = await newIssue("The replica's hour, held by the drain", { parent: parent.key });
+  await patchIssue(blocked.key, { blocked_by: [blocker.key] });
+  await expect
+    .poll(async () => (await getIssue(parent.key)).children?.length ?? 0, {
+      message: `${parent.key}: both children are under it`,
+    })
+    .toBe(2);
+  return {
+    blocked: { key: blocked.key, title: blocked.title },
+    issueKey: parent.key,
+    running: { key: running.key, title: running.title },
+  };
 }
 
 /** The repository the project of every seed hands its issues, which no issue of this seed sets

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import type { IssueDetails } from "../../api/types";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { textSecondaryHoverToPrimary } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { useRetryHandOff } from "../issue-page/details-error";
@@ -64,14 +64,17 @@ export function IssueReferencedBy({
     // (`ReferencedBy`), so nothing above it takes that name twice.
     <div className={`min-w-0 space-y-2 ${room}`} data-issue-references="" ref={box}>
       {issue.referenced_by_count === 0 ? (
-        <span className={`inline-flex h-7 items-center px-2 text-sm ${textMutedOnSurface}`}>
+        <span className={`inline-flex h-7 items-center text-sm ${textMutedOnSurface}`}>
           {referencedByControlName(0)}
         </span>
       ) : (
         <button
           aria-controls={panelId}
           aria-expanded={open}
-          className={`${dsGhostControl} ${textSecondaryHoverToPrimary}`}
+          // A ghost control that starts the page's last line: its words stand on the column's
+          // own edge, where its padding set them 8 px inside it (the design's Part 5, 21.2
+          // rule 1; step 9's review, fix 18; the triage's item 42).
+          className={`${dsGhostControlStart} ${textSecondaryHoverToPrimary}`}
           onClick={() => setOpen((shown) => !shown)}
           ref={control}
           type="button"

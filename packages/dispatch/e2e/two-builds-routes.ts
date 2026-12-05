@@ -14,7 +14,9 @@ export interface WalkRoute {
 
 export const walkRoutes = [
   { page: "InboxPage", path: "/" },
-  { page: "AnswersPage", path: "/answers" },
+  // The Answered by you page's address, which opens Done on the Inbox page and loads no chunk of
+  // its own.
+  { page: "AnswersToDone", path: "/answers" },
   { page: "AgentsPage", path: "/agents" },
   { page: "LiveViewRoute", path: "/agents/workspace" },
   { page: "BroadcastsPage", path: "/agents/broadcasts" },
@@ -51,8 +53,8 @@ export const lazyPieces = {
   echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
-    "and the document's Yjs stack: yjs, @hocuspocus/provider, pending-edits and pending-sync " +
-    "(features/doc/connection.ts)",
+    "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
+    "and the pending-edit store (features/doc/connection.ts)",
   "headless-markdown":
     "the headless Markdown renderer, @legion/proof-editor/headless, which every page warms at " +
     "boot (features/refs/markdown-engine.ts)",

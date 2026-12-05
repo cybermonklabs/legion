@@ -1,12 +1,21 @@
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { issueQuery } from "../../api/queries";
 import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { dsCardHead, dsOrangeText, dsRedText, pageHairBorder, pageMenu } from "../../theme/classes";
+import {
+  dsCardHead,
+  dsOrangeText,
+  dsRedText,
+  pageHairBorder,
+  pageMenu,
+  pagePaperBg,
+} from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS, ASK_KIND_WORDS } from "../ask-body/ask-body-words";
 import { issuePriority } from "../issue/issue-priority";
@@ -62,6 +71,11 @@ export interface AskCardHead {
   /** What stands after the issue, before the controls at the right: the drawer's
    *  "‹agent› replied" chip. */
   trail?: ReactNode;
+  /** The host's own control, at the end of the head's controls: today's Conversation's Pin,
+   *  which stood beside the card in a column of its own, so the card ended 40 px short of the
+   *  turn's column and the pin outside its frame (the design's Part 5, 21.2 rule 1; the
+   *  triage's item 43). */
+  acts?: ReactNode;
   /** The reader, for Assign to me; the Inbox's hosts pass it. */
   viewer?: string;
   /** Assign to me is the Inbox's: a host that draws its cards inside an Inbox's writes
@@ -293,6 +307,11 @@ export function AskMoreMenu({
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const box = useRef<HTMLSpanElement>(null);
+  // Where Copy reference says "Copied" while the menu is shut: `y` copies through the control
+  // inside the hidden menu, so its status is drawn here, under "⋯", where the reader sees it and
+  // a screen reader hears it. It stands over the card rather than beside the control, so no
+  // control moves for the 1.5 s it shows; with the menu open the status stays in its row.
+  const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
   // Inside `NoTooltips` (the new issue page) the control sets no `title`: its `aria-label`
   // names it, and the page says in words what a tooltip would.
   const tooltips = useTooltips();
@@ -359,16 +378,20 @@ export function AskMoreMenu({
         {reference === undefined ? null : (
           <span className="flex items-center justify-between gap-2 px-2">
             Copy reference
-            <CopyRefButton route={reference} />
+            <CopyRefButton route={reference} statusIn={open ? undefined : statusHost} />
           </span>
         )}
         {sessionAuthor === undefined ? null : (
+          // "Copy ID" and "Copy title" name an act, as "Open page" and "Copy reference" above
+          // them do, so they are rows of this menu and not 12 px blue monospace links; the
+          // tmux target draws the value it copies, so it keeps the value's own face (the
+          // design's Part 5, 21.2 rules 4, 7 and 9; the triage's item 48).
           <span className="flex flex-wrap items-center gap-2 px-2">
-            <CopyButton value={sessionAuthor.id} what="session ID">
+            <CopyButton look="row" value={sessionAuthor.id} what="session ID">
               Copy ID
             </CopyButton>
             {sessionAuthor.title === undefined ? null : (
-              <CopyButton value={sessionAuthor.title} what="session title">
+              <CopyButton look="row" value={sessionAuthor.title} what="session title">
                 Copy title
               </CopyButton>
             )}
@@ -380,6 +403,12 @@ export function AskMoreMenu({
           </span>
         )}
       </span>
+      <span
+        className={`pointer-events-none absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+        data-ask-copy-status=""
+        ref={setStatusHost}
+        role="status"
+      />
     </span>
   );
 }
@@ -455,10 +484,25 @@ export function AskFrameHead({
   // questions, and a control named after the issue alone says the same thing twice.
   const { name: label } = useControlName(ask, undefined);
   const snoozedUntil = isSnoozed(row) ? (row.snoozed_until ?? null) : null;
+  // Whether the ask's issue is closed: its own read where the page holds one - an issue page
+  // always does, and a close or a reopen there redraws the card with it - and read nowhere
+  // else, so a card of the Inbox's adds no read; else the status the row or the host carries.
+  // A closed issue's priority is a value to read, as the header draws it there (the design's
+  // Part 2, 11.1 row 4): held, so a press opens no list (the triage's item 71, "P1 ⌄" on a
+  // closed issue).
+  const heldIssue = useQuery({ ...issueQuery(issueKey ?? undefined), enabled: false }).data;
+  const issueClosed =
+    heldIssue === undefined ? issue?.status === "done" : heldIssue.closed_at !== null;
   const priorityControl =
     priority === undefined || issueKey === null ? null : (
       <span className="inline-flex shrink-0" data-ask-priority="">
-        <PriorityControl compact issueKey={issueKey} priority={priority} variant="design" />
+        <PriorityControl
+          compact
+          disabled={issueClosed}
+          issueKey={issueKey}
+          priority={priority}
+          variant="design"
+        />
       </span>
     );
   // Assign to me, which stands at the end of the issue's part of the head: beside the issue at
@@ -533,16 +577,22 @@ export function AskFrameHead({
       data-ask-card-head=""
       data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
     >
-      {head.lead}
-      <KindLabel kind={kind} />
-      {/* The urgency of an open question, or the state of a settled one, in the one place the
-          card names either (CR-1, CR-5). */}
-      {state === undefined ? (
-        <UrgencyWord urgency={askUrgency(ask.urgency)} />
-      ) : (
-        <StateWord state={ask.state} word={state} />
-      )}
-      {priorityControl}
+      {/* The kind, the urgency or the state and the priority wrap within their own box, so a
+          head as narrow as a document's margin card (352 px) keeps the controls at its right
+          end on this line: as items of the head itself they filled it, and the "⋯" fell to a
+          line of its own (the design's Part 5, 21.2 rules 1 and 2; the triage's item 50). */}
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        {head.lead}
+        <KindLabel kind={kind} />
+        {/* The urgency of an open question, or the state of a settled one, in the one place the
+            card names either (CR-1, CR-5). */}
+        {state === undefined ? (
+          <UrgencyWord urgency={askUrgency(ask.urgency)} />
+        ) : (
+          <StateWord state={ask.state} word={state} />
+        )}
+        {priorityControl}
+      </span>
       {issueLine === null && head.trail === undefined && headAssign === null ? null : (
         <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 @max-[44rem]/askhead:order-last @max-[44rem]/askhead:basis-full">
           {issueLine}
@@ -558,6 +608,7 @@ export function AskFrameHead({
       <span className="ml-auto flex items-center gap-2 max-md:gap-3">
         {snooze}
         {more}
+        {head.acts}
       </span>
       {snoozedUntil === null ? null : (
         // Below 768 px Snooze's own control shows its clock alone, so the head says the snooze

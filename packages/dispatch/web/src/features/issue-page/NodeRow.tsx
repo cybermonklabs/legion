@@ -52,7 +52,7 @@ import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
-import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
+import { ChildIssueFacts, ChildIssueLead } from "./IssueChildren";
 import { bringOnScreen } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
 import { NodeFacts } from "./NodeFacts";
@@ -347,9 +347,12 @@ export function NodeRow({
           tree={node.tree}
         />
       ) : (
-        // A child issue's row is one line, as the prototype's `.kr` draws it: its title,
-        // then how it stands, what blocks it and who holds it, small and grey (ruling 5).
+        // A child issue's row is one line, as the prototype's `.kr` draws it: the child as one
+        // unit - its status mark, its key and the status in a word - then its title, then what
+        // blocks it and who holds it, small and grey (ruling 5; the design's Part 5, 21.2
+        // rule 5; the triage's item 54).
         <p className="break-words">
+          <ChildIssueLead child={node.child} tabStops={tabStops} />
           {/* A title holds no markup: the reading list's `node-row-child-title`. */}
           <span {...authorText}>{node.text}</span>
           <ChildIssueFacts child={node.child} tabStops={tabStops} />
@@ -481,7 +484,7 @@ export function NodeRow({
             </p>
           )}
         </div>
-        <RowMargin author={author} context={context} node={node} tabStops={tabStops} tone={tone} />
+        <RowMargin author={author} context={context} node={node} tone={tone} />
         {threadRead === undefined || oneLine ? null : <ThreadReadMark mark={threadRead} />}
       </div>
     </div>
@@ -803,14 +806,12 @@ export function RowMargin({
   author,
   context,
   node,
-  tabStops,
   tone,
   under = false,
 }: {
   author: { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean };
   context: boolean;
   node: TreeNode;
-  tabStops: boolean;
   tone: Tone;
   /** Whether the rail stands under the row's words rather than beside them, as it does on a
    *  phone at every row: a row that draws the question's own card gives the card the width the
@@ -831,19 +832,11 @@ export function RowMargin({
   const authored = author.kind !== "unknown";
   const agentText = useAgentText();
   if (node.child !== undefined) {
-    // A child issue's tag is its key, a link to its own page; its row names no author, no time
-    // and no state, which its facts after its title say (ruling 5, the prototype's `.kr`).
-    return (
-      <div className={railClass} data-node-margin="">
-        <div className={railLine} data-node-margin-line="">
-          {/* A plain span: its link stays inline, so the 6 px a link's touch target takes above
-              and below it on a phone adds nothing to the line's height. */}
-          <span data-node-tag="">
-            <ChildIssueTag child={node.child} tabStops={tabStops} />
-          </span>
-        </div>
-      </div>
-    );
+    // A child issue's key stands before its title now, with its status mark, as one unit the
+    // reader reads left to right (`ChildIssueLead`; the triage's item 54), so the rail holds
+    // nothing: its row names no author, no time and no state either, which its facts after its
+    // title say (ruling 5, the prototype's `.kr`).
+    return <div className={railClass} data-node-margin="" />;
   }
   return (
     <div className={railClass} data-node-margin="">

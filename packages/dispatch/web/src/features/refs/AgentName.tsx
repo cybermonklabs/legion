@@ -1,4 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import { firstGrapheme } from "@legion/contracts/text-cut";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -179,18 +180,19 @@ export function AgentName(props: AgentNameProps): ReactNode {
   );
 }
 
-/** A Conversation avatar's initials: the first letter of the first two words of an agent's
- *  name (never its attribution), read by code point. A title that starts with an emoji
- *  ("🦉 ARCH: …") is a UTF-16 surrogate pair, and taking its first unit cut the pair in half,
- *  which a browser draws as "\uFFFD" (step 9's review, visual issue a #12). An emoji names no
- *  initial either, so a word that begins with no letter and no digit is passed over while the
- *  name holds one that does; a name of emoji alone keeps its first two whole. */
+/** A Conversation avatar's initials: the first grapheme of each of the first two words of an
+ *  agent's name (never its attribution), so an emoji, a flag or an accented letter stays whole.
+ *  A title that starts with an emoji ("🦉 ARCH: …") is a UTF-16 surrogate pair, and taking its
+ *  first unit cut the pair in half, which a browser draws as "\uFFFD" (step 9's review, visual
+ *  issue a #12). An emoji names no initial either, so a word that begins with no letter and no
+ *  digit is passed over while the name holds one that does; a name of emoji alone keeps its
+ *  first two whole. */
 function agentInitials(name: string): string {
   const words = name.split(/\s+/).filter(Boolean);
-  const lettered = words.filter((word) => /[\p{L}\p{N}]/u.test([...word][0] ?? ""));
+  const lettered = words.filter((word) => /[\p{L}\p{N}]/u.test(firstGrapheme(word)));
   return (lettered.length > 0 ? lettered : words)
     .slice(0, 2)
-    .map((part) => [...part][0]?.toUpperCase() ?? "")
+    .map((part) => firstGrapheme(part).toUpperCase())
     .join("");
 }
 

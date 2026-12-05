@@ -1,7 +1,11 @@
 import { type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";
-import { ChevronDownIcon, dsGhostTrigger } from "../../components/design-controls";
+import {
+  ChevronDownIcon,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+} from "../../components/design-controls";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
@@ -198,6 +202,7 @@ export function PriorityEditor({
                 : badgeSelectTrigger
           }
           triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
           value={value}
         >
           {variant === "design" ? (
@@ -225,6 +230,12 @@ export function PriorityEditor({
               ) : (
                 <span {...page?.authorText}>{label}</span>
               )}
+              {/* The chevron says the control opens a list. Below 768 px the card's head is
+                  one 36 px line, which this chevron took past its room: the head stood on two
+                  rows and the strip's issue lost its width (row 69). So the card keeps it from
+                  768 px up, and the header's own priority draws it at every width, which is
+                  where the round read it missing (the design's Part 5, 22.8 fault 7, left open
+                  for the card at 390 px; the triage's item 56). */}
               <ChevronDownIcon className="max-md:hidden" />
             </span>
           ) : variant === "header" ? (
@@ -238,6 +249,11 @@ export function PriorityEditor({
               {/* The header says "No priority" where the issue has none (the design's 11.1
                   row 4), not the field's name. */}
               {priority === null ? "No priority" : label}
+              {/* The chevron the status beside it draws: this is a list the reader opens, and
+                  on an open issue it said so by nothing at all (the design's Part 2, 11.1
+                  row 4 and Part 5, 22.6 fault 7; the triage's item 56). A closed issue's
+                  priority is a value to read, as its status is, and draws none. */}
+              {disabled ? null : <ChevronDownIcon />}
             </span>
           ) : (
             <span

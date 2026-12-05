@@ -1,9 +1,10 @@
-/** The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
+/** @stack stub
+ *  The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
  *  help's own listing and filter, the Inbox selection the keys walk, and the board's roving.
  *
  *  Each reads what the browser does over one fixed answer, so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). The row
- *  that creates an issue and the one that moves a card between statuses stayed in
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The row that creates an issue and the one that moves a card between statuses stayed in
  *  `keyboard.e2e.ts`: both are writes read back from the server.
  */
 import { expect } from "@playwright/test";
@@ -130,11 +131,19 @@ inboxTest(
     await page.keyboard.press("k");
     await expect(first).toHaveAttribute("data-inbox-selected", "true");
 
-    // y copies the selected ask's reference through the column head's own control, so the
-    // column confirms it.
+    // y copies the selected ask's reference through the card head's own Copy reference, which
+    // stands in the head's "⋯" menu (the design's Part 2, 9.2 row 2; `AskMoreMenu`). The menu
+    // is drawn closed as hidden, so the card draws the copy's status under "⋯", a live status,
+    // and the column confirms the copy where the reader sees it.
     const firstAskId = await first.getAttribute("data-inbox-row");
+    const more = pane.locator("[data-ask-more]").first();
+    const before = await more.boundingBox();
     await page.keyboard.press("y");
     await expect(pane.getByText("Copied", { exact: true })).toBeVisible();
+    await expect(pane.getByRole("status").filter({ hasText: "Copied" })).toHaveCount(1);
+    expect(await more.boundingBox(), "the card's controls moved while it says Copied").toEqual(
+      before
+    );
     await expect.poll(copied).toEqual([`dispatch://${scene.issueKey}/ask/${firstAskId}`]);
     await page.screenshot({
       fullPage: true,

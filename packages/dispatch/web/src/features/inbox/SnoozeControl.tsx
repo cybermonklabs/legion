@@ -4,6 +4,7 @@ import {
   ClockIcon,
   dsGhostControl,
   dsGhostTrigger,
+  dsGhostTriggerFace,
 } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -111,13 +112,15 @@ export function SnoozePick({
         options={PRESET_IDS}
         searchLabel="Search snooze times"
         triggerClassName={design ? dsGhostTrigger : badgeSelectDesignTrigger}
+        triggerTextClassName={design ? dsGhostTriggerFace : undefined}
       >
         {design ? (
           // One inline row: the shared trigger draws the words it is given inside a box of its
           // own, which lays them out as a block, so the clock, the word and the chevron stood
           // one under another and the control's content reached 24 px past its 28 px box, over
           // the issue on the head's next line (the row that no badge of the head overlaps the
-          // title).
+          // title). That box lays the row out itself (`dsGhostTriggerFace`), so the word stands
+          // on the head's one baseline.
           <span className="inline-flex items-center gap-1">
             <ClockIcon />
             {/* Inside `NoTooltips` the control's word is the page's own (R21). */}

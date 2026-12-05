@@ -1,4 +1,5 @@
-/** These rows need the real server to index ask blocks and decision ties, determine whose turn
+/** @stack real
+ *  These rows need the real server to index ask blocks and decision ties, determine whose turn
  *  it is, render the approval of a stored document version, and read back the answers, Keeps
  *  and anchored Changes the reader sends. The inventory reads the same records on both builds. */
 
@@ -114,7 +115,11 @@ function answerRow(page: Page, id: string): Locator {
   });
 }
 
+/** Opens ask `id` in Done - its card in the reading column, or on a phone its reading view - and
+ *  presses Change answer on the card's record (the panels design, 6.5), which opens the card's
+ *  change form. */
 async function openChangeAnswer(page: Page, id: string): Promise<Locator> {
+  await selectRow(page, id);
   await button(answerRow(page, id), "Change answer").click();
   return ask(page.locator(`[data-answer-card="${id}"]`), id);
 }
@@ -1497,8 +1502,17 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       return false;
     }
-    if (answers)
-      return sent.pathname === `${api}/me/answers` || path === askRead(data.records.changed);
+    // Done, which `/answers` opens (the panels design, 6.3): the answers read and the dismissed
+    // threads' read, which make its rows, the Inbox's own read of the asks, which says which of
+    // them the Inbox lists ("In Inbox"), and the read of each ask its reading column opens.
+    if (answers) {
+      return (
+        sent.pathname === `${api}/me/answers` ||
+        (sent.pathname === `${api}/me/replies` && sent.searchParams.get("state") === "dismissed") ||
+        sent.pathname === `${api}/inbox` ||
+        askReads.has(path)
+      );
+    }
     // The header's pull request, with its state and its checks, which today's issue page draws
     // in its one state line on every tab (dispatch://INFRA-6758; the reviewed design's Part 2,
     // 11.1 row 5), where main's page read none of them: the read of the pull request the seed's
@@ -1780,8 +1794,12 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await page.goto("/answers");
   const answers = (await listMyAnswers()).rows ?? [];
   for (const [part, id] of all) {
-    const rows = page.locator(`[data-answer-row="${id}"]`);
     const count = answers.filter((answer) => answer.ask_id === id).length;
+    if (count === 0) continue;
+    // Each answer and reply of the reader's stands in the record of the card its ask opens as in
+    // Done (the panels design, 6.5).
+    await selectRow(page, id);
+    const rows = page.locator(`[data-answer-card="${id}"] [data-answer-row="${id}"]`);
     for (let index = 0; index < count; index += 1) {
       await capture(`Answers/${part}/${index + 1}`, rows.nth(index));
     }

@@ -412,9 +412,14 @@ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefi
  *  one wrapping row it was before it drew a label: the urgency, the block's `Decision`, the
  *  state label, who asked and when, and the copy control stand in one line that never wraps -
  *  the asker's name truncates, with the whole name in its tooltip - and the host's "Answered
- *  by" (`AskBlockCard`) follows on that row where it fits, on the next where it does not. Only
- *  the name gives up width, so a narrower line would cut it to nothing, then draw the time over
- *  the copy control and push the control out of the header. Below 36rem the line gives way to
+ *  by" (`AskBlockCard`) follows on that row where the line's whole content fits beside it, the
+ *  asker's whole name included, and on the next where it does not: the line takes its own width
+ *  as its basis (`flex-auto`), so "Answered by" never takes the room the name needs. From a zero
+ *  basis the line gave it that room, and from 36rem to 40rem of header the name was cut to
+ *  nothing and the time drawn over the "⋯" menu (`e2e/ask-header-sweep.e2e.ts`, a closed
+ *  issue's answered block). Only the name gives up width, so a narrower line would cut it to
+ *  nothing, then draw the time over the copy control and push the control out of the header.
+ *  Below 36rem the line gives way to
  *  rows instead, as a phone's does: the urgency, `Decision` and the label, then the copy control
  *  at the end of their row, who asked and when on the next (`order-1`), and "Answered by" on the
  *  row after it (`order-2`). The urgency, `Decision` and the label are one group that takes the
@@ -448,7 +453,7 @@ function BlockAskHeader({
       className={`@container mb-3 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm ${textMutedOnSurfaceMuted}`}
       {...facts.attributes}
     >
-      <span className="flex min-w-0 flex-1 items-center gap-x-2 whitespace-nowrap @max-ask-block-line:contents">
+      <span className="flex min-w-0 flex-auto items-center gap-x-2 whitespace-nowrap @max-ask-block-line:contents">
         <span className="flex min-w-0 items-baseline gap-x-2 @max-ask-block-line:contents">
           <span className="flex shrink-0 items-baseline gap-x-2 @max-ask-block-line:flex-1 @max-ask-block-line:flex-wrap @max-ask-block-line:gap-y-1 @max-ask-block-line:self-center">
             {facts.urgencyPill}

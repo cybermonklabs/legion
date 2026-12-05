@@ -19,7 +19,10 @@ export function Agents({ legion }: { legion: LegionIssueResponse | undefined }):
   return (
     <section aria-label={DASHBOARD_WORDS.parts.agents} className="space-y-2">
       <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
+        // Sentence case: the design language draws no word in capitals (the design's Part 3,
+        // 15.1; the triage's item 46).
+        className={`text-xs font-semibold ${pageQuietText}`}
+        data-dashboard-heading=""
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.agents}

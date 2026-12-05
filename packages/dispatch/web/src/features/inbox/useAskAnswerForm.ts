@@ -84,6 +84,11 @@ interface UseAskAnswerFormOptions {
   initiallySelected?: readonly string[];
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: (id: string) => void;
+  /** Called each time a change form the card opened closes - its answer saved, its Cancel
+   *  pressed, or a refusal that closes it - since a change is no answer and `onAnswered` hears
+   *  none. Done's card (`DonePane.tsx`) hears it, which draws Change answer in its own record and
+   *  so has to know the form is gone. No other host passes it. */
+  onChangeClosed?: () => void;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
   initiallyChanging?: boolean;
   /** Whether the press that opened this card still gives its focus to the initial change. */
@@ -342,6 +347,7 @@ export function useAskAnswerForm({
   initiallyChanging = false,
   initiallySelected,
   onAnswered,
+  onChangeClosed,
   readThread = true,
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
@@ -358,6 +364,13 @@ export function useAskAnswerForm({
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
+  // The host hears each close of a change form (`onChangeClosed`): every way it closes sets
+  // `changing` back, so the close is heard here, once, rather than at each of them.
+  const wasChanging = useRef(false);
+  useEffect(() => {
+    if (wasChanging.current && !changing) onChangeClosed?.();
+    wasChanging.current = changing;
+  }, [changing, onChangeClosed]);
   // The form lives across the record being replaced by a new body, so it keeps the press's
   // focus until the new body has its controls.
   const changeFocus = useRef<(() => boolean) | undefined>(undefined);

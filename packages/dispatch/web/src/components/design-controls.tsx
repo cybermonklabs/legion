@@ -31,6 +31,14 @@ export const dsControlBox =
  *  and gives a finger a 44 px press square (styles.css). */
 export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
 
+/** The box a `dsGhostTrigger` holds its own row of a mark and words in (`MultiSelect`'s
+ *  `triggerTextClassName`): a flex box, so the row is centred in the 28 px control as every
+ *  other box of the line it stands on is. As the shared list's default block, the row stood on
+ *  that block's own line, whose baseline is the mark's foot, and its words stood 2 px above the
+ *  kind's beside them in the ask card's head (`e2e/ask-header-sweep.e2e.ts`, the head's one
+ *  baseline; the design's Part 2, 9.2 row 1). */
+export const dsGhostTriggerFace = "flex items-center";
+
 /** The same trigger for a control whose words are a stored value a reader wrote - the login of
  *  the person a question is asked of - rather than the page's own: it shrinks with the row it is
  *  in and grows past the one line where the value is longer than the room, so the value wraps

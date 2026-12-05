@@ -501,9 +501,10 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
 }
 
 /**
- * The one-line preview a reader still meets: an answered ask's question on the Answers page
- * (`web/src/features/answers/AnswersPage.tsx`, a `MarkdownPreview`). Its host is a record a
- * reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live
+ * The one-line preview a reader still meets: an answered ask's question on its row in Done, the
+ * Inbox's view of what the reader dismissed and answered, which `/answers` opens
+ * (`web/src/features/inbox/Inbox.tsx`'s answered row, a `MarkdownPreview`). Its host is a record
+ * a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live
  * links (`ReferenceHostIs`).
  *
  * The Replies page's own row carried this before INFRA-450, and that page is gone: `/replies`
@@ -512,12 +513,13 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
  * read.
  */
 export function answeredQuestionPreview(page: Page, askId: string): Locator {
-  return page.locator(`[data-answer-row="${askId}"]`).locator("[data-markdown-preview]").first();
+  return page.locator(`[data-inbox-row="${askId}"]`).locator("[data-markdown-preview]").first();
 }
 
-/** The reply preview follows the question preview in the same Answers row. */
+/** A reply's preview in the record of its ask's card in Done (`data-answer-row` on the reply's
+ *  entry; `web/src/features/inbox/DoneRecord.tsx`): the entry's one preview, its first line. */
 export function answeredReplyPreview(row: Locator): Locator {
-  return row.locator("[data-markdown-preview]").nth(1);
+  return row.locator("[data-markdown-preview]").first();
 }
 
 /** Opens the Inbox drawer, over another page, which this navigates to. Its rows are the short

@@ -1,3 +1,5 @@
+/** @stack real each row writes a record through the API and reads it back in the Inbox: the server
+ *  lists the Reply rows and answers each reference's title and the session's name as they are now */
 import type { DispatchReadingForm } from "@legion/contracts";
 import { answerAsk, createAsk, createComment } from "./api";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";

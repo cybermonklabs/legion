@@ -104,7 +104,14 @@ export function SidebarRow({ children, label }: { children: ReactNode; label: st
       data-sidebar-row={label}
     >
       <span className={`pt-1 text-xs leading-4 ${textMutedOnSurface}`}>{label}</span>
-      <div className={`flex min-w-0 flex-wrap items-center gap-2 text-sm ${textPrimaryOnSurface}`}>
+      {/* Under its label, every value stands in one line box of the floor a finger is owed,
+          whatever it holds: a value of plain words sat 6 px under its label and one holding a
+          control 16 px under its own, since the control's box is taller than its words, and the
+          rows of one list read as two kinds (the design's Part 5, 21.2 rule 2; the triage's
+          item 41). Beside its label, from 761 px up, the value keeps its own height. */}
+      <div
+        className={`flex min-w-0 flex-wrap items-center gap-2 text-sm max-[760px]:min-h-11 ${textPrimaryOnSurface}`}
+      >
         <RowRefusal.Provider value={reportRow}>{children}</RowRefusal.Provider>
       </div>
     </div>

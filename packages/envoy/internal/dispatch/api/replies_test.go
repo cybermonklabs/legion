@@ -113,6 +113,36 @@ func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
 	}
 }
 
+// A Reply row carries its issue's lifecycle status, which the row draws as one icon beside the
+// key, as the Inbox's ask rows do (INFRA-6758; `TestInboxCarriesTheIssueStatus`). The status is
+// read with the row, so a change to it moves the field.
+func TestMyRepliesCarryTheIssueStatus(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A status on its Reply row", "A spec")
+	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Ship it on Friday?"}, "alice")
+	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "Friday works.", "reply_to": root.ID,
+	})
+
+	// A new issue stands in triage, and its Reply row says so.
+	row := replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID)
+	if row.Issue == nil || row.Issue.Status != model.IssueStatusTriage {
+		t.Fatalf("issue on the row = %#v, want status %q", row.Issue, model.IssueStatusTriage)
+	}
+
+	// Moved to another status, the row carries the new one.
+	if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
+		"status": "in_progress",
+	}, "alice"); moved.Code != http.StatusOK {
+		t.Fatalf("move the issue to in_progress: status=%d body=%s", moved.Code, moved.Body.String())
+	}
+	row = replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID)
+	if row.Issue == nil || row.Issue.Status != "in_progress" {
+		t.Fatalf("issue on the row after the move = %#v, want status in_progress", row.Issue)
+	}
+}
+
 // A Reply row's subject and its reply's first line are cut at 160 runes where no reference crosses
 // the cut (refs.FirstLine): a key or a link the bound falls inside is left out whole, rather than
 // shown as `CORE-12`, a working link to another issue, or as a link's opening drawn raw.

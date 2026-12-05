@@ -1,3 +1,5 @@
+/** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
+ *  writes each control's value through Dispatch and reads it back after a reload */
 import AxeBuilder from "@axe-core/playwright";
 import { LAYOUT_GROUP_MAX } from "../web/src/components/CappedGroup";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";

@@ -245,7 +245,10 @@ export function PropertySection({
       <h2>
         <button
           aria-expanded={open}
-          className={`flex min-h-11 w-full items-center justify-between gap-2 text-xs leading-4 font-semibold tracking-[0.08em] uppercase md:min-h-8 ${pageQuietText}`}
+          // The design language draws no word in capitals and sets no letter-spacing of its
+          // own: a group's heading is 12 px weight 600 in sentence case (the design's Part 3,
+          // 15.1; Part 5, 21.2 rule 4).
+          className={`flex min-h-11 w-full items-center justify-between gap-2 text-xs leading-4 font-semibold md:min-h-8 ${pageQuietText}`}
           onClick={() => sections.toggle(name)}
           ref={headingRef}
           type="button"

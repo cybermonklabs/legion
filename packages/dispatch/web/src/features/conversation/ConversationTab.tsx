@@ -405,7 +405,7 @@ function MessageTurn({
       data-turn={item.id}
       ref={register}
     >
-      <div className="flex gap-3">
+      <div className="flex gap-2">
         <Avatar actor={author} />
         <div className="min-w-0 flex-1">
           <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
@@ -555,7 +555,7 @@ function HandoffTurn({
       data-turn={item.id}
       ref={register}
     >
-      <div className="flex gap-3">
+      <div className="flex gap-2">
         <Avatar actor={author} />
         <div className="min-w-0 flex-1">
           <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
@@ -1637,52 +1637,54 @@ export function ConversationTab({
           return (
             <li
               aria-current={current ? "true" : undefined}
-              className="my-2 flex gap-3"
+              // The card takes the whole of the turn's column, and Pin stands in its head with
+              // the card's own controls: beside the card it took a column of its own, so the
+              // card ended about 40 px short of the column and the pin stood outside its frame
+              // (the design's Part 5, 21.2 rule 1; the triage's item 43).
+              className="my-2"
               data-turn={item.id}
               key={item.id}
               ref={register}
             >
-              <div className="min-w-0 flex-1">
-                {/* The wrapper takes the card's own top margin, which an urgent ask carries for
-                    its notch, so the corner mark sits on the card's edge either way. */}
-                <div className="relative">
-                  {item.unread ? (
-                    <div className={CORNER_MARK}>
-                      <UnreadMark />
-                    </div>
-                  ) : null}
-                  {/* The margin shows this same open ask beside the document, so a full
-                      two-row composer here is the question, its options and its answer
-                      controls twice on one screen. The list is the record: it carries the
-                      compact density, whose options answer in one click and whose note field
-                      stays behind its own disclosure. The row's own thread seeds the card, so a
-                      page of asks makes no per-ask thread request. */}
-                  <AskSnoozeWritesProvider>
-                    <AskCard
-                      ask={item.ask}
-                      currentReplyId={currentReplyId}
-                      // The card's head draws the kind, the urgency, the issue's priority,
-                      // Snooze and the "⋯" (the design's Part 2, 9.2 rows 1 and 2). The issue
-                      // stands in the page's own header, so the head leaves its line out, and
-                      // the tab holds the ask's own snooze write, as an Inbox holds its rows'
-                      // (`AskSnoozeWritesProvider`); it folds no row away, so nothing else is
-                      // held (the triage's item 15).
-                      head={{
-                        issueLine: false,
-                        priority: issue.data,
-                        snoozes: true,
-                        viewer: viewer.data?.login,
-                      }}
-                      initialThread={{ ask: item.ask, ...item.ask.thread }}
-                      initialThreadUpdatedAt={asks.dataUpdatedAt}
-                      markRead
-                      thread="collapsed"
-                      variant="compact"
-                    />
-                  </AskSnoozeWritesProvider>
-                </div>
+              {/* The wrapper takes the card's own top margin, which an urgent ask carries for
+                  its notch, so the corner mark sits on the card's edge either way. */}
+              <div className="relative min-w-0">
+                {item.unread ? (
+                  <div className={CORNER_MARK}>
+                    <UnreadMark />
+                  </div>
+                ) : null}
+                {/* The margin shows this same open ask beside the document, so a full
+                    two-row composer here is the question, its options and its answer
+                    controls twice on one screen. The list is the record: it carries the
+                    compact density, whose options answer in one click and whose note field
+                    stays behind its own disclosure. The row's own thread seeds the card, so a
+                    page of asks makes no per-ask thread request. */}
+                <AskSnoozeWritesProvider>
+                  <AskCard
+                    ask={item.ask}
+                    currentReplyId={currentReplyId}
+                    // The card's head draws the kind, the urgency, the issue's priority,
+                    // Snooze, the "⋯" and this turn's Pin (the design's Part 2, 9.2 rows 1
+                    // and 2). The issue stands in the page's own header, so the head leaves
+                    // its line out, and the tab holds the ask's own snooze write, as an Inbox
+                    // holds its rows' (`AskSnoozeWritesProvider`); it folds no row away, so
+                    // nothing else is held (the triage's item 15).
+                    head={{
+                      acts: <TurnPin onPin={() => pinConversation(item.id)} pinned={pinned} />,
+                      issueLine: false,
+                      priority: issue.data,
+                      snoozes: true,
+                      viewer: viewer.data?.login,
+                    }}
+                    initialThread={{ ask: item.ask, ...item.ask.thread }}
+                    initialThreadUpdatedAt={asks.dataUpdatedAt}
+                    markRead
+                    thread="collapsed"
+                    variant="compact"
+                  />
+                </AskSnoozeWritesProvider>
               </div>
-              <TurnPin onPin={() => pinConversation(item.id)} pinned={pinned} />
             </li>
           );
         })}

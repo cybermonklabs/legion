@@ -2,8 +2,10 @@ import { type ReactNode, useId } from "react";
 
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { checkboxAccent } from "../../theme/classes";
+import { PlainText } from "../refs/plain-text";
+import { textSourceOf } from "../refs/text-references";
 import type { AskOrdinal } from "./ask-name";
-import { type InboxListRow, rowId } from "./list-row";
+import { type AnsweredAsk, type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
 import { useControlName } from "./useControlName";
 
@@ -115,5 +117,37 @@ export function ThreadMarkCheckbox({
         />
       )}
     </ThreadLine>
+  );
+}
+
+/** An answered ask's own checkbox in Done (`AnsweredAsk`), named after the question it marks: the
+ *  question's one plain-text line, projected by the reader that draws the row's own line. */
+export function AnsweredMarkCheckbox({
+  answered,
+  marked,
+  onMark,
+}: {
+  answered: AnsweredAsk;
+  marked: boolean;
+  onMark: (id: string, range: boolean) => void;
+}): ReactNode {
+  const [newest] = answered.entries;
+  return (
+    <PlainText
+      markdown={newest.question}
+      source={textSourceOf("ask", answered.id, newest.owner.issue?.key)}
+      surface="answers-subject"
+      tree={newest.question_tree}
+    >
+      {(line) => (
+        <MarkCheckbox
+          id={answered.id}
+          marked={marked}
+          name={line ?? ""}
+          onMark={onMark}
+          pressSquare
+        />
+      )}
+    </PlainText>
   );
 }

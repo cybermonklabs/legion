@@ -1,4 +1,4 @@
-import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
+import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type ReactNode,
   type RefObject,
@@ -255,11 +255,13 @@ function paintAcrossTasks(
  *  A detached builder opts into preserving nodes. Without either callback, painting takes one task. */
 export type RenderedMarkdownOptions = {
   /** The shape each Dispatch picture's `DispatchPicture` takes: `block` (the default) at the
-   *  column's width, `inline` as a thumbnail beside its caption. */
-  pictures?: "block" | "inline";
+   *  column's width, `inline` as a thumbnail beside its caption, `line` as a thumbnail the
+   *  height of the line it stands in. */
+  pictures?: "block" | "inline" | "line";
   /** How a `block` body draws a run of pictures (`PictureRuns`): `stacked` (the default), each
    *  under the last, or `side-by-side`, in rows (`layOutPictureRuns`), which Threads' records
-   *  take (dispatch://INFRA-6935, content REC-19 and O3). An `inline` body draws thumbnails. */
+   *  take (dispatch://INFRA-6935, content REC-19 and O3). An `inline` or `line` body draws
+   *  thumbnails. */
   pictureRuns?: PictureRuns;
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;

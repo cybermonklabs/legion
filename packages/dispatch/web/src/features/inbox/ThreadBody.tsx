@@ -43,11 +43,9 @@ import {
   unreadDotBg,
 } from "../../theme/classes";
 import {
-  borderDefault,
   dangerText,
   linkHoverText,
   linkText,
-  surfaceMutedBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
@@ -137,8 +135,12 @@ function ThreadTurnView({
   unread: boolean;
 }): ReactNode {
   return (
+    // No fill and no indent around a reply: the thread is a run of bylines on the card's own
+    // ground, each reply laid on the named indent's two columns - the 20 px mark, then 8 px,
+    // then the words - exactly as an ask's reply is (`AskThread.tsx`'s `AskReply`; CR-4, the
+    // design's Part 2, 10.3 row 2 and Part 5, 21.2 rules 1, 7 and 8; the triage's item 51).
     <div
-      className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
+      className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
       data-inbox-thread-first-unread={first === true ? "" : undefined}
       data-inbox-thread-turn={turn.id}
       data-inbox-thread-unread={unread ? "" : undefined}
@@ -147,9 +149,11 @@ function ThreadTurnView({
           thread is on and when, exactly as an ask's reply draws its byline (`AskThread.tsx`'s
           `AskReply`; the design's Part 2, 9.2 row 8, which 10.3 row 2 gives a reply thread and
           an agent message thread too). A filled "NEW" chip said unread by a badge, where the
-          design's one unread mark is the blue dot (step 9's review, fix 5). */}
+          design's one unread mark is the blue dot (step 9's review, fix 5). The line does not
+          wrap its own items, so the avatar never stands alone above the name it belongs to
+          (the design's Part 5, 22.4 fault 11; the triage's item 52). */}
       <p
-        className={`mb-1 flex min-h-7 flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}
+        className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${textMutedOnSurfaceMuted}`}
       >
         <AskAvatar actor={turn.author} tone="main" />
         {unread ? (
@@ -165,7 +169,7 @@ function ThreadTurnView({
           <EditedMark at={turn.edited} deleted={turn.deleted} />
         </span>
       </p>
-      <div className={textPrimaryOnSurfaceMuted}>
+      <div className={`col-start-2 mt-1 ${textPrimaryOnSurfaceMuted}`}>
         <PostBody
           deleted={turn.deleted}
           markdown={turn.body}
@@ -174,7 +178,7 @@ function ThreadTurnView({
           tree={turn.tree}
         />
       </div>
-      {turn.note}
+      <div className="col-start-2">{turn.note}</div>
     </div>
   );
 }
@@ -810,8 +814,12 @@ export function ThreadBody({
     );
   };
   return (
+    // The frame's head parts the thread from what stands above it, so the body draws no rule of
+    // its own under it: a second line there was a border where nothing separates (the design's
+    // Part 5, 21.2 rules 1 and 8; the triage's item 51). The 12 px above it is the room the
+    // design gives a section's parts.
     <div
-      className={`border-t pt-2 ${borderDefault}`}
+      className="pt-3"
       data-inbox-thread-body={thread.kind}
       data-testid={`inbox-thread-${thread.kind}`}
     >

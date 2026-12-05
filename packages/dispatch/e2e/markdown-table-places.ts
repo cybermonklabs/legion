@@ -378,8 +378,10 @@ export async function visitTablePlaces(
       "answers-answer": inbox(async () => {
         const asked = await ask();
         await answer(asked.id, markdown);
-        await page.goto("/answers");
-        return page.locator(`[data-answer-row="${asked.id}"]`);
+        // Done's record of the answered ask, in the card it opens as (the panels design, 6.5).
+        await page.goto("/?show=done");
+        await selectRow(page, asked.id);
+        return page.locator(`[data-answer-card="${asked.id}"] [data-answer-row="${asked.id}"]`);
       }),
       "approval-review-reason": documents(async () => {
         const { artifact } = await createProjectDocument(

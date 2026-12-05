@@ -71,7 +71,6 @@ export type DispatchReadingSurface =
   | "decision-statement-line"
   | "issue-open-question"
   | "item-match-first-line"
-  | "spec-requirement-words"
   | "spec-version-summary"
   | "artifact-version-summary"
   | "change-view-diff"
@@ -390,33 +389,41 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "broadcasts-list-body",
   },
+  // Done's answered asks (`/?show=done`, the Inbox's view of what the reader dismissed and
+  // answered, which `/answers` opens): an answered ask's row names its question, and the record
+  // of the reader's answers and replies in its opened card draws each answer's options and text
+  // and each reply's first line.
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's subject line",
+    files: [
+      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/PhoneRows.tsx",
+      "packages/dispatch/web/src/features/inbox/MarkCheckbox.tsx",
+    ],
+    reach: "/?show=done, an answered ask's row question",
     record: true,
     rendered: true,
     surface: "answers-subject",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's answer text",
+    files: ["packages/dispatch/web/src/features/inbox/DoneRecord.tsx"],
+    reach: "/?show=done, an opened ask's record: an answer's text",
     record: true,
     rendered: true,
     surface: "answers-answer",
   },
   {
     files: [
-      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+      "packages/dispatch/web/src/features/inbox/DoneRecord.tsx",
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
     ],
-    reach: "/answers, a row's chosen options",
+    reach: "/?show=done, an opened ask's record: an answer's chosen options",
     record: true,
     rendered: true,
     surface: "answers-chosen-options",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's reply body",
+    files: ["packages/dispatch/web/src/features/inbox/DoneRecord.tsx"],
+    reach: "/?show=done, an opened ask's record: a reply's first line",
     record: true,
     rendered: true,
     surface: "answers-reply",
@@ -935,16 +942,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: false,
     surface: "decision-statement-line",
-  },
-  // A requirement's line in the spec's Requirements list.
-  {
-    files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
-    reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
-    reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
-    record: false,
-    rendered: false,
-    surface: "spec-requirement-words",
   },
   // A document version's summary, in the spec's version picker and on an artifact's page.
   {

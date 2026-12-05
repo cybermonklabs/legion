@@ -3,7 +3,9 @@ import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
+import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
+import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 
 // The dashboard tables (dashboard_builds, dashboard_assets, dashboard_build_assets, migration 0136)
@@ -88,6 +90,17 @@ const tables = [
   // by its state and its node row stays.
   "priority_tuples",
   "priority_nodes",
+  // The stored projection of the `advances` walk, which a priority's reads take their member
+  // issues from once the boot fill has recorded itself done (migration
+  // 20261203101732_priority_members, `api/priority_queries.go`). It declares no foreign key to
+  // `issues` or `priority_nodes`, so the closure below does not find it: a membership a row
+  // wrote - by reparenting an issue under one that advances a priority, or by stating an
+  // `advances` of its own - would otherwise stand in the next row's work table and off its
+  // fault lists, under the issue key and the priority id that row seeds again
+  // (dispatch://INFRA-6758). The fill's own row stays (`priority_members_fill`, migration
+  // 20261203101734): it records that the fill finished, and a reset that took it would leave
+  // every read walking the issues and the server reporting a progress row that is gone.
+  "priority_members",
   // The step records Legion's daemon writes of an issue, and their tuple log (the
   // `workflow_nodes` migration). No foreign key reaches either table, so the closure below does
   // not find them: a step a row wrote would otherwise stand in the next row's Steps tab, under
@@ -101,6 +114,31 @@ const tables = [
   // name a position in the log this reset emptied.
   "search_text_versions",
   "search_text_versions_fill",
+  // The projection of the five searched kinds, and the queue its worker fills it from
+  // (migrations 20261201082431_search_items and 20261201082432_search_items_queue). Neither
+  // declares a foreign key, so the closure below does not find them: an item a row wrote would
+  // otherwise stand under the issue key the next row's issues take again - nothing reads the
+  // table in this release, and the release that moves search onto it would read the row of an
+  // issue that is gone - and a write a row left queued would be drained into the next row's
+  // projection. `search_items_fill` stays, as `priority_members_fill` does: it is where the
+  // boot fill recorded that it finished.
+  "search_items",
+  "search_items_queue",
+  // The term-count changes a pass has not applied yet (migration
+  // 20261101182508_search_term_queue). The counts themselves (`search_term_stats`,
+  // `search_term_totals`) cascade from `projects`, which the closure below finds; the queue
+  // declares no foreign key, so a change a row left queued would be applied by the next row's
+  // pass to the counts of the project key that row seeds again, as a pending delivery change
+  // would land in the next row's log.
+  "search_term_queue",
+  // The CI results recorded of a check, and the runs the intake has read (migrations
+  // 20261116094741_spec_check_results and 20261201131239_spec_check_run_reads). Neither
+  // declares a foreign key, so the closure below does not find them: a result a row recorded
+  // would otherwise stand among the next row's results for the project, repository and commit
+  // it seeds again, and a run a row read would make the next row's intake refuse that run as
+  // one it has read already.
+  "spec_check_results",
+  "spec_check_run_reads",
   "user_sessions",
 ];
 
@@ -194,20 +232,50 @@ export async function clearIssueCreator(issueKey: string): Promise<void> {
   await sql(`UPDATE issues SET created_by = 'null'::jsonb WHERE key = ${sqlLiteral(issueKey)}`);
 }
 
-/** The table `retireTheServedBuild` keeps the served build's own dashboard_builds values in until
- *  a reset puts them back (`restoreRetiredBuildsBlock`). A table in the stack's database rather
+/** The table `retireTheServedBuild` and `retireTheStoppedBuild` keep the dashboard_builds values
+ *  they change in until a reset puts them back (`restoreRetiredBuildsBlock`): each kept build's
+ *  entry chunk, first start, last start and last time live. A table in the stack's database rather
  *  than values in the row's memory, so a row that times out, or whose worker dies, before its
  *  `finally` still leaves them where the next row's reset reads them, in whichever worker it runs;
- *  and written only when it is not there yet, so a retry that retires the build again keeps the
- *  values the build had before the first retire, not the retired ones. */
+ *  and a build is written into it only when it is not there yet, so a retry that retires the build
+ *  again keeps the values the build had before the first retire, not the retired ones. */
 const retiredBuildsTable = "e2e_retired_builds";
 
-/** PL/pgSQL that puts back every dashboard_builds value `retireTheServedBuild` changed and drops
- *  the table that kept them, where there is one. Every reset runs it (`resetDatabaseOnce`), and a
- *  row that retired the build runs it again in its `finally` (`restoreRetiredBuilds`). */
+/** How long a registry row counts as live after its last heartbeat, in seconds: a copy of
+ *  `processes.LiveWindow` (packages/envoy/internal/dispatch/processes/processes.go), which the
+ *  servers read. */
+export const liveWindowSeconds = 15;
+
+/** The builds the live server processes serve, as `LiveDashboardBuilds` reads them
+ *  (`api/dashboard_builds.go`): the dashboard build of each registry row whose heartbeat is inside
+ *  the registry's live window. */
+const liveBuilds = `SELECT dashboard_build FROM server_processes
+          WHERE heartbeat_at > now() - interval '${liveWindowSeconds} seconds' AND dashboard_build <> ''`;
+
+/** PL/pgSQL that keeps, in `retiredBuildsTable`, the values of each dashboard_builds row that
+ *  `which` selects and the table does not hold yet, making the table where there is none. */
+function keepBuilds(which: string): string {
+  const columns = "build, entry, first_started_at, last_started_at, last_live_at";
+  return `
+      IF to_regclass('public.${retiredBuildsTable}') IS NULL THEN
+        CREATE TABLE ${retiredBuildsTable} AS SELECT ${columns} FROM dashboard_builds WITH NO DATA;
+      END IF;
+      INSERT INTO ${retiredBuildsTable}
+        SELECT ${columns} FROM dashboard_builds
+        WHERE (${which}) AND build NOT IN (SELECT build FROM ${retiredBuildsTable});`;
+}
+
+/** PL/pgSQL that puts back every dashboard_builds value a retire changed and drops the table that
+ *  kept them, where there is one. A last start or a last time live written since the retire is
+ *  newer than the one kept, and stays: a process started again writes its build's last start, a
+ *  process that stopped its last time live, and neither ever moves back. Every reset runs it
+ *  (`resetDatabaseOnce`), and a row that retired a build runs it again in its `finally`
+ *  (`restoreRetiredBuilds`). */
 const restoreRetiredBuildsBlock = `
         IF to_regclass('public.${retiredBuildsTable}') IS NOT NULL THEN
-          UPDATE dashboard_builds b SET entry = kept.entry, first_started_at = kept.first_started_at
+          UPDATE dashboard_builds b SET entry = kept.entry, first_started_at = kept.first_started_at,
+              last_started_at = greatest(b.last_started_at, kept.last_started_at),
+              last_live_at = greatest(b.last_live_at, kept.last_live_at)
             FROM ${retiredBuildsTable} kept WHERE b.build = kept.build;
           DROP TABLE ${retiredBuildsTable};
         END IF;`;
@@ -223,12 +291,7 @@ const restoreRetiredBuildsBlock = `
 export async function retireTheServedBuild(): Promise<number> {
   await sql(`DO $$
     BEGIN
-      IF to_regclass('public.${retiredBuildsTable}') IS NULL THEN
-        CREATE TABLE ${retiredBuildsTable} AS
-          SELECT build, entry, first_started_at FROM dashboard_builds
-          WHERE build IN (SELECT dashboard_build FROM server_processes
-            WHERE heartbeat_at > now() - interval '15 seconds');
-      END IF;
+      ${keepBuilds(`build IN (${liveBuilds})`)}
       UPDATE dashboard_builds b
         SET entry = '/assets/index-retired-by-e2e.js', first_started_at = now() - interval '2 hours'
         FROM ${retiredBuildsTable} kept WHERE b.build = kept.build;
@@ -237,7 +300,65 @@ export async function retireTheServedBuild(): Promise<number> {
   return Number(await sql(`SELECT count(*) FROM ${retiredBuildsTable}`));
 }
 
-/** Puts back what `retireTheServedBuild` changed, as the next reset would. */
+/**
+ * Retires every build but the one the live server processes serve, for every page of another
+ * build that opens a live socket after it: the fleet then reads as though it had served that one
+ * build alone for two hours, as it does once a deploy has ended and the tabs of the build it
+ * replaced are still open. It is the retire of a row that stopped every process of the other build
+ * (`stopProcess`, e2e/process-control.ts): a process that drains deletes its registry row as it
+ * exits, which stamps its build's last time live (migration 20261130115613). The live build keeps
+ * its entry chunk and first started two hours before it did, and every other build was last
+ * started and last live two hours before it was, so a page that names another build's entry
+ * chunk is a page of a retired build to Dispatch (`retiredBuild`, `api/dashboard_builds.go`).
+ * Every row it changes is kept first, as `retireTheServedBuild` keeps its own, and the next reset
+ * puts them back. It then reads the live registry, and refuses, naming what it read, a registry
+ * whose live rows name no build or more than one, and a registry row of another build whose
+ * heartbeat is within the hour, which keeps that build served whatever its stamps say. Answers
+ * the entry chunk of the one build the live registry names.
+ */
+export async function retireTheStoppedBuild(): Promise<string> {
+  await sql(`DO $$
+    BEGIN
+      ${keepBuilds("true")}
+      UPDATE dashboard_builds SET first_started_at = first_started_at - interval '2 hours'
+        WHERE build IN (${liveBuilds});
+      UPDATE dashboard_builds
+        SET last_started_at = last_started_at - interval '2 hours',
+          last_live_at = last_live_at - interval '2 hours'
+        WHERE build NOT IN (${liveBuilds});
+    END
+  $$`);
+  const live = (
+    await sql(`SELECT coalesce(b.entry, 'build ' || p.dashboard_build || ', which has no row')
+      FROM (SELECT DISTINCT dashboard_build FROM server_processes
+        WHERE dashboard_build IN (${liveBuilds})) p
+      LEFT JOIN dashboard_builds b ON b.build = p.dashboard_build ORDER BY 1`)
+  )
+    .split("\n")
+    .filter((line) => line !== "");
+  const [entry] = live;
+  if (live.length !== 1 || entry === undefined) {
+    throw new Error(
+      `the live registry names ${live.length} builds (${live.join(", ") || "none"}), not one, so ` +
+        "no build is retired by the fleet serving one build alone"
+    );
+  }
+  const servedWithinTheHour = await sql(`SELECT string_agg(DISTINCT coalesce(b.entry,
+        'build ' || p.dashboard_build), ', ')
+      FROM server_processes p LEFT JOIN dashboard_builds b ON b.build = p.dashboard_build
+      WHERE p.dashboard_build <> '' AND p.dashboard_build NOT IN (${liveBuilds})
+        AND p.heartbeat_at >= now() - interval '1 hour'`);
+  if (servedWithinTheHour !== "") {
+    throw new Error(
+      `a registry row of ${servedWithinTheHour} has a heartbeat within the hour, so Dispatch ` +
+        "still counts that build as served: its process exited without deleting its row"
+    );
+  }
+  return entry;
+}
+
+/** Puts back what `retireTheServedBuild` or `retireTheStoppedBuild` changed, as the next reset
+ *  would. */
 export async function restoreRetiredBuilds(): Promise<void> {
   await sql(`DO $$ BEGIN ${restoreRetiredBuildsBlock} END $$`);
 }
@@ -514,8 +635,9 @@ ${storeDeletes
         INSERT INTO user_sessions (login, generation) VALUES ${resetLogins
           .map((login) => `(${sqlLiteral(login)}, 0)`)
           .join(", ")};
-        -- The served build, as it was before a row retired it (retireTheServedBuild): this is
-        -- what puts it back after a row that never reached its own finally.
+        -- The builds, as they were before a row retired one (retireTheServedBuild,
+        -- retireTheStoppedBuild): this is what puts them back after a row that never reached its
+        -- own finally.
         ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
         -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
@@ -553,6 +675,14 @@ ${storeDeletes
  * the fakes are one part, settled together so one failing still lets the others finish.
  */
 export async function resetDatabase(): Promise<void> {
+  // In two-process mode a failed row or killed worker can leave one Dispatch process stopped or
+  // serving an override web dist, so restore both before quiescing documents across them.
+  if (
+    harnessProcessCount === 2 &&
+    !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
+  ) {
+    await restoreProcesses();
+  }
   const resets = await Promise.allSettled([
     measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
     measured("reset-fakes", async () => {

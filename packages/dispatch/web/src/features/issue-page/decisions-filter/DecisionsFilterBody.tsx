@@ -769,7 +769,12 @@ export function DecisionsFilterBody({
     // and the focus are read over the whole of it.
     <section
       aria-label={PRESET_NAMES.decisions}
-      className="mx-auto mt-3.5 mb-[120px] flex w-full max-w-[960px] min-w-0 flex-col max-[761px]:mt-2.5"
+      // The room under the list is the outline's own 12 px, which the page's foot adds its
+      // 12 px to: 120 px of margin left an empty band of about 160 px above "Referenced by",
+      // and the room the box docked at the screen's foot needs is the foot layer's, not a
+      // margin's (`hooks/useFootInset.ts`; the design's Part 5, 21.2 rule 2; the triage's
+      // item 42).
+      className="mx-auto mt-3 mb-3 flex w-full max-w-[960px] min-w-0 flex-col"
       data-decisions-body=""
       onBlur={releaseFocus}
       // A focus on a refused read's Retry is off every row, as one on the foot's control is.
@@ -838,7 +843,9 @@ export function DecisionsFilterBody({
                   it holds. Its name is the group's; a tree holds rows and groups alone, so it
                   is no element with a role of its own. */}
               <div
-                className="mt-[22px] mb-1 flex min-w-0 items-baseline gap-2.5 max-[761px]:mt-[18px]"
+                // 24 px above a part's heading, 16 px on a phone: steps of the spacing scale,
+                // where 22 and 18 px were off it (the design's Part 5, 21.2 rule 2).
+                className="mt-6 mb-1 flex min-w-0 items-baseline gap-2 max-[761px]:mt-4"
                 data-decisions-heading=""
               >
                 <span
@@ -871,7 +878,7 @@ export function DecisionsFilterBody({
               focus until the press is over (`press`), and the focus coming here closes the
               open body of the row that held it, so the control would move up from under the
               pointer before the release, and the click would be lost. */}
-          <div className="mt-[22px] mb-1 flex min-w-0 max-[761px]:mt-[18px]" data-decisions-foot="">
+          <div className="mt-6 mb-1 flex min-w-0 max-[761px]:mt-4" data-decisions-foot="">
             <button
               aria-controls={footShown ? footRows : undefined}
               aria-expanded={footShown}

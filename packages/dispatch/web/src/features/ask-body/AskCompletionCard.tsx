@@ -598,6 +598,10 @@ interface AskCompletionCardProps {
   documentLink?: boolean;
   edits: AskEditWithTrees[];
   frame?: AskFrame;
+  /** Whether the record draws the earlier answers' fold (`AskAnswerHistory`), as it does by
+   *  default. Done's card holds every answer of the reader's in its own record (the panels
+   *  design, 6.5) and passes `false`, so no control stands twice on its pane. */
+  history?: boolean;
   /** The shared thread read mark for the ask (`AskCard`, `useMarkThreadRead`), placed on an
    *  answered record when its answer is the newest write the card shows. */
   markRef?: DwellRef;
@@ -627,6 +631,7 @@ export function AskCompletionCard({
   documentLink = true,
   edits,
   frame = "card",
+  history = true,
   markRef,
   onChangeAnswer,
   palette = "main",
@@ -655,7 +660,7 @@ export function AskCompletionCard({
   return (
     <AnsweredAsk
       agentNames={agentNames}
-      answers={answers}
+      answers={history ? answers : []}
       approvalState={approvalState}
       artifactSlug={artifactSlug}
       ask={{ ...ask, answer: ask.answer }}

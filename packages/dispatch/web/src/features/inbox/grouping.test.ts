@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 
-import type { InboxRow, MyReplyThreadRow } from "../../api/types";
+import type { InboxRow, MyAnswerRow, MyReplyThreadRow } from "../../api/types";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { dimensionValue, filterCounts, group, inFieldFilter, sortRows } from "./grouping";
 import { issueAsk } from "./inbox-fixture";
-import type { InboxListRow } from "./list-row";
+import { type InboxListRow, rowId } from "./list-row";
+import { inAssigneeFilter } from "./sections";
 
 const viewer = "alice";
 const titles = { agent: "Waiting on agents", human: "Waiting on you", later: "Later" };
@@ -66,6 +67,7 @@ test("a sort puts its field first, none last, and orders a tie newest first", ()
 });
 
 function rowKey(row: InboxListRow): string {
+  if (row.kind === "answered") return row.answered.id;
   return row.kind === "ask" ? row.ask.id : row.thread.thread_id;
 }
 
@@ -177,4 +179,40 @@ test("a field's counts are taken under the other fields' filters, not its own", 
   // Only the P1 rows are counted, and both urgencies of them are, so neither reads 0.
   expect(counts.get("blocking")).toBe(1);
   expect(counts.get("low")).toBe(1);
+});
+
+/** An ask the reader answered, as a row of Done, waiting on `waitsOn` now. */
+function answered(id: string, waitsOn: string): InboxListRow {
+  const entry: MyAnswerRow = {
+    ask_id: id,
+    ask_kind: "question",
+    ask_state: "answered",
+    at: "2026-10-12T00:00:00Z",
+    current: true,
+    edited_at: null,
+    kind: "answer",
+    owner: { issue: { key: "CORE-1", title: "Release train" } },
+    question: "Ship it?",
+    ref: `/issues/CORE-1/asks/${id}`,
+    waiting_on_person: waitsOn,
+  };
+  return { answered: { entries: [entry], id, listed: undefined }, kind: "answered" };
+}
+
+// The panels design v5, 6.8: in Done an answered ask counts as the reader's own for the Assignee
+// filter, as a thread does, so the default "You" keeps every ask the reader answered, whoever it
+// waits on now; another person picked still narrows it by the person it waits on.
+test("an answered ask is the reader's own for the Assignee filter, and another person picked narrows it by whom it waits on", () => {
+  const rows = [answered("waits-on-me", viewer), answered("waits-on-bob", "bob")];
+  const kept = (selection: readonly string[]) =>
+    rows.filter((row) => inAssigneeFilter(row, selection, viewer)).map(rowId);
+  expect(kept([viewer])).toEqual(["waits-on-me", "waits-on-bob"]);
+  expect(kept(["bob"])).toEqual(["waits-on-bob"]);
+  expect(kept(["carol"])).toEqual([]);
+  expect(kept(["unassigned"])).toEqual([]);
+  // The field's counts say what each pick would keep: the reader's own both, bob's the one.
+  const counts = filterCounts(rows, "assignee", () => true, viewer);
+  expect(counts.get(viewer)).toBe(2);
+  expect(counts.get("bob")).toBe(1);
+  expect(counts.get("carol")).toBeUndefined();
 });

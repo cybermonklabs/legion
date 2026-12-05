@@ -1,11 +1,12 @@
-/** The command palette as the page draws it: which rows a route offers, where the arrows go,
+/** @stack stub
+ *  The command palette as the page draws it: which rows a route offers, where the arrows go,
  *  what a filtered list holds, which dialog a row opens, and how the list fits a short or
  *  shrinking window.
  *
  *  Every row here reads what the browser does with one fixed answer - the listing, the focus,
  *  the address a row navigates to, the panels a chord toggles - so each runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
- *  What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
+ *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"). What stayed in `keyboard-palette.e2e.ts`, and why, is written there.
  */
 import { expect } from "@playwright/test";
 
@@ -249,9 +250,12 @@ inboxTest(
     await expect(open).toHaveCount(1);
 
     // And it runs against that row, not against the palette input that has focus while it is
-    // shown: `o` on the row goes to the ask, so the palette row must go to the same place.
+    // shown: `o` on the row goes where the card's "⋯" Open page goes, so the palette row must go
+    // to the same place. For a question in no document that is its issue's page, no longer the
+    // ask's own address (the design's Part 2, 9.2: the frame's "⋯" menu holds Open page;
+    // `openPagePath`), as `header-ask-card.e2e.ts`'s `o at 1440` reads it.
     await input.press("Enter");
-    await expect(page).toHaveURL(new RegExp(`/issues/${scene.issue}/asks/`));
+    await expect(page).toHaveURL(new RegExp(`/issues/${scene.issue}(/|\\?|$)`));
   }
 );
 

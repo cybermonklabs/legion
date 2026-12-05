@@ -158,7 +158,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "answers",
     path: () => "/answers",
     pattern: "/answers",
-    ready: (page) => [page.getByRole("heading", { name: "Answered by you" })],
+    // The Answered by you page's address opens the Inbox's Done (the panels design, 6.2): the
+    // Done control stands pressed from the split width, and on a phone the bar's title names Done.
+    ready: (page) => [
+      page
+        .locator('[data-done-control][aria-pressed="true"]')
+        .or(page.locator("[data-inbox-phone-bar]").getByText("Done", { exact: true }))
+        .first(),
+    ],
   },
   {
     kind: "reviewed",
@@ -648,7 +655,7 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
  *  and the `visual-phone` project runs. Derived from the layer each entry carries, as
  *  `shotRoutes` is, so a page joins this set by saying so in its own row.
  *
- *  A phone width is one under 768 px (`packages/dispatch/README.md`, "Projects"), where
+ *  A phone width is one under 768 px (`packages/dispatch/e2e/README.md`, "Projects"), where
  *  the shell hides the sidebar behind the navigation drawer and shows the compact top bar. That
  *  alone changes every page, so the entries that carry `shoot-phone` are those whose own content
  *  the width rearranges rather than only its frame: the Inbox becomes the compact row list with

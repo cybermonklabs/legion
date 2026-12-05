@@ -1,4 +1,10 @@
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  type QueryKeyWithDataTag,
+  type UseQueryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -15,6 +21,7 @@ import type {
 } from "../../api/types";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { newestAttempt } from "../agents/exchange-delivery";
+import { AskAvatar } from "../ask-body/ask-agent";
 import type { AskPalette } from "../ask-body/ask-text";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
@@ -58,12 +65,30 @@ const askTexts = (read: AskRead) => threadTexts(read.ask.question, read.replies)
 const commentTexts = (read: CommentRead) => threadTexts(read.comment.body, read.replies);
 const messageTexts = (read: MessageRead) => threadTexts(read.message.body, read.replies);
 
+/** A thread's own read as `useQueries` takes it: `Read` under `Key`, selected into the thread's
+ *  texts, its key tagged with what it holds as `queryOptions` tags one. */
+type ThreadTextsRead<Read, Key extends QueryKey> = UseQueryOptions<
+  Read,
+  Error,
+  readonly string[],
+  Key
+> &
+  QueryKeyWithDataTag<Key, Read, Error>;
+
 /** The read of a thread's own route, the one this item draws from, answering its texts
  *  (`threadTexts`) from that kind's own read, by the row's kind: Dashboard waits on it before it
  *  asks for the names those texts cite. Each `select` is one function for every render, so a read
  *  is selected again only when it changes, and a read that changes shape fails to type-check
- *  rather than answering no texts. */
-export function threadQuery(issueKey: string, row: Pick<MyReplyRow, "kind" | "thread_id">) {
+ *  rather than answering no texts. Its type is written out, with the key type each kind's own
+ *  query infers: the inferred type names a file inside TanStack Query's core, which this package
+ *  does not depend on, so its declaration could not be written (TS2742). */
+export function threadQuery(
+  issueKey: string,
+  row: Pick<MyReplyRow, "kind" | "thread_id">
+):
+  | ThreadTextsRead<AskRead, string[]>
+  | ThreadTextsRead<MessageRead, (string | undefined)[]>
+  | ThreadTextsRead<CommentRead, (string | undefined)[]> {
   switch (row.kind) {
     case "ask":
       return { ...askThreadQuery(row.thread_id), select: askTexts };
@@ -96,18 +121,36 @@ function unreadEntries<Write extends Entry>(
   );
 }
 
-function EntryView({ entry, source }: { entry: Entry; source: TextSource | undefined }): ReactNode {
+/** One write of a thread on Dashboard: its author's avatar and name, when it was written, and
+ *  its words under them, laid on the design's named indent - a 20 px mark, 8 px, then the words
+ *  - exactly as a reply of the card is (`inbox/AskThread.tsx`'s reply; the design's Part 5,
+ *  21.2 rules 1 and 5, "A person or agent is the avatar and the name"; the triage's item 45). */
+function EntryView({
+  entry,
+  palette,
+  source,
+}: {
+  entry: Entry;
+  /** The palette the item is drawn in, which its avatar's tile takes. */
+  palette: AskPalette;
+  source: TextSource | undefined;
+}): ReactNode {
   const text = useAgentText();
   return (
-    <li className="space-y-1" data-thread-entry={entry.id}>
-      <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
-        <span className={`font-medium ${pageMutedText}`} {...authorText}>
-          {text.author(entry.author)}
+    <li className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2" data-thread-entry={entry.id}>
+      <p className={`col-span-2 flex min-w-0 items-center gap-2 text-xs ${pageQuietText}`}>
+        <AskAvatar actor={entry.author} tone={palette} />
+        {/* The name, the "·" and the time are one run of words, so the line's own gaps never
+            stand in place of the spaces they hold (the triage's item 24). */}
+        <span className="min-w-0" {...pageChrome}>
+          <span className={`font-medium ${pageMutedText}`} {...authorText}>
+            {text.author(entry.author)}
+          </span>
+          {" · "}
+          <Timestamp at={entry.created_at} />
         </span>
-        {" · "}
-        <Timestamp at={entry.created_at} />
       </p>
-      <div className={`text-sm ${pageInkText}`}>
+      <div className={`col-start-2 mt-1 text-sm ${pageInkText}`}>
         <RowText markdown={entry.body} source={source} tabStops tree={entry.tree} />
       </div>
     </li>
@@ -191,6 +234,7 @@ function ReplyThread({
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
+      palette={palette}
       source={textSourceOf(parentKind, post.id, post.issue_key)}
     />
   );
@@ -198,8 +242,10 @@ function ReplyThread({
     // The thread's writes and the shared reply box are not the page's words, so the item wears
     // the mark of a value, as the margin's own cards do (`IssueMargin.tsx`); each entry's line
     // and the link mark the page's own words inside it (`EntryView`, `ThreadLink`).
-    <div className="space-y-2" {...authorText}>
-      <ol className="space-y-2">
+    <div className="space-y-3" {...authorText}>
+      {/* 16 px between replies, the room the design gives rows of one kind, where 8 px read as
+          one block of text (the design's Part 5, 21.2 rule 2; the triage's item 45). */}
+      <ol className="space-y-4">
         {entry(root)}
         {replies.map(entry)}
       </ol>
