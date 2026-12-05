@@ -1,17 +1,19 @@
 /**
  * c-chunk of dispatch://INFRA-5702 (R14 and R22, amending dispatch://INFRA-3946 R12): which
  * chunks today's pages fetch, which chunks Dashboard fetches, and which of the new page's modules
- * each holds.
+ * each holds. It also says which chunks hold ECharts.
  *
- * `bun web/scripts/today-chunks.ts <outDir>` reads a build made with `--manifest --sourcemap`, its
- * `<outDir>` read as Vite reads `--outDir`: a relative path is below `web/`, Vite's root. It reads
+ * `bun web/scripts/today-chunks.ts <outDir>` reads a build made with `--manifest`, its `<outDir>`
+ * read as Vite reads `--outDir`: a relative path is below `web/`, Vite's root. It reads
  * `<outDir>/.vite/manifest.json` for each chunk's static and dynamic imports, and each chunk's
- * source map (`<chunk>.js.map`) for the modules the chunk holds. It reads the maps, not strings in
- * the chunks, because a minified chunk keeps no module's name, while its map's `sources` list
- * every module whose code the chunk holds (a module tree-shaken away is left out). It finds the
- * chunks by the manifest's `src` keys and `isEntry`/`isDynamicEntry`, never by a hashed file name.
+ * source map (`<outDir>/source-maps/<chunk>.js.map`, which every build writes) for the modules the
+ * chunk holds. It reads the maps, not strings in the chunks, because a minified chunk keeps no
+ * module's name, while its map's `sources` list every module whose code the chunk holds (a module
+ * tree-shaken away is left out). It finds the chunks by the manifest's `src` keys and
+ * `isEntry`/`isDynamicEntry`, never by a hashed file name.
  *
- * It prints two sets, each chunk with its size in bytes:
+ * It prints two sets, each chunk with its size in bytes, and the ECharts chunks of rule (4) in the
+ * same form:
  *
  * (1) Today's pages: every chunk the entry chunk reaches through its static and its dynamic
  *     imports, transitively, following no import into the new page's chunk (`IssueOutlinePage`)
@@ -29,15 +31,26 @@
  * (3) Neither set holds a module under `features/issue-page/threads/`, Threads' own folder
  *     (dispatch://INFRA-5704/spec#b-r-today-unchanged). This rule holds in every run.
  *
- * `bun web/scripts/today-chunks.ts --modules <outDir>` (c-today-files of dispatch://INFRA-5704)
- * prints the same two sets, and under each chunk every module its source map lists, by its path
- * below the repository's root where it is under that root, as `git diff --numstat` names a file.
- * A run with no option prints what it printed before the option was added.
+ * (4) The ECharts chunks: each `.js` chunk of the manifest whose source map lists a module below
+ *     `/node_modules/echarts/` or `/node_modules/zrender/`, matched anywhere in the module's path,
+ *     since Bun installs a package at
+ *     `node_modules/.bun/<package>@<version>/node_modules/<package>/`. None of them is in the set
+ *     of chunks the entry chunks reach through their static and dynamic imports, transitively,
+ *     without entering the Delivery page's chunk (`DeliveryPage`): only that chunk and the chunks
+ *     reached only through it may hold ECharts. Their raw bytes sum to at most 600,000. At least
+ *     one chunk holds ECharts, since the Delivery page draws its timeline with it, so a build in
+ *     which none does means the rule read nothing. This rule holds in every run.
  *
- * It exits 1 naming the module and the chunk where a rule breaks.
+ * `bun web/scripts/today-chunks.ts --modules <outDir>` (c-today-files of dispatch://INFRA-5704)
+ * prints the same sets, and under each chunk every module its source map lists, by its path below
+ * the repository's root where it is under that root, as `git diff --numstat` names a file. A run
+ * with no option prints the sets alone.
+ *
+ * It exits 1 naming the module and the chunk where a rule breaks, and for rule (4) the chunk and
+ * its bytes.
  */
 import { readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 /** Vite's root, which a relative `--outDir` is below. */
 const WEB_DIR = resolve(import.meta.dir, "..");
@@ -45,6 +58,7 @@ const WEB_DIR = resolve(import.meta.dir, "..");
 /** Vite's root is `web/`, so a manifest's `src` is a path below `web/`. */
 const NEW_PAGE_SRC = "src/features/issue-page/IssueOutlinePage.tsx";
 const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
+const DELIVERY_SRC = "src/features/delivery/DeliveryPage.tsx";
 
 /** Where a module of the new page sits in a source path a map resolves to. */
 const ISSUE_PAGE_DIR = "/web/src/features/issue-page/";
@@ -71,6 +85,13 @@ const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts",
 /** Rule (3): the folder of Threads' own modules, below `features/issue-page/`, which no chunk of
  *  either set holds. */
 const THREADS_DIR = "threads/";
+
+/** Rule (4): where a module of ECharts, or of zrender, the renderer ECharts draws with, sits in a
+ *  source path a map resolves to. Bun installs each package below
+ *  `node_modules/.bun/<package>@<version>/`, so the part is matched anywhere in the path. */
+const ECHARTS_DIRS: readonly string[] = ["/node_modules/echarts/", "/node_modules/zrender/"];
+/** Rule (4): the most raw bytes the ECharts chunks hold together. */
+const ECHARTS_MAX_BYTES = 600_000;
 
 /** The option, before the out dir, that prints under each chunk every module its map lists. */
 const MODULES_OPTION = "--modules";
@@ -101,6 +122,8 @@ interface Chunk {
   issuePageModules: string[];
   /** Each module the chunk's source map lists, in its order, as `repoPath` prints it. */
   modules: string[];
+  /** Whether the chunk's source map lists a module of ECharts or zrender (`ECHARTS_DIRS`). */
+  holdsECharts: boolean;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -113,9 +136,7 @@ function readJson(path: string): unknown {
     text = readFileSync(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new Error(
-        `${path} does not exist: build with --manifest --sourcemap into this out dir`
-      );
+      throw new Error(`${path} does not exist: build with --manifest into this out dir`);
     }
     throw error;
   }
@@ -152,9 +173,13 @@ function readManifest(outDir: string): Map<string, ManifestChunk> {
   return chunks;
 }
 
-/** Each source of the map beside `file`, resolved to an absolute path. */
+/**
+ * Each source of the map of `file`, a chunk below `assets/`, resolved to an absolute path: the
+ * build moves each map to `source-maps/` and names its sources below the repository's root
+ * (`sourceMapOutput` in `web/vite.config.ts`).
+ */
 function mapSources(outDir: string, file: string): string[] {
-  const path = join(outDir, `${file}.map`);
+  const path = join(outDir, "source-maps", `${basename(file)}.map`);
   const map = readJson(path);
   if (typeof map !== "object" || map === null || !("sources" in map)) {
     throw new Error(`${path} lists no sources`);
@@ -163,7 +188,7 @@ function mapSources(outDir: string, file: string): string[] {
   if (!isStringArray(sources)) throw new Error(`${path} lists no sources`);
   const sourceRoot =
     "sourceRoot" in map && typeof map.sourceRoot === "string" ? map.sourceRoot : "";
-  return sources.map((source) => resolve(dirname(path), sourceRoot, source));
+  return sources.map((source) => resolve(REPO_DIR, sourceRoot, source));
 }
 
 /** The key of the dynamic entry whose `src` is `src`, or null where the build has none. */
@@ -172,6 +197,11 @@ function dynamicEntryKey(manifest: Map<string, ManifestChunk>, src: string): str
     if (entry.src === src && entry.isDynamicEntry) return key;
   }
   return null;
+}
+
+/** Every chunk `entry` imports: its static imports, then its dynamic ones. */
+function allImports(entry: ManifestChunk): string[] {
+  return [...entry.imports, ...entry.dynamicImports];
 }
 
 /** `roots` and every chunk they reach through `follow`, never entering a key of `stopAt`. */
@@ -198,10 +228,12 @@ function readChunk(outDir: string, manifest: Map<string, ManifestChunk>, key: st
   if (entry === undefined) throw new Error(`the manifest holds no ${key}`);
   const issuePageModules: string[] = [];
   const modules: string[] = [];
+  let holdsECharts = false;
   for (const source of mapSources(outDir, entry.file)) {
     modules.push(repoPath(source));
     const at = source.lastIndexOf(ISSUE_PAGE_DIR);
     if (at !== -1) issuePageModules.push(source.slice(at + ISSUE_PAGE_DIR.length));
+    if (ECHARTS_DIRS.some((dir) => source.includes(dir))) holdsECharts = true;
   }
   return {
     key,
@@ -210,6 +242,7 @@ function readChunk(outDir: string, manifest: Map<string, ManifestChunk>, key: st
     bytes: statSync(join(outDir, entry.file)).size,
     issuePageModules,
     modules,
+    holdsECharts,
   };
 }
 
@@ -223,9 +256,13 @@ function repoPath(source: string): string {
   return source.startsWith(`${REPO_DIR}/`) ? source.slice(REPO_DIR.length + 1) : source;
 }
 
+/** The raw bytes `chunks` hold together. */
+function totalBytes(chunks: Chunk[]): number {
+  return chunks.reduce((sum, chunk) => sum + chunk.bytes, 0);
+}
+
 function printSet(title: string, chunks: Chunk[]): void {
-  const total = chunks.reduce((sum, chunk) => sum + chunk.bytes, 0);
-  console.log(`${title}: ${chunks.length} chunks, ${total} bytes`);
+  console.log(`${title}: ${chunks.length} chunks, ${totalBytes(chunks)} bytes`);
   const width = String(Math.max(0, ...chunks.map((chunk) => chunk.bytes))).length;
   for (const chunk of chunks) {
     console.log(`  ${String(chunk.bytes).padStart(width)}  ${chunkName(chunk)}`);
@@ -245,9 +282,13 @@ function main(outDir: string): number {
   if (newPage === null) breaks.push(`no dynamic entry chunk has the src ${NEW_PAGE_SRC}`);
   const dashboard = dynamicEntryKey(manifest, DASHBOARD_SRC);
   if (dashboard === null) breaks.push(`no dynamic entry chunk has the src ${DASHBOARD_SRC}`);
+  const delivery = dynamicEntryKey(manifest, DELIVERY_SRC);
+  if (delivery === null) {
+    breaks.push(`rule (4): no dynamic entry chunk has the src ${DELIVERY_SRC}`);
+  }
 
   const lazyPages = new Set([newPage, dashboard].filter((key) => key !== null));
-  // A chunk both sets reach is read once.
+  // A chunk more than one set reaches is read once.
   const read = new Map<string, Chunk>();
   const chunkOf = (key: string): Chunk => {
     const known = read.get(key);
@@ -256,12 +297,7 @@ function main(outDir: string): number {
     read.set(key, chunk);
     return chunk;
   };
-  const today = closure(
-    manifest,
-    entries,
-    (entry) => [...entry.imports, ...entry.dynamicImports],
-    lazyPages
-  ).map(chunkOf);
+  const today = closure(manifest, entries, allImports, lazyPages).map(chunkOf);
   const dashboardSet = (
     dashboard === null ? [] : closure(manifest, [dashboard], (entry) => entry.imports, new Set())
   ).map(chunkOf);
@@ -313,6 +349,50 @@ function main(outDir: string): number {
     }
   }
 
+  // Rule (4): every chunk that holds ECharts is the Delivery page's chunk or one reached only
+  // through it, and together they hold at most ECHARTS_MAX_BYTES.
+  const echartsChunks = [...manifest]
+    .filter(([, entry]) => entry.file.endsWith(".js"))
+    .map(([key]) => key)
+    .sort()
+    .map(chunkOf)
+    .filter((chunk) => chunk.holdsECharts);
+  printSet("(4) The ECharts chunks", echartsChunks);
+  if (echartsChunks.length === 0) {
+    breaks.push(
+      `rule (4): no chunk's source map lists a module below ${ECHARTS_DIRS.join(" or ")}, though the Delivery page draws its timeline with ECharts`
+    );
+  }
+  if (delivery !== null) {
+    const deliveryName = chunkName(chunkOf(delivery));
+    const outside = closure(manifest, entries, allImports, new Set([delivery]));
+    for (const chunk of echartsChunks.filter(({ key }) => outside.includes(key))) {
+      const importers = outside
+        .filter((key) => {
+          const entry = manifest.get(key);
+          return entry !== undefined && allImports(entry).includes(chunk.key);
+        })
+        .map((key) => chunkName(chunkOf(key)));
+      // Every chunk of `outside` but an entry chunk was reached through a chunk of `outside`
+      // that imports it, so a chunk no chunk of `outside` imports is an entry chunk.
+      breaks.push(
+        `rule (4): ${chunkName(chunk)}, ${chunk.bytes} bytes, holds ECharts and ${
+          importers.length === 0
+            ? "is an entry chunk"
+            : `is imported by ${importers.join(", ")}, which the entry chunks reach without entering the Delivery page's chunk, ${deliveryName}`
+        }`
+      );
+    }
+  }
+  const echartsBytes = totalBytes(echartsChunks);
+  if (echartsBytes > ECHARTS_MAX_BYTES) {
+    breaks.push(
+      `rule (4): the ECharts chunks hold ${echartsBytes} bytes, more than ${ECHARTS_MAX_BYTES}: ${echartsChunks
+        .map((chunk) => `${chunkName(chunk)}, ${chunk.bytes} bytes`)
+        .join("; ")}`
+    );
+  }
+
   for (const line of breaks) console.error(`today-chunks: ${line}`);
   return breaks.length === 0 ? 0 : 1;
 }
@@ -324,7 +404,7 @@ if (import.meta.main) {
   const outDir = process.argv[2];
   if (outDir === undefined) {
     console.error(
-      "usage: bun web/scripts/today-chunks.ts <outDir of a --manifest --sourcemap build>\n" +
+      "usage: bun web/scripts/today-chunks.ts <outDir of a --manifest build>\n" +
         "  a relative outDir is below web/, as Vite reads --outDir"
     );
     process.exit(2);
