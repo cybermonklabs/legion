@@ -107,8 +107,9 @@ const ENTRY_PREFIX = "dispatch.draft:";
 
 /** The names of the app's draft stores: the composers' drafts and the ones each keeps by
  *  address (`unsent-drafts.ts`), and the asks' answers and replies (`answer-drafts.ts`,
- *  `reply-drafts.ts`). */
-const STORE_NAMES = ["unsent", "away", "answer", "reply"] as const;
+ *  `reply-drafts.ts`). Exported for the tests that hold every store to a rule
+ *  (`DeploymentResilience.test.tsx`, `draft-restore.test.tsx`), so a store added here is in each. */
+export const STORE_NAMES = ["unsent", "away", "answer", "reply"] as const;
 
 export type StoreName = (typeof STORE_NAMES)[number];
 
