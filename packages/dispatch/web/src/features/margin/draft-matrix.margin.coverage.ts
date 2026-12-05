@@ -324,7 +324,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("Margin | - | form | if (shownCompose !== undefined && railShown)", {
     reason: REASONS[4],
   }),
-  ...answers("Margin | - | form | (railShown) ? …", { reason: REASONS[4] }),
+  ...answers("Margin | - | form | (railShown && !railCovered) ? …", { reason: REASONS[4] }),
   ...answers("useDialog | - | form | (open) ? …", { reason: REASONS[12] }),
   ...answers("useDialog | - | form | if (!open) return …", { reason: REASONS[12] }),
   ...answers(
