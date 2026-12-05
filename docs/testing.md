@@ -1063,10 +1063,7 @@ are the rig's. The intake writes its lines to `Intake.log` and calls its daemons
 logger nor `http.DefaultTransport`, which every test of the process shares. That is what lets the
 seeds run beside each other.
 
-A rig's `start` returns once its intake's take-over has bound the durable, the take-over's callback (`takenOver`) has queued the settings read on `settingsKey`, and that read has run (`drained`).
-So that read never sees a setting a test writes after `start`: the project gets its first cursor from its first message or from a settings wake.
-The durable shows `PushBound` before that callback runs, so a start that waited for `PushBound` alone could let the read run after the test's write, and the read's starting read then wrote the project's cursor (`writeReadStart`) before the test looked.
-`startOn` waits for the callback and not for the read, for a test that holds the read back by locking `legion_settings` before the start (`TestATakeOverWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinutes`).
+Write a setting after `start`, not `startOn`, when the take-over's settings read must not see it.
 
 The package's other tests are the package's serial ones, and **none of them runs while a seed
 does**: a top-level test that calls no `t.Parallel` holds the binary to itself, and the seeds'

@@ -177,22 +177,19 @@ func newIntakeRig(t *testing.T) *intakeRig {
 }
 
 // start runs an intake on a NATS client of its own until the test ends or stop is called, and
-// returns once its take-over has bound the durable on a deliver subject of its own, the take-over's
-// callback (takenOver) has queued the settings read on settingsKey, and that read has run
-// (drained): each configured project's starting point is queued on its runner by then, so a
-// setting the test writes after start is not one the take-over's settings read saw.
+// returns once the take-over's settings read has run: a setting the test writes after start is one
+// that read never saw.
 func (r *intakeRig) start() {
 	r.t.Helper()
 	r.startOn(r.clock.now)
-	r.drained(settingsKey)
+	r.drainSettingsRunner()
 }
 
-// startOn is start with now as the intake's clock rather than the rig's, and without start's wait
-// for the take-over's settings read: it returns once the take-over's callback has queued that read.
-// A test that holds the settings read back, locking legion_settings before the start, starts with
-// it. The intake's deferred calls (Intake.after) run on the rig's clock either way, and it retries
-// a failed database step after the rig's waits where a test set them (firstRetry, lastRetry), and
-// NewIntake's otherwise.
+// startOn is start with now as the intake's clock rather than the rig's, and returns once the
+// take-over's callback has queued the settings read, which may not have run yet. The intake's
+// deferred calls (Intake.after) run on the rig's clock either way, and it retries a failed database
+// step after the rig's waits where a test set them (firstRetry, lastRetry), and NewIntake's
+// otherwise.
 func (r *intakeRig) startOn(now func() time.Time) {
 	r.t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(r.t)})
@@ -200,16 +197,9 @@ func (r *intakeRig) startOn(now func() time.Time) {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	// NewIntake, with the durable's take-over callback (takenOver) wrapped so that the rig learns
-	// when the first take-over's callback has queued the settings read: the durable's PushBound
-	// shows before that callback runs (delivery's finishTakeOver).
-	intake := newIntake(r.database.Pool, r.wake)
+	intake := NewIntake(client, r.database.Pool, r.leases, r.wake)
 	tookOver := make(chan struct{})
-	var took sync.Once
-	intake.durable = delivery.NewHeldDurable(client, r.leases, consumerConfig, intake.messageKey, intake.deliver, intake.subscribing, func() {
-		intake.takenOver()
-		took.Do(func() { close(tookOver) })
-	})
+	intake.afterTakeOver = sync.OnceFunc(func() { close(tookOver) })
 	intake.now, intake.after = now, r.clock.after
 	intake.log, intake.stateOptions = r.logger, r.stateOptions
 	if r.firstRetry != 0 {
@@ -235,19 +225,21 @@ func (r *intakeRig) startOn(now func() time.Time) {
 		info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != previous
 	}, func() string { return fmt.Sprintf("the intake never bound its durable: %+v, %v", info, err) })
+	// The durable shows PushBound before the take-over's callback runs (delivery's finishTakeOver).
 	testwait.Receive(r.t, "the take-over's callback (takenOver) to queue the settings read", tookOver)
 	r.intake, r.stop, r.subject = intake, stop, info.Config.DeliverSubject
 }
 
-// drained queues a no-op on key's runner of the running intake (delivery.HeldDurable.Queue) and
-// waits for it to run: everything queued on that runner before it has run by then.
-func (r *intakeRig) drained(key string) {
+// drainSettingsRunner queues a no-op barrier on the settings runner (settingsKey) of the running
+// intake and waits for it to run: the work queued there before it, a take-over's settings read
+// included, has run by then.
+func (r *intakeRig) drainSettingsRunner() {
 	r.t.Helper()
 	ran := make(chan struct{})
-	if !r.intake.durable.Queue(key, func(context.Context) { close(ran) }) {
-		r.t.Fatalf("the intake took no work on the runner of %q: it delivers nothing from the durable, or its stop has begun", key)
+	if !r.intake.durable.Queue(settingsKey, func(context.Context) { close(ran) }) {
+		r.t.Fatal("the intake refused the settings-runner barrier")
 	}
-	testwait.Receive(r.t, fmt.Sprintf("the work queued on the runner of %q before a barrier to run", key), ran)
+	testwait.Receive(r.t, "the settings runner to run the rig's barrier", ran)
 }
 
 // waitFor polls done until it holds, and fails the test with failure's message when within passes.
