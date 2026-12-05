@@ -7816,6 +7816,34 @@ function entryAtPoint(page: Page, x: number, y: number): Promise<{ id: string; t
   );
 }
 
+/**
+ * Where the reader's pointer stands on an entry of the history, at or below the point (`x`, `y`)
+ * of the page: `y` where an entry stands there, else the middle of the first entry below it,
+ * the part of it above `bottom`. The point can miss every entry because the runs of `seedBand`
+ * start from 59 to 21 minutes before the row: where the browser's day turned within that time,
+ * the history draws the heading of a day between two of their entries, and the view's middle can
+ * stand on it. The page then keeps the entry below the heading in its place, since its own search
+ * for the row at the view's middle looks down first (`rowAtCenter`,
+ * `features/shell/ViewportAnchor.tsx`).
+ */
+function readerPoint(page: Page, x: number, y: number, bottom: number): Promise<number> {
+  return page.evaluate(
+    ([atX, fromY, toY]) => {
+      for (let atY = fromY; atY < toY; atY += 1) {
+        const box = document
+          .elementFromPoint(atX, atY)
+          ?.closest("[data-history-entry]")
+          ?.getBoundingClientRect();
+        if (box !== undefined) {
+          return atY === fromY ? fromY : (box.top + Math.min(box.bottom, toY)) / 2;
+        }
+      }
+      throw new Error(`no entry of the history at or below ${atX}, ${fromY} in the view`);
+    },
+    [x, y, bottom] as const
+  );
+}
+
 /** The top of the history's entry `id` on the screen. */
 async function entryTop(page: Page, id: string): Promise<number> {
   // The row waited for the entry drawn before it reads this, so one instant's box is its box.
@@ -7923,7 +7951,11 @@ async function readTheBand(page: Page, runs: BandIssue): Promise<void> {
     (await bandPlaces(page, [unread]))[unread]?.above,
     "the handoff the scroll brought near stands in the view, not above it"
   ).toBe(true);
-  const reading = await entryAtPoint(page, x, y + 1);
+  // The band's runs can cross a day in the browser's time zone, so the view's middle can stand on
+  // a day's heading (`readerPoint`): the reader's pointer moves onto the entry below it.
+  const at = await readerPoint(page, x, y + 1, view.bottom);
+  await page.mouse.move(x, at);
+  const reading = await entryAtPoint(page, x, at);
   held.passAll();
   for (const id of second?.ids ?? []) {
     await expect(handoffFieldsOf(page, id).filter({ hasText: "The handoff of run" })).toHaveCount(
