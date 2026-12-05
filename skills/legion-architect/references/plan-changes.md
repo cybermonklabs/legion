@@ -14,6 +14,12 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A later version that changes only the text or the `size` of a running task is taken, and the task goes on at its step.
   Any other change of a running task needs `stop_task` first.
 
+- Legion refuses a later version (`PLAN_REFUSED`, its reason naming the task) that keeps the block of a running task but moves the base of that task's pull request, or that makes another task need the running task that no task needs, which would move the merge away from it.
+  Stop that task with `stop_task` first.
+
+- A later version may add tasks, and change or remove a task that waits or is stopped.
+  A version that removes a task another of its tasks still needs is refused, since that need names no task.
+
 ## A decision for an agent
 
 Your role prompt holds the rules for a decision for an agent: where the decision goes, when you also send it by message, which block holds the text of the task `default`, and when a comment and a message take the place of the text.
@@ -21,16 +27,18 @@ Follow them there. This reference does not repeat them.
 
 ## The notices
 
-- **`task-stopped`:** Legion stopped the task and holds the issue.
+- **`task-stopped`:** Legion stopped the task and holds it, and holds the issue with it only where no other task of the issue runs.
+  The tasks that need the stopped task wait for it, and each other task goes on.
   Either a step failed and no earlier step of the type implementation can take the work back, and the reason names the task and the step: read the failed step's report.
   Or another architect of your tree stopped it with `stop_task`, and the reason names that architect and the notice carries `stoppedBy`: no step failed.
+  That reason also names each task that needs the stopped task and waits for it.
   A stop you make yourself sends you no notice: the 200 answer of `stop_task` is the record.
   Then give a later version that changes the task, or end the work: for a child under your own issue, your own status write in Dispatch, by the rules for ending a child in your role prompt; `dispatch ask` on the root for a root.
   When the stopped task is your own issue's, as a child's architect, send the end of that work to the architect above you with `envoy_publish`: the daemon sets back your status write on your own issue.
   On an issue whose experiment's group runs the project's default steps, Legion takes no later version (`PLAN_NOT_TAKEN`).
   To run such a child under your own issue again, restart it (`backlog`, then `rerun_child`): it starts the default steps at their first step.
 
-- **`retro-held`:** a parent's task passed its last step, which is not your `acceptance:owner` step, while issues beneath it are still in the workflow.
+- **`retro-held`:** the task of a parent that no task needs passed its last step, which is not your `acceptance:owner` step, while issues beneath it are still in the workflow.
   Legion holds it before its retro, so that it merges after them, and starts the retro when the last one leaves.
   Run each issue it names to done, or end it by your own status write in Dispatch, by the same rules.
   `retry_or_escalate` refuses that hold, a retry and an escalation alike: while issues beneath it are in the workflow, `409 HELD_FOR_CHILDREN` names each of them; with none left, the answer says that its tree lingers or that its root waits in the admission line.

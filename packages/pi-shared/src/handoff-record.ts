@@ -42,8 +42,9 @@ import { staleGitLockNote } from "./git-lock";
  * issue's pull request has landed, since a completion naming no commit says nothing about a head.
  *
  * While the issue stands in implementing, the phase the implementer works, its round is the
- * commit its workspace stands on, `@-`, so its record and its branch are held to that commit:
- * `@-` must be on `legion/<issue>@origin` in the pane's jj, at the branch's tip or behind it, and
+ * commit its working copy stands on, `@-`, so its record and its branch are held to that commit:
+ * `@-` must be on its step's branch at origin in the pane's jj (`stepCopy`: `legion/<issue>@origin`
+ * for the task that holds the issue's own branch), at the branch's tip or behind it, and
  * the head the record names must be `@-` itself, which puts that head on the branch too. A record
  * naming no readable head is refused naming what to write. A workspace whose `@-` the branch does
  * not carry is refused naming the push, and saying that the record's head must name that pushed
@@ -55,7 +56,7 @@ import { staleGitLockNote } from "./git-lock";
  *
  * The left-phase rule, which every other comment of this module and its tests points at: a role
  * whose phase the issue has left never runs a workspace check, and where it holds a record of that
- * phase never reads `@-` as its own. The issue's workspace is one checkout every role of the issue
+ * phase never reads `@-` as its own. A task's working copy is one checkout every role of that task
  * shares, so once the issue has moved on, `@-` is often a sibling role's commit (the tester
  * commits there); such a completion reports its record as it stands, with the head that record
  * names, and the daemon decides it. Two shapes send the workspace's `@-` by design, and no record:
@@ -77,9 +78,10 @@ import { staleGitLockNote } from "./git-lock";
  * `check_opened_at` resolves neither: `legion-phase-ops.ts` bypasses this module for it. Without
  * that field, even a call on a done issue follows the phase path and asks this module.
  *
- * The module also reads the head of `legion/<issue>@origin` that a `ready_for_update` signal
- * reports (`findPushedBranchHead`), with the same jj and the same revset the completion's push
- * check uses.
+ * The module also reads the head of the step's branch at origin that a `ready_for_update` signal
+ * reports (`findPushedBranchHead`): `legion/<issue>@origin` for the task that holds the issue's own
+ * branch, and the task's own branch for any other, with the same jj and the same revset the
+ * completion's push check uses.
  */
 
 /** Runs the pane's jj with `args` against the workspace at `cwd` and answers its trimmed stdout;
@@ -327,9 +329,10 @@ function recordHead(body: string): string | undefined {
   return typeof head === "string" && RECORD_HEAD.test(head) ? head : undefined;
 }
 
-/** The head of `legion/<issue>@origin`, as `ready_for_update` reports it: the commit the pane's
- * jj reads for the issue branch at the remote, and `""` when the branch is not on the remote at
- * all — a planner step that runs before the branch's first push has none, which is no error. */
+/** The head of the step's branch at origin (`legion/<issue>@origin` where no step names another),
+ * as `ready_for_update` reports it: the commit the pane's jj reads for that branch at the remote,
+ * and `""` when the branch is not on the remote at all — a planner step that runs before the
+ * branch's first push has none, which is no error. */
 export async function findPushedBranchHead(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly step?: StepCopy;
@@ -431,8 +434,8 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     return standingReport(input, jj);
   }
 
-  // In implementing, the implementer's round is the commit its workspace stands on, `@-`:
-  // `legion/<issue>@origin` must carry that commit, at the branch's tip or behind it, and the
+  // In implementing, the implementer's round is the commit its working copy stands on, `@-`: its
+  // step's branch at origin must carry that commit, at the branch's tip or behind it, and the
   // record must name it. A record that names no readable head is refused before the workspace is
   // read, since the record is what has to change.
   const copyArg = bookmark === own.bookmark ? "" : ` -R '${input.step?.workspace.replaceAll("'", "'\\''")}'`;

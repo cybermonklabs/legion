@@ -137,7 +137,7 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 
 		reviewer := resumedBy(t, pool, engine, root.Key, claim.RoleReviewer)
 		namesOnce(t, "resumed reviewer of c", reviewer, 3)
-		if want := " Task: c. Step 2 of 2: reviewer:r. Steps: 1 implementer:i, 2 reviewer:r then Legion's retro and merge. Pull request: #3. Resume the existing phase work."; !strings.Contains(reviewer, want) {
+		if want := " Task: c. Step 2 of 2: reviewer:r. Steps: 1 implementer:i, 2 reviewer:r. Pull request: #3. Resume the existing phase work."; !strings.Contains(reviewer, want) {
 			t.Fatalf("the resumed reviewer's task = %q, want it to hold %q", reviewer, want)
 		}
 	})
