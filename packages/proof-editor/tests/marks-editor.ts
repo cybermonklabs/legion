@@ -12,11 +12,15 @@ import { withDomWindow } from "./dom-window";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
- * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code.
+ * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code. With Caps
+ * Lock on it reports Shift+Z as key "z": prosemirror-keymap finds "Mod-Shift-z" by that name, and
+ * then "Mod-z" where that binding declines the key.
  */
 const KEYS = {
   "Mod-z": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: false },
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
+  "Mod-Shift-z with Caps Lock": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: true },
+  "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
 } as const;
@@ -24,10 +28,10 @@ const KEYS = {
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Presses Mod-z (undo) or Mod-Shift-z (redo), or a bare Backspace or Enter, in the editor, as a
-   *  reader does: an editor with shared undo answers Mod-z and Mod-Shift-z through Yjs first
-   *  (`withSharedUndoKeys`); in one with local undo the history keymap takes them, and the collab
-   *  keymap, whose Yjs manager captures nothing (`connectWithLocalUndo`), when that one declines. */
+  /** Presses Mod-z (undo), Mod-Shift-z or Mod-y (redo), or a bare Backspace or Enter, in the
+   *  editor, as a reader does: an editor with shared undo answers Undo and Redo through Yjs first
+   *  (`withSharedUndoKeys`), and one with local undo through ProseMirror history first
+   *  (`withLocalUndoKeys`). */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;

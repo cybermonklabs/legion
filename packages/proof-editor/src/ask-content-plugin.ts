@@ -86,10 +86,11 @@ function deletionThrows(view: EditorView): boolean {
  * The view props that keep user input inside an ask its content rule refuses from throwing, and
  * from letting the browser apply its own edit: `guardBrokenAskKeys` and `guardBrokenAskTextInput`
  * above, and the handlers below. Installed as direct view props (`view.setProps`), which
- * ProseMirror consults before every plugin's. An editor with shared undo installs them through
- * `withSharedUndoKeys` (`./shared-undo.ts`), whose `keydown` and `beforeinput` answer Undo and
- * Redo first and hand every other event to these; the editor sets no other direct
- * `handleKeyDown`, `handleTextInput`, `handleDrop` or `handleDOMEvents`, so none is replaced.
+ * ProseMirror consults before every plugin's. An editor installs them through `withSharedUndoKeys`
+ * or `withLocalUndoKeys` (`./shared-undo.ts`), whose `keydown`, and the shared one's
+ * `beforeinput`, answer Undo and Redo first and hand every other event to these; the editor sets
+ * no other direct `handleKeyDown`, `handleTextInput`, `handleDrop` or `handleDOMEvents`, so none
+ * is replaced.
  *
  * - `cut`: ProseMirror's cut handler fills the clipboard, then dispatches the selection's
  *   deletion, which across blocks of such an ask throws; when it would, the cut is cancelled

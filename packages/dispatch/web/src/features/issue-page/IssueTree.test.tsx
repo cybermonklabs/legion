@@ -5077,6 +5077,82 @@ test("Mod+Z, Mod+Shift+Z and Mod+Y in a row's editor whose own history is spent 
   }
 });
 
+// With Caps Lock on, a browser reports Mod+Shift+Z as key "z" with Shift held, as Playwright
+// sends it. Where Redo declines such a key, `prosemirror-keymap` looks it up again without Shift,
+// as Mod+Z, whose Undo would take row B's redone edit back, and the next press would redo it.
+// The row's editor answers each Undo and Redo key itself (`@legion/proof-editor`'s
+// `withLocalUndoKeys`): after X in row A and Y in row B, and Mod+Z twice, the first such press
+// brings Y back and the three after it change nothing, in the editor or in the room.
+test("Mod+Shift+Z read as key z in a row's editor redoes the row's edit once and never takes it back", async () => {
+  const room = liveRoom();
+  // The document as the room holds it.
+  const roomDocument = room.server.getXmlFragment("prosemirror");
+  roomDocument.insert(0, liveBlocks().map(roomBlock));
+  const root = document.createElement("div");
+  document.body.append(root);
+  // The block of the row being edited: row A's, then row B's.
+  let rowBlock = "r0";
+  const parts = nodeCaret.loadEditsHold();
+  await parts;
+  const held = Promise.withResolvers<void>();
+  const handle = await createEditor(root, {
+    awareness: null,
+    beforeBuild: (view) => {
+      nodeCaret.holdEditsToBlock(view, () => rowBlock, parts, held.resolve);
+    },
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    undo: ROW_EDITOR_UNDO,
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: room.browser,
+  });
+  const { view } = handle;
+  // The row's caret put at the start of its block, and `letter` typed there.
+  const typeInRow = (letter: string) => {
+    let at = -1;
+    view.state.doc.descendants((node, position) => {
+      if (node.attrs.blockId === rowBlock) at = position + 1;
+      return at < 0;
+    });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    typeInEditor(view, letter);
+  };
+  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
+  // (`prosemirror-keymap`).
+  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  try {
+    await held.promise;
+    const before = blocksOf(view);
+    expect(before, "the editor did not draw the document").toHaveLength(3);
+    typeInRow("X");
+    const rowA = withWords(before, "r0", "XThe words above the statement.");
+    expect(blocksOf(view), "row A's edit did not go in").toEqual(rowA);
+    rowBlock = "r1";
+    typeInRow("Y");
+    const rowB = withWords(rowA, "r1", "YA statement of the spec.");
+    expect(blocksOf(view), "row B's edit did not go in").toEqual(rowB);
+    const typed = roomDocument.toString();
+
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit alone").toEqual(rowA);
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B took back row A's edit").toEqual(rowA);
+
+    for (const press of [1, 2, 3, 4]) {
+      pressIn(view.dom, "z", { [mod]: true, keyCode: 90, shiftKey: true });
+      expect(blocksOf(view), `Mod+Shift+Z read as key z, press ${press}, in row B`).toEqual(rowB);
+      expect(
+        roomDocument.toString(),
+        `Mod+Shift+Z read as key z, press ${press}, left the room's document unlike row B's`
+      ).toBe(typed);
+    }
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
 // Before the hold is on, Tab from the row can focus the editable without placing the caret in
 // the row's block. This case puts the caret in the second item of a sublist above that block.
 // `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could sink it under the preceding

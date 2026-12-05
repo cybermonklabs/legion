@@ -169,6 +169,7 @@ import {
   releaseSharedUndo,
   sharedUndoBatchPlugin,
   startSharedUndo,
+  withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
@@ -868,7 +869,7 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps(sharedUndo ? withSharedUndoKeys(brokenAskInputGuards) : brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content-plugin.ts), and a shared Undo or Redo goes first (./shared-undo.ts)
+  view.setProps((sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)(brokenAskInputGuards)); // no input throws in an off-rule ask (./ask-content-plugin.ts), and an Undo or Redo key, shared or local, goes first (./shared-undo.ts)
   let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;

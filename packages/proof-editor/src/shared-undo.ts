@@ -1,6 +1,6 @@
 import { prosePluginsCtx } from "@milkdown/core";
 import type { Ctx } from "@milkdown/ctx";
-import { closeHistory, isHistoryTransaction } from "@milkdown/kit/prose/history";
+import { closeHistory, isHistoryTransaction, redo, undo } from "@milkdown/kit/prose/history";
 import { Fragment, type Node } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
@@ -195,7 +195,9 @@ function moveItem(moves: readonly MoveBack[]): UndoItem {
   };
 }
 
-function runSharedUndo(view: EditorView, action: "undo" | "redo"): boolean {
+type UndoAction = "undo" | "redo";
+
+function runSharedUndo(view: EditorView, action: UndoAction): boolean {
   const manager: Y.UndoManager | undefined =
     yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
   if (!manager) return false;
@@ -204,14 +206,50 @@ function runSharedUndo(view: EditorView, action: "undo" | "redo"): boolean {
   return true;
 }
 
-function sharedUndoKeyDown(view: EditorView, event: KeyboardEvent): boolean {
+function runLocalUndo(view: EditorView, action: UndoAction): boolean {
+  (action === "undo" ? undo : redo)(view.state, view.dispatch);
+  // Answered with nothing to do too: offered on, a Mod-Shift-z whose key is `z` (Caps Lock) would
+  // be read again by prosemirror-keymap, once Redo declined it, without Shift, as Mod-z's Undo.
+  return true;
+}
+
+/** What a key asks of an editable view: Undo for Mod-z, and Redo for Mod-y and for Mod-Shift-z,
+ *  whose key reads `Z`, or `z` with Caps Lock on. Alt, Mod-Shift-y and a key during a
+ *  composition ask for neither. */
+function undoKeyAction(view: EditorView, event: KeyboardEvent): UndoAction | null {
   if (view.isDestroyed || !view.editable || event.isComposing || view.composing || event.altKey)
-    return false;
+    return null;
   const mod = hasMod(event);
   const key = event.key.toLowerCase();
-  if (!mod || (key !== "z" && key !== "y") || (key === "y" && event.shiftKey)) return false;
-  readThePage(view);
-  return runSharedUndo(view, event.shiftKey || key === "y" ? "redo" : "undo");
+  if (!mod || (key !== "z" && key !== "y") || (key === "y" && event.shiftKey)) return null;
+  return event.shiftKey || key === "y" ? "redo" : "undo";
+}
+
+/** `props` with an Undo or Redo key offered first in its `keydown` to `run`, which says whether
+ *  it took the key. A key taken is prevented and goes no further; every other key goes on to
+ *  `props`' own handler. */
+function withUndoKeyDown(
+  props: EditorProps,
+  run: (view: EditorView, action: UndoAction) => boolean
+): EditorProps {
+  const handlers = props.handleDOMEvents;
+  return {
+    ...props,
+    handleDOMEvents: {
+      ...handlers,
+      keydown(view, event) {
+        const action = undoKeyAction(view, event);
+        if (action !== null) {
+          readThePage(view);
+          if (run(view, action)) {
+            event.preventDefault();
+            return true;
+          }
+        }
+        return handlers?.keydown?.(view, event) ?? false;
+      },
+    },
+  };
 }
 
 function sharedUndoBeforeInput(view: EditorView, event: InputEvent): boolean {
@@ -228,24 +266,26 @@ function sharedUndoBeforeInput(view: EditorView, event: InputEvent): boolean {
 /** `props` with shared Undo and Redo answered first in its `keydown` and `beforeinput`. What
  *  either answers goes no further; every other event goes on to `props`' own handler. */
 export function withSharedUndoKeys(props: EditorProps): EditorProps {
-  const handlers = props.handleDOMEvents;
+  const keyed = withUndoKeyDown(props, runSharedUndo);
   return {
-    ...props,
+    ...keyed,
     handleDOMEvents: {
-      ...handlers,
-      keydown(view, event) {
-        if (sharedUndoKeyDown(view, event)) {
-          event.preventDefault();
-          return true;
-        }
-        return handlers?.keydown?.(view, event) ?? false;
-      },
+      ...keyed.handleDOMEvents,
       beforeinput(view, event) {
         if (sharedUndoBeforeInput(view, event)) return true;
-        return handlers?.beforeinput?.(view, event) ?? false;
+        return props.handleDOMEvents?.beforeinput?.(view, event) ?? false;
       },
     },
   };
+}
+
+/** `props` with ProseMirror history's Undo and Redo answered first in its `keydown`, for an
+ *  editor whose Undo and Redo are that history's alone (`undo: 'local'`): each Undo or Redo key
+ *  (`undoKeyAction`) runs its own action alone, and is prevented, even with nothing to do. Every
+ *  other key goes on to `props`' own handler, and the browser's `historyUndo` and `historyRedo`
+ *  input to prosemirror-history's own. */
+export function withLocalUndoKeys(props: EditorProps): EditorProps {
+  return withUndoKeyDown(props, runLocalUndo);
 }
 
 const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.prototype) as {
@@ -418,12 +458,14 @@ export function connectWithSharedUndo(
 }
 
 /** Connects `collabService` for an editor whose Undo and Redo are ProseMirror history's alone
- *  (`undo: 'local'`): yUndoPlugin's manager over `fragment` captures nothing. ProseMirror offers
- *  Mod-z, Mod-y and Mod-Shift-z to the collab keymap once Milkdown's history has declined them,
- *  and y-prosemirror's `undo` and `redo` answer false on an empty stack, so the keys change
- *  nothing there. yUndoPlugin's default manager would record the editor's writes, its history's
- *  Undo among them, and would bring what it takes back from the room, as the collaboration's
- *  change, which a host's filter of the reader's own edits lets through. */
+ *  (`undo: 'local'`): yUndoPlugin's manager over `fragment` captures nothing. `withLocalUndoKeys`
+ *  answers Mod-z, Mod-y and Mod-Shift-z before any keymap, and where another key reaches the
+ *  collab keymap's `undo` or `redo` once Milkdown's history has declined it, as Mod-Shift-y read
+ *  as `y` does, y-prosemirror's `undo` and `redo` answer false on an empty stack, so the key
+ *  changes nothing there.
+ *  yUndoPlugin's default manager would record the editor's writes, its history's Undo among
+ *  them, and would bring what it takes back from the room, as the collaboration's change, which
+ *  a host's filter of the reader's own edits lets through. */
 export function connectWithLocalUndo(collabService: CollabService, fragment: Y.XmlFragment): void {
   const undoManager = new Y.UndoManager(fragment, { captureTransaction: () => false });
   collabService.mergeOptions({ yUndoOpts: { undoManager } });

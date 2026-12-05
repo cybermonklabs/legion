@@ -198,7 +198,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It builds `gfmPreset` from `outlinerGfm` of `./outliner-actions` in place of `@milkdown/preset-gfm`'s `gfm`, which it no longer imports, so the `gfm` that 58, 59 and 60 name is `outlinerGfm`.
     `src/lib.css` imports `./outliner.css`.
     `src/lib.ts` takes the `undo` option, `'shared'` or `'local'`, which is `'local'` by default.
-    For `'shared'` alone it installs `sharedUndoBatchPlugin` from `./shared-undo` after `keepUnselectedAskBlocks`, and sets `withSharedUndoKeys(brokenAskInputGuards)` as its direct view props in place of `brokenAskInputGuards`, the comment beside them naming `./shared-undo.ts` too.
+    For `'shared'` alone it installs `sharedUndoBatchPlugin` from `./shared-undo` after `keepUnselectedAskBlocks`.
+    Its direct view props are `brokenAskInputGuards` passed through that module's `withSharedUndoKeys` for `'shared'` and through its `withLocalUndoKeys` for `'local'`, in place of `brokenAskInputGuards` itself, the comment beside them naming `./shared-undo.ts` too.
     For `'shared'` alone it calls that module's `startSharedUndo` in the build's `live`, its `connectWithSharedUndo` in place of `collabService.connect()` in the build's `adopt`, and its `releaseSharedUndo` in `destroy`, after the collab service disconnects.
     For `'local'` it calls that module's `connectWithLocalUndo` in place of `collabService.connect()` in the build's `adopt`.
     `bind` reads the shared document's fragment once, into `fragment`, which it hands to the build, to `startSharedUndo`, to `connectWithSharedUndo` and to `connectWithLocalUndo`.
