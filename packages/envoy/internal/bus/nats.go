@@ -718,8 +718,14 @@ type Client struct {
 	deniedPublishes map[string][]publishViolation
 	// bucketGrantMu protects grant episodes and in-flight probes. It is never held while
 	// holding mu or calling NATS.
-	bucketGrantMu              sync.Mutex
-	bucketRefusalLogged        map[bucketRequestKey]struct{}
+	bucketGrantMu       sync.Mutex
+	bucketRefusalLogged map[bucketRequestKey]struct{}
+	// hasBucketRefusalLog is set while bucketRefusalLogged holds a refusal of a request that is not
+	// scheduled (bucketRequestKey.scheduled): any but a bucket's STREAM.INFO or STREAM.UPDATE, such
+	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter)
+	// and an answered watch create (watchRefused) read it, and build subjects to clear only while
+	// it is set. A scheduled request's answer clears its own mark without reading it
+	// (refusedByRecord). It is written under bucketGrantMu and read without it.
 	hasBucketRefusalLog        atomic.Bool
 	bucketRefusedUntil         map[bucketRequestKey]time.Time
 	bucketKeeperLogged         map[bucketRequestKey]struct{}

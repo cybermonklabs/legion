@@ -428,7 +428,8 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 		return nil, named(err)
 	}
 	// A read the grant refuses draws no answer; the record names the refusal after the read's own
-	// wait (refusedAfter), which costs a read the leader answers nothing.
+	// wait (refusedAfter), which costs a read the leader answers nothing unless hasBucketRefusalLog
+	// is set.
 	message, err := refusedAfter(kv.owner, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func() (*nats.RawStreamMsg, error) {
 		return get(js, stream, nats.Context(ctx))
 	})

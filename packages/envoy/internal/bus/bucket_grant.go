@@ -85,6 +85,8 @@ func (c *Client) bucketSubjectKey(subject string) (bucketRequestKey, bool) {
 }
 
 // logBucketRefusal reports whether this is the first async warning for the bucket and kind.
+// It sets hasBucketRefusalLog for every kind but a scheduled one, whose mark only the answer of
+// its own STREAM.INFO or STREAM.UPDATE request clears (refusedByRecord), which reads no flag.
 func (c *Client) logBucketRefusal(key bucketRequestKey) bool {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -95,7 +97,9 @@ func (c *Client) logBucketRefusal(key bucketRequestKey) bool {
 		c.bucketRefusalLogged = make(map[bucketRequestKey]struct{})
 	}
 	c.bucketRefusalLogged[key] = struct{}{}
-	c.hasBucketRefusalLog.Store(true)
+	if !key.scheduled() {
+		c.hasBucketRefusalLog.Store(true)
+	}
 	return true
 }
 
@@ -167,6 +171,9 @@ func (c *Client) setBucketBackoff(key bucketRequestKey, until time.Time) {
 	c.bucketRefusedUntil[key] = until
 }
 
+// clearBucketRefusals drops the logged refusal and the backoff of the bucket and kind of each of
+// subjects, requests the server answered. hasBucketRefusalLog stays set while a mark of a kind
+// that is not scheduled remains, so marks of scheduled kinds alone leave it unset.
 func (c *Client) clearBucketRefusals(subjects []string) {
 	c.bucketGrantMu.Lock()
 	defer c.bucketGrantMu.Unlock()
@@ -176,9 +183,12 @@ func (c *Client) clearBucketRefusals(subjects []string) {
 			delete(c.bucketRefusedUntil, key)
 		}
 	}
-	if len(c.bucketRefusalLogged) == 0 {
-		c.hasBucketRefusalLog.Store(false)
+	for key := range c.bucketRefusalLogged {
+		if !key.scheduled() {
+			return
+		}
 	}
+	c.hasBucketRefusalLog.Store(false)
 }
 
 // bucketRefusalDeadline returns the episode's deadline even after the wait has ended.

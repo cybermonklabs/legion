@@ -159,6 +159,43 @@ func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
 	}
 }
 
+// TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing catches a STREAM.INFO or
+// STREAM.UPDATE refusal that sets hasBucketRefusalLog, or keeps it set once the marks the flag
+// reads are cleared. Only the answer of that stream request clears its mark (refusedByRecord), so
+// for as long as a hub's grant lacks the bucket every key read and write the bus serves would
+// build its subjects and clear nothing (refusedAfter). A consumer create's refusal still sets the
+// flag, and the watch the server answers still clears it (watchRefused).
+func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	info := bucketRequestKey{KnownSessionBucket, bucketStreamInfo}
+	update := bucketRequestKey{KnownSessionBucket, bucketStreamUpdate}
+	c.logBucketRefusal(info)
+	c.logBucketRefusal(update)
+	_, _ = refusedAfter(c, func() []string {
+		t.Fatal("an answered key request built its subjects while only stream refusals were logged")
+		return nil
+	}, func() (struct{}, error) { return struct{}{}, nil })
+	create := bucketRequestKey{KnownSessionBucket, "CONSUMER.CREATE"}
+	c.logBucketRefusal(create)
+	if !c.hasBucketRefusalLog.Load() {
+		t.Fatal("a consumer create refusal left unset the flag an answered watch reads")
+	}
+	watch := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
+	if _, err := (KeyValue{owner: c}).watchRefused(watch, func() (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if c.hasBucketRefusalLog.Load() {
+		t.Error("the stream refusals kept the flag set once the watch cleared the consumer create refusal")
+	}
+	if !c.logBucketRefusal(create) {
+		t.Error("a successful watch did not clear the consumer create refusal")
+	}
+	if c.logBucketRefusal(info) || c.logBucketRefusal(update) {
+		t.Error("an answered key or watch request cleared a stream refusal it never sent")
+	}
+}
+
 func TestSimultaneousCopiedBucketProbesShareARefusal(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
