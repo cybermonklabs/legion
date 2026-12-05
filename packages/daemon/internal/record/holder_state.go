@@ -57,8 +57,8 @@ type HolderFacts struct {
 	// oldest start row the outbox holds of each of its roles (HolderClaim.StartQueuedAt), the
 	// wake of a released pod coming back for one of them (HolderClaim.WakeAt), each but a role's
 	// whose claim nothing will wake, and, for each claim of it not yet ready (queued, launching,
-	// launch_uncertain, shim_connected, registered), when it was queued its task
-	// (HolderClaim.QueuedAt).
+	// launch_uncertain, shim_connected, registered), when it was queued its task, or, with no task
+	// and nothing of its role on its way, when its start began (HolderClaim.QueuedAt).
 	Starting []time.Time
 	// PendingTasks is the queued time of each task a claim of the holder holds that no turn has
 	// taken yet (the claim's pending task), for a claim in no turn.
@@ -88,7 +88,8 @@ type HolderFacts struct {
 // HolderStateOf is the state of the holder f describes, the first of HolderStates that holds for
 // it, and the time it entered that state: for working, the oldest lastTurnStart of its claims in
 // a turn, or else the oldest start queued (Starting: a start row the outbox holds, a released
-// pod's wake, or the task a claim not yet ready was queued), or else the oldest task pending;
+// pod's wake, or the task a claim not yet ready was queued, or the moment such a claim with no
+// task began its start), or else the oldest task pending;
 // for stopped, when its hold began or its claim stopped; for person, where the wait began; for
 // issue, when the wait began; for idle, its newest lastTurnEnd, or its slot's admittedAt where no
 // turn has ended. The time is nil where the record holds none for the state, which a state begun
@@ -173,7 +174,11 @@ type HolderClaim struct {
 	// QueuedAt is when the task the claim was last queued was queued to it: its pending task's
 	// queued time where it holds one, and otherwise its handshake's, the first queue of the last
 	// entry it was queued a task of (supervise.Claim.Handshake). It dates a task no turn of the
-	// claim has taken, and, with StartQueuedAt, a start of a claim not yet ready.
+	// claim has taken, and, with StartQueuedAt, a start of a claim not yet ready. Where a claim
+	// not yet ready holds neither and no start of its role is on its way, no start row
+	// (StartQueuedAt) and no wake (WakeAt), it is when the claim's start began instead: the moment
+	// the claim store recorded its move into a state of a start that has not reached its agent's
+	// ready (claims.starting_since), as an architect retried or woken with no task stands.
 	QueuedAt time.Time
 	// StartQueuedAt is when the oldest start of the role the outbox holds was queued: the least
 	// created_at of the supervise rows of op `start` keyed by the role's issue that name its role.
@@ -203,7 +208,8 @@ type HolderClaim struct {
 // whole claims: a test that hands a projection its holders' claims (projection.Inputs.HolderClaims).
 // A claim on no issue, the project's controller's, is read too and matches no holder. It reads no
 // outbox row and no resume, so each claim's StartQueuedAt and WakeAt are the zero time and no role
-// without a claim is read: a claim not yet ready is dated by its QueuedAt alone.
+// without a claim is read: a claim not yet ready is dated by its QueuedAt alone, its task's or its
+// handshake's, since the claims a caller holds whole carry no record of when a start began.
 func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	read := make([]HolderClaim, 0, len(claims))
 	for _, c := range claims {
@@ -225,7 +231,9 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 
 // startingStates are the claim states of a start under way that has not reached its agent's
 // ready: what HolderFacts.Starting dates a claim by, from its QueuedAt and the start of its role
-// on its way.
+// on its way. The claim store's write names the same five where it stamps when a claim's start
+// began (claims.starting_since, internal/store's upsertClaim), so a state added here is added
+// there too.
 var startingStates = []supervise.ClaimState{
 	supervise.StateQueued, supervise.StateLaunching, supervise.StateLaunchUncertain,
 	supervise.StateShimConnected, supervise.StateRegistered,

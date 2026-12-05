@@ -2119,12 +2119,15 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // HolderClaims reads the roles of one project's slot holders as a slot holder's state reads them
 // (HolderClaim), in one statement and no order. For every claim of the project that stands on an
 // issue holding a slot, it reads the claim's identity, its state and who suspended it, its two
-// turn times, the queued time of the task it holds or else of its handshake's first queue,
-// whether it holds a task, when it stopped — failed_at for a failed claim, stopped_at, which the
-// claim store writes on the move into suspended or retired, for the other two — and what of its
-// role is on its way: the oldest start of the role the outbox holds, and the wake of a released
-// pod coming back for it. For every role of such an issue that the outbox holds a start of and
-// the project holds no claim of, it reads the issue, the role and the oldest of those starts.
+// turn times, the queued time of the task it holds, or else of its handshake's first queue, or
+// else, where no start of its role is on its way either, when its start began — starting_since,
+// which the claim store writes on the move into a state of a start that has not reached its
+// agent's ready and clears on any other state — whether it holds a task, when it stopped —
+// failed_at for a failed claim, stopped_at, which the claim store writes on the move into
+// suspended or retired, for the other two — and what of its role is on its way: the oldest start
+// of the role the outbox holds, and the wake of a released pod coming back for it. For every role
+// of such an issue that the outbox holds a start of and the project holds no claim of, it reads the
+// issue, the role and the oldest of those starts.
 //
 // A start is a supervise row of op `start` keyed by the issue that names the role, read whatever
 // its lease, its due time or the pause that holds it, since each is on its way
@@ -2149,7 +2152,8 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 				and o.issue in (select issue from slots)
 			group by 1, 2)
 		select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
-			coalesce(d.queued_at, c.handshake_queued_at), s.queued_at, r.at, d.claim_token is not null,
+			coalesce(d.queued_at, c.handshake_queued_at, case when s.queued_at is null and r.at is null then c.starting_since end),
+			s.queued_at, r.at, d.claim_token is not null,
 			case when c.state = 'failed' then c.failed_at else c.stopped_at end
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		left join starts s on s.issue = c.issue and s.role = c.role

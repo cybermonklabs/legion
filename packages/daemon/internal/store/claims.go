@@ -470,6 +470,17 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // reading, which dates a stranded claim's `stopped` by it (record.Store.HolderClaims). A claim an
 // earlier release stopped holds none, which reads as a stop the record holds no time for.
 //
+// The write that moves a claim into a state of a start under way that has not reached its agent's
+// ready — queued, launch_uncertain, launching, shim_connected or registered, the states the slots
+// reading dates a claim's start in (record's startingStates) — from a state that is none of them,
+// or that inserts the claim in one of them, stamps starting_since with this write's own time,
+// Postgres's now(); a move between two of them keeps the moment the claim's start first began, so
+// a launch tried again after a refusal or a death before ready reads as the one start it is; and
+// every write of a claim in any other state clears it. It is taken from SQL on the transition, as
+// stopped_at is, and supervise.Claim holds none: its one reader is the slots reading, which dates a
+// starting claim by it where nothing else of its start holds a time (record.Store.HolderClaims). A
+// claim the upgrade found starting holds none until its next move into a start.
+//
 // It refuses in Go, before its statement, a row no column of the table can hold, each refusal of
 // the type supervise's rule reads as refused (supervise.RowRefusedError): a uint64 past the bigint
 // column that holds it (supervise.RuleBigintFit), an int past its integer column (claimInt4Columns,
@@ -586,12 +597,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run, held_for,
 		review_launch_head, review_launch_generation,
 		start_phase, start_generation, session_agent,
-		retired_at_write_mark, stopped_at)
+		retired_at_write_mark, stopped_at, starting_since)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
-		case when $11 in ('suspended', 'retired') then now() end)
+		case when $11 in ('suspended', 'retired') then now() end,
+		case when $11 in ('queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered') then now() end)
 		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
 		issue = excluded.issue, role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
 		session = excluded.session, session_file = excluded.session_file,
@@ -612,6 +624,14 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		-- doc).
 		stopped_at = case when excluded.state not in ('suspended', 'retired') then null
 			when claims.state in ('suspended', 'retired') then claims.stopped_at else now() end,
+		-- When the claim's start began, for a claim in a state of a start that has not reached its
+		-- agent's ready (record.HolderClaim.QueuedAt): this write's own time on the move into one of
+		-- them from a state that is none of them, the moment already held on a move between two of
+		-- them, and nothing once it is ready, in a turn or stopped (this function's doc).
+		starting_since = case
+			when excluded.state not in ('queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered') then null
+			when claims.state in ('queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered') then claims.starting_since
+			else now() end,
 		serving_generation = excluded.serving_generation,
 		given_entry = excluded.given_entry,
 		served_entry = excluded.served_entry,

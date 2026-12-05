@@ -2290,3 +2290,109 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(next.Add(time.Minute), time.Time{})
 	read(time.Time{}, false)
 }
+
+// The claim store keeps when a claim's start began (claims.starting_since), and the slots
+// reading's own read dates a starting claim by it (record.Store.HolderClaims,
+// record.HolderClaim.QueuedAt) where nothing else of its start holds a time, as an architect
+// retried or woken with no task stands. The write that moves the claim into a state of a start
+// that has not reached its agent's ready (queued, launch_uncertain, launching, shim_connected or
+// registered) from a state that is none of them stamps its own time; a move between two of them
+// keeps the first, so a launch tried again before ready is the one start it was; and a write in
+// any other state clears it, so a claim ready, in a turn, stopped or failed reads none. Each step
+// writes the claim as a machine writes it, in a transaction of its own, and reads it back through
+// that read, which reads the claims of slot holders alone, so the claim's issue holds a slot; the
+// write's own time is the claim's updated_at, which the same statement stamps with Postgres's
+// now(). The read keeps the order of the times it dates a start by: a claim starting with a
+// handshake time reads that time, and one whose role's start the outbox holds reads none of its
+// own, that start row dating its start (StartQueuedAt).
+func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	token, err := claim.NewToken("acme", "ACME-1", claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutIssue(ctx, tx, slotsReadingIssue()); err != nil {
+			return err
+		}
+		return records.PutSlot(ctx, tx, record.Slot{Issue: "ACME-1", AdmittedAt: time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)})
+	}); err != nil {
+		t.Fatalf("record ACME-1 holding a slot: %v", err)
+	}
+	// put writes the claim in state, shaped by shape where it is not nil, and answers the claim as
+	// the slots reading reads it back and the moment the write was made.
+	put := func(state supervise.ClaimState, shape func(*supervise.Claim)) (read record.HolderClaim, written time.Time) {
+		t.Helper()
+		c := supervise.Claim{Token: token, Project: "acme", Tree: "ACME-1", Issue: "ACME-1", Role: claim.RoleArchitect,
+			Generation: 1, TreeEpoch: 1, State: state}
+		if shape != nil {
+			shape(&c)
+		}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("record the claim %s: %v", state, err)
+		}
+		var claims []record.HolderClaim
+		if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if claims, err = record.NewStore().HolderClaims(ctx, tx, "acme"); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `select updated_at from claims where token = $1`, string(token)).Scan(&written)
+		}); err != nil || len(claims) != 1 {
+			t.Fatalf("read the claim back = %+v, %v", claims, err)
+		}
+		return claims[0], written
+	}
+	// start is the time of the write that last moved the claim into its start.
+	var start time.Time
+	for i, step := range []struct {
+		state supervise.ClaimState
+		want  string
+	}{
+		{supervise.StateIdle, "none"},
+		{supervise.StateQueued, "this write"},
+		{supervise.StateLaunching, "the first start"},
+		{supervise.StateLaunchUncertain, "the first start"},
+		{supervise.StateShimConnected, "the first start"},
+		{supervise.StateRegistered, "the first start"},
+		{supervise.StateReady, "none"},
+		{supervise.StateWorking, "none"},
+		{supervise.StateSuspended, "none"},
+		{supervise.StateLaunching, "this write"},
+		{supervise.StateQueued, "the first start"},
+		{supervise.StateFailed, "none"},
+		{supervise.StateShimConnected, "this write"},
+		{supervise.StateRetired, "none"},
+	} {
+		read, written := put(step.state, nil)
+		var want time.Time
+		switch step.want {
+		case "this write":
+			want, start = written, written
+		case "the first start":
+			want = start
+		}
+		if !read.QueuedAt.Equal(want) {
+			t.Errorf("at step %d a claim written %s reads its start at %v, want %v (%s)", i+1, step.state, read.QueuedAt, want, step.want)
+		}
+	}
+
+	handshake := time.Date(2026, 12, 5, 15, 7, 0, 0, time.UTC)
+	read, written := put(supervise.StateShimConnected, func(c *supervise.Claim) {
+		c.Handshake = supervise.EntryHandshake{Entry: 1, Generation: 1, QueuedAt: handshake}
+	})
+	if !read.QueuedAt.Equal(handshake) {
+		t.Errorf("a claim starting since %v with a handshake queued at %v reads its start at %v, want the handshake's", written, handshake, read.QueuedAt)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', 'ACME-1', '{"op":"start","tree":"ACME-1","role":"architect","generation":1}', 0, now(), '')`); err != nil {
+		t.Fatalf("queue a start of the architect: %v", err)
+	}
+	if read, _ = put(supervise.StateShimConnected, nil); !read.QueuedAt.IsZero() || read.StartQueuedAt.IsZero() {
+		t.Errorf("a claim starting with no task and no handshake whose role's start the outbox holds reads its start at %v and its role's start at %v, want none of its own and the start row's",
+			read.QueuedAt, read.StartQueuedAt)
+	}
+}
