@@ -13,7 +13,7 @@ import (
 // in delivery), the heads of its open merge groups, and, in Unread, why its GitHub facts cannot be
 // trusted as a whole ("" when they can). GiveWay is whether GitHubReadBound has passed with no
 // complete read (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way
-// (GivesWay), and before it, every subject that needs a GitHub fact is Not judged.
+// (GivesWay).
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -51,10 +51,8 @@ const (
 	Held
 	// NotJudged: a fact the verdict needs was not read.
 	NotJudged
-	// GivesWay: the last completed repository read's start time is older than GitHubReadBound.
-	// Before any complete read, the same bound applies to persistent watched_at (Snapshot.GiveWay).
-	// Partial reads do not renew either time. The verdict is a success that holds no head.
-	// Posting it requires a running evaluator with database and GitHub access.
+	// GivesWay: GitHubReadBound has passed with no complete read (Snapshot.GiveWay). The verdict
+	// is a success that holds no head.
 	GivesWay
 )
 

@@ -25,8 +25,8 @@ const MaxSummaryBytes = 60_000
 const maxTitleBytes = 255
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder;
-// else an unread fact names the first; else a head the window gives way on names why; else a pass
-// names a pull request, preferring a top one.
+// else the first unread fact or give-way names its reason; else a pass names a pull request,
+// preferring a top one.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -43,16 +43,19 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 		slices.Sort(holders)
 		return clipTitle(heldPrefix, pullNames(holders, nil))
 	}
-	for _, kind := range []VerdictKind{NotJudged, GivesWay} {
-		prefix := notJudgedPrefix
-		if kind == GivesWay {
+	for _, v := range verdicts {
+		var prefix string
+		switch v.Kind {
+		case NotJudged:
+			prefix = notJudgedPrefix
+		case GivesWay:
 			prefix = gaveWayPrefix
+		default:
+			continue
 		}
-		for _, v := range verdicts {
-			if v.Kind == kind && len(v.Unread) > 0 {
-				title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
-				return title
-			}
+		if len(v.Unread) > 0 {
+			title, _ := text.HeadBytes(prefix+v.Unread[0], maxTitleBytes)
+			return title
 		}
 	}
 	for _, kind := range []VerdictKind{ConflictsWithBase, Free} {

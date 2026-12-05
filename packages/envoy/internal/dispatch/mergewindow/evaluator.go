@@ -162,22 +162,6 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	return next
 }
 
-// watched is when the window began reading repo, as every evaluator replica reads it: its
-// merge_window_passes row's watched_at, which the first pass of any replica creates with that
-// pass's now and no later write moves (migration 20261205120502). A repository never read whole
-// gives way GitHubReadBound after it (GiveWayUnreadSince), and its title names this stored time,
-// never a replica's own clock, so every replica posts the same verdict.
-func (e *Evaluator) watched(ctx context.Context, lease *pgxpool.Conn, repo string, now time.Time) (time.Time, error) {
-	// Two statements, not one: a replica whose insert waited on another's sees that row only in a
-	// statement that starts after it committed.
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, watched_at) values ($1, $2) on conflict (repo) do nothing`, repo, now); err != nil {
-		return time.Time{}, err
-	}
-	var at time.Time
-	err := lease.QueryRow(ctx, `select watched_at from merge_window_passes where repo = $1`, repo).Scan(&at)
-	return at, err
-}
-
 // passCost is what one repository's pass did, for its log line.
 type passCost struct {
 	heads, questions, answered, failed, carries, carryFailed int
@@ -231,18 +215,6 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return r
 	}
-	watched, err := e.watched(ctx, lease, repo, now)
-	if err != nil {
-		log.Error("dispatch: merge window: read when the window began reading the repository", "error", err)
-		r.due = now.Add(time.Minute)
-		return r
-	}
-	s = GiveWayUnreadSince(s, watched, now)
-	build := e.Build
-	if build == "" {
-		build = connectionBuild()
-	}
-	fingerprint := fingerprintOf(build, s)
 	heads := slices.Clone(s.MergeGroups)
 	for _, p := range s.PullRequests {
 		heads = append(heads, p.Head)
@@ -253,6 +225,17 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		r.due = now.Add(time.Minute)
 		return r
 	}
+	// A repository with no row yet is watched from this pass: the upsert below stores now.
+	watched := now
+	if state.stored {
+		watched = state.watched
+	}
+	s = GiveWayUnreadSince(s, watched, now)
+	build := e.Build
+	if build == "" {
+		build = connectionBuild()
+	}
+	fingerprint := fingerprintOf(build, s)
 	if fingerprint != "" && state.completed == fingerprint && !state.observe {
 		return r
 	}
@@ -261,10 +244,11 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 		return r
 	}
 	// Committed before the first possible write to GitHub, not after it. A failed pass
-	// can never leave the old completed input authorizing a later skip.
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending) values ($1,$2)
+	// can never leave the old completed input authorizing a later skip. watched_at is set by
+	// the insert alone, so the first time stored stays.
+	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, repo, fingerprint); err != nil {
+		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, repo, fingerprint, now); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		r.due = now.Add(time.Minute)
 		return r
@@ -467,10 +451,10 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 
 // ask asks the worker every question the verdicts of s need, 64 to a request and four requests
 // at once, within askTimeout, and answers the answers it got and whether it got every one. A
-// repository whose GitHub facts are unread asks nothing: every subject is Not judged, or gives
-// way (GivesWay) past GitHubReadBound, whatever an answer says. An answer of another method than
-// conflicts.MethodVersion, a worker of another release's, is no answer: it is neither used nor
-// kept, and the pass is not complete.
+// repository whose GitHub facts are unread asks nothing: every subject that is not queued is Not
+// judged, or gives way past GitHubReadBound, whatever an answer says. An answer of another method
+// than conflicts.MethodVersion, a worker of another release's, is no answer: it is neither used
+// nor kept, and the pass is not complete.
 func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost *passCost) (Answers, bool) {
 	answers := Answers{}
 	s := w.s

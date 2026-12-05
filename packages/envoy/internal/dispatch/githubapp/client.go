@@ -367,7 +367,17 @@ const GraphQLScope = "graphql"
 // token, which GitHub budgets as that installation's points (recordGraphQLLimit names the
 // sources). A limit on it holds that installation's queries alone, and leaves its REST calls and
 // every other installation's queries going.
-func GraphQLInstallationScope(id int64) string { return "graphql:" + InstallationScope(id) }
+func GraphQLInstallationScope(id int64) string { return graphQLScope(InstallationScope(id)) }
+
+// graphQLScope is the GraphQL scope of the queries made with a token whose installation scope is
+// installation (TokenScope): GraphQLScope for "", a token that names no installation, else
+// "graphql:" and installation.
+func graphQLScope(installation string) string {
+	if installation == "" {
+		return GraphQLScope
+	}
+	return "graphql:" + installation
+}
 
 // Option configures a Client New builds.
 type Option func(*Client)
@@ -1021,10 +1031,8 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("encode GraphQL request: %w", err)
 	}
-	installation, graphQL := "", GraphQLScope
-	if minted, ok := c.mintedToken(token); ok {
-		installation, graphQL = InstallationScope(minted.installation), GraphQLInstallationScope(minted.installation)
-	}
+	installation := c.TokenScope(token)
+	graphQL := graphQLScope(installation)
 	held := c.heldLimit(ctx, GraphQLScope)
 	if held == nil && graphQL != GraphQLScope {
 		held = c.heldLimit(ctx, graphQL)
@@ -1048,7 +1056,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	if limited == nil {
 		return body, status, header, nil
 	}
-	c.recordGraphQLLimit(ctx, installation, graphQL, limited, secondary)
+	c.recordGraphQLLimit(ctx, installation, limited, secondary)
 	// Noted once recorded, so the cause carries the wait every process now holds, which a strike
 	// can make longer than GitHub's own.
 	noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
@@ -1056,16 +1064,16 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 }
 
 // recordGraphQLLimit records the limit a query met under the scope GitHub budgets it against,
-// and names that scope on the error the caller is given: installation and graphQL are the scopes
-// of the query's token, InstallationScope's and GraphQLInstallationScope's, or "" and
-// GraphQLScope for a token this client did not mint, which names no installation (TokenScope).
+// and names that scope on the error the caller is given: installation is the scope of the query's
+// token, InstallationScope's, or "" for a token this client did not mint, which names no
+// installation (TokenScope), and graphQLScope maps it to the query's GraphQL scope.
 //
 // A primary limit is the installation's GraphQL points spent, which GitHub budgets apart from
 // the REST calls made with the same token and apart from every other installation of the App: it
-// goes under graphQL, where it stops every process's queries with that installation's tokens and
-// leaves its REST reads and every other installation's queries going. GitHub documents the GraphQL
-// API's primary limit per installation, "5,000 points per hour per installation" and up to 12,500,
-// or 10,000 on a GitHub Enterprise Cloud organization
+// goes under the token's GraphQL scope, where it stops every process's queries with that
+// installation's tokens and leaves its REST reads and every other installation's queries going.
+// GitHub documents the GraphQL API's primary limit per installation, "5,000 points per hour per
+// installation" and up to 12,500, or 10,000 on a GitHub Enterprise Cloud organization
 // (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#primary-rate-limit),
 // as it documents the REST API's primary limit of an installation token per installation
 // (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-github-app-installations).
@@ -1082,7 +1090,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 // further each time. Met with a token that names no installation, it too falls back to
 // GraphQLScope: holding the App's queries is less than GitHub asks for, and it is all this client
 // knows to hold.
-func (c *Client) recordGraphQLLimit(ctx context.Context, installation, graphQL string, limited *RateLimitError, secondary bool) {
+func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, limited *RateLimitError, secondary bool) {
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
 	if secondary && installation != "" {
@@ -1097,6 +1105,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation, graphQL s
 		limited.Wait = max(limited.Wait, struck.Wait)
 		return
 	}
+	graphQL := graphQLScope(installation)
 	limited.Scope = graphQL
 	if err := c.limits.Record(record, graphQL, limited.Wait); err != nil {
 		slog.Error("dispatch githubapp: GitHub's GraphQL rate limit was not recorded; other processes may query inside it", "scope", graphQL, "wait", limited.Wait, "error", err)

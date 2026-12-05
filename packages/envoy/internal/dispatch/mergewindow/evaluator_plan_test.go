@@ -44,11 +44,18 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		verdict("l-posted", "success", plannedRank(0, "ACME", "A")),
 		verdict("m-failure-patch", "failure", plannedRank(3, "ACME", "A")),
 	}
+	at := func(head string) HeadVerdict {
+		k := slices.IndexFunc(verdicts, func(v HeadVerdict) bool { return v.Head == head })
+		if k < 0 {
+			t.Fatalf("no verdict at %s", head)
+		}
+		return verdicts[k]
+	}
 	rows := map[string]verdictRow{
-		"f-p1-patch":      posted(verdicts[5], "an older summary"),
-		"j-stay":          posted(verdicts[9], "an older summary"),
-		"l-posted":        posted(verdicts[11], verdicts[11].Summary),
-		"m-failure-patch": posted(verdicts[12], "an older summary"),
+		"f-p1-patch":      posted(at("f-p1-patch"), "an older summary"),
+		"j-stay":          posted(at("j-stay"), "an older summary"),
+		"l-posted":        posted(at("l-posted"), at("l-posted").Summary),
+		"m-failure-patch": posted(at("m-failure-patch"), "an older summary"),
 	}
 	unread := map[string]bool{"i-unobserved": true}
 	stays := map[string][]int{"j-stay": {10}, "k-stay-unposted": {11}}
@@ -81,7 +88,7 @@ func TestEvaluatorPlansThePostOrder(t *testing.T) {
 		t.Fatalf("the plan kept %d heads' runs and withheld %d, want one of each", kept, withheld)
 	}
 	stay := plan[slices.IndexFunc(plan, func(p plannedPost) bool { return p.verdict.Head == "j-stay" })]
-	if stay.verdict.Title != rows["j-stay"].title || stay.summary != summarySHA(stay.verdict.Summary) || !strings.HasPrefix(stay.verdict.Summary, "The merge queue could not be read again") {
+	if stay.verdict.Title != rows["j-stay"].title || stay.summary != summarySHA(stay.verdict.Summary) || stay.verdict.Summary != queueStaySummary(at("j-stay"), []int{10}) {
 		t.Fatalf("the queue stay's patch = %+v, want the published title and a summary that says why the run stays", stay)
 	}
 }

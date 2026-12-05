@@ -34,9 +34,6 @@ You write the issue workspace for one thing only: a merge of the base forward an
 
    - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): go on with the merge.
      A `success` whose title starts `Could not judge, holds nothing: ` is such a success.
-     The window gives way and holds no head when the last completed repository read's start time is more than 15 minutes old.
-     Before any complete read, it measures from persistent `merge_window_passes.watched_at` instead.
-     Partial reads do not renew the time.
      A `mergeStateStatus` of `DIRTY` is a head that conflicts with its base: merge the base forward first (*A head that conflicts with its base*, below).
    - A `failure` whose title starts `Held by ` or `Not judged: ` is a wait.
      Merge nothing, enqueue nothing, do not complete, and make no `request_backward_move` for it.
