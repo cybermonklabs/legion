@@ -1,15 +1,28 @@
 import { type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";
+import {
+  ChevronDownIcon,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+} from "../../components/design-controls";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
-import { badgeLow, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import {
+  badgeLow,
+  dsOrangeText,
+  dsRedText,
+  dsStrokePaper,
+  pageLabelChip,
+  pagePaneBg,
+  priorityBadge,
+} from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { usePrototypeChoice } from "../prototype/prototype-choices";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
-  badgeSelectHeaderTrigger,
   badgeSelectHeaderWrapper,
   badgeSelectPageBadge,
   badgeSelectPageTrigger,
@@ -39,16 +52,30 @@ export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
  * `priority` is the issue's as the surface reads it (`issuePriority`).
  */
 export function PriorityControl({
+  compact = false,
   disabled,
   issueKey,
   priority,
+  variant,
 }: {
+  /** Whether an unset priority draws its bars alone below 768 px (`PriorityEditor`): the ask
+   *  card's head is one line there. */
+  compact?: boolean;
   disabled?: boolean;
   issueKey: string;
   priority: PriorityView;
+  variant?: "badge" | "design";
 }): ReactNode {
   const write = useIssuePriority(issueKey, priority);
-  return <PriorityEditor disabled={disabled} issueKey={issueKey} write={write} />;
+  return (
+    <PriorityEditor
+      compact={compact}
+      disabled={disabled}
+      issueKey={issueKey}
+      variant={variant}
+      write={write}
+    />
+  );
 }
 
 /**
@@ -93,17 +120,26 @@ export function PriorityControl({
  * quiet grey while it has none. The list under it is the same either way.
  */
 export function PriorityEditor({
+  compact = false,
   disabled = false,
   issueKey,
   variant = "badge",
   write,
 }: {
+  /** Whether an unset priority draws its bars alone below 768 px: the ask card's head holds one
+   *  36 px line there, and the word would take a second (c-fixes row 1 at 390 px). */
+  compact?: boolean;
   disabled?: boolean;
   issueKey: string;
-  variant?: "badge" | "header";
+  /** `design`: the ask card's and the header's control in the design language
+   *  (dispatch://INFRA-6758): a ghost control of the one control height, P0's mark the
+   *  exclamation square and P1 to P3 the bars, "No priority" when none, in the colour the
+   *  reader chose for the prototype (`prototype-choices.ts`). */
+  variant?: "badge" | "header" | "design";
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
+  const [colour] = usePrototypeChoice("colour");
   const [open, setOpen] = useState(false);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
@@ -138,7 +174,8 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
         {...badgeReachHandlers()}
       >
         <MultiSelect
@@ -158,24 +195,65 @@ export function PriorityEditor({
           options={PRIORITY_OPTIONS}
           searchLabel="Search priorities"
           triggerClassName={
-            variant === "header"
-              ? badgeSelectHeaderTrigger
-              : page === null
-                ? badgeSelectTrigger
-                : badgeSelectPageTrigger
+            variant === "design"
+              ? dsGhostTrigger
+              : variant === "header" || page !== null
+                ? badgeSelectPageTrigger
+                : badgeSelectTrigger
           }
           triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
           value={value}
         >
-          {variant === "header" ? (
+          {variant === "design" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${
+                priority === null
+                  ? pageMutedText
+                  : colour === "coloured" && priority === 0
+                    ? dsRedText
+                    : colour === "coloured" && priority === 1
+                      ? dsOrangeText
+                      : pageInkText
+              }`}
+            >
+              {priority === 0 ? <UrgentSquare /> : <PriorityBars priority={priority} />}
+              {/* In a head of one 36 px line an unset priority is its bars alone below 768 px:
+                  "No priority" takes room that line has not got (`compact`; c-fixes row 1 at
+                  390 px, `inbox-phone.e2e.ts`). A priority that is set is two characters and
+                  stays. Inside `NoTooltips` "No priority" is the page's own word and a priority
+                  that is set is the issue's value, so each carries its own mark (R21). */}
+              {priority === null ? (
+                <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
+                  No priority
+                </span>
+              ) : (
+                <span {...page?.authorText}>{label}</span>
+              )}
+              {/* The chevron says the control opens a list. Below 768 px the card's head is
+                  one 36 px line, which this chevron took past its room: the head stood on two
+                  rows and the strip's issue lost its width (row 69). So the card keeps it from
+                  768 px up, and the header's own priority draws it at every width, which is
+                  where the round read it missing (the design's Part 5, 22.8 fault 7, left open
+                  for the card at 390 px; the triage's item 56). */}
+              <ChevronDownIcon className="max-md:hidden" />
+            </span>
+          ) : variant === "header" ? (
+            <span
+              className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
                 priority === null ? pageQuietText : pageInkText
               }`}
               {...mark}
             >
               <PriorityBars priority={priority} />
-              {label}
+              {/* The header says "No priority" where the issue has none (the design's 11.1
+                  row 4), not the field's name. */}
+              {priority === null ? "No priority" : label}
+              {/* The chevron the status beside it draws: this is a list the reader opens, and
+                  on an open issue it said so by nothing at all (the design's Part 2, 11.1
+                  row 4 and Part 5, 22.6 fault 7; the triage's item 56). A closed issue's
+                  priority is a value to read, as its status is, and draws none. */}
+              {disabled ? null : <ChevronDownIcon />}
             </span>
           ) : (
             <span
@@ -187,7 +265,7 @@ export function PriorityEditor({
           )}
         </MultiSelect>
         <PrioritySource
-          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "text-sm leading-5" : "text-xs"}`}
+          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm leading-5"}`}
           from={from}
         />
         {inheritedWords === null ? null : (
@@ -207,12 +285,28 @@ export function PriorityEditor({
   );
 }
 
+/** P0's mark in the design language (its Part 5, critic round 1, fault 18): Linear's
+ *  exclamation square, in the colour of the words beside it. */
+function UrgentSquare(): ReactNode {
+  return (
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
+      <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
+      <path
+        className={dsStrokePaper}
+        d="M7 4v3.6M7 9.9v.1"
+        strokeLinecap="round"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
+}
+
 /** The prototype's priority shape: three rising bars, as many filled as the priority is urgent
  *  - three for P0, none for P3 or none set. `P1` beside it says the same in words. */
 function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
   return (
-    <svg aria-hidden="true" className="size-3.5 shrink-0" viewBox="0 0 14 14">
+    <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
       {[
         { height: 5, x: 1, y: 8 },
         { height: 8, x: 5.5, y: 5 },

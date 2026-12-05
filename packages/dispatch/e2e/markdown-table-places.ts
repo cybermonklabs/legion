@@ -106,7 +106,9 @@ const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
   "margin-suggestion-diff":
     "ThreadCard uses inline MarkdownBody under the diff host, which paints plain text",
   "margin-thread-preview": "PostPreview of a closed thread",
-  "my-reply-subject": "MarkdownPreview draws a clamped thread subject in the header",
+  // The Reply thread's subject line went with the bold head that drew the thread's first
+  // message a second time (c-fixes row 19), so this part draws no `my-reply-subject` surface:
+  // those words are read where the column draws them now, as `inbox-thread-turn`.
   "not-architectural-reason": "AttachmentLists draws the reason with inline MarkdownBody",
   "person-node-title": "A first line drawn by MarkdownPreview",
   "reference-hover-card": "MarkdownPreview inside the card's link",
@@ -376,27 +378,10 @@ export async function visitTablePlaces(
       "answers-answer": inbox(async () => {
         const asked = await ask();
         await answer(asked.id, markdown);
-        await page.goto("/answers");
-        return page.locator(`[data-answer-row="${asked.id}"]`);
-      }),
-      "approval-ask-question": inbox(async () => {
-        const { artifact } = await createIssueArtifact(
-          key,
-          { content: ANCHOR, name: "release-notes.md" },
-          AGENT
-        );
-        // ApprovalQuestion adds its own first sentence before the summary. Start the table after
-        // a paragraph break so it is still a block in the resulting question.
-        const requested = withOpenedAsk(
-          await requestApproval(
-            artifact.id,
-            { summary: `Review the checks:\n\n${markdown}` },
-            AGENT
-          )
-        );
-        await page.goto("/");
-        await selectRow(page, requested.ask.id);
-        return inboxPane(page).getByTestId("pane-approval-question");
+        // Done's record of the answered ask, in the card it opens as (the panels design, 6.5).
+        await page.goto("/?show=done");
+        await selectRow(page, asked.id);
+        return page.locator(`[data-answer-card="${asked.id}"] [data-answer-row="${asked.id}"]`);
       }),
       "approval-review-reason": documents(async () => {
         const { artifact } = await createProjectDocument(
@@ -427,10 +412,39 @@ export async function visitTablePlaces(
         await record.getByText("Show 1 earlier answer").click();
         return record.locator("details");
       }),
-      "ask-card-question": inbox(async () => {
-        const asked = await ask(markdown);
-        return openAsk(asked.id);
-      }),
+      "ask-card-question": inbox(
+        async () => {
+          const asked = await ask(markdown);
+          return openAsk(asked.id);
+        },
+        {
+          // An approval request's question in the Inbox's reading column is this same mount:
+          // the column hands the shared ask card the test id it marks the question with and
+          // draws none of its own, so the one surface holds both (this part's
+          // `dispatch-reading-surfaces.ts`, where `approval-ask-question` is folded into
+          // `ask-card-question`).
+          name: "approval request",
+          open: async () => {
+            const { artifact } = await createIssueArtifact(
+              key,
+              { content: ANCHOR, name: "release-notes.md" },
+              AGENT
+            );
+            // ApprovalQuestion adds its own first sentence before the summary. Start the table
+            // after a paragraph break so it is still a block in the resulting question.
+            const requested = withOpenedAsk(
+              await requestApproval(
+                artifact.id,
+                { summary: `Review the checks:\n\n${markdown}` },
+                AGENT
+              )
+            );
+            await page.goto("/");
+            await selectRow(page, requested.ask.id);
+            return inboxPane(page).getByTestId("pane-approval-question");
+          },
+        }
+      ),
       "ask-edit-history": inbox(async () => {
         const asked = await ask(markdown);
         await editAsk(asked.id, { question: QUESTION }, AGENT);

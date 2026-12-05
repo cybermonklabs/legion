@@ -30,9 +30,9 @@ export function ThreadChoices({
   readonly onChoose: (next: ThreadChoice) => void;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-wrap gap-1.5" data-thread-choices="">
+    <div className="flex min-w-0 flex-wrap gap-2" data-thread-choices="">
       {CHOICE_ORDER.map((one) => (
-        <Chip key={one} onClick={() => onChoose(one)} pageShape="pill" selected={one === choice}>
+        <Chip key={one} onClick={() => onChoose(one)} pageShape="ghost" selected={one === choice}>
           <span {...pageChrome}>{THREADS_WORDS.choices[one]}</span>
         </Chip>
       ))}

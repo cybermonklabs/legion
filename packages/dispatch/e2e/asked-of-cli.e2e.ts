@@ -137,7 +137,9 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
     const card = page.locator("#issue-conversation-panel").getByTestId(`ask-${issueAsk}`);
-    await expect(card).toContainText("Asked of alice");
+    // The card names the person it waits on once, as the control (the design's Part 2, 9.2 row
+    // 9): somebody else by their login, and the reader as "you".
+    await expect(card).toContainText("Waiting on alice");
     await card
       .locator(`[data-ask-hand-on="${issueAsk}"]`)
       .getByRole("button", { name: "Hand this question to" })
@@ -147,7 +149,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
       .getByRole("option", { exact: true, name: "bob" });
     await expect(bobOption).toHaveCount(1);
     await bobOption.click();
-    await expect(card).toContainText("Asked of bob");
+    await expect(card).toContainText("Waiting on you");
     await expect
       .poll(async () => (await getAsk(issueAsk, { login: "bob" })).ask.asked_of)
       .toBe("bob");

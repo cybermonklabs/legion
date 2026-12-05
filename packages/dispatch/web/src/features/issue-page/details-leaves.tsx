@@ -1,14 +1,39 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { Link } from "react-router-dom";
 
 import { statusGlyph } from "../../components/status-glyph";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { IssueLine } from "./BlockedByControl";
+import { buildIssuePath } from "../refs/page-routes";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { ROW_LINK } from "./row-references";
 import type { MarginSections } from "./useMarginSections";
+
+/** One issue in a row of the page: its key, bold, as the way to it, and its title after it (the
+ *  prototype's `.lnkrow`). */
+function IssueLine({
+  issueKey,
+  title,
+}: {
+  issueKey: string;
+  title: string | undefined;
+}): ReactNode {
+  return (
+    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
+      <Link
+        className={`dispatch-inline-link mr-1.5 font-semibold ${ROW_LINK} ${pageInkText}`}
+        to={buildIssuePath({ key: issueKey, kind: "issue" })}
+        {...authorText}
+      >
+        {issueKey}
+      </Link>
+      {title === undefined || title === "" ? null : <span {...authorText}>{title}</span>}
+    </span>
+  );
+}
 
 /** How many entries a list of unbounded length in Details draws at first, and how many more each
  *  press of the Show more under it draws (`useListPages`). */
@@ -171,11 +196,12 @@ export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
   );
 }
 
-/** One named section of the panel's properties, open or closed by its own one control. A closed
+/** One named section of a panel of properties, open or closed by its own one control. A closed
  *  section keeps its rows on the page and hides them (`hidden`: out of view, out of the tab order
  *  and out of the accessibility tree), so what a reader sees is what the page holds, and what a
  *  row holds of its own - a draft, an open form, a refusal said in the row - is still there when
- *  the section opens again, as the panel's is when Details does (`slots/details.tsx`). */
+ *  the section opens again. No page draws one now: the properties stand in the sidebar's groups,
+ *  which always show (the design's 11.2 and 11.7). */
 export function PropertySection({
   children,
   drawerBox,
@@ -219,7 +245,10 @@ export function PropertySection({
       <h2>
         <button
           aria-expanded={open}
-          className={`flex min-h-11 w-full items-center justify-between gap-2 text-xs leading-4 font-semibold tracking-[0.08em] uppercase md:min-h-8 ${pageQuietText}`}
+          // The design language draws no word in capitals and sets no letter-spacing of its
+          // own: a group's heading is 12 px weight 600 in sentence case (the design's Part 3,
+          // 15.1; Part 5, 21.2 rule 4).
+          className={`flex min-h-11 w-full items-center justify-between gap-2 text-xs leading-4 font-semibold md:min-h-8 ${pageQuietText}`}
           onClick={() => sections.toggle(name)}
           ref={headingRef}
           type="button"

@@ -12,7 +12,7 @@ import { expect } from "@playwright/test";
 
 import { createComment, createIssue, createIssueArtifact, createProject, getArtifact } from "./api";
 import { blockId } from "./editor";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { stubbed } from "./stub/stub-test";
 
 /** One document citing a block of another, both on one issue. */
@@ -109,12 +109,19 @@ twiceTest(
   async ({ page, scene }) => {
     const { first, firstId, second, secondId, source } = scene;
     await page.goto(`/issues/${scene.target}`);
-    // What references the issue is a row of the header's Details, whose control draws the count.
-    await openIssueDetails(page);
-    // The target's own spec is attached to it, and each citing paragraph counts once.
-    const toggle = page.getByRole("button", { name: /^Referenced by \(3\)$/ });
-    await expect(toggle).toBeVisible();
+    // What references the issue stands at the foot of the page, under the body, where the
+    // design puts it (11.3: "'Referenced by (N)' at the foot of the page"; 11.4 takes it out of
+    // the header's Details). Its control reads the label alone until its list has been read,
+    // and the count of the rows the list shows once it has (`IssueReferencedBy`).
+    const toggle = issueReferencedBy(page).getByRole("button", { name: /^Referenced by/ });
+    await expect(toggle).toHaveAccessibleName("Referenced by");
     await toggle.click();
+    // The target's own spec is attached to it, and each citing paragraph counts once.
+    // The control reads "Referenced by (N)", the count in brackets as the design writes it
+    // (9.2 row 11; step 9's review, fix 29, which took the bare count off CR-6 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be); the panel's own
+    // heading keeps its count in brackets.
+    await expect(toggle).toHaveAccessibleName(/^Referenced by \(3\)$/);
     const references = page.getByRole("region", { name: "Referenced by" });
     await expect(references.getByRole("link", { name: `Artifact · ${source}` })).toHaveAttribute(
       "href",

@@ -15,6 +15,7 @@ import {
   expectIssueReference,
   inboxReplyTurn,
   openInboxReplies,
+  openInboxReplyRow,
   openMarginThread,
   type ReferenceWorld,
   referenceAgent,
@@ -285,12 +286,15 @@ for (const kind of KINDS) {
       await expect(past).not.toContainText("A second version.");
       await expectDrawnTitles(past, world, kind);
 
-      // The reply itself, where a reader meets it on the Inbox: in the drawer a Reply row is the
-      // card that draws its thread whole, with live links (`refresh-freshness.e2e.ts` reads the
-      // same row), so each form is a link reading as the target reads.
+      // The reply itself, where a reader meets it on the Inbox: in the drawer a Reply row
+      // opens as the card that draws its thread whole, with live links
+      // (`refresh-freshness.e2e.ts` reads the same row), so each form is a link reading as the
+      // target reads. The drawer's rows are closed until one is pressed (`openInboxReplyRow`;
+      // `e2e/header-ask-card.e2e.ts` row 58).
       await openInboxReplies(page);
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
         const where = seeded.written.get(text);
+        await openInboxReplyRow(page, where?.thread ?? "");
         const turn = inboxReplyTurn(page, where?.thread ?? "", where?.reply ?? "");
         await expectReadAs(
           turn.locator(`a[data-dispatch-ref="${target.address}"]`),
@@ -300,10 +304,10 @@ for (const kind of KINDS) {
         );
       }
 
-      // The one-line preview the Answers page carries now that the Replies page is gone. The
-      // row is a record a reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so
-      // its references are live links, where a preview inside a control - the collapsed card
-      // above - draws them as spans.
+      // The one-line preview an answered ask's row carries in Done, which `/answers` opens, now
+      // that the Replies page is gone. The row is a record a reader reads
+      // (`DISPATCH_READING_SURFACES`'s `answers-subject`), so its references are live links,
+      // where a preview inside a control - the collapsed card above - draws them as spans.
       await page.goto("/answers");
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
         const preview = answeredQuestionPreview(page, seeded.written.get(text)?.ask ?? "");
@@ -383,9 +387,11 @@ test("a link its author worded keeps its words in the document, and an address w
     }
 
     // A reply that is nothing but the address, where a reader meets it on the Inbox: the same
-    // words with no link, while a reply naming a present target links.
+    // words with no link, while a reply naming a present target links. The drawer's rows are
+    // closed until one is pressed (`openInboxReplyRow`).
     await openInboxReplies(page);
     const presentReply = seeded.written.get(present.address);
+    await openInboxReplyRow(page, presentReply?.thread ?? "");
     await expectReadAs(
       inboxReplyTurn(page, presentReply?.thread ?? "", presentReply?.reply ?? "").locator(
         `a[data-dispatch-ref="${present.address}"]`
@@ -396,6 +402,7 @@ test("a link its author worded keeps its words in the document, and an address w
     );
     for (const { address } of seeded.missing) {
       const where = seeded.written.get(address);
+      await openInboxReplyRow(page, where?.thread ?? "");
       await expectWordsWithNoLink(
         inboxReplyTurn(page, where?.thread ?? "", where?.reply ?? ""),
         address

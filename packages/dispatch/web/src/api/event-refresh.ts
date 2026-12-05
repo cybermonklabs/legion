@@ -579,10 +579,10 @@ function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): voi
   }
 }
 
-/** The signed-in person's answers page lists every answer and every reply on an ask, and prints
- *  each reply's body with its edit and delete marks, so the two events that write one refresh
- *  it, and so do the edit and the delete of a reply on an ask. The query exists only while that
- *  page is open. */
+/** The signed-in person's answers read (`myAnswersQuery`), Done's second set and the record of
+ *  each ask it lists, holds every answer and every reply on an ask, and Done prints each reply's
+ *  body with its edit and delete marks, so the two events that write one refresh it, and so do
+ *  the edit and the delete of a reply on an ask. The query exists only while Done is open. */
 function appendAnswersPage(targets: RefreshTarget[], event: DispatchEvent): void {
   if (
     event.type === "ask.answered" ||

@@ -14,6 +14,7 @@ import {
   type AgentVariant,
   drawnSessionName,
   isSessionActor,
+  namesNobody,
   type RegistryTitles,
   resolveAgent,
   SessionAgentName,
@@ -67,10 +68,26 @@ type AgentNameProps = AgentSubject &
     className?: string;
     /** Inside a sentence: the link keeps its line box (`.dispatch-inline-link`, `styles.css`). */
     inline?: boolean;
+    /** Whether a session's state mark follows its name instead of leading it: a byline that
+     *  already draws the agent's avatar beside the name passes it, so agent names and person
+     *  names start on the same column (`SessionName.tsx`; step 9's review, visual issue a #7). */
+    markAfterName?: boolean;
+    /** Whether the host draws the name on one line and cuts what does not fit (`SessionName`'s
+     *  `oneLine`): the name then keeps the issue key its title ends in whole, and gives way in
+     *  its role's words. */
+    oneLine?: boolean;
+    /** Whether the run a one-line host cuts carries the whole name as its tooltip (the design's
+     *  Part 5, 21.2 rule 4: a cut line gives back what it cut): the Inbox's phone rows pass it.
+     *  Off by default, so every surface of `main` keeps the titles `main` sets. */
+    oneLineTitle?: boolean;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
     stateWords?: AgentStateWords;
+    /** Outside `NoTooltips`, the word a session with no title is drawn by in place of its short
+     *  id (`session:<8>…`), which names nobody: the ask card's "An agent" (the design's Part 2,
+     *  9.2 row 4). Its whole id stays its tooltip. Without it the short id is drawn, as today. */
+    unnamedAs?: string;
   };
 
 /** What becomes of a message sent to an unresponsive session: the Agents page's words, which the
@@ -135,8 +152,12 @@ export function AgentName(props: AgentNameProps): ReactNode {
       <SessionAgentName
         className={props.className}
         inline={props.inline}
+        markAfterName={props.markAfterName}
+        oneLine={props.oneLine}
+        oneLineTitle={props.oneLineTitle}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
+        unnamedAs={props.unnamedAs}
         variant={props}
       />
     );
@@ -154,19 +175,28 @@ export function AgentName(props: AgentNameProps): ReactNode {
     <SessionAgentName
       className={props.className}
       inline={props.inline}
+      markAfterName={props.markAfterName}
+      oneLine={props.oneLine}
+      oneLineTitle={props.oneLineTitle}
       stateWords={props.stateWords}
       subject={{ actor }}
+      unnamedAs={props.unnamedAs}
       variant={props}
     />
   );
 }
 
-/** A Conversation avatar's initials: the first grapheme of each of the first two words in the
- *  agent's name (never its attribution). */
+/** A Conversation avatar's initials: the first grapheme of each of the first two words of an
+ *  agent's name (never its attribution), so an emoji, a flag or an accented letter stays whole.
+ *  A title that starts with an emoji ("🦉 ARCH: …") is a UTF-16 surrogate pair, and taking its
+ *  first unit cut the pair in half, which a browser draws as "\uFFFD" (step 9's review, visual
+ *  issue a #12). An emoji names no initial either, so a word that begins with no letter and no
+ *  digit is passed over while the name holds one that does; a name of emoji alone keeps its
+ *  first two whole. */
 function agentInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
+  const words = name.split(/\s+/).filter(Boolean);
+  const lettered = words.filter((word) => /[\p{L}\p{N}]/u.test(firstGrapheme(word)));
+  return (lettered.length > 0 ? lettered : words)
     .slice(0, 2)
     .map((part) => firstGrapheme(part).toUpperCase())
     .join("");
@@ -182,8 +212,10 @@ export interface AgentText {
   author(actor: Actor | undefined): string;
   /** The full label: name plus ` (for <owner>)` / ` (as ns/name)`. The name is `main`'s on every
    *  surface (`resolveAgent`): inside `NoTooltips` too, a session nothing names is its short id,
-   *  not the page's word that `AgentName` draws there. */
-  label(actor: Actor): string;
+   *  not the page's word that `AgentName` draws there. A caller that draws a card hands
+   *  `unnamedAs`, the word that stands in place of a short id there, so a name taken from the
+   *  cache says what the drawn name says (`ask-body/ask-agent.tsx`; step 9's review, fix 25). */
+  label(actor: Actor, unnamedAs?: string): string;
   /** An `AgentPart` as text: a text part as is, an agent part as `label` spells it, which is the
    *  rule `AgentParts` draws it by everywhere but inside `NoTooltips`. */
   part(part: AgentPart): string;
@@ -199,6 +231,11 @@ export interface AgentText {
   sessionShown(sessionId: string, storedTitle: string | undefined): string;
   /** The Conversation avatar's initials (`agentInitials`). */
   initials(actor: Actor): string;
+  /** Whether `actor` is a session nothing names: no registry title and none stamped on its
+   *  write, so `label` would spell it `session:<8>…`, an address that names nobody. A byline's
+   *  avatar draws the neutral agent glyph for one rather than the first letter of that address
+   *  (the design's Part 2, 9.2 row 4). */
+  unnamedSession(actor: Actor): boolean;
 }
 
 /**
@@ -210,6 +247,21 @@ export interface AgentText {
  */
 export function actorLabelText(actor: Actor): string {
   return labelText({ actor }, NO_TITLES);
+}
+
+/** The one word every surface names a session nothing names by, in place of its short id
+ *  `session:<8>…`, which names nobody (the design's Part 2, 9.2 row 4; root R22). The ask
+ *  card's own word list reads it from here (`ask-body/ask-body-words.ts`), so the card's
+ *  byline, a settled record's line and a reference's title all say it. */
+export const UNNAMED_AGENT = "An agent";
+
+/** `actorLabelText` with a word for a session nothing names (`UNNAMED_AGENT`), for text a
+ *  reader is shown rather than text that is stored or sent: a reference's own title reads
+ *  "LINUX-1622 · comment by An agent" and never the session's address
+ *  (`refs/reference-names.tsx`; `doc-boot-test-envs-390x844-whole-36.png`). */
+export function actorShownText(actor: Actor): string {
+  const text = actorLabelText(actor);
+  return isSessionActor(actor) && namesNobody(actor.id, text) ? UNNAMED_AGENT : text;
 }
 
 /** `AgentText.author` inside `NoTooltips`: a session as `drawnSessionName` names it there, a
@@ -283,19 +335,32 @@ export function useAgentText(): AgentText {
   return useMemo(() => {
     const label = (ref: AgentRef) => labelText(ref, registry);
     return {
+      // Outside `NoTooltips` an author is `label`'s name, with one rule over it: a session
+      // nothing names is the one word for it, never its short address, which names nobody
+      // ("LINUX-1622 · comment by session:01a1dd49…" in a reference's own title; the design's
+      // Part 2, 9.2 row 4, root R22).
       author: (actor: Actor | undefined) =>
         page !== null
           ? authorName(actor, registry, page)
           : actor === undefined
             ? ""
-            : label({ actor }),
+            : isSessionActor(actor) && namesNobody(actor.id, label({ actor }))
+              ? UNNAMED_AGENT
+              : label({ actor }),
       initials: (actor: Actor) => agentInitials(resolveAgent({ actor }, registry).name),
-      label: (actor: Actor) => label({ actor }),
+      label: (actor: Actor, unnamedAs?: string) => {
+        const text = label({ actor });
+        return unnamedAs !== undefined && isSessionActor(actor) && namesNobody(actor.id, text)
+          ? unnamedAs
+          : text;
+      },
       part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
       sessionShown: (sessionId: string, storedTitle: string | undefined) =>
         drawnSessionName({ sessionId, storedTitle }, registry, page).name,
       sessionText: (sessionId: string, storedTitle: string | undefined) =>
         resolveAgent({ sessionId, storedTitle }, registry).name,
+      unnamedSession: (actor: Actor) =>
+        isSessionActor(actor) && namesNobody(actor.id, label({ actor })),
     };
   }, [page, registry]);
 }
@@ -312,19 +377,23 @@ function resolutionFrame(resolution: AskResolution): readonly [before: string, a
 /** `Resolved by <agent>` / `Retracted by <agent>` / `Withdrawn when <agent> closed the issue` /
  *  `<agent> declined to answer`: the actor sentence of a resolution, for callers that render its
  *  reason (`askResolutionReason`) with their own markup. `agent="static"` names the agent
- *  without its link, for a host that is itself one control (a listbox option). */
+ *  without its link, for a host that is itself one control (a listbox option). `unnamedAs` is
+ *  the host's word for a session with no title, which the sentence names it by in place of its
+ *  short id, as the host's byline names it (`ask-body/ask-agent.tsx`; root R22). */
 export function AskResolutionLine({
   agent,
   resolution,
+  unnamedAs,
 }: {
   agent?: "link" | "static";
   resolution: AskResolution;
+  unnamedAs?: string;
 }): ReactNode {
   const [before, after] = resolutionFrame(resolution);
   return (
     <>
       {before}
-      <AgentName actor={resolution.actor} inline kind={agent} />
+      <AgentName actor={resolution.actor} inline kind={agent} unnamedAs={unnamedAs} />
       {after}
     </>
   );

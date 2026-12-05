@@ -13,10 +13,11 @@
 //
 // - The card's root is `[data-decision-card]`, the container its rule reads
 //   (`@container/decision-card`). Its first child is the bullet column, 18 px and a gap of 8 px,
-//   and its second holds the first line's row, whose first child is the heading, an `h3` that
-//   holds the decision's heading, and whose next is the end, a `p` holding the kind span
-//   (`DECISION_KIND_WORDS.agent`), the author span where the surface draws one (Dashboard's), and
-//   the time, a `<time>`.
+//   and its second holds the frame's head, `[data-decision-card-head]`, which names the kind
+//   (`DECISION_KIND_WORDS.agent`) with its outlined mark, and under it the first line's row,
+//   whose first child is the heading, an `h3` that holds the decision's heading, and whose next
+//   is the end, a `p` holding the author span where the surface draws one (Dashboard's) and the
+//   time, a `<time>`.
 // - Dashboard: the item `dashboard-item-decision-<block id>` of the region "Waiting on you", in
 //   `#issue-dashboard-panel` on today's page and in `[data-issue-page]` on the new one.
 // - Today's Decisions tab: the `li[data-decision="<block id>"]` of `#issue-decisions-panel`.
@@ -154,6 +155,8 @@ interface Part {
   readonly box: Box;
   readonly clientWidth: number;
   readonly inEnd: boolean;
+  /** Whether the part stands in the card's frame head, over the first line. */
+  readonly inHead: boolean;
   readonly scrollWidth: number;
 }
 
@@ -201,11 +204,15 @@ function readFirstLine(
         const rect = node.getBoundingClientRect();
         return { bottom: rect.bottom, left: rect.left, right: rect.right, top: rect.top };
       };
+      const head = root.querySelector("[data-decision-card-head]");
       const heading = root.querySelector(":scope > div > div > h3");
       const row = heading?.parentElement ?? null;
       const end = heading?.nextElementSibling ?? null;
       if (heading === null || row === null || end === null || end.tagName !== "P") {
         return { missing: "the card draws no first line of a heading h3 and an end p after it" };
+      }
+      if (head === null) {
+        return { missing: "the card draws no frame head" };
       }
       const part = (node: HTMLElement | null | undefined) =>
         node === null || node === undefined
@@ -214,6 +221,7 @@ function readFirstLine(
               box: box(node),
               clientWidth: node.clientWidth,
               inEnd: end.contains(node),
+              inHead: head.contains(node),
               scrollWidth: node.scrollWidth,
             };
       const words = (node: Node) => (node.textContent ?? "").replace(/\s+/gu, " ").trim();
@@ -286,7 +294,10 @@ function judge(surface: Surface, window: number, read: FirstLine | { readonly mi
     surface.author === undefined
       ? undefined
       : drawnPart(read.author, `author "${surface.author}"`, said);
-  expect(kind.inEnd, `${said}: the kind stands outside the end`).toBe(true);
+  // The kind stands in the frame's head, over the first line, not at the end of that line (the
+  // design's Part 2, 9.7 row 1; step 9's review, fix 27).
+  expect(kind.inHead, `${said}: the kind stands outside the frame's head`).toBe(true);
+  expect(kind.inEnd, `${said}: the kind stands in the first line's end`).toBe(false);
   expect(time.inEnd, `${said}: the time stands outside the end`).toBe(true);
   expect(author?.inEnd ?? true, `${said}: the author stands outside the end`).toBe(true);
   expect(
@@ -450,13 +461,14 @@ async function dashboardToday(page: Page, seeded: Seeded): Promise<Locator> {
 
 async function decisionOnDashboard(root: Locator, seeded: Seeded): Promise<Locator> {
   const card = itemOf(waitingOf(root), { id: seeded.id, kind: "decision" }).locator(CARD);
-  const end = card.locator("h3 + p");
+  // The kind stands in the card's frame head, over the first line, and the author at that
+  // line's end (the design's Part 2, 9.7 rows 1 and 2; step 9's review, fix 27).
   await expect(
-    end,
-    `the decision card's end does not name the kind "${DECISION_KIND_WORDS.agent}"`
+    card.locator("[data-decision-card-head]"),
+    `the decision card's head does not name the kind "${DECISION_KIND_WORDS.agent}"`
   ).toContainText(DECISION_KIND_WORDS.agent);
   await expect(
-    end,
+    card.locator("h3 + p"),
     `the decision card's end does not name the seed's author "${seeded.author}"`
   ).toContainText(seeded.author);
   return card;
@@ -531,7 +543,8 @@ test("on Dashboard the decision card's heading keeps 20rem beside its end, or ta
   });
 });
 
-// The Decisions tab draws no author, so its end is the kind and the time alone: at a 640 px row
+// The Decisions tab draws no author, so its end is the time alone (the kind stands in the
+// card's frame head): at a 640 px row
 // the heading keeps 20rem beside it, and the end must not wrap there. The tab's column is not
 // capped: it is the window less the shell's padding under 1280 px, and what the sidebar and the
 // margin leave from there, so some window width gives a 640 px row.

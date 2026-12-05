@@ -3,7 +3,7 @@ import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/r
 // biome-ignore lint/style/noRestrictedImports: the presses that end a title edit go inside one act, so React commits what they change after them as a browser does; user-event commits inside each event; and a key that ends an IME composition is marked as the input method's, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { settle } from "../../__tests__/fake-clock";
@@ -17,6 +17,7 @@ import {
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerWaitingReads } from "../../__tests__/waiting-reads";
 import { api, type WriteBounds } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -111,16 +112,21 @@ type Patches = Mock<(key: string, input: UpdateIssueInput, bounds: WriteBounds) 
 /** The header of the issue the cache holds, drawn again from each answer a write of it merges
  *  there, as `IssuePage` draws it. */
 function CachedHeader({ isClosed }: { isClosed: boolean }): ReactNode {
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const issue = useQuery({ ...issueQuery(base.key), staleTime: Infinity }).data;
   if (issue === undefined) return null;
   return (
-    <IssueHeader
-      documentArtifact={undefined}
-      isClosed={isClosed}
-      issue={issue}
-      priorityWrite={idlePriorityWrite}
-      state={stateForIssue(undefined, issue.key)}
-    />
+    <>
+      <IssueHeader
+        documentArtifact={undefined}
+        isClosed={isClosed}
+        issue={issue}
+        priorityWrite={idlePriorityWrite}
+        sidebar={sidebar}
+        state={stateForIssue(undefined, issue.key)}
+      />
+      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
+    </>
   );
 }
 
@@ -138,8 +144,11 @@ function header(drawn: IssueDetails = details): {
   });
   client.setQueryData(issueQuery(base.key).queryKey, drawn);
   // The header reads the project list, the project's architecture sources and the issue's
-  // subscribers at once; none of them is what these rows are about.
+  // subscribers at once; none of them is what these rows are about. The sidebar it draws into
+  // the page's slot counts what waits on the reader from its own reads (`answerWaitingReads`),
+  // and nothing waits in these rows.
   const restoreReads = mockHeaderReads();
+  const waitingReads = answerWaitingReads(drawn);
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const patches = answerIssuePatches().mockImplementation(async (_key, input) => ({
     ...base,
@@ -164,6 +173,7 @@ function header(drawn: IssueDetails = details): {
     unmount: () => {
       view.unmount();
       restoreReads();
+      waitingReads();
       subscribers.mockRestore();
     },
     user,
@@ -415,16 +425,20 @@ test("Edit title is a button named Edit title and described by the title", async
   }
 });
 
-// The heading is the title and no control: it takes no Tab stop, and it holds no handler of its
-// own, so a press made on it, and not on the button laid over it, opens nothing.
-test("the title's heading takes no Tab stop and opens no editor when pressed", async () => {
+// The heading is the title and no control: it takes no Tab stop, and the keys and a voice
+// reader reach the editor through Edit title alone. A press on the heading opens the editor,
+// which is what a reader gets in a browser: on `main` the press landed on the button laid over
+// the heading, and here on the heading's own handler, which the new page's title row draws the
+// same way (`IssueTitleRow`). A click made on the heading in jsdom reaches no overlay, so the
+// press is read here, where the heading answers it.
+test("the title's heading takes no Tab stop, and a press on it opens the editor", async () => {
   const { unmount, user } = header();
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: base.title });
     expect(heading).not.toHaveAttribute("tabindex");
     await user.click(heading);
     await afterFrameAndTasks();
-    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Issue title" })).toHaveFocus();
   } finally {
     unmount();
   }
@@ -509,16 +523,23 @@ const unpinned: UserState = { [issue.key]: unpinnedState };
 /** The pin's PUT's answer: Dispatch's state of the issue once it took the pin. */
 const pinnedState: UserIssueState = { ...unpinnedState, pinned: true, seq: 1 };
 
-/** The header given the viewer's state of `issue`. */
+/** The header given the viewer's state of `issue`, with the box its sidebar's groups are drawn
+ *  into, as the page hands it one (`IssuePage`): every property Details held stands in the
+ *  sidebar now (the design's Part 2, 11.2), so a header drawn with no slot draws none of them. */
 function Header({ state }: { state: UserIssueState }): ReactNode {
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   return (
-    <IssueHeader
-      documentArtifact={undefined}
-      isClosed={false}
-      issue={issue}
-      priorityWrite={idlePriorityWrite}
-      state={state}
-    />
+    <>
+      <IssueHeader
+        documentArtifact={undefined}
+        isClosed={false}
+        issue={issue}
+        priorityWrite={idlePriorityWrite}
+        sidebar={sidebar}
+        state={state}
+      />
+      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
+    </>
   );
 }
 
@@ -537,6 +558,9 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
   const restoreReads = mockHeaderReads();
   const projects = spyOn(api, "listProjects").mockResolvedValue([]);
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the pin and the state, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];
   const getMyState = spyOn(api, "getMyState").mockImplementation(() => {
     const read = Promise.withResolvers<UserState>();
@@ -567,6 +591,7 @@ function renderHeader(client: QueryClient, ui: ReactNode) {
       putIssueState.mockRestore();
       restoreReads();
       subscribers.mockRestore();
+      waitingReads();
     },
     user: userEvent.setup(),
   };
@@ -690,22 +715,34 @@ const claimedDetails: IssueDetails = {
   claim: { actor: { id: "alice", kind: "user" }, at: "2026-09-24T06:00:00Z" },
 };
 
+/** Every control of the sidebar a reader can reach, in the order the sidebar draws them. */
+function sidebarControls(): HTMLElement[] {
+  const sidebar = document.querySelector("[data-issue-sidebar]");
+  if (sidebar === null) throw new Error("the page drew no sidebar");
+  return [...sidebar.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea")];
+}
+
 // Release is held, not disabled, while its release is out: the pressed Release keeps the focus,
 // where a disabled one dropped it onto the page's body (Chromium's, which the row emulates).
-// Once the release lands the claim goes, and Release with it, and the header draws no Claim
-// control in their place, so the Attention group's hand-off sends the focus on: the group then
-// holds no control, and the walk over the main content lands on the control now at Release's
-// place there, the labels' control, "Edit labels".
+// Once the release lands the claim goes, and Release with it, and nothing is drawn in their
+// place, so the hand-off sends the focus on to the control now at Release's place. The claim
+// stands in the sidebar's People group now (the design's Part 2, 11.2), where `main` read it in
+// the header's Attention group, so the hand-off is the sidebar's (`IssueSidebarGroups`).
 test.each(["click", "Enter"] as const)(
-  "Release pressed by %s keeps the focus while its release is out, and hands it to Edit labels once the claim has gone",
+  "Release pressed by %s keeps the focus while its release is out, and hands it to the control at its place once the claim has gone",
   async (press) => {
     const released = Promise.withResolvers<Issue>();
     const release = spyOn(api, "releaseIssueClaim").mockReturnValue(released.promise);
     const { unmount, user } = header(claimedDetails);
     const stopFocusFixup = emulateChromiumFocusFixup();
-    const name = "Release the claim on CORE-1";
+    const name = "Release the claim on CORE-1 so another agent can take the issue";
     try {
       const button = await screen.findByRole<HTMLButtonElement>("button", { name });
+      // The control the hand-off is to land on: the one that takes Release's place once Release
+      // and the claim beside it have gone.
+      const controls = sidebarControls();
+      const next = controls[controls.indexOf(button) + 1];
+      if (next === undefined) throw new Error("the sidebar draws no control after Release");
       if (press === "click") await user.click(button);
       else {
         act(() => button.focus());
@@ -722,7 +759,7 @@ test.each(["click", "Enter"] as const)(
       await act(async () => released.resolve({ ...base, claim: null }));
       await waitFor(() => expect(screen.queryByRole("button", { name })).toBeNull());
       await afterFrameAndTasks();
-      expect(focusedControl()).toBe("button Edit labels");
+      expect(document.activeElement, `the focus is on ${focusedControl()}`).toBe(next);
     } finally {
       stopFocusFixup();
       unmount();
@@ -827,10 +864,31 @@ test.each([
   }
 );
 
-// Details holds the issue's due date beside its repository, its box holding the day the issue is
-// due. Dispatch refuses the due date of a closed issue as it refuses its repository
-// (`ISSUE_CLOSED`), so a closed issue's box and clear control are disabled.
-test("Details holds Due date directly after Repository, and a closed issue's is disabled", async () => {
+/** The header with the box its sidebar's groups are drawn into, on `dated`: `main` drew the due
+ *  date in the header's Details panel, and the sidebar the header draws into the page's slot
+ *  holds it now (the design's 11.2). */
+function DatedHeader({ dated, isClosed }: { dated: IssueDetails; isClosed: boolean }): ReactNode {
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <IssueHeader
+        documentArtifact={undefined}
+        isClosed={isClosed}
+        issue={dated}
+        priorityWrite={idlePriorityWrite}
+        sidebar={sidebar}
+        state={unpinnedState}
+      />
+      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
+    </>
+  );
+}
+
+// The sidebar holds the issue's due date in Where it sits, beside the children's progress, its
+// box holding the day the issue is due. Dispatch refuses the due date of a closed issue as it
+// refuses its repository (`ISSUE_CLOSED`), so a closed issue's box and clear control are
+// disabled.
+test("the sidebar draws Due date after All under it, and a closed issue's is disabled", async () => {
   for (const isClosed of [false, true]) {
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -840,26 +898,17 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
       due_date: "2026-12-03",
       ...(isClosed ? { closed_at: "2026-11-30T00:00:00Z", status: "done" as const } : {}),
     };
-    const view = renderHeader(
-      client,
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={isClosed}
-        issue={dated}
-        priorityWrite={idlePriorityWrite}
-        state={unpinnedState}
-      />
-    );
+    const view = renderHeader(client, <DatedHeader dated={dated} isClosed={isClosed} />);
     try {
-      const rows = [
-        ...view.q.getByTestId("issue-details").querySelectorAll("dl > [data-testid]"),
-      ].map((row) => row.getAttribute("data-testid"));
-      expect(rows).toContain("issue-details-repository");
-      expect(rows.indexOf("issue-details-due-date")).toBe(
-        rows.indexOf("issue-details-repository") + 1
-      );
-      const row = view.q.getByTestId("issue-details-due-date");
-      expect(row.querySelector("dt")?.textContent).toBe("Due date");
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[data-sidebar-row="Due date"]');
+        if (found === null) throw new Error("the sidebar drew no Due date row");
+        return found;
+      });
+      expect(
+        row.previousElementSibling?.getAttribute("data-sidebar-row"),
+        "Due date is not drawn directly after All under it"
+      ).toBe("All under it");
       const box = within(row).getByLabelText(dueDateControlName(issue.key));
       expect(box).toHaveValue("2026-12-03");
       const clear = within(row).getByRole("button", {

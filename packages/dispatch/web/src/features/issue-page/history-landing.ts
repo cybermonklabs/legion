@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { placeInView } from "../doc/readers-place";
+import { moveTheBox, placeInView, placingPort } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -61,19 +61,74 @@ function landEntry(
   target: HTMLElement,
   entry: HTMLElement | null
 ): void {
+  // Details' view: the box's own where one of its own scrolls the history, else the band the
+  // page places content in, since the sidebar holds the history in the page's flow (the
+  // design's 11.2).
   const box = scrollingAncestor(target);
-  const tall = box !== null && target.getBoundingClientRect().height > box.clientHeight;
+  const view = box === null ? placingPort(null) : box.getBoundingClientRect();
+  const tall = target.getBoundingClientRect().height > view.bottom - view.top;
   placeInView(target, { block: tall ? "start" : "center" });
   anchor?.keepRow(entry, target === entry ? undefined : target);
 }
 
+/** How many frames a landing watches the band that stays at the top of the screen for the
+ *  shrink its own scroll makes (`bringToThePort`): the page's `scroll-padding-top` follows that
+ *  band through a scroll listener, a React render and a `ResizeObserver`, which land about two
+ *  frames after the scroll. The watch stops at the frame that reads the shrink, so these are a
+ *  bound and not a number of passes. */
+const BAND_SETTLES_IN = 6;
+
+/**
+ * Brings `element` to the top of the band the page places content in, which is under the band
+ * that stays at the top of the screen (`placingPort`, `scroll-padding-top` in `styles.css`), so
+ * what lands there is read and not covered. Nothing to do where the element has left the page.
+ *
+ * One pass, and then one settling of the band's own shrink. The band is two rows at the page's
+ * top and one row once the page has scrolled past 40 px (`identity-block.ts`'s
+ * `useIdentityBlock`, `CONDENSED_AFTER`), so a landing from the top is measured against the
+ * tall band and the port it lands in is shorter by the time React has drawn the slim one: a
+ * probe of 2026-12-05 read `[data-identity-block]` going from 68 px to 42 px in the frame after
+ * the landing's own scroll, which is the 26 px `/activity read cold` read under the port
+ * (`e2e/issue-page-m.e2e.ts`). So the landing moves again by what the band itself lost, once,
+ * and only while the page stands where its own move left it: it lets go at the first scroll
+ * that is not its own, so it never holds the page against a wheel the reader turns right after
+ * it (`issue-page-m.e2e.ts:4298` and `:4452`, which a landing made again on every frame held).
+ */
+function bringToThePort(element: HTMLElement): void {
+  if (element.getClientRects().length === 0) return;
+  const band = placingPort(null).top;
+  moveTheBox(null, element.getBoundingClientRect().top - band);
+  let frames = BAND_SETTLES_IN;
+  const settle = () => {
+    const now = placingPort(null).top;
+    if (now === band) {
+      frames -= 1;
+      if (frames > 0) requestAnimationFrame(settle);
+      return;
+    }
+    // The band lost height under the landing's own scroll. What the element now stands below
+    // the port is that loss and nothing else where the page is still where the landing left
+    // it; where it is anything else the reader, or the history's own anchor, has moved the
+    // page since, and the landing lets go rather than taking it back from them.
+    const below = element.getBoundingClientRect().top - now;
+    if (Math.abs(below - (band - now)) <= 1) moveTheBox(null, below);
+  };
+  requestAnimationFrame(settle);
+}
+
 /** Brings the heading to the top of the box Details scrolls in, and says it has landed
  *  (`HISTORY_HEADING_LANDED_EVENT`). Only the box Details scrolls in moves, never the page under
- *  it; the reader's own scroll after that is theirs. */
+ *  it; the reader's own scroll after that is theirs. Where no box of its own scrolls the
+ *  history, the page is that box - the sidebar holds the history in the page's flow (the
+ *  design's 11.2) - and the heading comes to the top of that band, in the one pass
+ *  `bringToThePort` makes. */
 function landHeading(element: HTMLElement): void {
   const box = scrollingAncestor(element);
-  if (box === null) return;
-  scrollElementToTop(element, box);
+  if (box === null) {
+    bringToThePort(element);
+  } else {
+    scrollElementToTop(element, box);
+  }
   element.dispatchEvent(new CustomEvent(HISTORY_HEADING_LANDED_EVENT, { bubbles: true }));
 }
 

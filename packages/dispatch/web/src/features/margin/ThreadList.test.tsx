@@ -288,14 +288,23 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
   // scroll. Measuring the mark against the region where it currently sits folds that scroll in:
   // the margin scrolls a linked card into view, the next relayout places the card that much
   // lower, the column grows, and the next correction scrolls further still - 5,721 px to 12,351
-  // over eight arriving asks with the document motionless (LEGION-215).
+  // over eight arriving asks with the document motionless (LEGION-215). The mark is measured
+  // from the top of the margin's own scrollport, which no scroll of the margin moves
+  // (`card-stack.ts`), so the card keeps the offset its mark has in the document's own layout -
+  // the mark's 400 px, the port standing at 0 - whatever the margin's scroll is; the landing
+  // scrolls the column's start to that top (`useCardHold.ts`).
   const regionOrigin = 100;
   const markTop = 400;
   const scrollport = document.createElement("div");
+  // The box the cards stand in scrolls, as the margin's does: the placement is measured from
+  // the first ancestor that scrolls, and a box that does not scroll is not one.
+  scrollport.style.overflowY = "auto";
   document.body.append(scrollport);
   const mark = document.createElement("span");
   mark.setAttribute("data-id", "open-mark");
   document.body.append(mark);
+  // The port's box stands at 0 and does not move with its own scroll; the region's rides it,
+  // which is what a placement read from the region would have folded in.
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ): DOMRect {
@@ -310,12 +319,12 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
 
   const view = renderList({}, scrollport);
   try {
-    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("300px");
+    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("400px");
 
     scrollport.scrollTop = 800;
     view.rerender(list({ markPlacements: new Map([["open-mark", { pos: 5, top: 180 }]]) }));
 
-    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("300px");
+    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("400px");
   } finally {
     view.unmount();
     rect.mockRestore();

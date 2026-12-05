@@ -3107,10 +3107,13 @@ type OpenAskOwner struct {
 	Document *OpenAskDocument `json:"document,omitempty"`
 }
 
-// OpenAskIssue is the issue shape an ask-owned list row needs.
+// OpenAskIssue is the issue shape an ask-owned list row needs. Status is the replies read's
+// alone: its Reply row draws the issue's status as an icon beside the key, as the Inbox's own
+// rows do (INFRA-6758), and the other reads that carry this shape leave it out.
 type OpenAskIssue struct {
-	Key   string `json:"key"`
-	Title string `json:"title"`
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status,omitempty"`
 }
 
 // OpenAskDocument is the project document shape an ask-owned list row needs.
@@ -3152,6 +3155,20 @@ type MyAnswerRow struct {
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
 	Current      bool               `json:"current"`
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
+	// Priority, ResolvedPriority and PriorityFrom are the ask's issue's, as the Inbox's ask row
+	// carries them: the issue's own coarse priority, the one it resolves to through its parents,
+	// and the key of the issue that one comes from where it is not the issue's own. Each is left
+	// out where it holds nothing: on a project document's ask, which has no issue, and on an issue
+	// that resolves none. Urgency is the ask's own, WaitingOnPerson the person it waits on (the
+	// rule every read of an ask shares) and BlockID the decision block it was asked in, left out
+	// for an ask in none. The Inbox's Done narrows an answered ask by them as it narrows an ask
+	// row (INFRA-6758). A reader written before them reads the row as it did.
+	Priority         *int    `json:"priority,omitempty"`
+	ResolvedPriority *int    `json:"resolved_priority,omitempty"`
+	PriorityFrom     *string `json:"priority_from,omitempty"`
+	Urgency          string  `json:"urgency,omitempty"`
+	WaitingOnPerson  string  `json:"waiting_on_person,omitempty"`
+	BlockID          *string `json:"block_id,omitempty"`
 }
 
 // MyAnswersResponse is a page of the caller's answers and ask replies.

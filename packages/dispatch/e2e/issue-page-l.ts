@@ -10,7 +10,6 @@ import {
   getArtifact,
   recordCheckResult,
 } from "./api";
-import { marginShell } from "./issue-page";
 import { focusRow, READER, recorderActor, rowAct } from "./issue-page-g";
 import { onScreen } from "./issue-page-i";
 import { daemonOf } from "./issue-page-m";
@@ -213,13 +212,18 @@ export async function scrollEndUnderBox(page: Page, lastRow: string): Promise<vo
   }, lastRow);
 }
 
-/** The turn of the panel's (Details') history whose words are `words`: the element of one turn
- *  of a thread the history holds (`[data-history-item]`, `Turn` in `history-entries.tsx`), which
- *  holds that turn's time, author, words and Reply, whose press aims the box at it, and no other
- *  turn. A day and a thread's entry hold several turns, so neither is matched, and a turn the
- *  history does not hold matches nothing. A turn draws no Edit. */
+/** The turn of the history whose words are `words`: the element of one turn of a thread the
+ *  history holds (`[data-history-item]`, `Turn` in `history-entries.tsx`), which holds that
+ *  turn's time, author, words and Reply, whose press aims the box at it, and no other turn. A
+ *  day and a thread's entry hold several turns, so neither is matched, and a turn the history
+ *  does not hold matches nothing. A turn draws no Edit. The history stands in the sidebar's
+ *  History group now, not in the margin's panel (the design's 11.2), so it is read by the
+ *  history's own mark wherever the width puts that group. */
 export function panelEntry(page: Page, words: string): Locator {
-  return marginShell(page).locator("[data-history-item]").filter({ hasText: words });
+  return page
+    .getByTestId("issue-history")
+    .locator("[data-history-item]")
+    .filter({ hasText: words });
 }
 
 // ---------------------------------------------------------------------------------------------

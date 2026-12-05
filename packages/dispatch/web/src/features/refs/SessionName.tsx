@@ -46,6 +46,15 @@ export function isSessionActor(actor: Actor): actor is SessionActor {
   return actor.kind === "session";
 }
 
+/** Whether `drawnName` is the short id that names nobody - `session:<8>…`, the form a session
+ *  with no title takes - so a host's word for an agent nothing names stands in for it. A Legion
+ *  daemon's id is its own name (`shortSessionId` hands it back whole), and a record that says
+ *  the daemon closed the issue must say which daemon (`AskResolutionLine`, the row that an
+ *  agent session's close names the session on the withdrawn decision). */
+export function namesNobody(sessionId: string, drawnName: string): boolean {
+  return drawnName === shortSessionId(sessionId) && !sessionId.startsWith("legion-daemon:");
+}
+
 /** An agent to name: an actor, or a bare session id with the title stamped where it was
  *  recorded. */
 export type AgentRef = { actor: Actor } | { sessionId: string; storedTitle: string | undefined };
@@ -196,10 +205,13 @@ export interface AgentStateWords {
 const STATE_WORDS: AgentStateWords = { labels: STATE_LABEL, notes: STATE_NOTE, seen: " · seen " };
 
 function AgentStateMark({
+  after = false,
   lastSeen,
   state,
   words = STATE_WORDS,
 }: {
+  /** Whether the mark follows the name: its room is then at its left (`ml-1`), not its right. */
+  after?: boolean;
   lastSeen: number | undefined;
   state: AgentState;
   words?: AgentStateWords;
@@ -217,24 +229,62 @@ function AgentStateMark({
   return (
     <span
       aria-label={tooltips ? words.labels[state] : reading}
-      className={(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}
+      // The room swaps sides where the mark follows the name, and the class ends with the
+      // state's own tokens where it does not: a trailing space would be a class string of its
+      // own against the recorded shapes (`shared-controls.options.test.tsx`).
+      className={`${(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}${
+        after ? " mr-0 ml-1" : ""
+      }`}
       role="img"
       title={tooltips ? reading : undefined}
     />
   );
 }
 
+/** Where a session's title ends in an issue key - "Legion architect · HAC-1196", the title a
+ *  Legion role's claim gives it - the name is drawn in two parts, so a host that cuts it cuts
+ *  the role's words and never the key: a key cut to "INFRA-…" reads as another issue, and the
+ *  design's 9.2 row 4 and c-fixes row 25 both forbid it
+ *  (`doc-block-ask-linux1622-390x844.png`, `margin-anchored-1196-1440x900.png`). A title whose
+ *  key stands anywhere else is one run: a cut there falls in its words. */
+const NAME_KEY_TAIL = /\s·\s[A-Z][A-Z0-9]*-\d+$/u;
+
+/** `name` as the lead that gives way and the key that never does, or undefined where the name
+ *  ends in no key. */
+function splitKeyTail(name: string): { lead: string; tail: string } | undefined {
+  const at = name.search(NAME_KEY_TAIL);
+  return at <= 0 ? undefined : { lead: name.slice(0, at), tail: name.slice(at) };
+}
+
 export function SessionAgentName({
   className,
   inline,
+  markAfterName = false,
+  oneLine = false,
+  oneLineTitle = false,
   stateWords,
   subject,
+  unnamedAs,
   variant,
 }: {
   className: string | undefined;
   inline: boolean | undefined;
+  /** Whether the state mark follows the name instead of leading it: a byline that already
+   *  draws the agent's avatar (`ask-body/ask-agent.tsx`'s `AskAvatar`) puts the mark after the
+   *  name, so an agent's name starts on the same column as a person's rather than 12 px right
+   *  of it - the mark's 8 px and its 4 px of room (step 9's review, visual issue a #7; the
+   *  design's Part 5, 21.2 rule 1). */
+  markAfterName?: boolean;
+  /** Whether the host draws the name on one line and cuts what does not fit: the ask card's
+   *  byline does (`ask-body/AskBody.tsx`'s `data-one-line-name`). The name then gives way in
+   *  its role's words and keeps the issue key its title ends in whole (`splitKeyTail`). */
+  oneLine?: boolean;
+  /** Whether the run the host cuts carries the whole name as its tooltip (`AgentName`'s
+   *  `oneLineTitle`). */
+  oneLineTitle?: boolean;
   stateWords?: AgentStateWords;
   subject: SessionRef;
+  unnamedAs: string | undefined;
   variant: AgentVariant;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -244,11 +294,61 @@ export function SessionAgentName({
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
   // never by its short id, an address that names nobody. `data-agent-name` keeps the full id.
-  const { name, unnamed } = drawnSessionName(subject, registry, page);
+  const drawn = drawnSessionName(subject, registry, page);
+  // A session named by nothing but its short id is drawn by the host's word for it, where the
+  // host gives one (`unnamedAs`); its whole id stays the tooltip below.
+  const shortId = namesNobody(sessionId, drawn.name);
+  const name = tooltips && shortId && unnamedAs !== undefined ? unnamedAs : drawn.name;
+  const { unnamed } = drawn;
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
+  // Wherever a title ends in an issue key, the key is a run of its own and never breaks inside
+  // itself: a host that cuts the name (`oneLine`) gives way in the role's words, two parts in
+  // one link, and a host that wraps it keeps " · HAC-1196" together on one line - the Claimed
+  // by row and History drew "INFRA-" over "1149" (`sidebar-1196-new-1440x900-whole-2.png`; the
+  // triage's item 25; the design's Part 2, 9.3 and Part 5, 22.4 fault 3). The page's own word
+  // for a session nothing names is one run as it was.
+  const parts = fallbackMark === undefined ? splitKeyTail(name) : undefined;
+  const cut = oneLine ? parts : undefined;
+  // A host that cuts the name cuts it inside its own run, so what follows the name on that line
+  // - the state mark of a byline that draws it after the name - stays whole beside the cut: a
+  // name the host cut as one nowrap run took the mark past the run's end, and the box clipped
+  // it (`layout-rule.stub.e2e.ts`'s `clipped [aria-label="Running"]`, the Inbox's approval card
+  // and the Conversation at 360 and 1280 px; the layout rule's 2). Where the host asks for it
+  // (`oneLineTitle`), and where tooltips are drawn, the run it cuts carries the whole name as its
+  // tooltip: a cut line gives back what it cut (the design's Part 5, 21.2 rule 4).
+  const cutTitle = oneLineTitle && tooltips ? name : undefined;
+  const shownName =
+    fallbackMark !== undefined ? (
+      <span {...fallbackMark}>{name}</span>
+    ) : parts === undefined ? (
+      oneLine ? (
+        <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
+          {name}
+        </span>
+      ) : (
+        name
+      )
+    ) : cut === undefined ? (
+      <>
+        {parts.lead}
+        <span className="whitespace-nowrap" data-name-key="">
+          {parts.tail}
+        </span>
+      </>
+    ) : (
+      <>
+        <span className="min-w-0 truncate" data-name-cut="" title={cutTitle}>
+          {cut.lead}
+        </span>
+        <span className="shrink-0 whitespace-pre" data-name-key="">
+          {cut.tail}
+        </span>
+      </>
+    );
+  // Whether the name stands in a run of its own that gives way inside the host's line.
+  const ownRun = oneLine && fallbackMark === undefined;
   const state = registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
@@ -277,7 +377,9 @@ export function SessionAgentName({
     // colour on its own would be the only thing marking it a link (axe's `link-in-text-block`).
     named = (
       <WorkspaceLink
-        className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
+        className={`${inline ? `${linkClass} dispatch-inline-link underline` : linkClass}${
+          ownRun ? " inline-flex min-w-0 max-w-full items-baseline align-bottom" : ""
+        }`}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
         to={to}
@@ -296,19 +398,31 @@ export function SessionAgentName({
   // agent nothing names, only what follows it carries the mark.
   return (
     <span
-      className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
+      className={`${className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}${
+        ownRun ? " inline-flex max-w-full items-baseline" : ""
+      }`}
       data-agent-name={sessionId}
       data-agent-state={state}
-      title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
+      title={tooltips && shortId ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >
-      <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
+      {markAfterName ? null : (
+        <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
+      )}
       {named}
       {fallbackMark === undefined || attribution === "" ? (
         attribution
       ) : (
         <span {...page?.authorText}>{attribution}</span>
       )}
+      {markAfterName ? (
+        <AgentStateMark
+          after
+          lastSeen={registry.lastSeen(sessionId)}
+          state={state}
+          words={stateWords}
+        />
+      ) : null}
       {liveLink}
     </span>
   );

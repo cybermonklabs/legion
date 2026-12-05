@@ -13,7 +13,8 @@
  *   From 768 px without the touch floor, `IssuePresets.tsx` gives it 7 px of padding
  *   above and below the 20 px text line, for a total of 34 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
- *   give it, read there;
+ *   give it, read there. Below the Inbox's split width that link is a phone row's key
+ *   (`PhoneRowKey`), which keeps its words' height because the row itself is its target;
  * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
  *   height at 1280 px is the one its classes give it, read there.
  *
@@ -32,7 +33,7 @@ import type { Locator, Page } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_ORDER } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createProject } from "./api";
-import { askCard, inboxRow } from "./inbox-pane";
+import { askCard, inboxRow, readingView } from "./inbox-pane";
 import {
   contentsPane,
   gotoIssue,
@@ -45,6 +46,7 @@ import {
   viewportAt,
 } from "./issue-page";
 import { focusBranchControl } from "./issue-page-j";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -191,10 +193,27 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
         .toBeGreaterThanOrEqual(44);
     }
     await page.keyboard.press("Escape");
-    atLeast44(
-      await box(await inboxLink(page, seed.askId, width), "the Inbox link"),
-      "the Inbox link"
-    );
+    const link = await inboxLink(page, seed.askId, width);
+    if (width < SPLIT_WIDTH) {
+      // Below the Inbox's split width the key of a phone row keeps its words' height, since the
+      // row itself is that link's target: a plain tap on the key opens the same row in place, as
+      // a press anywhere else in the row does (`PhoneRowKey` in `Inbox.tsx`, and the rule for
+      // `[data-inbox-row-head] a[data-inbox-owner][href]` in styles.css). The 44 px is then the
+      // row's own box, an equivalent target (WCAG 2.2's 2.5.8), and both halves of that are read
+      // here (INFRA-6758's architect's ruling,
+      // dispatch://INFRA-6758/comment/fab6ef72-f4f4-4d7f-992d-e39a137887d3).
+      atLeast44(
+        await box(inboxRow(page, seed.askId).first(), "the Inbox key's row"),
+        "the Inbox key's row"
+      );
+      await link.click();
+      await expect(
+        readingView(page),
+        "a plain tap on the Inbox key opens its own row in place, so the row is the key's target"
+      ).toBeVisible();
+    } else {
+      atLeast44(await box(link, "the Inbox link"), "the Inbox link");
+    }
   } finally {
     await context.close();
   }
@@ -252,7 +271,9 @@ function legacyWidth(condition: string): string {
 // The stylesheet's `(width < 80rem) and (any-pointer: coarse)`, as the CSSOM serializes it
 // (`CSSMediaRule.conditionText`).
 const COARSE_FLOOR = "(not (min-width: 80rem)) and (any-pointer: coarse)";
-const COARSE_PHONE_FLOOR = "(max-width: 767px) and (any-pointer: coarse)";
+// The Inbox's own phone layout, below its split width (`INBOX_PHONE_VIEWPORT_QUERY`), where a
+// row's key takes none of the floor because the row itself is its target.
+const COARSE_INBOX_PHONE_FLOOR = "(max-width: 1023px) and (any-pointer: coarse)";
 const FLOOR_DIMENSIONS = ["min-height", "min-width"] as const;
 
 /** The floor and the rules that adjust it. Each property identifies a rule with that selector. */
@@ -269,12 +290,9 @@ const FLOOR_RULES = [
     property: "min-height",
     condition: COARSE_FLOOR,
   },
-  {
-    selector:
-      '[data-issue-page] [data-issue-header] :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *)',
-    property: "min-height",
-    condition: COARSE_FLOOR,
-  },
+  // The new page's header draws each of its controls as a design-language control
+  // (`ds-control`), which takes its own size back from the floor, so the header has no rule of
+  // its own here.
   {
     selector: "button, a:not(.prose a):not(.dispatch-inline-link)",
     property: "display",
@@ -311,16 +329,16 @@ const FLOOR_RULES = [
   {
     selector: "[data-inbox-row-head] a[data-inbox-owner][href]",
     property: "min-height",
-    condition: COARSE_PHONE_FLOOR,
+    condition: COARSE_INBOX_PHONE_FLOOR,
   },
   {
     selector:
-      'html:has([data-issue-page]) [data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *)',
+      '[data-issue-composer] button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *)',
     property: "display",
     condition: COARSE_FLOOR,
   },
   {
-    selector: 'html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *)',
+    selector: '[data-issue-composer] textarea:not([role="dialog"] *)',
     property: "min-height",
     condition: COARSE_FLOOR,
   },
@@ -333,6 +351,15 @@ function normalizeSelector(selector: string): string {
     .replace(/\s+/g, " ")
     .replace(/\s*,\s*/g, ",")
     .replace(/\[([\w-]+)=(["'])([\w-]+)\2\]/g, "[$1=$3]");
+}
+
+/** Whether `ruleSelector`, as the built sheet writes it, is the rule the inventory lists: every
+ *  selector the entry names stands in the rule's own list. The build joins neighbouring rules
+ *  that set the same thing into one list (`.dispatch-inline-link` and the ask card's copy of
+ *  it), so an entry is one of a list's selectors as often as it is the whole list. */
+function listsSelector(ruleSelector: string, entrySelector: string): boolean {
+  const parts = new Set(ruleSelector.split(","));
+  return entrySelector.split(",").every((part) => parts.has(part));
 }
 
 interface StyleRuleRead {
@@ -407,7 +434,8 @@ test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
         ...new Set(
           rules
             .filter(
-              (rule) => rule.selector === selector && rule.declarations[property] !== undefined
+              (rule) =>
+                listsSelector(rule.selector, selector) && rule.declarations[property] !== undefined
             )
             .map((rule) => mediaPath(rule.media))
         ),
@@ -422,10 +450,11 @@ test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
 
     const unexpectedFloors: string[] = [];
     for (const { selector, media, declarations } of rules) {
-      if (!media.includes(COARSE_FLOOR) && !media.includes(COARSE_PHONE_FLOOR)) continue;
+      if (!media.includes(COARSE_FLOOR) && !media.includes(COARSE_INBOX_PHONE_FLOOR)) continue;
       if (
         inventory.some(
-          (rule) => rule.selector === selector && declarations[rule.property] !== undefined
+          (rule) =>
+            listsSelector(selector, rule.selector) && declarations[rule.property] !== undefined
         )
       ) {
         continue;

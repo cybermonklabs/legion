@@ -32,7 +32,8 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { moveTheScroll } from "../doc/readers-place";
+import { moveTheScroll, placingPort } from "../doc/readers-place";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -43,23 +44,30 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { overlaps } from "../shell/ViewportAnchor";
+import { AskRowCard, useRowAsk } from "./AskRowCard";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
 import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
-import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
+import { ChildIssueFacts, ChildIssueLead } from "./IssueChildren";
 import { bringOnScreen } from "./identity-block";
 import { isStatement, type NodeAnswer, type NodeChip, type TreeNode } from "./issue-tree";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
-import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
+import {
+  answerOf,
+  type OutlineWriter,
+  replyItemOf,
+  takesAnswer,
+  useOutlineWriter,
+} from "./outline-writer";
 import { authorText, freeze, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -224,6 +232,14 @@ export function NodeRow({
   const stage = useDocumentStage(editing);
   // Where the reader writes: a row's Reply and an open question's Answer set it (R16).
   const writer = useOutlineWriter();
+  // The answer the writer holds for this row, and the ask whose card it opened here: Answer
+  // and Change answer open the card, and the card's own controls send the answer
+  // (`AskRowCard.tsx`). While the card stands it draws the question, its options and its
+  // record, so the row draws none of the three a second time; until its read answers the row
+  // stands as it was.
+  const held = answerOf(writer, node.id);
+  const cardAsk = useRowAsk(held?.opened === true ? held.askId : undefined);
+  const cardOpen = cardAsk !== undefined;
   // A comment or a message its author deleted keeps its row, and draws the deleted line where
   // its words stood (INFRA-1523, R3).
   const deleted = postDeletion({ deleted_at: node.deletedAt, deleted_by: node.deletedBy });
@@ -242,6 +258,7 @@ export function NodeRow({
   // are drawn whole.
   const cuttable =
     !oneLine &&
+    !cardOpen &&
     editing === undefined &&
     (node.type === "ask"
       ? node.state === "answered" && !node.waiting
@@ -288,10 +305,68 @@ export function NodeRow({
         {edges ? <NodeEdges node={node} tabStops={tabStops} /> : null}
       </span>
     );
-  const trailInWords = !clamped && editing === undefined;
+  const trailInWords = !clamped && editing === undefined && !cardOpen;
   // "more · N words" opens the rest of a cut text, and closes it again; a body draws the words
   // whole, so a row whose body is open draws no such control (ruling 1).
   const more = clamp !== undefined && !body;
+  // The row's own words, which the card stands in place of once the ask's read has answered
+  // (`useRowAsk`).
+  const rowWords = oneLine ? (
+    <p className={`text-[15px] leading-6 break-words ${context ? pageQuietText : pageWordsText}`}>
+      {deleted === null ? (
+        <FirstLine node={node} />
+      ) : (
+        <span data-node-first-line="" {...authorText}>
+          <DeletedLine deleted={deleted} />
+        </span>
+      )}
+      {count === null ? null : <span className={`ml-1.5 text-xs ${pageQuietText}`}>{count}</span>}
+    </p>
+  ) : (
+    <div
+      className={`relative text-[15px] leading-6 ${
+        context ? pageQuietText : own ? pageInkText : pageWordsText
+      } ${clamped ? "overflow-clip" : ""}`}
+      data-node-words=""
+      ref={words}
+      style={clamped ? { maxHeight: clamp.height } : undefined}
+    >
+      {editing !== undefined ? (
+        <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
+      ) : deleted !== null ? (
+        <p className="break-words" {...authorText}>
+          <DeletedLine deleted={deleted} />
+        </p>
+      ) : node.child === undefined ? (
+        <RowText
+          focused={focused}
+          markdown={node.text}
+          onRedrawn={redrawn}
+          source={node.source}
+          tabStops={tabStops}
+          tree={node.tree}
+        />
+      ) : (
+        // A child issue's row is one line, as the prototype's `.kr` draws it: the child as one
+        // unit - its status mark, its key and the status in a word - then its title, then what
+        // blocks it and who holds it, small and grey (ruling 5; the design's Part 5, 21.2
+        // rule 5; the triage's item 54).
+        <p className="break-words">
+          <ChildIssueLead child={node.child} tabStops={tabStops} />
+          {/* A title holds no markup: the reading list's `node-row-child-title`. */}
+          <span {...authorText}>{node.text}</span>
+          <ChildIssueFacts child={node.child} tabStops={tabStops} />
+        </p>
+      )}
+      {trailInWords ? trail : null}
+      {clamped && !clamp.pictures ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
+        />
+      ) : null}
+    </div>
+  );
   return (
     <div
       // The conversation's current point (R12), named by the screen reader's own words for the
@@ -347,63 +422,7 @@ export function NodeRow({
           data-node-content=""
           data-node-own={own ? "" : undefined}
         >
-          {oneLine ? (
-            <p
-              className={`text-[15px] leading-6 break-words ${context ? pageQuietText : pageWordsText}`}
-            >
-              {deleted === null ? (
-                <FirstLine node={node} />
-              ) : (
-                <span data-node-first-line="" {...authorText}>
-                  <DeletedLine deleted={deleted} />
-                </span>
-              )}
-              {count === null ? null : (
-                <span className={`ml-1.5 text-xs ${pageQuietText}`}>{count}</span>
-              )}
-            </p>
-          ) : (
-            <div
-              className={`relative text-[15px] leading-6 ${
-                context ? pageQuietText : own ? pageInkText : pageWordsText
-              } ${clamped ? "overflow-clip" : ""}`}
-              data-node-words=""
-              ref={words}
-              style={clamped ? { maxHeight: clamp.height } : undefined}
-            >
-              {editing !== undefined ? (
-                <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
-              ) : deleted !== null ? (
-                <p className="break-words" {...authorText}>
-                  <DeletedLine deleted={deleted} />
-                </p>
-              ) : node.child === undefined ? (
-                <RowText
-                  focused={focused}
-                  markdown={node.text}
-                  onRedrawn={redrawn}
-                  source={node.source}
-                  tabStops={tabStops}
-                  tree={node.tree}
-                />
-              ) : (
-                // A child issue's row is one line, as the prototype's `.kr` draws it: its title,
-                // then how it stands, what blocks it and who holds it, small and grey (ruling 5).
-                <p className="break-words">
-                  {/* A title holds no markup: the reading list's `node-row-child-title`. */}
-                  <span {...authorText}>{node.text}</span>
-                  <ChildIssueFacts child={node.child} tabStops={tabStops} />
-                </p>
-              )}
-              {trailInWords ? trail : null}
-              {clamped && !clamp.pictures ? (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
-                />
-              ) : null}
-            </div>
-          )}
+          {cardAsk === undefined ? rowWords : <AskRowCard held={held} read={cardAsk} />}
           {more || (!oneLine && !trailInWords && trail !== null) ? (
             <p className="flex min-w-0 flex-wrap items-baseline">
               {more ? (
@@ -417,10 +436,10 @@ export function NodeRow({
               {trailInWords ? null : trail}
             </p>
           ) : null}
-          {node.options === undefined || oneLine ? null : (
-            <NodeOptions body={body} node={node} tabStops={tabStops} writer={writer} />
+          {node.options === undefined || oneLine || cardOpen ? null : (
+            <NodeOptions node={node} tabStops={tabStops} writer={writer} />
           )}
-          {node.answer === undefined || oneLine ? null : (
+          {node.answer === undefined || oneLine || cardOpen ? null : (
             <AskAnswer
               answerer={answerer ?? ""}
               focused={focused}
@@ -446,7 +465,13 @@ export function NodeRow({
             />
           ) : null}
           {focused ? (
-            <RowActs node={node} ownAnswer={ownAnswer} tabStops={tabStops} writer={writer} />
+            <RowActs
+              answersInCard={cardOpen}
+              node={node}
+              ownAnswer={ownAnswer}
+              tabStops={tabStops}
+              writer={writer}
+            />
           ) : null}
           {report === undefined ? null : (
             <p
@@ -459,7 +484,7 @@ export function NodeRow({
             </p>
           )}
         </div>
-        <RowMargin author={author} context={context} node={node} tabStops={tabStops} tone={tone} />
+        <RowMargin author={author} context={context} node={node} tone={tone} />
         {threadRead === undefined || oneLine ? null : <ThreadReadMark mark={threadRead} />}
       </div>
     </div>
@@ -510,6 +535,17 @@ export const NODE_ROW_LAYOUT = {
   /** Its second, smaller line: the state; on a phone, after the first on the same line. */
   marginState:
     "flex flex-wrap items-center justify-end gap-x-1.5 leading-4 font-semibold max-[761px]:inline-flex max-[761px]:justify-start",
+  /** The rail under the row's words, which a row that draws the question's card gives it at
+   *  every width (`RowMargin`'s `under`), as a phone gives every row: the words' column, a
+   *  line of its own under them, read from the left. The row's third column is content-sized,
+   *  so with nothing in it the card takes the width the rail would have taken and every card
+   *  of the list is one width (the design's Part 5, 21.2 rules 1 and 2). */
+  marginUnder: "col-start-2 row-start-2 min-w-0 self-start text-left text-xs leading-4",
+  /** Its first line there: the tag, the author and the time, from the left. */
+  marginLineUnder: "flex flex-wrap items-baseline justify-start gap-x-1.5",
+  /** Its state there, after the first line as a phone draws it. */
+  marginStateUnder:
+    "inline-flex flex-wrap items-center justify-start gap-x-1.5 leading-4 font-semibold",
 } as const;
 
 /**
@@ -537,6 +573,15 @@ export const NODE_ROW_LAYOUT = {
  * focus, so a row taller than the screen would be put at its top under the band and the
  * page would open scrolled past its header. Read when the row is placed rather than as a
  * cause of placing it, so the row turning back to placing itself moves nothing at that moment.
+ *
+ * A growth under a row the reader can no longer see moves nothing: the row keeps a place only
+ * while part of it stands in the band the page places content in (`overlaps`, the rule every
+ * keeper of a place on this page yields by - the history's anchor, Details' hold). The page is
+ * one box now, the sidebar's history in its flow (the design's 11.2), so a landing of the
+ * page's own - the address of a turn, which brings that turn into view - and a reader's wheel
+ * both leave the focused row far above the view, and pulling the page back to it would undo
+ * what the reader asked for. The landing of the focus itself is no such change: it brings the
+ * row on screen from wherever it stands.
  */
 export function useRowOnScreen(
   row: RefObject<HTMLElement | null>,
@@ -568,7 +613,14 @@ export function useRowOnScreen(
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
-    const grown = new ResizeObserver(place);
+    const grown = new ResizeObserver(() => {
+      const box = element.getBoundingClientRect();
+      const port = placingPort(null);
+      // A row with no height of its own, and a page whose band has no height to be outside of,
+      // are nothing the reader can be looking elsewhere than: nothing is measured, so the row
+      // is placed as it always was.
+      if (box.height === 0 || port.bottom <= port.top || overlaps(box, port)) place();
+    });
     grown.observe(element);
     return () => grown.disconnect();
   }, [below, focused, row]);
@@ -592,7 +644,7 @@ const BELOW_WHAT_STAYS = 8;
  * page and nothing of the page's top covers, so it is left where `bringOnScreen` put it.
  */
 function belowWhatStays(element: HTMLElement, below: number): void {
-  if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) return;
+  if (element.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`) !== null) return;
   const stays = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
   if (!Number.isFinite(stays)) return;
   const top = element.getBoundingClientRect().top;
@@ -754,15 +806,25 @@ export function RowMargin({
   author,
   context,
   node,
-  tabStops,
   tone,
+  under = false,
 }: {
   author: { readonly kind: AuthorKind; readonly name: string; readonly reader: boolean };
   context: boolean;
   node: TreeNode;
-  tabStops: boolean;
   tone: Tone;
+  /** Whether the rail stands under the row's words rather than beside them, as it does on a
+   *  phone at every row: a row that draws the question's own card gives the card the width the
+   *  rail would take, so every card of the list is one width (the design's Part 5, 21.2 rules
+   *  1 and 2; the triage's item 21, "one card is about 20 px narrower than its neighbours").
+   *  The row's third column is content-sized (`NODE_ROW_LAYOUT.box`'s `fit-content(40%)`), so
+   *  with nothing in it the words' column takes the row. */
+  under?: boolean;
 }): ReactNode {
+  // Under the words the rail takes the place a phone gives it at every row, and beside them
+  // the third column it has always had.
+  const railClass = `${under ? NODE_ROW_LAYOUT.marginUnder : NODE_ROW_LAYOUT.margin} ${pageQuietText}`;
+  const railLine = under ? NODE_ROW_LAYOUT.marginLineUnder : NODE_ROW_LAYOUT.marginLine;
   const stateGlyphs: Readonly<Record<string, Readonly<Record<string, string>>>> =
     GLYPH_TOKENS.states;
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
@@ -770,23 +832,15 @@ export function RowMargin({
   const authored = author.kind !== "unknown";
   const agentText = useAgentText();
   if (node.child !== undefined) {
-    // A child issue's tag is its key, a link to its own page; its row names no author, no time
-    // and no state, which its facts after its title say (ruling 5, the prototype's `.kr`).
-    return (
-      <div className={`${NODE_ROW_LAYOUT.margin} ${pageQuietText}`} data-node-margin="">
-        <div className={NODE_ROW_LAYOUT.marginLine} data-node-margin-line="">
-          {/* A plain span: its link stays inline, so the 6 px a link's touch target takes above
-              and below it on a phone adds nothing to the line's height. */}
-          <span data-node-tag="">
-            <ChildIssueTag child={node.child} tabStops={tabStops} />
-          </span>
-        </div>
-      </div>
-    );
+    // A child issue's key stands before its title now, with its status mark, as one unit the
+    // reader reads left to right (`ChildIssueLead`; the triage's item 54), so the rail holds
+    // nothing: its row names no author, no time and no state either, which its facts after its
+    // title say (ruling 5, the prototype's `.kr`).
+    return <div className={railClass} data-node-margin="" />;
   }
   return (
-    <div className={`${NODE_ROW_LAYOUT.margin} ${pageQuietText}`} data-node-margin="">
-      <div className={NODE_ROW_LAYOUT.marginLine} data-node-margin-line="">
+    <div className={railClass} data-node-margin="">
+      <div className={railLine} data-node-margin-line="">
         {UNTYPED[node.type] === true ? null : (
           <span
             className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${pageKindTag[tone]}`}
@@ -848,7 +902,7 @@ export function RowMargin({
         )}
       </div>
       {node.state === undefined && node.unsure !== true ? null : (
-        <div className={NODE_ROW_LAYOUT.marginState}>
+        <div className={under ? NODE_ROW_LAYOUT.marginStateUnder : NODE_ROW_LAYOUT.marginState}>
           {node.state === undefined ? null : (
             <span
               className={`inline-flex items-center gap-1 ${context ? "" : pageStateText[stateTone(node)]}`}
@@ -898,12 +952,10 @@ export function RowMargin({
  * reference inside such an option reads as a link and is none: the press is the option's.
  */
 export function NodeOptions({
-  body,
   node,
   tabStops = false,
   writer,
 }: {
-  body: boolean;
   node: TreeNode;
   /** Whether the options keep their place in the tab order (`NodeRow`'s `tabStops`). */
   tabStops?: boolean;
@@ -921,8 +973,11 @@ export function NodeOptions({
         const picked = chosen.has(option.label);
         const words = (
           <>
+            {/* The answer's own pick carries the record's tick, as the ask card's record draws
+                it (`ask-body/AskOptionRow.tsx`); a pick the writer has not sent carries the
+                filled mark (c-fixes row 20). */}
             <span aria-hidden="true" className="w-3 shrink-0 text-center text-xs" {...pageChrome}>
-              {picked || picks.includes(option.label) ? "●" : "○"}
+              {picked ? "✓" : picks.includes(option.label) ? "●" : "○"}
             </span>
             <span className="min-w-0 break-words">
               <span {...authorText}>
@@ -934,7 +989,11 @@ export function NodeOptions({
                   variant="inline"
                 />
               </span>
-              {body && option.description !== undefined ? (
+              {/* Each option's description stands with it, whole, wherever the option is drawn:
+                  no field Parts 1 and 2 hold is dropped (R4; c-fixes row 20, where PreviewSmoke
+                  read a record whose options lost theirs,
+                  dispatch://INFRA-1196/artifact/smoke-answered-options-cut-1440-png). */}
+              {option.description === undefined ? null : (
                 <span className={`font-normal ${pageQuietText}`}>
                   <span {...pageChrome}> — </span>
                   <span {...authorText}>
@@ -947,7 +1006,7 @@ export function NodeOptions({
                     />
                   </span>
                 </span>
-              ) : null}
+              )}
             </span>
           </>
         );
@@ -1011,8 +1070,10 @@ export function NodeOptions({
  * is a new comment on it (R16), but never a comment or a message its author deleted, which
  * Dispatch takes no reply to (`replyItemOf`) - Answer on an open question, and Change answer on
  * a question the reader answered. Reply aims the box at the foot of the outline at the row and
- * puts the caret in it; Answer and Change answer set the page's writer to answer the question,
- * which its own row draws, and put no caret in the box (R5). `r` and `a` press Reply and Answer
+ * puts the caret in it; Answer opens the question's own card on its row, with its options and
+ * its note box, and Change answer opens the reader's settled answer there for change, each with
+ * no caret in the box at the foot (R5). The card sends what the reader writes
+ * (`AskRowCard.tsx`). `r` and `a` press Reply and Answer
  * from the keyboard (`useTreeKeymap.ts`). Every other typed node - a check, a decision, a block
  * of a document other than the spec - takes no reply in today's model, which holds no reply to
  * such a block, so it draws none; and with no writer (`OutlineWriterProvider`) the row draws none
@@ -1028,11 +1089,15 @@ export function NodeOptions({
  * order unless `tabStops` holds (`NodeRow`'s).
  */
 export function RowActs({
+  answersInCard = false,
   node,
   ownAnswer,
   tabStops = false,
   writer,
 }: {
+  /** Whether the ask's own card stands on this row, which draws Answer and Change answer
+   *  itself (`AskRowCard.tsx`), so the row draws neither a second time. */
+  answersInCard?: boolean;
   node: TreeNode;
   ownAnswer: boolean;
   tabStops?: boolean;
@@ -1040,10 +1105,16 @@ export function RowActs({
 }): ReactNode {
   const { copy, status } = useCopyFeedback();
   const acts: { readonly act: string; readonly label: string; readonly run: () => void }[] = [];
-  if (writer !== undefined && takesAnswer(node)) {
+  if (writer !== undefined && !answersInCard && takesAnswer(node)) {
     acts.push({ act: "answer", label: CONTROL_LABELS.answer, run: () => writer.answerNode(node) });
   }
-  if (writer !== undefined && ownAnswer && node.type === "ask" && node.state === "answered") {
+  if (
+    writer !== undefined &&
+    !answersInCard &&
+    ownAnswer &&
+    node.type === "ask" &&
+    node.state === "answered"
+  ) {
     acts.push({
       act: "change-answer",
       label: CONTROL_LABELS.change_answer,

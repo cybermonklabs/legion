@@ -17,12 +17,26 @@ export interface PictureAnchor {
   readonly route: DispatchReferenceRoute;
 }
 
-/** A picture at its own size, scaled down to the column it sits in and never capped in height,
- *  so a wide figure fills the column; a click opens it at full size (`openPictureLightbox`).
- *  `not-prose` keeps Markdown's figure margins off it, so it sits in its line as a pasted picture
- *  is written. The document editor's picture node view (`features/doc/picture-view.ts`) draws
- *  with the same string, so a picture in a spec and one in a comment are one shape. */
-export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom ${borderDefault}`;
+/** What every picture of Dispatch's is drawn as, apart from the height it takes: at its own
+ *  width, scaled down to the column it sits in, a click opening it at full size
+ *  (`openPictureLightbox`). `not-prose` keeps Markdown's figure margins off it, so it sits in
+ *  its line as a pasted picture is written. */
+const PICTURE_SHAPE =
+  "not-prose inline-block w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom";
+
+/** A picture at its own size, never capped in height, so a wide figure fills the column. */
+export const pictureClassName = `${PICTURE_SHAPE} h-auto ${borderDefault}`;
+
+/** A picture in a document (`features/doc/picture-view.ts`), at the height the page gives it
+ *  before its bytes land: 16rem, whatever the picture turns out to be. A document's picture is
+ *  read with its words around it rather than studied, and a click still opens it at full size,
+ *  so one height for all of them costs the reader nothing and buys the one thing a height of
+ *  the bytes' own cannot: the document is as tall at its first frame as it is once every
+ *  picture has loaded. An approval's state chip, Approve and Request changes stand under the
+ *  document, and a picture that took its height only on loading moved all three
+ *  (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 3; c-fixes row
+ *  26). The bytes decide the width alone, which moves nothing below. */
+export const documentPictureClassName = `${PICTURE_SHAPE} h-64 ${borderDefault}`;
 
 /** Every picture placeholder the engine's serializer wrote into root (`markdown-engine.ts`), with
  *  the caption and the reference its `DispatchPicture` renders. The placeholder's reference is the
@@ -97,9 +111,13 @@ function BlockPicture({
  * without `@vN` shows its newest picture and follows a new version when one is uploaded. `block`
  * shows it at its own size, scaled down to the column's width, and opens it at full size on a
  * click; `inline` (a one-line place: an option label, a clamped preview) shows the 40 px thumbnail
- * beside its caption. Until a version-less source's summary is read, and for a target that is no
- * picture the browser can draw - a document or another file referenced with the picture syntax,
- * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
+ * beside its caption; `line` shows a thumbnail the height of the line it stands in, so a line of
+ * text that holds one keeps its own height: an Inbox row or a phone row whose preview held a
+ * screenshot stood taller than its neighbours (the second picture round's triage, item 65 and the
+ * Inbox list's item 4; the design's Part 5, 21.2 rule 2). Until a version-less source's summary
+ * is read, and for a target that is no picture the browser can draw - a document or another file
+ * referenced with the picture syntax, a version whose bytes fail - it reads as a plain reference
+ * to it, its `RefLink`. A failed load
  * is that version's: a newer latest version draws again.
  */
 export function DispatchPicture({
@@ -109,7 +127,7 @@ export function DispatchPicture({
 }: {
   caption: string;
   route: DispatchReferenceRoute;
-  variant: "block" | "inline";
+  variant: "block" | "inline" | "line";
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
   const named = referencedArtifact(route);
@@ -131,18 +149,22 @@ export function DispatchPicture({
     // its artifact by its address.
     return <RefLink address reads="name" route={route} text={caption} />;
   }
-  return variant === "inline" ? (
+  return variant === "block" ? (
+    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
+  ) : (
     <>
       <img
         alt=""
-        className={pictureThumbnailClassName}
+        className={variant === "line" ? LINE_THUMBNAIL : pictureThumbnailClassName}
         loading="lazy"
         onError={() => setFailedSrc(src)}
         src={src}
       />{" "}
       {caption}
     </>
-  ) : (
-    <BlockPicture caption={caption} onError={() => setFailedSrc(src)} src={src} />
   );
 }
+
+/** `line`'s thumbnail: a square the height of the line (`1lh`), cut to fill it, standing on the
+ *  line's top so the line box takes it without growing. */
+const LINE_THUMBNAIL = `not-prose inline-block size-[1lh] shrink-0 rounded border object-cover align-top ${borderDefault}`;

@@ -137,9 +137,14 @@ export function claimIsTakeable(
  * unknown" where the registry could not be read at all, which is a claim nobody has judged
  * rather than a held one. There no part is cut: the holder's name wraps rather than ellipsizes,
  * in the pill too. There `author` names the holder as that page names an author (`AgentName`'s
- * `author`), and `inRow` draws the claim as the value of a row of Details, which draws the
- * label: one sentence in the ink, its parts divided by spaces, that wraps between words and cuts
- * no word, not a pill. Outside it, neither changes anything.
+ * `author`); outside it `author` changes nothing.
+ *
+ * `inRow` draws the claim as the value of a row whose host draws the label, on either issue page
+ * (the sidebar's "Claimed by", `IssueSidebarGroups`): one sentence, its parts divided by spaces
+ * that do not break around their "·", which wraps between words and cuts no word, not a pill
+ * that says "Claimed by" after the row's own label and cuts the holder inside its issue key
+ * (step 9's review, fix 11). The sentence takes the new issue page's ink where that page draws
+ * it, and the ink of the box it stands in anywhere else.
  *
  * `wraps` draws the pill in that page's shape and in this page's colours: no part is cut, the
  * holder's name wraps rather than ellipsizes, and the chip takes as many lines as its column's
@@ -166,14 +171,18 @@ export function ClaimChip({
   const tooltips = useTooltips();
   const page = usePageWords();
   const text = useAgentText();
-  const inDetails = page !== null && inRow;
-  // Inside `NoTooltips`, and where the host asks it to (`wraps`), nothing of the claim stops its
-  // line from wrapping, in a row of Details and in the pill alike, and the holder's name wraps:
-  // each part may shrink, and a long part breaks inside itself only where no break between words
-  // is left, since the holder's name and the instants are values, which wrap there. Elsewhere
-  // Holder holds its line and the holder's name ellipsizes, and the parts of Since move to the
-  // next line whole, as Since does.
-  const wrapping = page !== null || wraps;
+  // A host that draws the label itself (`inRow`) gets the claim as that row's value on either
+  // issue page: the sidebar's own "Claimed by" row is today's page's too (`IssueSidebarGroups`),
+  // where a pill inside it read "Claimed by" after the row's label and cut the holder at
+  // "Legion architect · l…", inside the issue key (step 9's review, fix 11; c-fixes row 25).
+  const inDetails = inRow;
+  // Inside `NoTooltips`, in a row that draws the label, and where the host asks it to (`wraps`),
+  // nothing of the claim stops its line from wrapping, in a row of Details and in the pill
+  // alike, and the holder's name wraps: each part may shrink, and a long part breaks inside
+  // itself only where no break between words is left, since the holder's name and the instants
+  // are values, which wrap there. Elsewhere Holder holds its line and the holder's name
+  // ellipsizes, and the parts of Since move to the next line whole, as Since does.
+  const wrapping = page !== null || inDetails || wraps;
   const part = "min-w-0 [overflow-wrap:anywhere]";
   // The groups' own boxes where Holder holds its line; elsewhere each part is the pill's own
   // item, or a word of the sentence in a row of Details, with no box between.
@@ -230,9 +239,12 @@ export function ClaimChip({
     return `${since} ${explains}${lapsedNote}${unresponsiveNote}${uncheckedNote}`;
   };
   // In a row of Details the parts are the words of one sentence, so a space stands between each
-  // two of them where the pill's gap stands, and a line breaks there as between any two words.
-  // The pill draws none, as on `main`.
-  const space = inDetails ? " " : null;
+  // two of them where the pill's gap stands. The space is the one that does not break: each
+  // "·" keeps the words on both sides of it, so no line of the row ends with "·" and none
+  // starts with "· not running" (step 9's review, fix 11; the design's 22.9 fault 10). A line
+  // still breaks between the words inside a part, which is where a value too wide for the
+  // column gives way. The pill draws no space, as on `main`.
+  const space = inDetails ? "\u00a0" : null;
   return (
     <span
       className={
@@ -244,7 +256,7 @@ export function ClaimChip({
             // that padded box off the letters of the lines above and below it, which text-sm's
             // own 20 px line would let it reach into. From 1280 px the link has no padding, and
             // the line is text-sm's own.
-            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
+            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5${page === null ? "" : ` ${pageInkText}`}`
           : // Every pill is in the shape that wraps (`pillClassName`'s `wraps`), so Since can move
             // under Holder; inside `NoTooltips` its tone is the new issue page's (`onPage`).
             `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
@@ -268,31 +280,18 @@ export function ClaimChip({
         )}
       </ChipGroup>
       <ChipGroup box={sinceGroup}>
-        {space}
-        <span aria-hidden="true" className={part} {...page?.pageChrome}>
-          ·
-        </span>
-        {space}
-        <Timestamp at={claim.at} className={part} exact />
+        <SincePart chrome={page?.pageChrome} part={part} space={space}>
+          <Timestamp at={claim.at} className={part} exact />
+        </SincePart>
         {lapsed ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page?.pageChrome}>
-              ·
-            </span>
-            {space}
+          <SincePart chrome={page?.pageChrome} part={part} space={space}>
             <span className={part} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
               {page?.CONTROL_LABELS.not_running ?? "not running"}
             </span>
-          </>
+          </SincePart>
         ) : null}
         {unresponsive ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page?.pageChrome}>
-              ·
-            </span>
-            {space}
+          <SincePart chrome={page?.pageChrome} part={part} space={space}>
             <span className={part} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
               {page?.CONTROL_LABELS.unresponsive ?? "unresponsive"}
               {heardAt === null ? null : (
@@ -324,22 +323,17 @@ export function ClaimChip({
                 </span>
               )}
             </span>
-          </>
+          </SincePart>
         ) : null}
         {/* Where a tooltip carries it, the title's `uncheckedNote` says it; inside `NoTooltips` the
           chip says it, because a claim nobody could judge is not a held one and a reader on a
           phone or on the keyboard has no other way to that. */}
         {unchecked && page !== null ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page.pageChrome}>
-              ·
-            </span>
-            {space}
+          <SincePart chrome={page.pageChrome} part={part} space={space}>
             <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
               {page.CONTROL_LABELS.unchecked}
             </span>
-          </>
+          </SincePart>
         ) : null}
       </ChipGroup>
     </span>
@@ -350,4 +344,44 @@ export function ClaimChip({
  *  its parts alone. */
 function ChipGroup({ box, children }: { box: string | undefined; children: ReactNode }): ReactNode {
   return box === undefined ? children : <span className={box}>{children}</span>;
+}
+
+/** A part of Since with the "·" that divides it from what stands before it. In a row of
+ *  Details the two are words of one sentence, each held to its neighbours by a space that does
+ *  not break (`space`). In the pill the chip's line is a flex box, where a "·" of its own
+ *  could end a line with nothing after it - "Legion architect ·" on today's page - so there
+ *  the divider and the part it divides stand in one item of that line, which moves whole (the
+ *  triage's item 25; the design's Part 5, 22.4 fault 11, and 22.3's reading of a byline). */
+function SincePart({
+  children,
+  chrome,
+  part,
+  space,
+}: {
+  children: ReactNode;
+  /** The page's mark for words of its own, where a page draws the chip (`pageChrome`). */
+  chrome: Readonly<Record<string, string>> | undefined;
+  /** The class each part of Since draws in (`ClaimChip`'s `part`). */
+  part: string;
+  /** The space that does not break, in a row of Details; none in the pill. */
+  space: string | null;
+}): ReactNode {
+  const divider = (
+    <span aria-hidden="true" className={part} {...chrome}>
+      ·
+    </span>
+  );
+  return space === null ? (
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+      {divider}
+      {children}
+    </span>
+  ) : (
+    <>
+      {space}
+      {divider}
+      {space}
+      {children}
+    </>
+  );
 }

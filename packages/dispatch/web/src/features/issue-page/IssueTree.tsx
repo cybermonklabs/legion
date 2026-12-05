@@ -13,6 +13,8 @@ import { useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { thePageLeftItThere, whereTheReaderIs } from "../doc/readers-place";
+import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
@@ -24,14 +26,13 @@ import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
 import {
+  BOXES_BELOW_THE_BODY,
   bringOnScreen,
-  FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
@@ -1479,9 +1480,27 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
 export function holdOnScreen(row: HTMLElement): AbortController {
   const hold = abortOnReaderAct();
   if (typeof ResizeObserver === "undefined") return hold;
+  // Where this hold last left the page. A landing of the page's own takes the reader somewhere
+  // else through the same place-keeping (`moveTheBox`, which records where it left the page):
+  // the address of a turn of the history brings that turn into view, and the sidebar holds the
+  // history in the page's flow now (the design's 11.2), so that landing scrolls the very page
+  // this hold would pull back - measured on `/issues/<key>/messages/<id>` of a long turn, where
+  // the landing scrolled 1,418 px down and the next change of the body's height brought it
+  // 1,341 px back, leaving the turn's head 1,333 px below the view. The hold ends there: the
+  // page put the reader where they asked to be. A growth above the row moves the row and not
+  // the page's scroll, which is the case this hold is for, and is still put back.
+  let left = whereTheReaderIs(null);
   const grown = new ResizeObserver(() => {
-    if (row.contains(document.activeElement)) bringOnScreen(row);
-    else hold.abort();
+    if (!row.contains(document.activeElement)) {
+      hold.abort();
+      return;
+    }
+    if (thePageLeftItThere(null) && whereTheReaderIs(null) !== left) {
+      hold.abort();
+      return;
+    }
+    bringOnScreen(row);
+    left = whereTheReaderIs(null);
   });
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => grown.disconnect());
@@ -1624,7 +1643,7 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
  * The panel goes back to the issue's own facts whenever the focus leaves the tree, except for
  * Details, or the control that opens it: Details is where a reader reads the node's facts, and
  * the next row focused replaces them. Nor does it while the focus is in the box at the page's
- * foot (`FOOT_BOX`), which Tab reaches from a row before Details where Details stands beside the
+ * foot (`BOXES_BELOW_THE_BODY`), which Tab reaches from a row before the sidebar where the
  * outline, so the row's controls in Details' facts are reached by Tab too (decision 570): the
  * focus leaving the box is read as leaving the tree, kept for Details and let go for anywhere
  * else but the tree, whose row the focus comes back to sets its own facts.
@@ -1683,8 +1702,11 @@ export function useReleaseFocus({
     function keep(tree: HTMLElement, to: EventTarget | null) {
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
-      if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
-      const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
+      if (to instanceof Element && to.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`) !== null) return;
+      // The boxes a Tab from a row passes through before the sidebar: the box at the foot of
+      // the screen, and what references the issue above it, which the design draws at the foot
+      // of the page (11.3). The facts of the row stay while the focus is in either.
+      const box = to instanceof Element ? to.closest<HTMLElement>(BOXES_BELOW_THE_BODY) : null;
       if (box === null) {
         setFocusedNode(undefined);
         return;

@@ -149,6 +149,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
                 />
               </span>
               <PinButton
+                design
                 label={pinned ? "Unpin" : "Pin"}
                 onClick={() => togglePin(item.event.id)}
                 pinned={pinned}

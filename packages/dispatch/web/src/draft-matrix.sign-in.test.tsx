@@ -73,6 +73,7 @@ import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { answerRequests } from "./__tests__/network";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
+import { answerWaitingReads } from "./__tests__/waiting-reads";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
 import { otherTab, renderApp } from "./app-sign-out-fixture";
@@ -295,11 +296,15 @@ function answerIssueReads(): () => void {
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
   ];
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the drafts a sign-in keeps, so nothing waits.
+  const waitingReads = answerWaitingReads(issue);
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
   );
   return () => {
     for (const read of reads) read.mockRestore();
+    waitingReads();
   };
 }
 

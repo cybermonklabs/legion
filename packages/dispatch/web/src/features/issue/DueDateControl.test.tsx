@@ -16,12 +16,11 @@ import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
-import { HeaderDetails } from "./HeaderDetails";
+import { SidebarRefusals, SidebarRow } from "./IssueSidebar";
 
 // The day the issue holds is 2026-12-03.
 
@@ -64,17 +63,28 @@ function Host({ layout, read }: { layout: Layout; read: () => Promise<IssueDetai
   );
 }
 
+/** Takes what a row of the sidebar is told of a refusal of the field drawn in it, in the order
+ *  the row is told: one reporter for the life of a case, so the row hands the control the same
+ *  one on every render (`IssueSidebar.tsx`'s `SidebarRow`). */
+function takeRefusal(reports: (string | null)[]): (label: string, refusal: string | null) => void {
+  return (label, refusal) => {
+    expect(label, "the row reported its refusal under another name").toBe("Due date");
+    reports.push(refusal);
+  };
+}
+
 /**
  * The control on `layout` for CORE-1 as Dispatch holds it (`start` over the fixture's issue), on a
- * client of its own, as today's header's Details row where `inHeaderDetails` is set. Each PATCH is
- * answered as Dispatch answers it, a sequence later, unless the test answers it itself; `store` is
- * Dispatch taking a change, which the next read answers, and `draw` is another writer's change as the
- * page reads it on that writer's `issue.updated`.
+ * client of its own, in a row of the sidebar where `reports` is given, which then takes what the
+ * row is told of a refusal. Each PATCH is answered as Dispatch answers it, a sequence later,
+ * unless the test answers it itself; `store` is Dispatch taking a change, which the next read
+ * answers, and `draw` is another writer's change as the page reads it on that writer's
+ * `issue.updated`.
  */
 function renderControl(
   layout: Layout,
   start: Partial<IssueDetails> = {},
-  { inHeaderDetails = false }: { inHeaderDetails?: boolean } = {}
+  { reports }: { reports?: (string | null)[] } = {}
 ) {
   let held: IssueDetails = { ...marginIssue, last_seq: 10, ...start };
   const read = mock(async (): Promise<IssueDetails> => held);
@@ -95,13 +105,12 @@ function renderControl(
   const host = <Host layout={layout} read={read} />;
   const view = render(
     <QueryClientProvider client={client}>
-      {inHeaderDetails ? (
-        <HeaderDetails
-          leading={<span>Labels</span>}
-          rows={[{ id: "due-date", label: "Due date", value: host }]}
-        />
-      ) : (
+      {reports === undefined ? (
         host
+      ) : (
+        <SidebarRefusals.Provider value={takeRefusal(reports)}>
+          <SidebarRow label="Due date">{host}</SidebarRow>
+        </SidebarRefusals.Provider>
       )}
     </QueryClientProvider>
   );
@@ -576,29 +585,31 @@ test.each(BOTH)(
   }
 );
 
-test("a day refused with DUE_DATE_INPUT in today's Details is said under the header while Details is closed", async () => {
-  const view = renderControl("today", { due_date: HELD }, { inHeaderDetails: true });
+// A refusal said in the row is reported to the row as well (`useSidebarRefusal`), named by the
+// row's label: the header says those words under its state line while the sidebar is folded out
+// of sight, so a write refused there is never lost (`IssuePage.test.tsx` holds that end of it).
+test("a day refused with DUE_DATE_INPUT is reported to its sidebar row, under the row's name", async () => {
+  const reported: (string | null)[] = [];
+  const view = renderControl("today", { due_date: HELD }, { reports: reported });
   const save = Promise.withResolvers<Issue>();
   view.patchIssue.mockImplementationOnce(() => save.promise);
   try {
-    const details = screen.getByRole("button", { name: "Details" });
-    if (details.getAttribute("aria-expanded") !== "true") await view.user.click(details);
     await openBox(view.user, "today", HELD);
     await enterDay(view.user, "2026-12-10");
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(1));
-    await view.user.click(details);
-    expect(details).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("issue-details-refusals")).toBeNull();
+    expect(reported.at(-1), "the row was told of a refusal before one landed").toBeNull();
     await act(async () => {
       save.reject(new ApiError(400, { code: "DUE_DATE_INPUT", error: "due_date is no day" }));
       await save.promise.catch(() => undefined);
     });
-    const refusals = await screen.findByTestId("issue-details-refusals");
-    expect(refusals.textContent).toBe(`Due date: ${DUE_DATE_REFUSAL_WORDS.input}`);
+    await waitFor(() =>
+      expect(reported.at(-1), "the row was not told the page's sentence for the refusal").toBe(
+        DUE_DATE_REFUSAL_WORDS.input
+      )
+    );
   } finally {
     view.unmount();
-    window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.details"));
   }
 });
 

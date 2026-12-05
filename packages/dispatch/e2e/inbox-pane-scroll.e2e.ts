@@ -6,7 +6,7 @@ import { type Browser, expect, test } from "@playwright/test";
 
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, openPageLink, selectedRow, selectRow } from "./inbox-pane";
 import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
@@ -227,12 +227,10 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     }
     if (run === "thread") {
       // The section's own block is read for the life of the column too: Open page now names
-      // the heading the edit put immediately above the anchored block.
+      // the heading the edit put immediately above the anchored block. It stands in the frame
+      // head's "⋯" menu (the design's Part 2, 9.4; step 9's review, fix 5).
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      await expect(pane.getByRole("link", { name: "Open page" })).toHaveAttribute(
-        "href",
-        new RegExp(`#b-${heading}$`)
-      );
+      await expect(await openPageLink(page)).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
     // Two: a row added above the open one in the Inbox list.
@@ -511,8 +509,13 @@ test("Next change moves the column to the next changed block", async ({ browser 
     // say that.
     await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
-    // The first marked block stands far down the document, so the step is a real move.
-    await pane.locator("header").getByRole("button", { exact: true, name: "Next change" }).click();
+    // The first marked block stands far down the document, so the step is a real move. Next
+    // change stands in the document's own head, beside the line that counts what it steps, not
+    // on a loose line over the card (the design's Part 2, 9.6 row 3; step 9's review, fix 5).
+    await pane
+      .locator("[data-approval-marking]")
+      .getByRole("button", { exact: true, name: "Next change" })
+      .click();
     await expect.poll(() => offsetInColumn(page, ".dispatch-change-block")).toBeLessThanOrEqual(8);
     expect(await offsetInColumn(page, ".dispatch-change-block")).toBeGreaterThan(-8);
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
@@ -605,7 +608,9 @@ test("an approval whose answers carry no reading still marks what changed @pr", 
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
     await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Next change" })
+      pane
+        .locator("[data-approval-marking]")
+        .getByRole("button", { exact: true, name: "Next change" })
     ).toBeEnabled();
     await expect(pane.getByText("Could not load this document version.")).toHaveCount(0);
   } finally {

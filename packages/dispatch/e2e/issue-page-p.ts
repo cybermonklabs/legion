@@ -14,7 +14,7 @@ import {
   userHeaders,
 } from "./api";
 import { listTrigger } from "./filters";
-import { filterRow } from "./issue-page";
+import { filterRow, issueSidebar } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
 // The typeface's readers are `issue-page-typeface.ts`'s, the one copy every row reads; this
@@ -385,17 +385,26 @@ export function assigneeTrigger(page: Page, key: string): Locator {
   return listTrigger(issueHeader(page), `Assignee of ${key}`);
 }
 
-/** The header's approval chip of the document `artifactId`: the issue's own chip, or the chip of
- *  a gated root's entry. */
-export function approvalChip(page: Page, artifactId: string): Locator {
-  return issueHeader(page).locator(`[data-approval-artifact="${cssValue(artifactId)}"]`);
+/** The same pick where the sidebar draws it: the assignee stands in the sidebar's People group
+ *  now (the design's Part 2, 11.2), not in the header's properties line, and it is the shared
+ *  list's single pick there too (`MultiSelect`), whose trigger draws the person a reader
+ *  reads. */
+export function sidebarBadgeValue(page: Page, label: string): Locator {
+  return listTrigger(issueSidebar(page), label);
 }
 
-/** The entry of a gated root's step `step` among the header's approval steps: the approval of the
- *  document that step approves - its chip, or `Not requested` - and, while that document's
+/** The approval chip of the document `artifactId`, in the sidebar's Review group, where the
+ *  design puts the issue's approval (Part 2, 11.2; it stood in the header before): the issue's
+ *  own chip, or the chip of a gated root's entry. */
+export function approvalChip(page: Page, artifactId: string): Locator {
+  return issueSidebar(page).locator(`[data-approval-artifact="${cssValue(artifactId)}"]`);
+}
+
+/** The entry of a gated root's step `step` among the sidebar's approval steps: the approval of
+ *  the document that step approves - its chip, or `Not requested` - and, while that document's
  *  request waits on the reader, its actions. */
 export function approvalEntry(page: Page, step: string): Locator {
-  return issueHeader(page)
+  return issueSidebar(page)
     .getByTestId("issue-approval-steps")
     .locator(`[data-approval-step="${cssValue(step)}"]`);
 }
@@ -567,11 +576,17 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
           .map((button): [string, Element] => [(button.textContent ?? "").trim(), button])
           .filter(([words]) => actions.some((action) => action.test(words))),
       ];
-      return named
-        .filter(([, control]) => control !== null)
-        .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
-        .filter(([, height]) => height < 24 - 0.5)
-        .map(([name, height]) => `${name}: ${height.toFixed(1)} px`);
+      return (
+        named
+          .filter(([, control]) => control !== null)
+          // A control the width does not draw is no control held to 24 px: below 768 px the
+          // control that copies the key is hidden and the "⋯" menu's Copy reference stands for it
+          // (`IssueIdentityRow`'s `max-md:hidden`; the design's 11.3).
+          .filter(([, control]) => (control?.getClientRects().length ?? 0) > 0)
+          .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
+          .filter(([, height]) => height < 24 - 0.5)
+          .map(([name, height]) => `${name}: ${height.toFixed(1)} px`)
+      );
     },
     { actionWords, key }
   );
@@ -583,6 +598,14 @@ interface HeaderReading {
   readonly height: number;
   /** The words of each line drawn between the two, top to bottom. */
   readonly lines: readonly string[];
+  /** The title's own box: its height and the lines it wraps to. The header is bounded around
+   *  the title at 390 px, since the design draws the title whole there however long it is (the
+   *  design's 11.7: "the header holds the tree, the whole title and one line of state, so a long
+   *  title makes it taller"). */
+  readonly title: { readonly height: number; readonly lines: number };
+  /** Whether the header draws the pull request under the title, which it does at 760 px and
+   *  below only while the issue has one (the design's 11.1, "Order"). */
+  readonly pull: boolean;
 }
 
 /**
@@ -677,38 +700,87 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
         lineBottom = piece.bottom;
       }
     }
+    // The title's own box, and the lines it wraps to: its height over the line height it is
+    // drawn at. A range over the heading's words gives a rectangle per line box of each element
+    // it holds, which counts a line more than once where the heading holds more than the words
+    // (the editor's box is laid over them in the same grid, `IssueTitleRow.tsx`), so the box
+    // says it. The pull request's own line under the title is drawn only while the issue has one.
+    const heading = header.querySelector("h1");
+    const headingBox = heading?.getBoundingClientRect();
+    const headingLine =
+      heading === null ? 0 : Number.parseFloat(getComputedStyle(heading).lineHeight);
+    const pullLine = header.querySelector('[data-testid="issue-pull-line"]');
     return {
       height: bottom - top,
+      pull: pullLine !== null && pullLine.getBoundingClientRect().height > 0,
       lines: lines.map((line) =>
         line
           .sort((a, b) => a.left - b.left)
           .map((piece) => piece.text)
           .join(" ")
       ),
+      title: {
+        height: headingBox?.height ?? 0,
+        lines:
+          headingBox === undefined || !(headingLine > 0)
+            ? 0
+            : Math.max(1, Math.round(headingBox.height / headingLine)),
+      },
     };
   });
 }
 
 /**
- * The header's height limit at `width`: at 1440 px 3 lines and 130 px, and 4 lines and 130 px
+ * What the design's 11.1 draws around the title in the header at 390 px, and what it takes
+ * there: the tree with its copy control and, at its right, Pin, "Close issue" and the "⋯"
+ * (rows 1 and 9), with the navigation's control before them where the shell draws no rail; and
+ * the state line before the title - the status, the priority and what waits on the reader (rows
+ * 3, 4 and 6). The picture `design-header-v5-infra481-390-png` (the design's Part 4, 18.1)
+ * draws the tree and its controls on one line and the state on the next; here each of those
+ * controls takes the design language's one control height below 768 px, 36 px with a 44 px
+ * press square (Part 3, 15.1, and the ruling of 2026-12-02 that took `styles.css`'s exemption
+ * for `[data-issue-header]` away), so at 390 px they stand on rows of their own, 8 px apart:
+ * the navigation's control, the tree with its copy control, the tree's own controls and the
+ * state line, with the header's 8 px above and 2 px below - 220 px, in three lines of words
+ * (the tree, the tree's controls, the state).
+ *
+ * This replaces root R13's bound on the whole header at 390 px, which the design's 11.7
+ * rewrites: "Here the header holds the tree, the whole title and one line of state, so a long
+ * title makes it taller." The title is no part of the bound, since the header draws it whole
+ * however long it is (11.1 row 2).
+ */
+export const AROUND_THE_TITLE_AT_390 = { height: 220, lines: 3 } as const;
+
+/** What the pull request adds under the title at 390 px, where the design puts it (11.1,
+ *  "Order"): its line with the repository, the number, the title and the state, its checks on
+ *  the line under it, and the room between them and to the view row. */
+export const PULL_REQUEST_AT_390 = { height: 68, lines: 2 } as const;
+
+/**
+ * The header's limit at `width`: at 1440 px 3 lines and 130 px of header, and 4 lines and 130 px
  * where the issue's project gates two or three steps, since the header then draws one approval
- * entry for each (R3, decision 213); at 390 px, on the 20-label seed and the measured title,
- * 8 lines and 250 px while no approval request waits on the reader and 9 lines and 280 px while
- * one does. No other width has a limit.
+ * entry for each (R3, decision 213); at 390 px `AROUND_THE_TITLE_AT_390`, which bounds what
+ * stands around the title and not the title itself, with `PULL_REQUEST_AT_390` besides where the
+ * issue draws a pull request under it. No other width has a limit.
  */
 function headerLimit(
   width: number,
-  requestWaiting: boolean,
-  gatedSteps: number
+  gatedSteps: number,
+  pull: boolean
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === DESKTOP.width) return { height: 130, lines: gatedSteps >= 2 ? 4 : 3 };
   if (width !== IPHONE_13.width) return undefined;
-  return requestWaiting ? { height: 280, lines: 9 } : { height: 250, lines: 8 };
+  if (!pull) return AROUND_THE_TITLE_AT_390;
+  return {
+    height: AROUND_THE_TITLE_AT_390.height + PULL_REQUEST_AT_390.height,
+    lines: AROUND_THE_TITLE_AT_390.lines + PULL_REQUEST_AT_390.lines,
+  };
 }
 
 /**
  * The header read against its limit at `width`, softly so one run reports every width and seed,
- * with the page at its top; at 390 px the title is drawn whole. `drawnIn` names the typeface the
+ * with the page at its top; at 390 px the title is drawn whole, and what is read against the
+ * limit is the header less the title's own box and lines. `drawnIn` names the typeface the
  * page is drawn in, for the message, and `gatedSteps` how many steps the issue's project gates
  * (one, or none, unless a caller says otherwise). The header is read alone: no row of the
  * outline is waited for.
@@ -720,8 +792,7 @@ export async function expectHeaderWithinItsLimit(
   drawnIn: string,
   gatedSteps = 1
 ): Promise<void> {
-  const limit = headerLimit(width, requestWaiting, gatedSteps);
-  if (limit === undefined) return;
+  if (headerLimit(width, gatedSteps, false) === undefined) return;
   const gated = gatedSteps >= 2 ? ` on a project that gates ${gatedSteps} steps` : "";
   const where = `at ${width} px in ${drawnIn} with ${requestWaiting ? "a request" : "no request"} waiting${gated}`;
   await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
@@ -730,16 +801,20 @@ export async function expectHeaderWithinItsLimit(
   // first; null only throws.
   const reading = await headerReading(page);
   if (reading === null) throw new Error(`the page draws no header or no view row ${where}`);
-  const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
+  const limit = headerLimit(width, gatedSteps, reading.pull);
+  if (limit === undefined) return;
+  // At 390 px the limit is on what the header draws around the whole title (11.7); at 1440 px
+  // it is on the header itself, as root R13 states it.
+  const aroundTheTitle = width === IPHONE_13.width;
+  const height = reading.height - (aroundTheTitle ? reading.title.height : 0);
+  const lines = reading.lines.length - (aroundTheTitle ? reading.title.lines : 0);
+  const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px, of which ${lines} lines and ${height.toFixed(1)} px ${aroundTheTitle ? "stand around the title" : "are the header"}`;
   test.info().annotations.push({ description: `${where}: ${drawnAs}`, type: "header" });
   expect
-    .soft(
-      reading.lines.length,
-      `the header takes ${drawnAs} ${where}: ${JSON.stringify(reading.lines)}`
-    )
+    .soft(lines, `the header takes ${drawnAs} ${where}: ${JSON.stringify(reading.lines)}`)
     .toBeLessThanOrEqual(limit.lines);
   expect
-    .soft(reading.height, `the header takes ${drawnAs} ${where}`)
+    .soft(height, `the header takes ${drawnAs} ${where}: ${JSON.stringify(reading.lines)}`)
     .toBeLessThanOrEqual(limit.height);
   if (width === IPHONE_13.width) {
     await assertWhole(issueHeader(page).getByRole("heading", { level: 1 }));
@@ -764,6 +839,7 @@ export interface StickyReading {
   readonly title: {
     readonly bottom: number;
     readonly clamp: string;
+    readonly height: number;
     readonly line: string;
     readonly size: string;
     readonly spacing: string;
@@ -908,6 +984,50 @@ export function holdLabelsAtTheirChips(page: Page): Promise<void> {
     const width = Math.ceil(last.getBoundingClientRect().right - box.getBoundingClientRect().left);
     box.style.flex = `0 0 ${width}px`;
   });
+}
+
+/** Makes the page tall enough to scroll 320 px at a 420 px viewport, and puts it back at its
+ *  top. The band reads the window's own scroll (`features/issue-page/identity-block.ts`'s
+ *  `whereTheReaderIs(null)`), and a minimum height on the page's own box left the document only
+ *  294 px to scroll once this part drew the issue in its frame's column, so the room is made in
+ *  the document itself. The spacer is named, and a second call takes the first one away, so a
+ *  row that opens the page again at another width makes the same room rather than twice it. */
+export async function makeThePageScroll(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const issue = document.querySelector("[data-issue-page]");
+    if (issue instanceof HTMLElement) issue.style.minHeight = "2000px";
+    document.querySelector("[data-page-room]")?.remove();
+    const room = document.createElement("div");
+    room.setAttribute("data-page-room", "");
+    room.style.height = "2000px";
+    document.body.append(room);
+    window.scrollTo(0, 0);
+  });
+}
+
+/** Scrolls the window to `y` and holds it there.
+ *
+ *  Nothing caps the page: `makeThePageScroll` leaves the document 4000 px tall at a 420 px
+ *  window, and a probe read `documentElement.scrollHeight` 4000 with every box from
+ *  `[data-issue-page]` up to `<html>` drawn `overflow: visible`. What takes the last pixels is
+ *  the title block itself: scrolling past the first pixels condenses it, which takes its lower
+ *  line - 26 px - out of the page above the reader, and the browser keeps the place they are
+ *  reading by scrolling back by that much (scroll anchoring). So one `scrollTo(0, 320)` settles
+ *  at 294. A reader's next wheel takes them the rest of the way, and this asks again, up to four
+ *  times, until the page holds the place it was given. */
+export async function scrollThePageTo(page: Page, y: number): Promise<void> {
+  for (let tries = 0; tries < 4; tries += 1) {
+    // The scroll is asked for and two frames are waited inside this read, so the answer is
+    // where the page settled and not a place it is still being pulled away from.
+    const at = await page.evaluate(async (top) => {
+      window.scrollTo(0, top);
+      await new Promise<void>((settle) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => settle()));
+      });
+      return window.scrollY;
+    }, y);
+    if (at === y) return;
+  }
 }
 
 /** A title of `lines` lines at the header's width: words added until the heading, drawn whole,

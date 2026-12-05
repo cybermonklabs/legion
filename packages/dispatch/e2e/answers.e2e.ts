@@ -1,4 +1,5 @@
 /** @stack real answers and answer changes written, then re-read on other surfaces */
+import { DONE_WORDS } from "../web/src/features/inbox/done-words";
 import {
   answerAsk,
   createAsk,
@@ -14,10 +15,19 @@ import {
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";
+import { selectRow } from "./inbox-pane";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
+
+/**
+ * The reader's answers and replies, which the Answered by you page listed and the Inbox's Done
+ * holds now (the panels design, 6.3 to 6.7): one row for each ask the reader answered or replied
+ * to, newest handled first, and, in the card an ask opens as in the reading column, the record of
+ * every answer and reply of the reader's on it, with Change answer on the current one. `/answers`
+ * opens Done.
+ */
 
 const session = {
   actor: { id: "e2e-answers", kind: "session" as const },
@@ -25,8 +35,27 @@ const session = {
 };
 const shipOrHold = [{ label: "Ship" }, { label: "Hold" }];
 
-function answerRows(page: Page): Locator {
-  return page.locator("[data-answer-row]");
+/** Done's rows: here, where the reader dismissed no thread, one for each ask they answered or
+ *  replied to, named by the ask's id. */
+function doneRows(page: Page): Locator {
+  return page.locator("[data-inbox-row]");
+}
+
+/** The ids of Done's rows, top to bottom. */
+function doneRowIds(page: Page): Promise<string[]> {
+  return doneRows(page).evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute("data-inbox-row") ?? "")
+  );
+}
+
+/** The card an ask opens as in Done's reading column, which holds the reader's record of it. */
+function doneCard(page: Page, askId: string): Locator {
+  return page.locator(`[data-answer-card="${askId}"]`);
+}
+
+/** The entries of one kind in the record a card holds, newest first. */
+function recordEntries(card: Locator, kind: "answer" | "reply"): Locator {
+  return card.locator(`[data-done-entry="${kind}"]`);
 }
 
 /** The answered ask an item route selected on its document: the margin's decided card. */
@@ -45,7 +74,9 @@ async function expectFocusedAskTurn(page: Page, id: string): Promise<void> {
 }
 
 // SLOW(>=2s): Seed 51 recorded answers through the server to cross the real page boundary.
-test("Show more keeps the focus while the next page of answers is read", async ({ page }) => {
+test("Done's Show more keeps the focus while the next page of answers is read", async ({
+  page,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Paged answers" });
   const oldest = await createAsk(
@@ -70,14 +101,16 @@ test("Show more keeps the focus while the next page of answers is read", async (
       method: "GET",
     }
   );
-  await page.goto("/answers");
-  const older = answerRows(page).filter({ hasText: "Oldest ask?" });
-  const more = page.getByRole("button", { name: /^(?:Show more|Loading…)$/u });
-  await expect(answerRows(page)).toHaveCount(50);
+  await page.goto("/?show=done");
+  const older = doneRows(page).filter({ hasText: "Oldest ask?" });
+  const more = page.locator('[data-inbox-show-more="answers"]');
+  await expect(doneRows(page)).toHaveCount(50);
   await expect(older).toHaveCount(0);
-  await answerRows(page).last().getByRole("button", { name: "Change answer" }).focus();
+  // Show more ends the list, in the tab order: back from it and forward again lands on it.
+  await more.focus();
+  await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
-  await expect(more).toHaveText("Show more");
+  await expect(more).toHaveText("Show 50 more");
   await expect(more).toBeFocused();
   await page.keyboard.press("Enter");
 
@@ -86,24 +119,33 @@ test("Show more keeps the focus while the next page of answers is read", async (
   await expect.poll(() => focusLabel(more, "Show more")).toBe("Show more");
   await expect(more).toHaveAttribute("aria-disabled", "true");
   await read.continue();
-  await expect(answerRows(page)).toHaveCount(51);
-  await expect(older).toHaveAttribute("data-answer-row", oldest.id);
+  await expect(doneRows(page)).toHaveCount(51);
+  await expect(older).toHaveAttribute("data-inbox-row", oldest.id);
 });
 
-// SLOW(>=2s): Open the change form through a cold thread read after loading the Answers page.
-test("a row Change answer puts the focus on the form it opens", async ({ page }) => {
+// SLOW(>=2s): Open the change form through a cold thread read after loading Done.
+test("the record's Change answer puts the focus on the form it opens", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
   const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
   await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
 
-  await page.goto("/answers");
-  const row = answerRows(page).filter({ hasText: "Ship it?" });
-  await expect(row).toHaveAttribute("data-answer-row", ask.id);
-  const change = row.getByRole("button", { name: "Change answer", exact: true });
-  const card = page.locator(`[data-answer-card="${ask.id}"]`);
-  await expect(card).toHaveCount(0);
-  await row.getByRole("link", { name: "Open", exact: true }).focus();
+  await page.goto("/?show=done");
+  await expect(doneRows(page).filter({ hasText: "Ship it?" })).toHaveAttribute(
+    "data-inbox-row",
+    ask.id
+  );
+  await selectRow(page, ask.id);
+  const card = doneCard(page, ask.id);
+  const change = recordEntries(card, "answer").getByRole("button", {
+    exact: true,
+    name: "Change answer",
+  });
+  // The card stands as the answered ask, its form not open.
+  await expect(card.getByRole("radio")).toHaveCount(0);
+  // Change answer is in the tab order: back from it and forward again lands on it.
+  await change.focus();
+  await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
   await expect(change).toBeFocused();
   await page.keyboard.press("Enter");
@@ -113,10 +155,10 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
   await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
 });
 
-// SLOW(>=2s): Two people need two contexts: alice's answers page and bob's empty one are the same
-// claim from both sides, and each context pays its own sign-in and first load.
-// @pr: Create through answer to close: the answers page opens each ask and changes an answer, read from both people's side.
-test("the answers page lists a person's answers and replies, opens each ask, and changes an answer @pr", async ({
+// SLOW(>=2s): Two people need two contexts: alice's Done and bob's empty one are the same claim
+// from both sides, and each context pays its own sign-in and first load.
+// @pr: Create through answer to close: Done opens each ask and changes an answer, read from both people's side.
+test("Done lists a person's answered and replied asks, opens each ask, and changes an answer in its record @pr", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -165,84 +207,108 @@ test("the answers page lists a person's answers and replies, opens each ask, and
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    await page.getByRole("link", { name: "Answered by you" }).click();
-    await expect(page).toHaveURL("/answers");
-    await expect(page.getByRole("heading", { name: "Answered by you" })).toBeVisible();
-    await expect(answerRows(page)).toHaveCount(3);
-    await expect
-      .poll(() => answerRows(page).evaluateAll((rows) => rows.map((row) => row.dataset.answerRow)))
-      .toEqual([changed.id, anchored.id, replied.id]);
+    // Done stands where Answered by you stood, and opens the Inbox's own view of what the reader
+    // handled (the panels design, 6.2).
+    const done = page.locator("[data-done-control]");
+    await done.click();
+    // At 1440 px Done selects its first row, as the Inbox does, so `item=` rides beside `show`.
+    await expect(page).toHaveURL(/^[^?]*\/\?(.*&)?show=done(&|$)/);
+    await expect(done).toHaveAttribute("aria-pressed", "true");
+    await expect(page).toHaveTitle(`${DONE_WORDS.name} · Dispatch`);
+    await expect(doneRows(page)).toHaveCount(3);
+    await expect.poll(() => doneRowIds(page)).toEqual([changed.id, anchored.id, replied.id]);
 
-    const rowOf = (id: string) => page.locator(`[data-answer-row="${id}"]`).first();
-    for (const [id, issue, question] of [
-      [changed.id, changedIssue, "Freeze billing?"],
-      [anchored.id, anchoredIssue, "Ship it?"],
-      [replied.id, repliedIssue, "Which build?"],
+    const rowOf = (id: string) => page.locator(`[data-inbox-row="${id}"]`);
+    for (const [id, issue, question, handled] of [
+      [changed.id, changedIssue, "Freeze billing?", "Answered"],
+      [anchored.id, anchoredIssue, "Ship it?", "Answered"],
+      [replied.id, repliedIssue, "Which build?", "Replied"],
     ] as const) {
       const row = rowOf(id);
-      await expect(row.locator("time")).toBeVisible();
+      // The row's line-one time, which holds the relative time it draws (`Timestamp`'s own).
+      await expect(row.locator("time").first()).toBeVisible();
+      // The row's owner opens the ask inside its issue, as an Inbox row's owner does.
       await expect(row.getByRole("link", { name: new RegExp(issue.key) })).toHaveAttribute(
         "href",
-        `/issues/${issue.key}`
+        `/issues/${issue.key}/asks/${id}`
       );
       await expect(row).toContainText(issue.title);
       await expect(row).toContainText(question);
+      await expect(row.locator("[data-inbox-row-handled]")).toHaveText(handled);
     }
-    await expect(rowOf(changed.id)).toContainText("Ship");
-    await expect(rowOf(changed.id)).toContainText("Freeze after the run.");
-    await expect(rowOf(anchored.id)).toContainText("Ship");
-    await expect(rowOf(replied.id)).toContainText("Replied:");
-    await expect(rowOf(replied.id)).toContainText("Does nightly count?");
-    await expect(rowOf(replied.id).getByRole("button", { name: "Change answer" })).toHaveCount(0);
+    // Each ask's record, in the card it opens as in the reading column.
+    await selectRow(page, changed.id);
+    const changedAnswer = recordEntries(doneCard(page, changed.id), "answer");
+    await expect(changedAnswer).toContainText("Ship");
+    await expect(changedAnswer).toContainText("Freeze after the run.");
+    await selectRow(page, anchored.id);
+    await expect(recordEntries(doneCard(page, anchored.id), "answer")).toContainText("Ship");
+    await selectRow(page, replied.id);
+    const repliedCard = doneCard(page, replied.id);
+    await expect(recordEntries(repliedCard, "reply")).toContainText("You replied");
+    await expect(recordEntries(repliedCard, "reply")).toContainText("Does nightly count?");
+    await expect(
+      repliedCard.locator("[data-done-record]").getByRole("button", { name: "Change answer" })
+    ).toHaveCount(0);
 
-    // Open lands on the ask: an anchored one selected on its document, an unanchored one on its
-    // Conversation turn.
-    await rowOf(anchored.id).getByRole("link", { exact: true, name: "Open" }).click();
+    // The row's owner lands on the ask: an anchored one selected on its document, an unanchored
+    // one on its Conversation turn.
+    await rowOf(anchored.id)
+      .getByRole("link", { name: new RegExp(anchoredIssue.key) })
+      .click();
     await expect(page).toHaveURL(`/issues/${anchoredIssue.key}/spec?ask=${anchored.id}`);
     await expectSelectedMarginAsk(page, anchored.id);
     for (const [id, issue] of [
       [changed.id, changedIssue],
       [replied.id, repliedIssue],
     ] as const) {
-      await navigateInApp(page, "/answers");
-      await rowOf(id).getByRole("link", { exact: true, name: "Open" }).click();
+      await navigateInApp(page, "/?show=done");
+      await rowOf(id)
+        .getByRole("link", { name: new RegExp(issue.key) })
+        .click();
       await expect(page).toHaveURL(`/issues/${issue.key}/asks/${id}`);
       await expectFocusedAskTurn(page, id);
     }
 
-    // Change answer on the top row opens the form seeded with the current answer, not a
-    // second completion card. One cold load of the list, so the change is made on a page that
-    // cached nothing.
-    await page.goto("/answers");
-    await expect(answerRows(page)).toHaveCount(3);
-    await rowOf(changed.id).getByRole("button", { name: "Change answer" }).click();
-    const card = page.locator(`[data-answer-card="${changed.id}"]`);
+    // Change answer on the record opens the card's form seeded with the current answer, not a
+    // second completion card. One cold load of Done, so the change is made on a page that cached
+    // nothing.
+    await page.goto("/?show=done");
+    await expect(doneRows(page)).toHaveCount(3);
+    await selectRow(page, changed.id);
+    const card = doneCard(page, changed.id);
+    await recordEntries(card, "answer").getByRole("button", { name: "Change answer" }).click();
     await expect(card.getByRole("radio", { name: "Ship" })).toBeChecked();
-    await expect(card.getByLabel("Your answer")).toHaveValue("Freeze after the run.");
+    await expect(card.getByLabel("Your answer", { exact: true })).toHaveValue(
+      "Freeze after the run."
+    );
     await expect(card).not.toContainText("Answered by");
     await card.getByRole("radio", { name: "Hold" }).check();
-    await card.getByLabel("Your answer").fill("");
+    await card.getByLabel("Your answer", { exact: true }).fill("");
     await card.getByRole("button", { name: "Save answer" }).click();
 
-    // The new answer heads the list, the replaced one reads as history, and the card stays open
-    // under the new row with both answers in order.
-    await expect(answerRows(page)).toHaveCount(4);
-    await expect
-      .poll(() => answerRows(page).evaluateAll((rows) => rows.map((row) => row.dataset.answerRow)))
-      .toEqual([changed.id, changed.id, anchored.id, replied.id]);
-    const top = answerRows(page).nth(0);
-    const older = answerRows(page).nth(1);
+    // The ask keeps its one row, first, now "Answer changed". Its record holds the new answer,
+    // current, over the replaced one, which offers no Change answer; the card shows the new
+    // answer, and the record holds the earlier one's words in place of the card's own fold.
+    await expect(doneRows(page)).toHaveCount(3);
+    await expect.poll(() => doneRowIds(page)).toEqual([changed.id, anchored.id, replied.id]);
+    await expect(rowOf(changed.id).locator("[data-inbox-row-handled]")).toHaveText(
+      "Answer changed"
+    );
+    const answers = recordEntries(card, "answer");
+    await expect(answers).toHaveCount(2);
+    const top = answers.nth(0);
+    const older = answers.nth(1);
     await expect(top).toContainText("Hold");
-    await expect(top).not.toContainText("Changed since");
-    await expect(older).toContainText("Changed since");
+    await expect(top).toContainText("· current");
+    await expect(older).toContainText("· replaced");
     await expect(older.getByRole("button", { name: "Change answer" })).toHaveCount(0);
     await expect(card).toContainText("Answered by alice");
     await expect(card.locator('ul[aria-label="Options"] li[data-selected="true"]')).toContainText(
       "Hold"
     );
-    await card.getByText("Show 1 earlier answer").click();
-    await expect(card).toContainText("Freeze after the run.");
-
+    await expect(card.getByText("Show 1 earlier answer")).toHaveCount(0);
+    await expect(older).toContainText("Freeze after the run.");
     const read = await getAsk(changed.id);
     expect((read.answers ?? []).map((answer) => [answer.user, answer.selected])).toEqual([
       ["alice", ["Ship"]],
@@ -259,14 +325,16 @@ test("the answers page lists a person's answers and replies, opens each ask, and
     await alice.close();
   }
 
-  // Another person's page holds none of alice's answers.
+  // Another person's Done holds none of alice's answers; `/answers`, the address the Answered
+  // by you page had, opens it.
   expect((await listMyAnswers({}, { login: "bob" })).rows).toEqual([]);
   const bob = await asUser(browser, "bob");
   try {
     const page = await bob.newPage();
     await page.goto("/answers");
-    await expect(page.getByText("You have not answered or replied on an ask yet.")).toBeVisible();
-    await expect(answerRows(page)).toHaveCount(0);
+    await expect(page).toHaveURL("/?show=done");
+    await expect(page.getByText(DONE_WORDS.empty)).toBeVisible();
+    await expect(doneRows(page)).toHaveCount(0);
   } finally {
     await bob.close();
   }
@@ -394,10 +462,11 @@ test("changing a decision block's answer rewrites the block in the document", as
   }
 });
 
-// A reply on the answers page is Markdown its author wrote, formatted and then cut, rather than
-// a first block with every later one flattened behind it. Three rendered lines, clamped by the
-// browser, so a long reply says there is more without the row growing to hold it.
-test("the answers page formats a reply and clamps it to three lines", async ({
+// A reply in Done's record is Markdown its author wrote, formatted and then cut, rather than a
+// first block with every later one flattened behind it: its first line, clamped by the browser
+// (the panels design, 6.5), so a long reply says there is more without the entry growing to hold
+// it. The whole reply stands in the card's thread.
+test("Done's record formats a reply and clamps it to its first line", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -433,9 +502,10 @@ test("the answers page formats a reply and clamps it to three lines", async ({
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto("/answers");
-    const row = page.locator(`[data-answer-row="${ask.id}"]`).first();
-    await expect(row).toContainText("Replied:");
+    await page.goto("/?show=done");
+    await selectRow(page, ask.id);
+    const row = recordEntries(doneCard(page, ask.id), "reply");
+    await expect(row).toContainText("You replied");
     const quoted = answeredReplyPreview(row);
     await expect(quoted).toContainText("Nightly counts");
     await expect(quoted.locator("strong")).toHaveText("Nightly");
@@ -449,8 +519,8 @@ test("the answers page formats a reply and clamps it to three lines", async ({
     await expect(row).not.toContainText("`");
     await expect(row).not.toContainText("- the nightly job");
 
-    // Three lines, and there is more behind the cut.
-    await expect(quoted).toHaveCSS("-webkit-line-clamp", "3");
+    // One line, and there is more behind the cut.
+    await expect(quoted).toHaveCSS("-webkit-line-clamp", "1");
     await expect
       .poll(() => quoted.evaluate((element) => element.scrollHeight > element.clientHeight))
       .toBe(true);

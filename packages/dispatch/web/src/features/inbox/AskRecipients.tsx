@@ -11,17 +11,26 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { ChevronIcon } from "../../components/DisclosureToggle";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+
+/** Each colour this control draws inside `NoTooltips`, the new issue page's: its line in the
+ *  page's quiet grey. It stands in a table, as the card's other parts' do, because
+ *  `theme/text-on-background.test.ts` pairs each text class with the nearest ground of the same
+ *  file across both branches of a ternary. */
+const ON_PAGE = { quiet: pageQuietText } as const;
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
   api.removeAskFollower(askId, sessionId, bounds);
@@ -278,6 +287,10 @@ export function AskRecipients({
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
+  // Inside `NoTooltips` the control draws in the page's quiet grey, as the rest of the card's
+  // line does (dispatch://INFRA-3940 R13; `AskBody`'s `ON_PAGE`).
+  const tooltips = useTooltips();
+  const page = usePageWords();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
     followers,
@@ -391,13 +404,25 @@ export function AskRecipients({
   };
 
   return (
-    <section aria-label="Recipients" className="mt-2">
-      <DisclosureToggle
-        expanded={open}
-        label={counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
-        onToggle={() => setOpen((shown) => !shown)}
-        textClassName={textMutedOnSurface}
-      />
+    // The box's own line spaces it: it stands at that line's left, beside the way out of the
+    // question and what sends the box (`AskBody`'s `answerControls`; CR-8). A host that stands
+    // it anywhere else gives it its own room.
+    <section aria-label="Recipients" className="min-w-0">
+      {/* A ghost control of the design language's one height (its Part 5, 21.2 rule 3), which
+          starts its line: its words stand at the card's content edge (fix 18). */}
+      <button
+        aria-expanded={open}
+        className={`${dsGhostControlStart} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+        onClick={() => setOpen((shown) => !shown)}
+        type="button"
+      >
+        {/* Inside `NoTooltips` the control's words are the page's own, the count among them:
+            it is a count of what the page knows, not a value an author wrote (R21). */}
+        <span {...page?.pageChrome}>
+          {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+        </span>
+        <ChevronIcon expanded={open} />
+      </button>
       {!open ? null : (
         <>
           {followers.length === 0 ? null : (
@@ -405,7 +430,11 @@ export function AskRecipients({
               {followers.map((follower) => (
                 <li className={sessionChipClassName} key={follower.session_id}>
                   <span title={follower.session_id}>
-                    <AgentName sessionId={follower.session_id} storedTitle={undefined} />
+                    <AgentName
+                      sessionId={follower.session_id}
+                      storedTitle={undefined}
+                      unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                    />
                   </span>
                   <button
                     className={sessionRemoveButtonClassName}
@@ -426,9 +455,17 @@ export function AskRecipients({
                 <li className={sessionChipClassName} key={`${row.via}:${row.id}`}>
                   {row.reaches ? (
                     <span title={row.id}>
-                      <AgentName sessionId={row.id} storedTitle={undefined} />
+                      <AgentName
+                        sessionId={row.id}
+                        storedTitle={undefined}
+                        unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+                      />
                     </span>
                   ) : (
+                    // A role route no session holds is the route itself, named by its own words
+                    // ("role:reviewer"): the page's word for an untitled session names a
+                    // session, and this row names none (`reachRows`: `reaches` is false only
+                    // for a role nobody holds). Its id stays the tooltip.
                     <span title={row.id}>{row.id}</span>
                   )}
                   <span className="text-xs italic">{row.via}</span>
@@ -450,7 +487,7 @@ export function AskRecipients({
           )}
           {subscribers.length === 0 ? null : (
             <>
-              <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+              <p className={`mt-2 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
               <ul
                 aria-label={`Via ${subscription?.noun} subscription`}
                 className="mt-1 flex flex-wrap gap-2"

@@ -25,6 +25,7 @@ import {
   snapshotFrame,
 } from "../__tests__/live-socket-harness";
 import { installResizeObserver } from "../__tests__/scroll-box";
+import { answerWaitingReads } from "../__tests__/waiting-reads";
 import { ApiError, api } from "../api/client";
 import type {
   Agent,
@@ -769,8 +770,29 @@ const CLAIMED: IssueDetails = {
   takeable_at: null,
 };
 
-test("IssueHeader: Release arms the Attention group's hand-off", async () => {
+/** Today's header with the box its sidebar's groups are drawn into, as the page hands it one
+ *  (`IssuePage`): the claim, with Release beside it, stands in that sidebar now (the design's
+ *  Part 2, 11.2), so a header drawn with no slot draws neither. */
+function HeaderWithSidebar({ issue }: { issue: IssueDetails }): ReactNode {
+  const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <IssueHeader
+        documentArtifact={undefined}
+        isClosed={false}
+        issue={issue}
+        priorityWrite={idlePriorityWrite}
+        sidebar={sidebar}
+        state={stateForIssue(undefined, issue.key)}
+      />
+      <aside aria-label="Issue properties" data-issue-sidebar-slot="" ref={setSidebar} />
+    </>
+  );
+}
+
+test("IssueSidebarGroups: Release arms the sidebar's hand-off", async () => {
   restores.push(mockHeaderReads());
+  restores.push(answerWaitingReads(CLAIMED));
   answering(
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     // The release stays out: the case reads the arm, not what the release's answer does.
@@ -778,17 +800,15 @@ test("IssueHeader: Release arms the Attention group's hand-off", async () => {
   );
   drawPage(
     <MarginProvider>
-      <IssueHeader
-        documentArtifact={undefined}
-        isClosed={false}
-        issue={CLAIMED}
-        priorityWrite={idlePriorityWrite}
-        state={stateForIssue(undefined, CLAIMED.key)}
-      />
+      <HeaderWithSidebar issue={CLAIMED} />
     </MarginProvider>,
     `/issues/${CLAIMED.key}`
   );
-  expectArms(await screen.findByRole("button", { name: `Release the claim on ${CLAIMED.key}` }));
+  expectArms(
+    await screen.findByRole("button", {
+      name: `Release the claim on ${CLAIMED.key} so another agent can take the issue`,
+    })
+  );
   // The release the press sent draws its pending state as it goes out, inside `act`.
   await act(() => settle());
 });

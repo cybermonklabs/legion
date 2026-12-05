@@ -5,8 +5,9 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
+import { dsGhostControlStart } from "../../../components/design-controls";
 import { useIsHuman } from "../../../hooks/useIsHuman";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";
@@ -154,7 +155,9 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
     <div className="flex min-w-0 flex-1 flex-col gap-3" data-thread-main="">
       {wide ? null : (
         <button
-          className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
+          // A ghost control that starts its line, never an outlined button standing alone over
+          // the record (the design's Part 5, 21.2 rules 1 and 3; the triage's items 28 and 30).
+          className={`${dsGhostControlStart} self-start ${pageMutedText}`}
           onClick={() => {
             setNewThread(false);
             if (record !== undefined) navigate(listPath);

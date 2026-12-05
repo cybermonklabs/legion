@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { usersQuery } from "../../api/queries";
-import { MultiSelect } from "../../components/MultiSelect";
+import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageAvatar, pageLabelChip, pagePaneBg } from "../../theme/classes";
@@ -10,7 +10,6 @@ import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
-  badgeSelectHeaderTrigger,
   badgeSelectHeaderWrapper,
   badgeSelectPageBadge,
   badgeSelectPageTrigger,
@@ -22,6 +21,12 @@ import { useIssueAssignee } from "./useIssueAssignee";
 
 /** The option that stands for nobody: the issue goes back to having no assignee. */
 const UNASSIGNED = "";
+
+const ASSIGNEE_TRIGGER_ATTRIBUTE = "data-issue-assignee";
+const ASSIGNEE_MARKS: ListMarks = { trigger: { [ASSIGNEE_TRIGGER_ATTRIBUTE]: "" } };
+/** The assignee list's trigger, which the issue page's Escape finds the focused picker by: the
+ *  shared list hands out no element of its own. */
+export const ASSIGNEE_TRIGGER_SELECTOR = `[${ASSIGNEE_TRIGGER_ATTRIBUTE}]`;
 
 /** The name the assignee picker answers to, in its words on every page: the property it sets
  *  and the issue it is on, so a voice user saying what they read presses it (WCAG 2.5.3). The
@@ -103,6 +108,7 @@ export function AssigneeControl({
           emptyMessage={users.isPending ? "Loading people…" : "Nobody matches that."}
           error={users.isError ? "Could not load the people list." : null}
           label={assigneeControlName(issueKey)}
+          marks={ASSIGNEE_MARKS}
           mode="single"
           onOpenChange={setOpen}
           onPick={(picked) => {
@@ -113,17 +119,13 @@ export function AssigneeControl({
           options={[UNASSIGNED, ...people]}
           searchLabel="Search people"
           triggerClassName={
-            variant === "header"
-              ? badgeSelectHeaderTrigger
-              : page === null
-                ? badgeSelectTrigger
-                : badgeSelectPageTrigger
+            variant === "header" || page !== null ? badgeSelectPageTrigger : badgeSelectTrigger
           }
           value={value}
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-2 text-sm leading-5 [overflow-wrap:anywhere] ${
                 assignee === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -138,7 +140,9 @@ export function AssigneeControl({
                   data-initial={assignee.charAt(0).toUpperCase()}
                 />
               )}
-              <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere]" {...mark}>
+                {label}
+              </span>
             </span>
           ) : (
             <span

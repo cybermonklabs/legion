@@ -223,7 +223,9 @@ test("the answer box stands in place under the options with Answer, and Save ans
     const save = within(bodyOf(mine.container)).getByRole("button", { name: "Save answer" });
     const cancel = within(bodyOf(mine.container)).getByRole("button", { name: "Cancel" });
     expect(save.parentElement).toBe(cancel.parentElement);
-    expect(precedes(save, cancel)).toBe(true);
+    // Cancel, then Save answer: what sends the box keeps the line's right end (CR-8 of
+    // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+    expect(precedes(cancel, save)).toBe(true);
   } finally {
     mine.unmount();
   }
@@ -404,7 +406,10 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   try {
     const record = within(declined.container).getByTestId("ask-ask-1");
     expect(record.querySelector("[data-ask-body]")).not.toBe(null);
-    expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
+    // The body draws no state badge: the card's head names the state, and the record says how
+    // the question closed in words (CR-1 and CR-3).
+    expect(within(record).queryByTestId("ask-resolution-badge")).toBe(null);
+    expect(record.textContent).toContain("declined to answer");
     expect(within(record).queryByRole("textbox")).toBe(null);
   } finally {
     declined.unmount();
@@ -425,22 +430,20 @@ test("the first line draws the kind, the author and the time on a line of its ow
   try {
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
-    const kind = within(body).getByText("question", { exact: true });
-    // The line's end holds what leads it and who asked in a part of their own, beside the label
-    // and the copy control (`CardAskHeader`), so it is found by its own mark.
-    const end = kind.closest<HTMLElement>("[data-ask-card-end]");
-    if (end === null) throw new Error("the kind stands in no line");
-    // The line's end and the words share one row, the end first, and the end holds none of the
-    // words: they have a line of their own under it.
-    expect(end.parentElement?.contains(words)).toBe(true);
-    expect(end.contains(words)).toBe(false);
-    expect(precedes(end, words)).toBe(true);
-    // On the line: the approval's mark beside the kind, then who asked, then when.
-    const mark = within(end).getByText("Approval requested");
-    const author = within(end).getByText("carol");
-    const time = end.querySelector("time");
+    // An approval request's kind word is its own, "Approval requested": "question" never stands
+    // beside it (c-fixes row 13, which read "Approval requested · High · question" on Dashboard).
+    const kind = within(body).getByText("Approval requested");
+    expect(within(body).queryByText("question", { exact: true })).toBe(null);
+    const line = kind.parentElement;
+    if (line === null) throw new Error("the kind stands in no line");
+    // The line comes before the words and holds none of them: the words have a line of their
+    // own under it, as wide as the body (dispatch://INFRA-6757/spec#b-r-source-line).
+    expect(line.contains(words)).toBe(false);
+    expect(precedes(line, words)).toBe(true);
+    // On the line: the kind, then who asked, then when.
+    const author = within(line).getByText("carol");
+    const time = line.querySelector("time");
     if (time === null) throw new Error("the first line draws no time");
-    expect(precedes(mark, kind)).toBe(true);
     expect(precedes(kind, author)).toBe(true);
     expect(precedes(author, time)).toBe(true);
     // The first time the body draws is the first line's.
@@ -448,6 +451,19 @@ test("the first line draws the kind, the author and the time on a line of its ow
     expect(body.querySelector("[data-ask-bullet]")).not.toBe(null);
   } finally {
     card.unmount();
+  }
+
+  // A question's kind word is "question", on the same line and before who asked.
+  const question = draw(<Body ask={openAsk()} />);
+  try {
+    const body = bodyOf(question.container);
+    await within(body).findByRole("radio", { name: "Ship" });
+    const kind = within(body).getByText("question", { exact: true });
+    const line = kind.parentElement;
+    if (line === null) throw new Error("the kind stands in no line");
+    expect(precedes(kind, within(line).getByText("carol"))).toBe(true);
+  } finally {
+    question.unmount();
   }
 
   // In a document's ask block the block draws the question and the kind; the line keeps who

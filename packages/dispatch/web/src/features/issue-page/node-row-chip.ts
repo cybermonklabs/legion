@@ -14,7 +14,9 @@ import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
  * the page's and the words are the one reader's.
  *
  * Pure, so a filter's own row (`decisions-filter/`, `spec-filter/`) and the browser suite name a
- * target the same way the outline's row does.
+ * target the same way the outline's row does. A caller with room of its own gives `chipWords`
+ * its own limit - the header's breadcrumb, whose parent title has the crumb's width to stand in
+ * (`IssueIdentityRow.tsx`) - and the cut is the one cut.
  */
 
 /** How many characters a chip's words may hold, the ellipsis of a cut included. */
@@ -23,12 +25,12 @@ export const CHIP_LIMIT = 32;
 /** The marks a cut never ends on before its ellipsis. */
 const TRAILING_MARKS = /[\s,;:.!?·–—-]+$/u;
 
-export function chipWords(name: string): string {
+export function chipWords(name: string, limit: number = CHIP_LIMIT): string {
   const whole = name.replace(/\s+/gu, " ").trim();
-  if (whole.length <= CHIP_LIMIT) return whole;
+  if (whole.length <= limit) return whole;
   // The ellipsis takes the last place. The character after the room says whether a word ends
   // exactly at its edge, which is a cut at a word as much as a space inside it is.
-  const room = CHIP_LIMIT - 1;
+  const room = limit - 1;
   const window = whole.slice(0, room + 1);
   const space = window.lastIndexOf(" ");
   const kept = space <= 0 ? cutText(whole, room) : whole.slice(0, space);

@@ -2176,6 +2176,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "option.label",
   },
   {
+    file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
+    holds:
+      "the host's own words for why a held section takes no press (`DisplayMenuSection`'s `held.reason`), as the Inbox's Done says why its Sort and Group are held",
+    written: "reason",
+  },
+  {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
     holds: "a count of the sessions the reader selected",
     written: "selectionSummary(selection)",
@@ -2233,11 +2239,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "live.text",
   },
   {
-    file: `${FEATURES}/ask-body/AskHandOn.tsx`,
-    holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
-    written: "tone.text",
-  },
-  {
     file: `${FEATURES}/inbox/ComposeDialog.tsx`,
     holds: "the server's or the send's own words for why a broadcast leaves a recipient out",
     written: "outcome.reason",
@@ -2246,6 +2247,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/inbox/ComposeDialog.tsx`,
     holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
     written: "prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DoneRecord.tsx`,
+    holds:
+      "the page's own heading of Done's record of the reader's answers and replies (`DONE_WORDS.record.heading`), as its region's name and its heading",
+    written: "WORDS.heading",
   },
   {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,
@@ -2436,6 +2443,11 @@ const UNTREED_ROWS: readonly UntreedRow[] = [
   {
     surface: "person-node-title",
     why: "A node's line on a person's page reaches the page with no tree: the person nodes read (`api/person_nodes.go`) sends the first line of the node's text, cut to 240 runes, and no reading of it, so the preview parses that line on the page. A tree for it is carried to cybermonklabs/legion#4105.",
+  },
+  {
+    surface: "inbox-phone-reply",
+    text: "thread.reply.first_line",
+    why: "A thread row's newest reply reaches the Inbox with no tree: the replies read (`api/replies.go`) sends the first line of the reply's text (`refs.FirstLine`) and no reading of it, so the phone row's preview parses that line on the page.",
   },
 ];
 

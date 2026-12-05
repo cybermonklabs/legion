@@ -1,18 +1,33 @@
 import { type MouseEventHandler, type ReactNode, useId } from "react";
 
-import { pagePaperBg, pageSend, primaryButton } from "../theme/classes";
 import {
+  cardHoverBorder,
+  pagePaperBg,
+  pageSend,
+  primaryButton,
+  primaryButtonDisabled,
+} from "../theme/classes";
+import {
+  borderDefault,
   pageInkFill,
   pageLineBorder,
   pageMutedText,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
   secondaryButton,
   secondaryButtonCompact,
+  textSecondaryOnSurface,
 } from "../theme/shell-classes";
-import { useTooltips } from "./tooltips";
+import { dsControlBox } from "./design-controls";
+import { usePageWords, useTooltips } from "./tooltips";
 
 /** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and
- *  `aria-disabled` alike, so a look states its cannot-press state once. */
+ *  `aria-disabled` alike, so a look states its cannot-press state once. `card` and
+ *  `card-secondary` are the ask card's own pair, on the design language's one control height
+ *  (`dsControlBox`): the filled send and the outlined one beside it. */
 const LOOKS = {
+  card: `${dsControlBox} font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
+  "card-secondary": `${dsControlBox} border font-medium ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder}`,
   "page-send": pageSend,
   primary: primaryButton,
   secondary: secondaryButton,
@@ -20,11 +35,14 @@ const LOOKS = {
 } as const;
 
 /** Each look inside `NoTooltips`, in the new issue page's colours, on the same shape as
- *  `LOOKS`: the primary is filled with the page's ink, and refused is the page's own refused
- *  send, muted words on the hairline grey; each secondary is the page's header control, its
- *  rule and muted words on the paper, with quiet words while refused. The issue page's own
- *  send is drawn in its colours already, so it reads the same inside it. */
+ *  `LOOKS`: the primary and the card's filled send are filled with the page's ink, and refused
+ *  is the page's own refused send, muted words on the hairline grey; each secondary is the
+ *  page's header control, its rule and muted words on the paper, with quiet words while
+ *  refused. The issue page's own send is drawn in its colours already, so it reads the same
+ *  inside it. */
 const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
+  card: `${dsControlBox} font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
+  "card-secondary": `${dsControlBox} border font-medium ${pageLineBorder} ${pageMutedText} refused:text-page-quiet`,
   "page-send": pageSend,
   primary: `rounded-lg px-3 py-2 text-sm font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   secondary: `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
@@ -51,6 +69,7 @@ export function RefusableButton({
   children,
   className = "",
   describedBy,
+  form,
   held = false,
   look = "primary",
   onMouseDown,
@@ -69,6 +88,9 @@ export function RefusableButton({
   readonly className?: string;
   /** The id of a line on screen that bears on the press, read after the reason. */
   readonly describedBy?: string;
+  /** The form a submit sends where it stands outside that form's element (`<button form>`): the
+   *  ask card stands its sends under the whole thread, away from the box they send. */
+  readonly form?: string;
   /** `aria-disabled`, with the focus and the button's own label kept: a press does not reach
    *  `onPress`. A press of a button that is also refused is still a refused press, which
    *  `onRefusedPress` hears, as it does not hear a busy one. */
@@ -90,6 +112,10 @@ export function RefusableButton({
   readonly wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
+  // Inside `NoTooltips` the button's own words are the page's, where its host does not divide
+  // its words from an author's itself (`wordsMark`): a control's label is the page speaking
+  // (R21).
+  const page = usePageWords();
   const ownReasonId = useId();
   const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
   const description = [reasonId, describedBy].filter((id) => id !== undefined).join(" ");
@@ -99,6 +125,7 @@ export function RefusableButton({
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={refusal === null && busy === undefined && !held ? undefined : true}
         className={`${(tooltips ? LOOKS : PAGE_LOOKS)[look]} ${className}`}
+        form={form}
         onClick={(event) => {
           if (busy !== undefined) {
             event.preventDefault();
@@ -118,12 +145,15 @@ export function RefusableButton({
         onMouseDown={onMouseDown}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
-        {...wordsMark}
+        {...(wordsMark ?? page?.pageChrome)}
       >
         {busy ?? children}
       </button>
       {refusal === null || refusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownReasonId}>
+        // The reason is the page speaking, wherever the button's own words come from (R21):
+        // a screen reader reads it after the label, and Dashboard's rows read every text it
+        // draws (`e2e/issue-page-dashboard.e2e.ts`).
+        <span className="sr-only" id={ownReasonId} {...page?.pageChrome}>
           {refusal}
         </span>
       )}

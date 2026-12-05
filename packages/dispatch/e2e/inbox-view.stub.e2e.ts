@@ -43,7 +43,11 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   scene,
 }) => {
   const { rows } = scene;
-  await page.goto(INBOX);
+  // The list opens grouped by priority, and a list grouped by priority says the priority in the
+  // band over its rows, so no row of it repeats the tag (the design's Part 2, 10.1 row 2; step
+  // 9's review, fix 16; `RowPriorityTag`). Every row wears its own priority tag in the list
+  // grouped by nothing, so the marks are read there, each beside the others.
+  await page.goto(`${INBOX}&group=none`);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
 
   // Every row starts with its kind's icon, at one left edge, before its title and its marks. The
@@ -185,16 +189,29 @@ test("each of the five fields filters, bands and orders the list @pr", async ({ 
       new Set(rows.filter((row) => String(row[field]) === chosen).map((row) => row.id))
     );
 
-    // Its search box narrows the values the popover lists.
-    const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
-    const search = page.getByRole("combobox", { name: searchLabel });
-    await search.fill(chosenName.slice(0, 3));
-    // The search narrows the rows in a render of its own, which a count would not wait for.
-    await expect(offeredOptions).not.toHaveCount(offered);
-    const matching = await offeredOptions.count();
-    expect(matching, `${field} search`).toBeGreaterThan(0);
-    expect(matching, `${field} search`).toBeLessThan(offered);
-    await search.fill("");
+    if (field === "project" || field === "assignee") {
+      // Its search line narrows the values the field lists.
+      const searchLabel = field === "assignee" ? "Search people" : `Search ${field}`;
+      const search = page.getByRole("combobox", { name: searchLabel });
+      await search.fill(chosenName.slice(0, 3));
+      // The search narrows the rows in a render of its own, which a count would not wait for.
+      await expect(offeredOptions).not.toHaveCount(offered);
+      const matching = await offeredOptions.count();
+      expect(matching, `${field} search`).toBeGreaterThan(0);
+      expect(matching, `${field} search`).toBeLessThan(offered);
+      await search.fill("");
+    } else {
+      // Priority, Urgency and Type list their five values whole, with no search line (the
+      // panels design, F9): each value stands in view in the open field.
+      await expect(page.getByRole("combobox", { name: `Search ${field}` })).toHaveCount(0);
+      // The open field's options were counted when it opened, so this list is settled.
+      for (const option of await offeredOptions.all()) {
+        await expect(
+          option,
+          `${field}: ${await option.getAttribute("aria-label")}`
+        ).toBeInViewport();
+      }
+    }
 
     // Off again, so the next field counts the whole list.
     await options.getByRole("option", { name: new RegExp(`^${chosenName},`) }).click();
@@ -202,25 +219,25 @@ test("each of the five fields filters, bands and orders the list @pr", async ({ 
     await page.keyboard.press("Escape");
 
     // Banding by the field: one band per value, with its own count, in the field's order.
-    await chooseView(page, "Group by", field);
+    await chooseView(page, "Group", field);
     expect(await bandHeadings(page), `group by ${field}`).toEqual(
       values.map((value) => `${bandLabel(field, value)} (${counts.get(value)})`)
     );
 
     // Ordering by the field, over one list: the field's order, ties newest first.
-    await chooseView(page, "Group by", "none");
-    await chooseView(page, "Sort by", field);
+    await chooseView(page, "Group", "none");
+    await chooseView(page, "Sort", field);
     expect(await drawnIds(page), `sort by ${field}`).toEqual(sortedIds(rows, field, at));
-    await chooseView(page, "Sort by", "newest");
+    await chooseView(page, "Sort", "newest");
     expect(await drawnIds(page), "sort by newest").toEqual(sortedIds(rows, "newest", at));
-    await chooseView(page, "Group by", "priority");
+    await chooseView(page, "Group", "priority");
   }
 
-  // One list under Group by None, and today's turn bands under Waiting on.
-  await chooseView(page, "Group by", "none");
+  // One list under Group: None, and today's turn bands under Waiting on.
+  await chooseView(page, "Group", "none");
   expect(await bandHeadings(page)).toEqual([]);
   await expect(listed).toHaveCount(rows.length);
-  await chooseView(page, "Group by", "waiting-on");
+  await chooseView(page, "Group", "waiting-on");
   expect(await bandHeadings(page)).toEqual([
     `Waiting on a person (${rows.length - 1})`,
     "Waiting on agents (1)",
@@ -267,11 +284,14 @@ test("a band folds and stays folded, and a thread the reader has read stays in t
   await expect(listed).toHaveCount(rows.length);
 });
 
-test("the divider resizes the two columns, the width survives a reload, and the pane opens at about 60% @pr", async ({
+test("the divider resizes the two columns, the width survives a reload, and the list opens 440 px wide @pr", async ({
   page,
   scene,
 }) => {
   const { rows } = scene;
+  // A window wide enough that the list stands at its own width and the pane takes the rest; at a
+  // narrower one the list gives way before the pane goes under its minimum.
+  await page.setViewportSize({ height: 1080, width: 1920 });
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   const list = inboxList(page);
@@ -290,7 +310,8 @@ test("the divider resizes the two columns, the width survives a reload, and the 
     return { list: listBox.width + reach, pane: paneBox.width };
   };
   const opened = await widths();
-  expect(opened.pane / (opened.pane + opened.list)).toBeCloseTo(0.6, 2);
+  expect(Math.round(opened.list)).toBe(440);
+  expect(opened.pane).toBeGreaterThan(480);
 
   // Dragging the line left widens the pane and narrows the list.
   const divider = page.getByTestId("inbox-pane-divider");

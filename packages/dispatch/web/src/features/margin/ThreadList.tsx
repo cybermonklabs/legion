@@ -172,6 +172,7 @@ export function ThreadList({
         <section
           aria-label="Anchored comments"
           className="relative"
+          data-margin-cards=""
           ref={region}
           style={{
             minHeight: height,

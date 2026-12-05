@@ -1,7 +1,7 @@
 /** The drawer the Inbox opens as, and the question it is read over. Shared by
  *  `inbox-drawer.e2e.ts` and the rows of that family which run against a recording
  *  (`inbox-drawer.stub.e2e.ts`). */
-import type { Locator, Page, TestInfo } from "@playwright/test";
+import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
@@ -24,6 +24,21 @@ export async function seedAsk(question: string): Promise<{ askId: string; issueK
 
 export function drawer(page: Page) {
   return page.getByRole("dialog", { name: "Inbox" });
+}
+
+/**
+ * Opens the drawer's row `rowId` so it draws its card: in the drawer one row is open at a time
+ * and every other row is the short row with its mark checkbox (the design's Part 2, 9.1;
+ * `header-ask-card.e2e.ts` row 58). The drawer itself is open before this is called, and the
+ * press lands on the row's own age, which is no control of the row's.
+ */
+export async function openDrawerRow(page: Page, rowId: string): Promise<void> {
+  const row = drawer(page).locator(`[data-inbox-row="${rowId}"]`).first();
+  await expect(row, `the drawer's row ${rowId}`).toBeVisible();
+  const card = row.locator("[data-ask-card], [data-inbox-thread-body]").first();
+  // A row already open draws its card, and a press on it would close it again.
+  if (!(await card.isVisible())) await row.locator("time").first().click();
+  await expect(card, `the drawer's row ${rowId}, opened as its card`).toBeVisible();
 }
 
 /**

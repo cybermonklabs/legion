@@ -14,9 +14,14 @@ const REASONS = {
   5: "5. An address under `/issues/` that parses as no issue draws the not-found page in place of `IssueDetail` (`route === undefined`), so no composer is drawn there, and going there from an issue is leaving the issue, the issue-left row.",
   6: "6. Threads' addresses (`/threads`, `/threads/<id>`) are the new issue page's alone (dispatch://INFRA-5704 R18), so today's page draws its not-found page there in place of `IssueDetail`: no composer is drawn there, and going there from an issue is leaving the issue, the issue-left row.",
   7: "7. The spread hands the Conversation `focusItemId` alone, the handoff a handoff's page address names (`conversationHandoffId`), which picks the card the tab opens and brings into view as the prop `focusItemId={conversationFocusItemId}` beside it does, and which is no address prop: it moves no composer's address and draws or ends no composer.",
+  8: "8. Today's issue page draws the issue's own sidebar in the place the layout gives it: beside the body where the page's column has room for both (the row's classes), as a fold over the tabs below the reading-pane width, and not at all while the margin holds it (`marginSidebar`, `useMarginSidebarBox`). The sidebar holds the issue's properties and no composer, and the row around it only lays the body and the sidebar out, so neither draws, ends, moves nor keys a field of the Conversation, which is drawn once under the tabs wherever the sidebar stands.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
+  ...answers("IssueDetail | ConversationTab | form | <div className>", { reason: REASONS[8] }),
+  ...answers("IssueDetail | - | form | (!desktopLayout && !phoneLayout) ? …", {
+    reason: REASONS[8],
+  }),
   ...answers("IssueDetail | ConversationTab | conditional | (activatedTabs.conversation) ? …", {
     reason: REASONS[3],
   }),

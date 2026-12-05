@@ -110,6 +110,7 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["checkbox", "sky-600"],
   ["quote-accent", "sky-400"],
   ["quote-accent-success", "emerald-400"],
+  ["quote-line", "slate-300"],
   ["reference-line", "sky-300"],
   ["backdrop", "slate-950"],
   ["rail", "slate-950"],
@@ -1067,8 +1068,8 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageHairBorder": ["border=page-hair/slate-700"],
   "classes.ts › pageHeaderControl": [
     "bg=page-paper/slate-950",
-    "border=page-line/slate-800",
     "focus-visible:ring=sky-600/sky-400",
+    "hover:bg=page-mark/slate-800",
     "text=page-muted/slate-300",
   ],
   "classes.ts › pageInkBg": ["bg=page-ink/slate-100"],
@@ -1120,7 +1121,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "hover:bg=page-waiting-tint/orange-950",
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
-  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/blue-400"],
+  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],
   "classes.ts › pageSend": [
     "bg=page-ink/slate-100",
     "focus-visible:ring=sky-600/sky-400",
@@ -1143,7 +1144,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageStateText.waiting": ["text=page-waiting-text/orange-300"],
   "classes.ts › pageStatusDoneText": ["text=page-passed/green-400"],
   "classes.ts › pageStatusIdleText": ["text=page-not-run/gray-400"],
-  "classes.ts › pageStatusProgressText": ["text=page-in-progress/blue-400"],
+  "classes.ts › pageStatusProgressText": ["text=page-in-progress/amber-400"],
   "classes.ts › pageWaitingBg": ["bg=page-waiting/orange-400"],
   "classes.ts › pageWaitingChip": [
     "bg=page-waiting-tint/orange-950",
@@ -1166,7 +1167,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › progressFill": ["bg=emerald-700/emerald-400"],
   "classes.ts › progressFillDone": ["bg=emerald-600/emerald-400"],
   "classes.ts › progressTrack": ["bg=slate-200/slate-700"],
-  "classes.ts › quoteAccentBorder": ["border=sky-400/sky-400"],
+  "classes.ts › quoteAccentBorder": ["border=slate-300/slate-300"],
   "classes.ts › quoteBodyText": ["text=slate-600/slate-400"],
   "classes.ts › referencePillBorder": ["border=sky-300/sky-300"],
   "classes.ts › searchHitBg": ["bg=amber-100/amber-950"],
@@ -1676,9 +1677,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 62 class-role tokens that switch with the scheme, 28 fixed in both.
+    // 62 class-role tokens that switch with the scheme, 29 fixed in both.
     expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(62);
-    expect(THEME_TOKENS).toHaveLength(90);
+    expect(THEME_TOKENS).toHaveLength(91);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;

@@ -24932,6 +24932,9 @@
           "key": {
             "type": "string"
           },
+          "status": {
+            "type": "string"
+          },
           "title": {
             "type": "string"
           }
@@ -28926,6 +28929,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "block_id": {
+            "type": "string"
+          },
           "current": {
             "type": "boolean"
           },
@@ -28940,6 +28946,12 @@
           },
           "owner": {
             "$ref": "#/components/schemas/OpenAskOwner"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "priority_from": {
+            "type": "string"
           },
           "question": {
             "type": "string"
@@ -28962,6 +28974,15 @@
           },
           "reply": {
             "$ref": "#/components/schemas/MyAnswerReply"
+          },
+          "resolved_priority": {
+            "type": "integer"
+          },
+          "urgency": {
+            "type": "string"
+          },
+          "waiting_on_person": {
+            "type": "string"
           }
         },
         "required": [
@@ -29535,6 +29556,9 @@
       "OpenAskIssue": {
         "properties": {
           "key": {
+            "type": "string"
+          },
+          "status": {
             "type": "string"
           },
           "title": {

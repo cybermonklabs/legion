@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { dsGhostControlStart } from "../../../components/design-controls";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { authorText, pageChrome } from "../page-structure";
 import { DASHBOARD_WORDS } from "../page-words";
 
@@ -32,7 +33,9 @@ export function ShowNext({
   return (
     <button
       aria-busy={busy || undefined}
-      className={`self-start rounded-lg border px-3 py-1 text-sm font-medium aria-busy:opacity-50 ${pageLineBorder} ${pageMutedText}`}
+      // A ghost control that starts its line, never an outlined button standing alone under
+      // the rows (the design's Part 5, 21.2 rules 1 and 3; the triage's items 28 and 30).
+      className={`${dsGhostControlStart} self-start aria-busy:opacity-50 ${pageMutedText}`}
       onClick={() => {
         if (!busy) onShow();
       }}

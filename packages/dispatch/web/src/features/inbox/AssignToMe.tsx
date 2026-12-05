@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { AssignIcon, dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -273,12 +274,17 @@ function AssignWrite({
 export function AssignToMe({
   askId,
   issueKey,
+  look = "button",
   viewer,
 }: {
   /** The row this control sits in; the write is the ask's, never the issue's, so a sibling row
    *  of the same issue has a write of its own. */
   askId: string;
   issueKey: string;
+  /** `button`, the Inbox row's and the pane head's; `design`, the ask card's head
+   *  (dispatch://INFRA-6758): a ghost control of the design language's one height, the assign
+   *  mark alone on a phone. */
+  look?: "button" | "design";
   viewer: string;
 }): ReactNode {
   const writes = useInboxWrites(AskAssignWritesContext);
@@ -289,12 +295,22 @@ export function AssignToMe({
   return (
     <>
       <button
-        aria-label={`Assign ${issueKey} to me`}
-        className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
+        // The card's head names the issue beside it, so its control is "Assign to me", as the
+        // design words it (Part 2, 9.2 row 1); a row's names the issue it takes.
+        aria-label={look === "design" ? "Assign to me" : `Assign ${issueKey} to me`}
+        className={
+          look === "design"
+            ? dsGhostControl
+            : `min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
+        }
+        title={look === "design" ? "Assign to me" : undefined}
         {...heldPress(held, () => write.submit(viewer))}
         type="button"
       >
-        {write.pending ? "Assigning…" : "Assign to me"}
+        {look === "design" ? <AssignIcon className="md:hidden" /> : null}
+        <span className={look === "design" ? "max-md:sr-only" : undefined}>
+          {write.pending ? "Assigning…" : "Assign to me"}
+        </span>
       </button>
       {write.failed ? (
         <div className="basis-full">

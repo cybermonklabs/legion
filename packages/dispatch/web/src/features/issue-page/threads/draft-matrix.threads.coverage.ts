@@ -8,16 +8,14 @@ const EDIT = "CommentEditBox | CommentEditBox <MentionComposer mutationKey={muta
 
 const REASONS = {
   1: "1. A box writes on the issue of the record it answers, and a record is one issue's: another issue's address draws another issue page with its own records, so no box of Threads moves from one issue to another.",
-  2: "2. An open ask draws no box at its foot, since its answer box is the ask body's, which Dashboard's matrix holds (`draft-matrix.thread-item.test.tsx`), so the box at its foot first mounts once the ask settles, with nothing typed in it yet.",
-  3: "3. A record's kind is its thread's, which never changes, so each of its boxes writes a reply to a comment, a reply on an ask or a message for as long as the record is drawn.",
-  4: "4. The editor opens over the comment's words as the record holds them when Edit is pressed: a newer body that lands while it is open is the editor's own case, which the edit matrix holds (`conversation/draft-matrix.edit.test.tsx`).",
-  5: "5. Whether a page or a lookup holds the record, the record the view drew last while its thread moves between pages, and the choice it opens under change neither the record drawn nor its key (`key={opened.id}`), so a box open in it stays mounted with its draft.",
+  2: "2. A record's kind is its thread's, which never changes, so each of its boxes writes a reply to a comment or a message for as long as the record is drawn, and a question's record, which is the ask card and draws none of them, is never another kind.",
+  3: "3. The editor opens over the comment's words as the record holds them when Edit is pressed: a newer body that lands while it is open is the editor's own case, which the edit matrix holds (`conversation/draft-matrix.edit.test.tsx`).",
+  4: "4. Whether a page or a lookup holds the record, the record the view drew last while its thread moves between pages, and the choice it opens under change neither the record drawn nor its key (`key={opened.id}`), so a box open in it stays mounted with its draft.",
 } as const;
 
 const oneIssue = { reason: REASONS[1] };
-const openAsk = { reason: REASONS[2] };
-const oneKind = { reason: REASONS[3] };
-const oneRecord = { reason: REASONS[5] };
+const oneKind = { reason: REASONS[2] };
+const oneRecord = { reason: REASONS[4] };
 const goesFor = (kind: string) =>
   cells(`${HOST} · a reply box goes for another entry's, then opens again · ${kind}`, TYPED);
 const leaves = cells(`${HOST} · the reader leaves a reply box, then opens it again`, TYPED);
@@ -72,29 +70,27 @@ export const coverage: readonly CoverageEntry[] = [
     goesFor("comment"),
     another("reply")
   ),
-  ...answers("OpenedRecord | CommentBox | conditional | !(askOpen) ? …", openAsk),
-  ...answers("OpenedRecord | CommentBox | conditional | !(foot === null) ? …", openAsk),
+  ...answers(
+    'OpenedRecord | CommentBox | early return | if (record.kind === "ask") return …',
+    oneKind
+  ),
+  ...answers('OpenedRecord | CommentBox | conditional | !(record.kind === "ask") ? …', oneKind),
+  ...answers("OpenedRecord | CommentBox | conditional | !(foot === null) ? …", oneKind),
   ...answers(
     "OpenedRecord | CommentBox | address prop | parent={record.root}",
     apart,
-    another("foot"),
-    goesFor("ask")
+    another("foot")
   ),
   ...answers("OpenedRecord | CommentBox | address prop | parentKind={record.kind}", oneKind),
   ...answers(
     'OpenedRecord | CommentBox | address prop | sendKey={["threads-reply", record.id, "foot"]}',
     another("foot")
   ),
-  ...answers(
-    'OpenedRecord | CommentBox | conditional | (record.kind === "ask" && open?.kind === "reply" && open.id === record.root.id) ? …',
-    goesFor("ask")
-  ),
-  ...answers('OpenedRecord | CommentBox | address prop | parentKind="ask"', oneKind),
-  ...answers(
-    'OpenedRecord | CommentBox | address prop | sendKey={["threads-reply", record.id, record.root.id]}',
-    goesFor("ask")
-  ),
 
+  ...answers(
+    'OpenedRecord | CommentEditBox | early return | if (record.kind === "ask") return …',
+    oneKind
+  ),
   ...answers("OpenedRecord | CommentEditBox | conditional | (editing) ? …", editGoes),
   ...answers(
     'OpenedRecord | CommentEditBox | conditional | (open?.kind === "reply" && open.id === post.id) ? …',
@@ -109,7 +105,7 @@ export const coverage: readonly CoverageEntry[] = [
     editGoes
   ),
   ...answers("OpenedRecord | CommentEditBox | address prop | body={post.body}", {
-    reason: REASONS[4],
+    reason: REASONS[3],
   }),
   ...answers("OpenedRecord | CommentEditBox | address prop | id={post.id}", editGoes),
   ...answers("OpenedRecord | CommentEditBox | address prop | issueKey={issue.key}", oneIssue),

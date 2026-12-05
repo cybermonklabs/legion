@@ -62,10 +62,9 @@ export type DispatchReadingSurface =
   | "ask-thread-reply"
   | "inbox-ask-row"
   | "inbox-control-name"
-  | "approval-ask-question"
   | "inbox-thread-turn"
-  | "my-reply-subject"
   | "inbox-thread-title"
+  | "inbox-phone-reply"
   | "issue-decision"
   | "decision-heading-words"
   | "decision-change-quote"
@@ -390,33 +389,41 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "broadcasts-list-body",
   },
+  // Done's answered asks (`/?show=done`, the Inbox's view of what the reader dismissed and
+  // answered, which `/answers` opens): an answered ask's row names its question, and the record
+  // of the reader's answers and replies in its opened card draws each answer's options and text
+  // and each reply's first line.
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's subject line",
+    files: [
+      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/PhoneRows.tsx",
+      "packages/dispatch/web/src/features/inbox/MarkCheckbox.tsx",
+    ],
+    reach: "/?show=done, an answered ask's row question",
     record: true,
     rendered: true,
     surface: "answers-subject",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's answer text",
+    files: ["packages/dispatch/web/src/features/inbox/DoneRecord.tsx"],
+    reach: "/?show=done, an opened ask's record: an answer's text",
     record: true,
     rendered: true,
     surface: "answers-answer",
   },
   {
     files: [
-      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+      "packages/dispatch/web/src/features/inbox/DoneRecord.tsx",
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
     ],
-    reach: "/answers, a row's chosen options",
+    reach: "/?show=done, an opened ask's record: an answer's chosen options",
     record: true,
     rendered: true,
     surface: "answers-chosen-options",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's reply body",
+    files: ["packages/dispatch/web/src/features/inbox/DoneRecord.tsx"],
+    reach: "/?show=done, an opened ask's record: a reply's first line",
     record: true,
     rendered: true,
     surface: "answers-reply",
@@ -789,7 +796,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "ask-thread-reply",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    files: [
+      "packages/dispatch/web/src/features/inbox/Inbox.tsx",
+      "packages/dispatch/web/src/features/inbox/PhoneRows.tsx",
+    ],
     reach: "/, an ask row's one-line question",
     record: true,
     rendered: true,
@@ -810,26 +820,15 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "inbox-control-name",
   },
-  {
-    files: ["packages/dispatch/web/src/features/inbox/ReadingPane.tsx"],
-    reach: "/, an approval's question in the reading column",
-    record: true,
-    rendered: true,
-    surface: "approval-ask-question",
-  },
+  // The approval's question in the Inbox's reading column is the shared ask card's own question
+  // (`ask-card-question`): the column hands the card the test id it marks that question with
+  // and draws no mount of its own, so the list holds one row for the one mount.
   {
     files: ["packages/dispatch/web/src/features/inbox/ThreadBody.tsx"],
     reach: "/, a thread turn's body in the reading column",
     record: true,
     rendered: true,
     surface: "inbox-thread-turn",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/inbox/ThreadPane.tsx"],
-    reach: "/replies, a thread's subject line",
-    record: true,
-    rendered: true,
-    surface: "my-reply-subject",
   },
   // A thread row's title. The row's checkbox and its Dismiss name the row by the same subject,
   // in an `aria-label` that holds no markup, so they draw its plain-text projection.
@@ -847,6 +846,15 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: true,
     surface: "inbox-thread-title",
+  },
+  // A thread row's newest reply on the Inbox's phone layout, below the split width: the first
+  // line of what the reply's writer wrote, which the replies read cuts and sends with no tree.
+  {
+    files: ["packages/dispatch/web/src/features/inbox/PhoneRows.tsx"],
+    reach: "/, a thread row's newest reply below the split width",
+    record: true,
+    rendered: true,
+    surface: "inbox-phone-reply",
   },
   // The issue's Decisions panel, which names the decisions document by its artifact id: a
   // decision's heading and paragraphs, and the open questions. A link to a spec block a decision

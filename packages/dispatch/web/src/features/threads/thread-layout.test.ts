@@ -42,7 +42,7 @@ test("unread replies inside the newest two change nothing in either order", () =
   }
 });
 
-test("an unread reply is never folded: the fold stops at the oldest unread one", () => {
+test("an unread reply among the newest five is not folded: the fold stops at the oldest one", () => {
   for (const order of ORDERS) {
     const layout = threadLayout({
       collapse: true,
@@ -52,6 +52,7 @@ test("an unread reply is never folded: the fold stops at the oldest unread one",
     });
     expect(earlierRepliesLabel(layout.folded.length)).toBe("Show 2 earlier replies");
     expect(ids(layout.folded).sort()).toEqual(["reply-1", "reply-2"]);
+    expect(layout.foldedUnread).toBe(0);
     expect(ids(layout.shown)).toEqual(
       order === "oldest"
         ? ["reply-3", "reply-4", "reply-5", "reply-6"]
@@ -72,6 +73,32 @@ test("a read reply older than an unread one stays with it", () => {
   expect(ids(layout.folded)).toEqual(["reply-1"]);
   expect(earlierRepliesLabel(layout.folded.length)).toBe("Show 1 earlier reply");
   expect(ids(layout.shown)).toEqual(["reply-2", "reply-3", "reply-4", "reply-5", "reply-6"]);
+});
+
+// The design's Part 2, 9.2 row 8a: the two newest replies, unread ones beyond them up to five in
+// all, and the rest behind "Show N earlier replies", which says "(M new)" for the unread it holds.
+test("a thread unfolds at most five replies, and the fold names the unread replies it holds", () => {
+  const eight = [1, 2, 3, 4, 5, 6, 7, 8].map((place) => ({ id: `reply-${place}` }));
+  for (const order of ORDERS) {
+    const layout = threadLayout({
+      collapse: true,
+      order,
+      replies: eight,
+      unread: unread(1, 2, 3, 4, 5, 6, 8),
+    });
+    expect(layout.shown).toHaveLength(5);
+    expect(ids(layout.folded).sort()).toEqual(["reply-1", "reply-2", "reply-3"]);
+    expect(layout.foldedUnread).toBe(3);
+    expect(earlierRepliesLabel(layout.folded.length, layout.foldedUnread)).toBe(
+      "Show 3 earlier replies (3 new)"
+    );
+  }
+  // Unread replies older than the newest five unfold nothing of their own.
+  const old = threadLayout({ collapse: true, order: "oldest", replies: eight, unread: unread(1) });
+  expect(ids(old.shown)).toEqual(["reply-7", "reply-8"]);
+  expect(earlierRepliesLabel(old.folded.length, old.foldedUnread)).toBe(
+    "Show 6 earlier replies (1 new)"
+  );
 });
 
 test("a thread of two replies or fewer folds nothing", () => {

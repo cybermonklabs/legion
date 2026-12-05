@@ -34,7 +34,6 @@ import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
-import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messageCreatedBody from "./fixtures/message-created.json";
 import messagesInBody from "./fixtures/messages-in.json";
@@ -50,10 +49,6 @@ const TEXT = COMMENTS.find((row) => row.comment.body.startsWith("Is a tie broken
 const REMARK_ID = REMARK?.comment.id ?? "";
 const TEXT_ID = TEXT?.comment.id ?? "";
 const REPLY_ID = REMARK?.replies?.[0]?.id ?? "";
-/** The settled question with replies. */
-const SETTLED = asksThreadBody.threads.find((row) => row.question.startsWith("Does the list keep"));
-const SETTLED_ID = SETTLED?.id ?? "";
-const SETTLED_REPLY_ID = SETTLED?.thread?.replies?.[0]?.id ?? "";
 
 const entry = (id: string) => {
   const found = document.querySelector<HTMLElement>(`[data-thread-entry="${id}"]`);
@@ -89,31 +84,27 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-for (const kind of ["comment", "ask"] as const) {
-  test(`${HOST} · a reply box goes for another entry's, then opens again · ${kind} · typed`, async () => {
-    const window = stubWindow(1440);
-    answerThreads();
-    const user = userEvent.setup();
-    const [record, first, second] =
-      kind === "comment"
-        ? [REMARK_ID, REMARK_ID, REPLY_ID]
-        : [SETTLED_ID, SETTLED_ID, SETTLED_REPLY_ID];
-    const drawn = drawThreads(threadsAt(record));
-    try {
-      await opened(record);
-      await press(user, first, CONTROL_LABELS.reply);
-      await write(user, field(first));
-      await press(user, second, CONTROL_LABELS.reply);
-      expect(boxOf(first)).toBeUndefined();
-      expect(field(second).value).toBe("");
-      await press(user, first, CONTROL_LABELS.reply);
-      expect(field(first).value).toBe(BODY);
-    } finally {
-      drawn.done();
-      window.restore();
-    }
-  });
-}
+// A question's record is the ask card, whose thread draws no reply control of its own (the
+// design's 9.1), so only a comment thread's entries open a reply box.
+test(`${HOST} · a reply box goes for another entry's, then opens again · comment · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt(REMARK_ID));
+  try {
+    await opened(REMARK_ID);
+    await press(user, REMARK_ID, CONTROL_LABELS.reply);
+    await write(user, field(REMARK_ID));
+    await press(user, REPLY_ID, CONTROL_LABELS.reply);
+    expect(boxOf(REMARK_ID)).toBeUndefined();
+    expect(field(REPLY_ID).value).toBe("");
+    await press(user, REMARK_ID, CONTROL_LABELS.reply);
+    expect(field(REMARK_ID).value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
 
 test(`${HOST} · the reader leaves a reply box, then opens it again · typed`, async () => {
   const window = stubWindow(1440);

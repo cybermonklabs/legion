@@ -20,9 +20,8 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { handTo } from "./hand-on";
-import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId } from "./inbox-threads";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -141,13 +140,13 @@ test("a person hands an ask to another person and it moves between the two Inbox
   const alice = await asUser(browser, "alice");
   const bob = await asUser(browser, "bob");
   try {
-    // Alice reads below the reading column's width, where the row she opens is read in place of
-    // the list: that is where she presses the control. Bob reads above it, where the card is the
-    // reading column's, which is the second surface this row drives it on.
+    // Alice reads at 1100 px, where the compact shell draws no sidebar and the reading column
+    // stands beside the list: that is where she presses the control. Bob reads from the
+    // sidebar's width, where the column stands beside the list and the sidebar beside both.
     const alicePage = await alice.newPage();
     await alicePage.setViewportSize({ height: 900, width: 1100 });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await alice.newPage();
     const aliceAgents = await alice.newPage();
     const bobAgents = await bob.newPage();
@@ -163,7 +162,11 @@ test("a person hands an ask to another person and it moves between the two Inbox
     // 1. The question is in alice's group of questions that need her, and in no group of bob's.
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(2);
-    await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (2)"]);
+    // At 1100 px the list's first band draws no heading over its first row (`Inbox.tsx`; the
+    // design's c-fixes row 27), so the band each row stands in is read off the row itself:
+    // both are in "Waiting on you" (`human`), and the list draws no second band.
+    await expect(alicePage.locator('[data-inbox-row][data-inbox-section="human"]')).toHaveCount(2);
+    await expect(bandHeadings(alicePage)).toHaveCount(0);
     await expect(alicePage.getByRole("button", { name: /^Blocked on you: 2 items/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 2" })
@@ -177,26 +180,27 @@ test("a person hands an ask to another person and it moves between the two Inbox
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
-    // 2. Alice hands it to bob with the control on the question's card, in the view her row
+    // 2. Alice hands it to bob with the control on the question's card, in the column her row
     // opens, which names her as the person it waits on until she does. The hand-on is her own
-    // write, so the view then reads her next question, as the column does, and she goes back to
-    // the list from there.
+    // write, so once her hand leaves the list, which keeps the row while it is there, the column
+    // reads her next question.
     await selectRow(alicePage, moved.id);
     const rowControl = handOnControl(inboxPane(alicePage), moved.id);
     await expect(rowControl).toHaveCount(1);
-    await expect(rowControl).toHaveAccessibleName("Hand this question to Asked of alice");
-    await expect(inboxPane(alicePage)).toContainText("Asked of alice");
+    // The card names the person it waits on once, as the control: the reader is "you" (the
+    // design's Part 2, 9.2 row 9).
+    await expect(rowControl).toHaveAccessibleName("Hand this question to Waiting on you");
+    await expect(inboxPane(alicePage)).toContainText("Waiting on you");
     await handTo(rowControl, "bob");
-    await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
-    await backToList(alicePage);
     await handsOff(alicePage);
+    await expect(inboxPane(alicePage).getByTestId(`ask-${stays.id}`)).toBeVisible();
 
     // 3. Without a reload, the row leaves her list and enters his, and every count beside it
     // follows: the band's own, the Blocked on you control's, and the per-person number on the
     // Agents page.
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
-    await expect(bandHeadings(alicePage)).toHaveText(["Waiting on you (1)"]);
+    await expect(alicePage.locator('[data-inbox-row][data-inbox-section="human"]')).toHaveCount(1);
     await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expect(
       agentRow(aliceAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
@@ -229,24 +233,26 @@ test("a person hands an ask to another person and it moves between the two Inbox
     expect(handedOn.asked_of_by).toBe("alice");
     expect(handedOn.waiting_on_person).toBe("bob");
     await expect(aliceCard).toBeVisible();
-    await expect(aliceCard).toContainText("Asked of bob");
+    await expect(aliceCard).toContainText("Waiting on bob");
     await expect(aliceCard).toContainText("handed on by alice");
     await expect(aliceCard.locator(`time[datetime="${handedOn.asked_of_at}"]`)).toHaveCount(1);
 
     const bobIssue = await bob.newPage();
     const bobIssueCard = await conversationCard(bobIssue, hers.key, moved.id);
     await expect(bobIssueCard).toBeVisible();
-    await expect(bobIssueCard).toContainText("Asked of bob");
+    await expect(bobIssueCard).toContainText("Waiting on you");
     await expect(handOnControl(bobIssueCard, moved.id)).toHaveCount(1);
     await bobIssue.close();
 
-    // 5. The control is on the card wherever the card renders an open ask: in the Inbox's view
-    // below the column's width (pressed above), on the reading column's card, on the issue page,
-    // on a document's margin and in a document's ask block.
+    // 5. The control is on the card wherever the card renders an open ask: on the reading
+    // column's card (pressed above, and here), on the issue page, on a document's margin and in
+    // a document's ask block.
     await selectRow(bobPage, moved.id);
     const paneControl = handOnControl(inboxPane(bobPage), moved.id);
     await expect(paneControl).toHaveCount(1);
-    await expect(paneControl).toHaveAccessibleName("Hand this question to Asked of bob");
+    // The trigger shows the card's turn line in this part's words: the question waits on bob,
+    // who is reading it (`ASK_HAND_ON_WORDS`; the design's Part 2, 9.2).
+    await expect(paneControl).toHaveAccessibleName("Hand this question to Waiting on you");
     await expect(handOnControl(aliceCard, moved.id)).toHaveCount(1);
 
     const docPage = await alice.newPage();
@@ -383,9 +389,10 @@ test("an agent sets and clears the issue assignee from the command", async ({
     );
     expect(cleared.code, `${cleared.stdout}${cleared.stderr}`).toBe(0);
     await expect(assignee).toHaveAccessibleName(`Assignee of ${issue.key} Unassigned`);
-    await expect(
-      page.getByTestId("issue-header").getByText("Unassigned", { exact: true })
-    ).toBeVisible();
+    // The word itself: this part draws the assignee in the page's sidebar, which the header
+    // portals outside `[data-issue-header]` (the design's Part 2, 11.2), so the control is read
+    // where the page now draws it rather than in the header's own box.
+    await expect(assignee.getByText("Unassigned", { exact: true })).toBeVisible();
     await expect(inboxRow(bobPage, ask.id)).toHaveCount(0);
 
     // 3. An address nobody has signed in with is refused, and the page does not change.

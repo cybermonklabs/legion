@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { IssueProgress, ProgressCount } from "../../api/types";
 import { pillClassName } from "../../components/Pill";
+import { useTooltips } from "../../components/tooltips";
 import { progressBarFill, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 
@@ -38,6 +39,7 @@ export function ProgressChips({
   progress?: IssueProgress;
   bar?: boolean;
 }): ReactNode {
+  const tooltips = useTooltips();
   if (progress === undefined) {
     return null;
   }
@@ -47,6 +49,11 @@ export function ProgressChips({
   if (counts.length === 0) {
     return null;
   }
+  // Inside `NoTooltips` - the new issue page - no element carries a tooltip (root R6), so the
+  // sentence the tooltip said is drawn for a screen reader alone, after the words the chip
+  // draws. Today's pages keep the tooltip.
+  const said = (count: ProgressCount, noun: "tasks" | "children") =>
+    tooltips ? null : <span className="sr-only">{` ${countTitle(count, noun)}`}</span>;
   return (
     <>
       {counts.map(({ noun, count }) =>
@@ -55,7 +62,7 @@ export function ProgressChips({
             className={`inline-flex shrink-0 items-center gap-2 text-xs ${textSecondaryOnSurface}`}
             data-testid={`issue-progress-${noun}`}
             key={noun}
-            title={countTitle(count, noun)}
+            title={tooltips ? countTitle(count, noun) : undefined}
           >
             <span
               aria-hidden="true"
@@ -67,15 +74,17 @@ export function ProgressChips({
               />
             </span>
             <span className="whitespace-nowrap">{`${count.done}/${count.total} ${countNoun(count.total, noun)}`}</span>
+            {said(count, noun)}
           </span>
         ) : (
           <span
             className={pillClassName("label")}
             data-testid={`issue-progress-${noun}`}
             key={noun}
-            title={countTitle(count, noun)}
+            title={tooltips ? countTitle(count, noun) : undefined}
           >
             {`${count.done}/${count.total} ${countNoun(count.total, noun)}`}
+            {said(count, noun)}
           </span>
         )
       )}

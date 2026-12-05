@@ -71,11 +71,13 @@ test("an issue whose parent is in another project is a root of its own project a
   // gate as a root does; only a parent of the issue's own project makes it a child.
   const rootUnderAnotherProject: IssueDetails = { ...root, parent: "OTHR-6" };
 
+  // The spec's step comes first, then the rest in the order the deployment published them
+  // (`specFirst`, the design's 11.2, Review).
   expect(
     gatedStepEntries(gating("decisions", "spec"), rootUnderAnotherProject).map(
       (entry) => entry.step
     )
-  ).toEqual(["decisions", "spec"]);
+  ).toEqual(["spec", "decisions"]);
   expect(gatedStepEntries(gating("decisions", "spec"), { ...root, parent: "CORE-9" })).toEqual([]);
 });
 
@@ -84,18 +86,23 @@ test("neither the unread project nor the unread issue draws a step", () => {
   expect(gatedStepEntries(gating("spec"), undefined)).toEqual([]);
 });
 
+// The project's published steps say which steps the deployment gates, never whether the daemon's
+// gate holds a tree on one: a list built from them holds nothing (`holds`), and the issue read's
+// own gates are what say it (the rows below).
 test("the steps are drawn in the order the deployment published them, not the enumeration's", () => {
   expect(gatedStepEntries(gating("spec", "decisions"), root)).toEqual([
-    { step: "spec", label: "Spec", document: specArtifact },
-    { step: "decisions", label: "Decisions", document: decisionsDoc },
+    { step: "spec", label: "Spec", document: specArtifact, holds: false },
+    { step: "decisions", label: "Decisions", document: decisionsDoc, holds: false },
   ]);
 });
 
 test("each step names its own document, the Verification document among them", () => {
+  // The spec's step leads, whatever place the deployment published it in, and the rest keep
+  // the published order (`specFirst`).
   expect(gatedStepEntries(gating("decisions", "criteria", "spec"), root)).toEqual([
-    { step: "decisions", label: "Decisions", document: decisionsDoc },
-    { step: "criteria", label: "Verification", document: verificationDoc },
-    { step: "spec", label: "Spec", document: specArtifact },
+    { step: "spec", label: "Spec", document: specArtifact, holds: false },
+    { step: "decisions", label: "Decisions", document: decisionsDoc, holds: false },
+    { step: "criteria", label: "Verification", document: verificationDoc, holds: false },
   ]);
 });
 
@@ -103,13 +110,13 @@ test("a step the issue holds no document for is drawn with no document", () => {
   const none: IssueDetails = { ...root, decisions_artifact_id: "" };
 
   expect(gatedStepEntries(gating("decisions"), none)).toEqual([
-    { step: "decisions", label: "Decisions", document: undefined },
+    { step: "decisions", label: "Decisions", document: undefined, holds: false },
   ]);
 });
 
 test("a step an older server answers no id for at all is drawn with no document", () => {
   expect(gatedStepEntries(gating("decisions"), olderRoot)).toEqual([
-    { step: "decisions", label: "Decisions", document: undefined },
+    { step: "decisions", label: "Decisions", document: undefined, holds: false },
   ]);
 });
 
@@ -121,7 +128,7 @@ test("a step word this build has no name for is left out and the rest keep their
   };
 
   expect(gatedStepEntries(newer, root)).toEqual([
-    { step: "spec", label: "Spec", document: specArtifact },
-    { step: "decisions", label: "Decisions", document: decisionsDoc },
+    { step: "spec", label: "Spec", document: specArtifact, holds: false },
+    { step: "decisions", label: "Decisions", document: decisionsDoc, holds: false },
   ]);
 });

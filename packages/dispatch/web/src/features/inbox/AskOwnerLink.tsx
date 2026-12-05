@@ -1,63 +1,32 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
-import { StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
+import {
+  StripText,
+  StripTitle,
+  stripFloor,
+  stripTextLine,
+  stripTitleWidth,
+} from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { StatusIcon } from "../issue/StatusIcon";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
-
-// A zero width keeps the full label out of the grid's min-content width.
-// The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
-const stripTitleWidth = "w-0 min-w-full!";
-
-/** A strip label's floor: its first three characters and "…" ("INF…"). */
-function stripPrefix(label: string): string {
-  return `${label.slice(0, stepCharacters(label, 0, 3))}…`;
-}
-
-/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
- *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
- *  sets its max-content width. The real label fills the cell without sizing it, and the
- *  generated text adds nothing to the label or its accessible name. */
-function StripTitle({
-  children,
-  floor,
-  weight = "font-semibold",
-}: {
-  children: ReactNode;
-  floor: string;
-  weight?: string;
-}): ReactNode {
-  return (
-    <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
-      {children}
-      <StripMeasure
-        className={`whitespace-nowrap pe-px text-sm ${weight}`}
-        text={`${firstGrapheme(floor)}…`}
-      />
-      <StripMeasure
-        className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
-        text={floor}
-      />
-    </span>
-  );
-}
 
 /** The issue or project document an ask belongs to, as one truncating link: the issue's key and
  *  title, or the document's project and name. Its hover card is always the owner's. With `askId`
  *  the link opens that ask inside its owner (an Inbox row, whose own card is the ask); without it,
  *  the owner itself (an answers row, whose Open already goes to the ask). Outside the phone
  *  strip (`fitStrip`, below), the issue's key is never cut; the title, or the document's whole
- *  name, is what ends in an ellipsis. Neither carries a native title there: the link opens the
- *  owner's hover card (`referenceTriggerProps`), which shows the whole key and title or project
- *  and name, and a title would draw a second tooltip over that card.
+ *  name, is what ends in an ellipsis, and the words it cuts carry their whole text as their
+ *  tooltip (the design's Part 5, 21.2 rules 4 and 10): a pointer that rests on the words reads
+ *  them before the hover card opens.
  *
  *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
  *  one line with a question's urgency and four 44 px controls. The title wraps out of sight when
@@ -83,6 +52,9 @@ export function AskOwnerLink({
   owner: OpenAskOwner;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
+  const to = askOwnerPath(owner, askId);
+  // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
+  if (to === undefined) return null;
   const minWidth = fitStrip ? stripTitleWidth : "min-w-0";
   const issue = owner.issue;
   if (issue !== undefined) {
@@ -92,9 +64,7 @@ export function AskOwnerLink({
         className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
         data-inbox-owner={marker}
         title={fitStrip ? `${key} ${title}` : undefined}
-        to={buildIssuePath(
-          askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
-        )}
+        to={to}
         {...referenceTriggerProps({ key, kind: "issue" })}
       >
         {fitStrip ? (
@@ -105,18 +75,15 @@ export function AskOwnerLink({
         ) : (
           <>
             <span className="shrink-0 font-semibold">{key}</span>
-            <TruncatedText>{title}</TruncatedText>
+            <TruncatedText title={`${key} ${title}`}>{title}</TruncatedText>
           </>
         )}
       </Link>
     );
-    // A key of five characters or fewer ("TSK-4") is its own floor: "TSK…" would free about
-    // 3 px and drop the number that names the item.
-    const floor = key.length <= 5 ? key : stripPrefix(key);
-    return fitStrip ? <StripTitle floor={floor}>{link}</StripTitle> : link;
+    // `stripFloor` keeps a key of five characters or fewer ("TSK-4") whole.
+    return fitStrip ? <StripTitle floor={stripFloor(key)}>{link}</StripTitle> : link;
   }
   const document = owner.document;
-  // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
   if (document === undefined) return null;
   const { name, project, slug } = document;
   const label = `${project} · ${name}`;
@@ -125,23 +92,45 @@ export function AskOwnerLink({
       className={`${minWidth} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
       data-inbox-owner={marker}
       title={fitStrip ? label : undefined}
-      to={buildProjectPath({
-        item: askId === undefined ? undefined : { id: askId, kind: "ask" },
-        kind: "document",
-        project,
-        slug,
-      })}
+      to={to}
       {...referenceTriggerProps({ kind: "document", project, slug })}
     >
-      <TruncatedText>{label}</TruncatedText>
+      <TruncatedText title={label}>{label}</TruncatedText>
     </Link>
   );
-  return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
+  return fitStrip ? <StripTitle floor={stripFloor(label)}>{link}</StripTitle> : link;
 }
 
-/** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
- *  the issue by key. A row with neither an issue nor a document has nothing to link.
- *  Only the phone strip sets `fitStrip` so the owner fits beside the mark. */
+/** Where an ask's owner opens: with `askId`, the ask inside its issue or project document, else
+ *  the owner itself; undefined for an owner with neither arm. */
+export function askOwnerPath(owner: OpenAskOwner, askId?: string): string | undefined {
+  if (owner.issue !== undefined) {
+    const { key } = owner.issue;
+    return buildIssuePath(
+      askId === undefined ? { key, kind: "issue" } : { id: askId, key, kind: "ask" }
+    );
+  }
+  if (owner.document === undefined) return undefined;
+  const { project, slug } = owner.document;
+  return buildProjectPath({
+    item: askId === undefined ? undefined : { id: askId, kind: "ask" },
+    kind: "document",
+    project,
+    slug,
+  });
+}
+
+/** An Inbox row's owner: the project document its ask is on, else its issue, named by key alone
+ *  where the row was read without its issue object; null for a row with neither. */
+export function inboxAskOwner(ask: InboxRow): OpenAskOwner | null {
+  const key = askIssueKey(ask);
+  if (ask.document !== undefined) return { document: ask.document };
+  return key === null ? null : { issue: { key, title: ask.issue?.title ?? key } };
+}
+
+/** An Inbox row's owner, which opens the row's ask. A row with neither an issue nor a document
+ *  has nothing to link. Only the phone strip sets `fitStrip`, so the owner fits beside the
+ *  mark. */
 export function InboxOwnerLink({
   ask,
   fitStrip,
@@ -151,17 +140,11 @@ export function InboxOwnerLink({
   fitStrip?: boolean;
   rowOwner: boolean;
 }): ReactNode {
-  const key = askIssueKey(ask);
-  const owner: OpenAskOwner | null =
-    ask.document !== undefined
-      ? { document: ask.document }
-      : key === null
-        ? null
-        : { issue: { key, title: ask.issue?.title ?? key } };
+  const owner = inboxAskOwner(ask);
   if (owner === null) {
     const label = "Document ask";
     return fitStrip ? (
-      <StripTitle floor={stripPrefix(label)} weight="font-normal">
+      <StripTitle floor={stripFloor(label)} weight="font-normal">
         <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
           {label}
         </TruncatedText>
@@ -170,7 +153,7 @@ export function InboxOwnerLink({
       <p className={`truncate text-sm ${textMutedOnCanvas}`}>{label}</p>
     );
   }
-  return (
+  const link = (
     <AskOwnerLink
       askId={ask.id}
       className={fitStrip ? undefined : "grow"}
@@ -179,6 +162,17 @@ export function InboxOwnerLink({
       owner={owner}
     />
   );
+  // The issue's status as its one compact icon before the key (dispatch://INFRA-6758 R2), where
+  // the row's read carries it.
+  const status = ask.issue?.status;
+  return status === undefined ? (
+    link
+  ) : (
+    <span className="flex min-w-0 grow items-center gap-2">
+      <StatusIcon status={status} />
+      {link}
+    </span>
+  );
 }
 
 /** A thread row's owner, wherever one is drawn: the short row beside the reading pane, the
@@ -186,7 +180,12 @@ export function InboxOwnerLink({
  *  document, so it names the session that answered instead - by the title the session stamped,
  *  or by what every surface calls that kind of row. The three hosts weight and size that name
  *  differently, so each passes its own classes; the owner link takes the line's width either
- *  way. */
+ *  way.
+ *
+ *  A Reply row's issue draws its status as the one compact icon before the key, as an ask row's
+ *  does (`InboxOwnerLink`; dispatch://INFRA-6758 R2), where the replies read carries it: without
+ *  the mark the reply row's key stood about 24 px left of the ask rows' above and below it (the
+ *  Inbox list's item 2). A read from a server that sends no status draws the key alone. */
 export function ThreadOwnerLine({
   className,
   thread,
@@ -205,5 +204,15 @@ export function ThreadOwnerLine({
     );
   }
   const owner = threadOwner(thread);
-  return owner === null ? null : <AskOwnerLink className="grow" owner={owner} />;
+  if (owner === null) return null;
+  const link = <AskOwnerLink className="grow" owner={owner} />;
+  const status = thread.issue?.status;
+  return status === undefined || status === "" ? (
+    link
+  ) : (
+    <span className="flex min-w-0 grow items-center gap-2" data-thread-owner-status="">
+      <StatusIcon status={status} />
+      {link}
+    </span>
+  );
 }

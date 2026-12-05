@@ -17,7 +17,8 @@ import {
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { dsGhostControlStart } from "../../../components/design-controls";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
@@ -568,7 +569,9 @@ export function ThreadList({
       )}
       <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
       <button
-        className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
+        // A ghost control that starts its line, as every other control of this view is (the
+        // design's Part 5, 21.2 rules 1 and 3; the triage's items 28 and 30).
+        className={`${dsGhostControlStart} self-start ${pageMutedText}`}
         onClick={onNewThread}
         type="button"
         {...pageChrome}

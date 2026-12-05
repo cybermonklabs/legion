@@ -17,8 +17,9 @@ import {
 } from "./api";
 import { paragraphsOf } from "./bodies";
 import { documentEditor, indexedBlockAsk } from "./editor";
+import { openDrawerRow } from "./inbox-drawer";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { resetDatabase } from "./seed";
 import { signIn } from "./users";
 
@@ -118,7 +119,9 @@ test("a question declined from the Inbox with a note leaves the list and reads d
   // The issue page reads the closed question as the act the person took: declined, by them, with
   // what they wrote. It is none of the other three ways a question closes.
   const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  // The state stands once, in the card's head, and the record says the act in words (CR-1,
+  // CR-3 of dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  await expect(page.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText("Declined");
   await expect(record).toContainText("alice declined to answer");
   await expect(record).toContainText(note);
   await expect(record).not.toContainText("Withdrawn");
@@ -138,8 +141,8 @@ test("the Inbox's reading pane declines a question with no note at all", async (
     session
   );
 
-  // The reading column draws from 1280 px, which is the width this row reads the card at.
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  // The reading column draws from the split width, which is the width this row reads the card at.
+  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
   await page.goto("/");
   await selectRow(page, ask.id);
   const pane = inboxPane(page);
@@ -157,7 +160,7 @@ test("the Inbox's reading pane declines a question with no note at all", async (
 
   // A decline with no note holds no reason, so the record's line ends at the act itself.
   const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  await expect(page.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText("Declined");
   await expect(record).toContainText("alice declined to answer");
   await expect(record).not.toContainText("declined to answer -");
 });
@@ -185,24 +188,32 @@ test("an approval request beside a question in one Inbox draws no Decline to ans
     )
   );
 
-  // The drawer draws every row as its own card, so the question and the approval request stand
-  // as two cards in one list, which is what this row compares. The page itself reads an
+  // The drawer draws a row the reader opens as its own card, so the question and the approval
+  // request stand as two cards in one list, which is what this row compares. A row of this
+  // part's drawer is closed until a press opens it (`Inbox.tsx`'s `openInDrawer`), so each is
+  // opened first, as the drawer's other rows are (`openDrawerRow`). The page itself reads an
   // approval as the document under review, at every width (INFRA-575, INFRA-5200).
   await openAgents(page);
   await page.keyboard.press("i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   await expect(drawer.locator("[data-inbox-row]")).toHaveCount(2);
 
+  await openDrawerRow(page, question.id);
   const questionCard = drawer.getByTestId(`ask-${question.id}`);
   await expect(declineControl(questionCard)).toHaveCount(1);
 
   // The approval request is answered with Approve or Request changes, and the server refuses a
   // decline of one, so its card offers the person no such way out.
+  await openDrawerRow(page, approval.ask.id);
   const approvalCard = drawer.getByTestId(`ask-${approval.ask.id}`);
-  await expect(approvalCard).toContainText("Approval requested");
-  const options = approvalCard.getByRole("group", { name: "Answer options" });
-  await expect(options.getByRole("radio", { name: /^Approve/ })).toHaveCount(1);
-  await expect(options.getByRole("radio", { name: /^Request changes/ })).toHaveCount(1);
+  // Its head names its kind (the design's Part 2, 9.2 row 1).
+  await expect(approvalCard.locator("[data-ask-kind]")).toContainText("Approval request");
+  // Its two controls answer it, in place of the option rows a question draws
+  // (dispatch://INFRA-6758; the design's Part 2, 9.2 row 10d).
+  await expect(approvalCard.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(1);
+  await expect(
+    approvalCard.getByRole("button", { exact: true, name: "Request changes" })
+  ).toHaveCount(1);
   await expect(declineControl(approvalCard)).toHaveCount(0);
 });
 
@@ -268,8 +279,9 @@ test("a question waiting on its agent is declined from the Inbox", async ({ page
   await decline(page, card, "The agent decides this one without me.");
 
   await expect(inboxRow(page, ask.id)).toHaveCount(0);
-  const record = await conversationCard(page, issue.key, ask.id);
-  await expect(record.getByTestId("ask-resolution-badge")).toHaveText("Declined");
+  // The Conversation's own card, which the decline closed under the reader.
+  await conversationCard(page, issue.key, ask.id);
+  await expect(page.locator(`[data-ask-card="${ask.id}"] [data-ask-state]`)).toHaveText("Declined");
 });
 
 // SLOW(>=2s): three anchored asks settled into the document's margin, with a decline written in
@@ -353,7 +365,7 @@ test("an answered ask and a declined ask draw no Decline to answer, which an ope
   await expect(conversation.getByTestId(`ask-${answered.id}`)).toBeVisible();
   await expect(declineControl(conversation.getByTestId(`ask-${answered.id}`))).toHaveCount(0);
   await expect(
-    conversation.getByTestId(`ask-${declined.id}`).getByTestId("ask-resolution-badge")
+    conversation.locator(`[data-ask-card="${declined.id}"] [data-ask-state]`)
   ).toHaveText("Declined");
   await expect(declineControl(conversation.getByTestId(`ask-${declined.id}`))).toHaveCount(0);
   await expect(declineControl(conversation.getByTestId(`ask-${open.id}`))).toHaveCount(1);

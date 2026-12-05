@@ -136,7 +136,7 @@ async function openIssueAndInbox(
   }
   const decision = documentEditor(page).locator('[data-dispatch-ask-block="decision"]');
   await expectOpenDecision(decision);
-  await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (3)");
+  await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 3");
   await expect(page.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
   return { decision, inbox, page, sockets };
 }
@@ -145,7 +145,10 @@ async function openIssueAndInbox(
 async function expectOpenDecision(decision: Locator): Promise<void> {
   await expect(decision.getByRole("radio", { name: "Ship Release it" })).toBeVisible();
   await expect(decision.getByRole("textbox", { name: "Your answer" })).toBeVisible();
-  await expect(decision.getByTestId("ask-resolution-badge")).toHaveCount(0);
+  // A settled block says how it closed in words; the card draws no badge of its own, and a
+  // block's own frame has no card head to name a state (CR-1 and CR-3 of
+  // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be).
+  await expect(decision).not.toContainText("Withdrawn");
 }
 
 /** What the issue page and the Inbox show once the close has withdrawn the asks. */
@@ -156,7 +159,7 @@ async function expectWithdrawn(
 ): Promise<void> {
   await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
   await expect(page.getByTestId("issue-whose-turn")).toHaveCount(0);
-  await expect(decision.getByTestId("ask-resolution-badge")).toHaveText("Withdrawn");
+  await expect(decision.getByTestId("ask-resolution-badge")).toHaveCount(0);
   await expect(decision).toContainText(`Withdrawn when ${closer} closed the issue`);
   // The server's reason repeats the sentence, so the card does not show it.
   await expect(decision).not.toContainText("Withdrawn by the close of");
@@ -208,7 +211,6 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     await expect(saved.locator('ul[aria-label="Options"] li')).toHaveCount(2);
     await expect(saved.locator("[data-dispatch-ask-asked]")).toBeVisible();
     await expect(saved.getByRole("radio")).toHaveCount(0);
-    await expect(saved.getByTestId("ask-resolution-badge")).toHaveCount(0);
     await expect(saved).not.toContainText("Withdrawn");
     await expect(saved.getByText("Resolved", { exact: true })).toBeVisible();
     await pickVersion(page, null);
@@ -235,12 +237,11 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     );
     await page.getByRole("button", { name: "Reopen" }).click();
     await expect(page.getByRole("button", { name: "Close issue" })).toBeVisible();
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (3)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 3");
     // The reopen brought the ask back on the server, which the card reads, so the record is gone
     // at once, and it dropped the document's socket again, so its reconnect, a draw of its own, is
     // admitted writable: the row waits for the page that settles, editable, with the block
     // hosting the open, answerable card, and no reload.
-    await expect(decision.getByTestId("ask-resolution-badge")).toHaveCount(0);
     await expect(decision).not.toContainText("Withdrawn");
     await reconnectedSockets(page, sockets, 3);
     await expect(connectedDot(page)).toHaveText("connected");
@@ -282,9 +283,18 @@ test("an agent session's close names the session on the withdrawn decision", asy
     await patchIssue(
       seeded.key,
       { status: "done" },
-      { actor: { id: "closer-session", kind: "session" }, as: "agent" }
+      {
+        actor: {
+          id: "closer-session",
+          kind: "session",
+          origin: { session_title: "Closing agent" },
+        },
+        as: "agent",
+      }
     );
-    await expectWithdrawn(opened, seeded, "session:closer-s…");
+    // A session is named by its title; one with no title is "An agent", never its short address,
+    // which names nobody (the design's Part 2, 9.2 rows 4 and 12; step 9's review, fix 25).
+    await expectWithdrawn(opened, seeded, "Closing agent");
   } finally {
     await opened.page.context().close();
   }
