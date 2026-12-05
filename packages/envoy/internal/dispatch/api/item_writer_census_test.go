@@ -232,7 +232,7 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"loadtest/copy_multiply.go": {
 		"replicaInsertSQL": copyScratchException,
-		"shiftTimes":       copyScratchException,
+		"shiftTableTimes":  copyScratchException,
 		"writeDeferred":    copyScratchException,
 	},
 	"loadtest/copy_scrub.go": {
@@ -508,7 +508,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 	},
 	"loadtest/copy_multiply.go": {
 		"replicaInsertSQL": itemRowNoOwnerLock,
-		"shiftTimes":       itemRowNoOwnerLock,
+		"shiftTableTimes":  itemRowNoOwnerLock,
 		"writeDeferred":    itemRowNoOwnerLock,
 	},
 	"loadtest/copy_scrub.go": {
