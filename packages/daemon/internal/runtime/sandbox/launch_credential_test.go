@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -205,6 +206,37 @@ func TestALaunchIntoAKeptPodNamesNoCredentialToALauncherThatDoesNotWait(t *testi
 	}
 	if updates := secretUpdates(g.writes()); !slices.Equal(updates, []string{roleSecretName(root.Sandbox.Name, spec.Role)}) {
 		t.Errorf("the launch wrote %v, want the tester slot's Secret even without a wait", updates)
+	}
+}
+
+// A launch into a kept pod whose slot credential the App refuses for good stops before its start
+// (writeLaunchCredential) and tells the project's controller once. The pod is built on bundles
+// that mint; the launch's own are then the daemon's over a real App token manager
+// (refusedBundles), so what reaches the stop is the manager's own answer.
+func TestAKeptPodLaunchStoppedByARefusedSlotCredentialTellsTheControllerOnce(t *testing.T) {
+	t.Parallel()
+	told := &toldRefusals{}
+	var refusing atomic.Bool
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		minting, refused := appauth.BundlesOf(namedAppBundle("current")), refusedBundles(t, told)
+		o.GitHubBundles = func() *appauth.Bundles {
+			if refusing.Load() {
+				return refused()
+			}
+			return minting()
+		}
+	}))
+	g.spawn(rootSpec(t))
+	refusing.Store(true)
+	spec := workerSpec(t)
+	g.launcher(spec.Claim)
+	_, err := g.r.Spawn(g.ctx, spec)
+	checkLaunchStoppedAndToldOnce(t, err, "write its slot's github credential", told)
+	if slices.ContainsFunc(g.sent(spec.Claim), func(frame shimwire.Frame) bool {
+		_, start := frame.(shimwire.LauncherStart)
+		return start
+	}) {
+		t.Error("the stopped launch sent its start")
 	}
 }
 
