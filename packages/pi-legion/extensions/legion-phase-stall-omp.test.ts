@@ -773,9 +773,10 @@ async function stallPane(
 
 /**
  * How many `legion` calls the pane's conversation holds that read the issue's record:
- * `handoff_complete` and `read_record` read it once each (`executePhaseOp`,
- * packages/pi-shared/src/legion-phase-ops.ts), and nothing else a pane runs reads it. A pane that
- * read it more often than this read it for something else.
+ * `handoff_complete`, `read_record` and `ready_for_update` read it once each (`executePhaseOp`,
+ * packages/pi-shared/src/legion-phase-ops.ts), and nothing else a pane runs reads it.
+ * `ready_for_update` reads it for the delivered step's task (`stepCopy`), whose branch head at
+ * origin it reports. A pane that read it more often than this read it for something else.
  */
 function recordReadingCalls(pane: StallPane): number {
   // Every turn carries the whole conversation so far, the lives before a resume included, so a
@@ -792,7 +793,9 @@ function recordReadingCalls(pane: StallPane): number {
         if (!("name" in block) || block.name !== "legion" || !("id" in block)) continue;
         const input = "input" in block ? block.input : undefined;
         const op = typeof input === "object" && input !== null && "op" in input ? input.op : "";
-        if (op === "handoff_complete" || op === "read_record") calls.add(String(block.id));
+        if (op === "handoff_complete" || op === "read_record" || op === "ready_for_update") {
+          calls.add(String(block.id));
+        }
       }
     }
   }
