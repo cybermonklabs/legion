@@ -433,9 +433,8 @@ func TestRealGhRevalidatesWithoutChargeInTheNextBudgetHour(t *testing.T) {
 	call := ghCallForTest(t, env)
 	call.budget = budget
 	relays := call.relays
-	relays.stderr, relays.cache = stderr, newGhRelayCache()
+	relays.stderr = stderr
 	relays.cache.dir = env["XDG_CACHE_HOME"]
-	defer relays.close()
 	child, err := relays.child([]string{
 		"GH_CONFIG_DIR=" + env["GH_CONFIG_DIR"], "HOME=" + env["HOME"], "PATH=" + os.Getenv("PATH"),
 		"HTTPS_PROXY=" + proxy.url, "SSL_CERT_FILE=" + proxy.caFile, "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1",

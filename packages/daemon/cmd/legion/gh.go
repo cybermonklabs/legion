@@ -168,7 +168,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return strings.HasPrefix(pair, ghStepFileVar+"=")
 	})
 	steps.write(ghStepConfig)
-	call, err := newGhCall(ctx, env, stderr)
+	call, err := newGhCall(env, stderr)
 	defer func() { call.end(status) }()
 	if err != nil {
 		ghroute.PrintRefusal(stderr, err)
@@ -210,8 +210,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		// The shared check's own read, which this command answers by the guard's rule, with a
 		// guard that runs its reads with the real gh (ghGuardRead of env). Like the guard's own
 		// reads, it is not logged as a wrapped call.
-		call.kind = ghKindCheckRead
-		return answerVisibilityRead(beforeGh, environ, read, stdout, stderr)
+		return answerVisibilityRead(beforeGh, environ, read, stdout, stderr, call)
 	}
 	if real := env[leakguard.RunByRealGhVar]; real != "" {
 		ghroute.PrintRefusal(stderr, ghroute.ReentryRefusal(real))
@@ -290,7 +289,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
 	relays := call.relays
-	defer relays.close()
 	// The guard, between the directory this command resolved and the gh it is about to run. The
 	// whole argv is what it reads, rather than the options a parser calls text: the shared check's
 	// own gh-guard reads full argv, and a private name is refusable wherever it stands. The call's

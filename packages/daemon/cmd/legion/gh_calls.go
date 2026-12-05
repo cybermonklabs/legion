@@ -54,11 +54,6 @@ const (
 	// ghKindCredential is `legion gh auth git-credential`, git's credential helper: a line of the
 	// call log, and a line on the container's log only where it observed a fork read.
 	ghKindCredential
-	// ghKindCheckRead is the shared check's own visibility read, which runGh answers with a guard
-	// of its own (answerVisibilityRead): no line. That guard's gh reads count themselves as the
-	// guard's reads of the call whose check runs it, through the file the environment it inherits
-	// names (openGuardFile), and write lines of their own where it names none.
-	ghKindCheckRead
 	// ghKindGuardRead is one of the leak guard's own visibility reads (ghVisibilityRead): no line
 	// of the call log, since the call that ran the guard writes one naming the read's source; its
 	// counts go to that call's line (handGuardCounts), or, where that call names no file for them,
@@ -243,8 +238,8 @@ func ghRESTKey(path string) string {
 }
 
 // newGhCall sets platform trust before any child or TLS work. Relays open sockets only on demand.
-// Even on a budget error, the record is returned so the caller can keep its reporting order.
-func newGhCall(ctx context.Context, env map[string]string, stderr io.Writer) (*ghCallRecord, error) {
+// Even on a budget error, the record owns its relays so the caller can end it normally.
+func newGhCall(env map[string]string, stderr io.Writer) (*ghCallRecord, error) {
 	ghRelayPlatformStart()
 	call := &ghCallRecord{env: env, start: time.Now(), guard: ghGuardNone}
 	if name := env["GIT_AUTHOR_NAME"]; strings.HasSuffix(name, "[bot]") && ghroute.CallerToken(env) == "" {
@@ -252,9 +247,7 @@ func newGhCall(ctx context.Context, env map[string]string, stderr io.Writer) (*g
 	}
 	var err error
 	call.budget, err = newGhBudget(env, stderr)
-	if err == nil {
-		call.relays = newGhRelays(ctx, stderr, call)
-	}
+	call.relays = newGhRelays(stderr, call)
 	return call, err
 }
 
@@ -501,9 +494,7 @@ func (c *ghCallRecord) startReporting() {
 // end writes the call's logs, by its kind, with the status it exits with, and closes the
 // container's log where a line of the call opened it (writeLine), whichever path it ends on.
 func (c *ghCallRecord) end(status int) {
-	if c.relays != nil {
-		c.relays.close()
-	}
+	c.relays.close()
 	defer func() {
 		if c.sink != nil {
 			_ = c.sink.Close()
@@ -524,8 +515,6 @@ func (c *ghCallRecord) end(status int) {
 		if made == 0 {
 			return
 		}
-	case ghKindCheckRead:
-		return
 	case ghKindGuardRead:
 		if c.handGuardCounts() {
 			return

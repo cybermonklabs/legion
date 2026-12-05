@@ -126,17 +126,18 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 		if repo, ok := ghroute.ForkRepository(ownersDir, owner, name); ok {
 			// A shared clone's !legion helper has no enclosing runGh record. Give its fork
 			// read the same hook and allowance without duplicating a wrapped helper's line.
-			if ghForkReadRecord(ctx) == nil {
-				call, err := newGhCall(ctx, environmentOf(ghRoutedEnviron(os.Environ())), stderr)
+			call := ghForkReadRecord(ctx)
+			if call == nil {
+				var err error
+				call, err = newGhCall(environmentOf(ghRoutedEnviron(os.Environ())), stderr)
 				call.kind, call.command = ghKindCredential, "git-credential"
+				defer func() { call.end(status) }()
 				if err != nil {
 					fmt.Fprintln(stderr, "legion git-credential: "+err.Error())
 					return 2
 				}
-				defer func() { call.end(status) }()
-				ctx = call.forkReads(ctx)
 			}
-			dir, route, err = forkUpstreamDir(ctx, ownersDir, repo, err)
+			dir, route, err = forkUpstreamDir(ctx, call, ownersDir, repo, err)
 		}
 	}
 	if err != nil {

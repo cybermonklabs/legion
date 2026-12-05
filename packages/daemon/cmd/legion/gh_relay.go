@@ -31,10 +31,18 @@ const ghRoutedDirVar = "LEGION_GH_ROUTED_DIR"
 
 var ghRelayRoots = sync.OnceValue(ghRelaySystemRoots)
 
+// ghRoutedDir is the bundle directory legion reads, not gh's relay configuration.
+func ghRoutedDir(environ []string) string {
+	if dir := envValue(environ, ghRoutedDirVar); dir != "" {
+		return dir
+	}
+	return envValue(environ, "GH_CONFIG_DIR")
+}
+
 // ghRoutedEnviron recovers the bundle directory for legion readers in gh's process tree.
 // Only gh reads the relay configuration; legion still validates and reads the routed files.
 func ghRoutedEnviron(environ []string) []string {
-	if dir := envValue(environ, ghRoutedDirVar); dir != "" {
+	if dir := ghRoutedDir(environ); dir != envValue(environ, "GH_CONFIG_DIR") {
 		return append(slices.Clone(environ), "GH_CONFIG_DIR="+dir)
 	}
 	return environ
@@ -44,7 +52,6 @@ func ghRoutedEnviron(environ []string) []string {
 // its own socket and transport. No token is written here: hosts.yml links to the routed file.
 // close must run before the call's final counts are read, so no request outlives its record.
 type ghRelays struct {
-	ctx    context.Context
 	stderr io.Writer
 	cache  *ghRelayCache
 	call   *ghCallRecord
@@ -69,8 +76,8 @@ type ghRelay struct {
 	conns     sync.WaitGroup
 }
 
-func newGhRelays(ctx context.Context, stderr io.Writer, call *ghCallRecord) *ghRelays {
-	return &ghRelays{ctx: ctx, stderr: stderr, call: call}
+func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
+	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call}
 }
 
 // child takes ghChildEnviron's result BEFORE GH_CONFIG_DIR is replaced. In particular, the
@@ -89,9 +96,6 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	transport, err := ghRelayTransport(environ)
 	if err != nil {
 		return nil, err
-	}
-	if r.cache == nil {
-		r.cache = newGhRelayCache()
 	}
 	if r.dir == "" {
 		if r.dir, err = ghRelayDirectory(); err != nil {
@@ -114,8 +118,7 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	}
 	// gh owns its connection until it exits, including after a forwarded signal.
 	// Main's context can cancel before that signal arrives; it must not send gh EOF first.
-	// Keep context values, but leave cancellation to the connection or close below.
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.ctx))
+	ctx, cancel := context.WithCancel(context.Background())
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, cancel: cancel, done: make(chan struct{})}
 	child.server = &http.Server{

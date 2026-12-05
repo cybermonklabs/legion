@@ -814,7 +814,7 @@ func ghCountRequest(t *testing.T, method, host, path string) *http.Request {
 
 func ghCallForTest(t *testing.T, env map[string]string) *ghCallRecord {
 	t.Helper()
-	call, err := newGhCall(testwait.Context(t), env, &testlog.Buffer{})
+	call, err := newGhCall(env, &testlog.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}

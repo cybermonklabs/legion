@@ -963,7 +963,7 @@ func TestTheCacheReleasesPublicationWhenNoAnswerIsStored(t *testing.T) {
 	}
 }
 
-func TestWrapperCancellationKeepsTheRelayRequestAliveUntilDisconnectOrClose(t *testing.T) {
+func TestTheRelayStreamsUntilDisconnectOrClose(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
 		name string
@@ -989,15 +989,8 @@ func TestWrapperCancellationKeepsTheRelayRequestAliveUntilDisconnectOrClose(t *t
 					w.(http.Flusher).Flush()
 					<-request.Context().Done()
 				})
-				type contextKey struct{}
-				ctx, cancel := context.WithCancel(context.WithValue(testwait.Context(t), contextKey{}, "retained"))
-				t.Cleanup(cancel)
-				call, err := newGhCall(ctx, nil, &testlog.Buffer{})
-				if err != nil {
-					t.Fatal(err)
-				}
+				call := ghCallForTest(t, nil)
 				relays := call.relays
-				t.Cleanup(relays.close)
 				_, routed := gitCredentialBundle(t)
 				environ, err := relays.child([]string{"GH_CONFIG_DIR=" + routed, "SSL_CERT_FILE=" + roots}, route.kind)
 				if err != nil {
@@ -1035,22 +1028,13 @@ func TestWrapperCancellationKeepsTheRelayRequestAliveUntilDisconnectOrClose(t *t
 				})
 				before := make([]byte, len("before\n"))
 				if _, err := io.ReadFull(response.Body, before); err != nil || string(before) != "before\n" {
-					t.Fatalf("the outstanding request did not stream before cancellation: %q, %v", before, err)
+					t.Fatalf("the outstanding request did not stream its first bytes: %q, %v", before, err)
 				}
 				requestCtx := testwait.Receive(t, "the active relay request's context", requestContext)
-				cancel()
-				// WithCancel propagates cancellation synchronously. Reading Err here makes the
-				// old ownership fail even if its transport has not yet closed gh's socket.
-				if err := requestCtx.Err(); err != nil {
-					t.Fatalf("wrapper cancellation ended gh's outstanding relay request: %v", err)
-				}
-				if got := requestCtx.Value(contextKey{}); got != "retained" {
-					t.Fatalf("the relay lost the wrapper's context value: %v", got)
-				}
 				close(resume)
 				after := make([]byte, len("after\n"))
 				if _, err := io.ReadFull(response.Body, after); err != nil || string(after) != "after\n" {
-					t.Fatalf("gh could not keep reading after wrapper cancellation: %q, %v", after, err)
+					t.Fatalf("gh could not keep reading its outstanding request: %q, %v", after, err)
 				}
 				ended := make(chan error, 1)
 				go func() {

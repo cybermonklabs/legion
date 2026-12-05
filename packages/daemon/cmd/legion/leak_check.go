@@ -103,7 +103,7 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (
 	var guardTLS guardTLSTimeout
 	environ := ghRoutedEnviron(os.Environ())
 	env := environmentOf(environ)
-	call, err := newGhCall(ctx, env, stderr)
+	call, err := newGhCall(env, stderr)
 	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
 	call.repository = leakguard.RepoFromURL(url)
 	if ghroute.CallerToken(env) == "" {

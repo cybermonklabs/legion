@@ -189,11 +189,7 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 	}
 	owner := strings.ToLower(repo.Owner())
 	c.repository = owner + "/" + repo.Name()
-	dir := envValue(childEnv, ghRoutedDirVar)
-	if dir == "" {
-		dir = envValue(childEnv, "GH_CONFIG_DIR")
-	}
-	c.owner = ghCallOwner(c.env, dir, owner)
+	c.owner = ghCallOwner(c.env, ghRoutedDir(childEnv), owner)
 }
 
 // answerVisibilityRead answers the shared public leak check's own visibility read of repo
@@ -221,19 +217,13 @@ func (c *ghCallRecord) guardRepository(repo ghrepo.Repository, childEnv []string
 // check prints its own refusal. A signal that reached this command before or during the reads
 // ends it with 128+<signal>, as it ends a call gh was never started for (runGhChild,
 // endedBySignal).
-func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Repository, stdout, stderr io.Writer) (status int) {
+func answerVisibilityRead(ctx context.Context, environ []string, repo ghrepo.Repository, stdout, stderr io.Writer, call *ghCallRecord) int {
+	call.guardReads(repo, environ)
 	if status, ok := signalled(ctx); ok {
 		return status
 	}
 	bounded, cancel := context.WithTimeout(ctx, programbound.Of(&visibilityAnswerBound))
 	defer cancel()
-	call, err := newGhCall(ctx, environmentOf(environ), stderr)
-	call.guardReads(repo, environ)
-	defer func() { call.end(status) }()
-	if err != nil {
-		ghroute.PrintRefusal(stderr, err)
-		return 2
-	}
 	var reading sync.Once
 	onRead := func(repo ghrepo.Repository, childEnv []string) {
 		reading.Do(func() {
