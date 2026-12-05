@@ -42,6 +42,7 @@ var lockWaitHelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                 {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                    {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":             {"lockAgentArtifacts"},
+	"internal/dispatch/api/agent_interrupts.go":            {"recordWithdrawals"},
 	"internal/dispatch/api/inbox_dismiss.go":               {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},
 	"internal/dispatch/api/inbox_read.go":                  {"inboxReadLockThreads", "lockInboxThreads"},
 	"internal/dispatch/api/issue_parent.go":                {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
