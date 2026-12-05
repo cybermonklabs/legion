@@ -459,12 +459,14 @@ export function legionToolDescription(host: {
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
     "`look_id` is the look id in that task. Only that task gives the look id. " +
-    "Only `check_opened_at` selects a check report, on any phase. Without it, the call completes a step. " +
+    "Only `check_opened_at` selects a check report. Without it, the tool prepares a phase completion unless it sends a retro report. " +
+    "In `done`, the daemon refuses a call without `check_opened_at` unless the claim serves a retro (CHECK_LOOK_NOT_SERVED). " +
+    "In `verifying`, it refuses a call without `check_opened_at` from a claim that serves a look (CHECK_LOOK_NOT_SERVED). " +
     "A step's completion gives no `look_id`. This tool refuses a step's completion that gives one. " +
     "A report carries its verdict and its summary. It carries no handoff and no commit. This tool reads no record first. " +
     "A pending report gives `wake_at` when it asks for another look. " +
     "The daemon examines a report in this order and refuses it at the first problem: " +
-    "1. CHECK_NOT_OPEN: no check is open, or the open check did not open at `check_opened_at`. " +
+    "1. CHECK_NOT_OPEN: no open check matches `check_opened_at`. " +
     "2. CHECK_ROLE_MISMATCH: the check is the check of another role. " +
     "3. CHECK_LOOK_ID_REQUIRED: the report gives no `look_id`. " +
     "4. CHECK_LOOK_NOT_OPEN: the `look_id` is not the id of the current look. " +

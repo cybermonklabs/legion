@@ -2766,6 +2766,22 @@ const CLOSE_WAIT = {
   unread: { cause: "no_read", since: "2026-11-27T06:00:00Z" },
 };
 
+test("an issue's checks carry each of its open production checks", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const issue = state.issues["LEGION-207"];
+  if (issue === undefined || typeof issue.check !== "object" || issue.check === null) {
+    throw new Error("state fixture lacks LEGION-207's check");
+  }
+  const { check } = issue;
+  const older = { ...check, pullRequest: 1238, openedAt: "2026-09-22T07:40:12Z" };
+  issue.productionChecks = [older, check];
+  const parsed = LegionStateResponse.parse(state).issues["LEGION-207"];
+  expect(parsed?.productionChecks).toEqual([older, check]);
+  expect(parsed?.check).toEqual(check);
+  issue.productionChecks = [{ ...older, role: "" }, check];
+  expect(LegionStateResponse.safeParse(state).success).toBeFalse();
+});
+
 // An issue whose work merged waits in `verifying` for what its close waits on, which the state
 // serves as `closeWait` (the verifying entry). No plugin code reads it (`LEGION_ANSWER_READS`),
 // so every member is optional, and none of its words is an enumeration: a state, an answer, a
@@ -2779,10 +2795,17 @@ test("an issue in verifying carries what its close waits on, every member option
     throw new Error("state fixture lacks LEGION-208");
   }
   waiting.phase = "verifying";
-  waiting.closeWait = structuredClone(CLOSE_WAIT);
+  const closeWait = {
+    ...CLOSE_WAIT,
+    productionChecks: [
+      { ...CLOSE_WAIT.production, openedAt: "2026-11-25T08:00:00Z" },
+      { generation: 3, merge: "second-merge", state: "open", openedAt: "2026-11-25T09:00:00Z" },
+    ],
+  };
+  waiting.closeWait = structuredClone(closeWait);
   const parsed = LegionStateResponse.parse(state);
   expect(parsed.issues["LEGION-208"]?.phase).toBe("verifying");
-  expect(parsed.issues["LEGION-208"]?.closeWait).toEqual(CLOSE_WAIT);
+  expect(parsed.issues["LEGION-208"]?.closeWait).toEqual(closeWait);
 
   const parses = () => LegionStateResponse.safeParse(state).success;
   waiting.closeWait = {};
@@ -2816,6 +2839,7 @@ test("an issue in verifying carries what its close waits on, every member option
     { nextChanges: -1 },
     { nextChanges: 1.5 },
     { production: { ...CLOSE_WAIT.production, generation: "3" } },
+    { productionChecks: [{ openedAt: "not a timestamp" }] },
     { beneath: [{ ...CLOSE_WAIT.beneath[0], key: "not an issue key" }] },
     { defects: [{ ...CLOSE_WAIT.defects[0], text: 7 }] },
     { unapproved: { ...CLOSE_WAIT.unapproved, checks: "c-removed" } },
@@ -3911,8 +3935,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // A caller below the P0 start's contract entry is served each issue without the two keys it
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
       // entry without the four it added, a caller below the claim-left entry without its
-      // `claimLeft` (the daemon's `withoutClaimLeft`), and a caller below the start-waits-for-pod
-      // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`).
+      // `claimLeft` (the daemon's `withoutClaimLeft`), a caller below start-waits-for-pod without
+      // `startWaitsForPod`, and a caller below production-checks without its two lists.
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3923,6 +3947,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangePending: _repoChangePending,
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
+        productionChecks: _productionChecks,
         startWaitsForPod: _startWaitsForPod,
         ...kept
       } = issue;
