@@ -1248,6 +1248,136 @@ test("rebuild records a Dispatch refusal when the issue is absent at the cut", a
   expect(uploads).toEqual([]);
 });
 
+const documentList = `${issuePath}/artifacts`;
+const documentText = (reference: string) => `${issuePath}/artifacts/${reference}/text`;
+const documentVersion = (id: string, number: number) =>
+  `/api/v1/artifacts/${id}/versions/${number}`;
+/** The issue's documents at the cut, as `GET /api/v1/issues/{key}/artifacts` lists them. */
+const documentsAtCut = [
+  {
+    id: "spec-id",
+    slug: "spec",
+    name: "spec.md",
+    kind: "doc",
+    versions: [
+      { number: 1, created_at: "2025-12-30T00:00:00Z" },
+      { number: 2, created_at: "2025-12-31T00:00:00Z" },
+    ],
+  },
+  {
+    id: "plan-id",
+    slug: "plan-md",
+    name: "plan.md",
+    kind: "doc",
+    versions: [{ number: 1, created_at: "2025-12-31T00:00:00Z" }],
+  },
+  {
+    id: "verification-id",
+    slug: "verification-md",
+    name: "verification.md",
+    kind: "doc",
+    versions: [],
+  },
+];
+
+/** Dispatch at the cut for a case's documents, logging each route it is asked. A document's text
+ * route refuses a token with a cut, as Dispatch's does; a version read names `versionAsOf` as its
+ * cut, the case's own by default. */
+function documentDispatch(dir: string, requests: string[], versionAsOf?: string) {
+  return brokerDispatchFixture(dir, (route, headers) => {
+    requests.push(route);
+    if (route === issuePath) return Response.json(issue, { headers });
+    if (route === commentsPath) return Response.json([before], { headers });
+    if (route === documentList) return Response.json(documentsAtCut, { headers });
+    if (route.endsWith("/text")) {
+      return Response.json({ code: "AS_OF_TOKEN_NOT_SERVED" }, { status: 403 });
+    }
+    const version = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/.exec(route);
+    if (version === null) return new Response(null, { status: 404 });
+    return Response.json(
+      { markdown: `${version[1]} at version ${version[2]}` },
+      {
+        headers: {
+          "content-type": "application/json",
+          [DISPATCH_AS_OF_HEADER]: versionAsOf ?? headers[DISPATCH_AS_OF_HEADER],
+        },
+      }
+    );
+  });
+}
+
+type StagedRead = { path: string; status: number; contentType: string; body?: string };
+
+/** The Dispatch reads that `rebuild` stages for a case naming `dispatchReads`, captured from
+ * `documentDispatch`, and each route that Dispatch was asked. */
+async function stagedDocuments(dispatchReads: string[]) {
+  const requests: string[] = [];
+  const { dir, deps, objects } = fixture();
+  const env = await documentDispatch(dir, requests);
+  let staged: StagedRead[] = [];
+  await rebuild({ ...kase, dispatchReads }, dir, env, {
+    ...deps,
+    dispatch: captureDispatch,
+    async runJobs(object) {
+      const bundle: { dispatch: StagedRead[] } = JSON.parse(stagedObject(objects, object));
+      staged = bundle.dispatch;
+    },
+  });
+  return { requests, staged };
+}
+
+test("rebuild reads a document's text at the cut as its newest version at the cut", async () => {
+  // The text paths come before the list, so the list is read for them and recorded where the
+  // case names it.
+  const { requests, staged } = await stagedDocuments([
+    documentText("spec"),
+    documentText("plan.md"),
+    documentList,
+  ]);
+  const spec = documentVersion("spec-id", 2);
+  const plan = documentVersion("plan-id", 1);
+  expect(requests).toEqual([issuePath, commentsPath, documentList, spec, plan]);
+  expect(staged.map((read) => read.path)).toEqual([
+    issuePath,
+    commentsPath,
+    spec,
+    plan,
+    documentList,
+  ]);
+  expect(staged.find((read) => read.path === spec)).toEqual({
+    path: spec,
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({ markdown: "spec-id at version 2" }),
+  });
+});
+
+test("rebuild records no read of a document that holds no version at the cut", async () => {
+  const { requests, staged } = await stagedDocuments([
+    documentList,
+    documentText("legion-plan-md"),
+    documentText("verification-md"),
+  ]);
+  expect(requests).toEqual([issuePath, commentsPath, documentList]);
+  expect(staged.map((read) => read.path)).toEqual([issuePath, commentsPath, documentList]);
+});
+
+test("rebuild refuses a document version that does not name the cut", async () => {
+  const { dir, deps, uploads } = fixture();
+  const env = await documentDispatch(dir, [], "2026-01-01T00:00:01Z");
+  const mismatch = `GET ${documentVersion("spec-id", 2)}: ${DISPATCH_AS_OF_HEADER} does not name the cut at ${kase.at}`;
+  await expect(
+    rebuild({ ...kase, dispatchReads: [documentList, documentText("spec")] }, dir, env, {
+      ...deps,
+      dispatch: captureDispatch,
+    })
+  ).rejects.toThrow(mismatch);
+  expect(uploads).toEqual([]);
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: kase.id, event: "dispatch", result: "refused", reason: mismatch },
+  ]);
+});
+
 test("rebuild requires a broker cut at the schema", () => {
   for (const at of ["2026-01-01T00:00:00.1234567Z", "0001-01-01T00:00:00Z"]) {
     expect(() => RebuildCase.parse({ ...kase, at })).toThrow();

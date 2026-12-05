@@ -10,6 +10,8 @@ Set `DISPATCH_URL` and the secrets broker's machine identity settings as for `di
 The tool trades a read-only Dispatch token cut at the case's time (`at`, at most six fractional digits), sends only `GET` requests, and requires every 2xx or 304 answer to name that cut in `Dispatch-As-Of`.
 It refuses a case if the issue returns 404, but keeps a 404 for any other read.
 It records outages as `unavailable` and refuses other unsuccessful statuses.
+Dispatch's document text route (`/api/v1/issues/{key}/artifacts/{slug}/text`) holds no past answer, so the tool reads a document's text at the cut as its newest version at the cut:
+it finds the document in the issue's document list at the cut and records `/api/v1/artifacts/{id}/versions/{n}` in place of the text path, and a document the issue did not hold at the cut gives no read.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
 The repository contains no defaults for those inputs.

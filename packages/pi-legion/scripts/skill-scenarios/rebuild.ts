@@ -518,12 +518,71 @@ function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: strin
   }
 }
 
+/** An issue document's text by its slug or file name, with no query: Dispatch answers it for the
+ * present only, and refuses it a token with a cut. */
+const DOCUMENT_TEXT = /^\/api\/v1\/issues\/([^/?]+)\/artifacts\/([^/?]+)\/text$/;
+
+/** An issue's documents as `GET /api/v1/issues/{key}/artifacts` lists them at a cut: those the
+ * issue held then, each with only the versions made by then. */
+const DocumentList = z.array(
+  z.object({
+    id: z.string().min(1),
+    slug: z.string(),
+    name: z.string(),
+    kind: z.string(),
+    versions: z.array(z.object({ number: z.number().int().positive() })).nullish(),
+  })
+);
+
+/**
+ * The read of the newest version at the cut of the document that the text path `route` names by
+ * `segment`: its slug or, as the text route also takes, its file name, found in `list`, the issue's
+ * document list at the cut. Undefined when the list holds no version of it: the document did not
+ * exist then. A file name that two documents hold is refused, as the text route refuses it.
+ */
+function newestVersionRead(route: string, list: RecordedRead, segment: string): string | undefined {
+  if (list.status === 404) return undefined;
+  let documents: z.infer<typeof DocumentList>;
+  try {
+    documents = DocumentList.parse(JSON.parse("body" in list ? list.body : ""));
+  } catch {
+    throw new DispatchRefusal(`GET ${list.path} answered no list of documents`);
+  }
+  let reference: string;
+  try {
+    reference = decodeURIComponent(segment);
+  } catch {
+    throw new DispatchRefusal(`GET ${route}: the document's name is not percent-encoded UTF-8`);
+  }
+  let document = documents.find(({ slug }) => slug === reference);
+  if (document === undefined) {
+    const named = documents.filter(({ kind, name }) => kind === "doc" && name === reference);
+    if (named.length > 1) {
+      throw new DispatchRefusal(`GET ${route}: ${named.length} documents have that file name`);
+    }
+    document = named[0];
+  }
+  if (document === undefined) return undefined;
+  const newest = (document.versions ?? []).reduce((most, { number }) => Math.max(most, number), 0);
+  return newest === 0
+    ? undefined
+    : `/api/v1/artifacts/${encodeURIComponent(document.id)}/versions/${newest}`;
+}
+
 /**
  * Each path read at production Dispatch on the broker's read-only token cut at `at`, which is the
  * one input naming the cut. Dispatch writes `Dispatch-As-Of` on a 2xx or a 304 only
  * (packages/envoy/internal/dispatch/api/as_of_answer.go), so such an answer must name the cut; a
  * 404 is kept because a path can be absent at the cut, an outage is recorded as unavailable,
  * and any other status is refused.
+ *
+ * A document's text path (`/api/v1/issues/{key}/artifacts/{slug}/text`, with no query) holds no
+ * past answer, so the document's text is read at the cut as its newest version at the cut: the
+ * issue's document list at the cut, read once and recorded only where `paths` names it, gives the
+ * document and its highest version `n`, and `/api/v1/artifacts/{id}/versions/{n}` is read and
+ * recorded in place of the text path, which is not requested. A document the list does not hold,
+ * or that holds no version at the cut, did not exist then: it gives no read, and nothing is
+ * recorded for it.
  */
 export async function captureDispatch(
   env: Environment,
@@ -544,8 +603,10 @@ export async function captureDispatch(
     },
     process.cwd()
   );
-  const answers: RecordedRead[] = [];
-  for (const route of paths) {
+  const captured = new Map<string, RecordedRead>();
+  const read = async (route: string): Promise<RecordedRead> => {
+    const known = captured.get(route);
+    if (known !== undefined) return known;
     const response = await dispatchGet(credential, fetch, `${url}${route}`);
     const { status } = response;
     if (outage(status)) throw new Error(`Dispatch GET ${route} answered ${status}`);
@@ -564,16 +625,25 @@ export async function captureDispatch(
     } else if (status !== 404) {
       throw new DispatchRefusal(`Dispatch GET ${route} answered ${status}`);
     }
-    answers.push(
-      RecordedRead.parse({
-        path: route,
-        status,
-        contentType: response.headers.get("content-type") ?? "text/plain",
-        ...recordedBody(new Uint8Array(await response.arrayBuffer())),
-      })
-    );
+    const answer = RecordedRead.parse({
+      path: route,
+      status,
+      contentType: response.headers.get("content-type") ?? "text/plain",
+      ...recordedBody(new Uint8Array(await response.arrayBuffer())),
+    });
+    captured.set(route, answer);
+    return answer;
+  };
+  const answers = new Map<string, RecordedRead>();
+  for (const route of paths) {
+    const [, key, segment] = DOCUMENT_TEXT.exec(route) ?? [];
+    const target =
+      key === undefined || segment === undefined
+        ? route
+        : newestVersionRead(route, await read(`/api/v1/issues/${key}/artifacts`), segment);
+    if (target !== undefined) answers.set(target, await read(target));
   }
-  return answers;
+  return [...answers.values()];
 }
 
 const SESSION_QUERY = `
