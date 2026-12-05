@@ -5,6 +5,13 @@
 # builds from; or dispatched post-merge). Never build it on a workstation — no `docker build`,
 # `docker buildx`, or `docker compose build`; the CI runner is not a workstation.
 #
+# --retry alone can miss a connection reset. --retry-all-errors includes resets.
+# --retry 1 gives each curl fetch or HEAD probe one more attempt before failing.
+# Use retry-fetch.sh for required downloads when the tool does not retry a dropped connection.
+# APT, Bun, uv and Playwright already retry.
+# Go can fail on a checksum database lookup even for a pinned install.
+# npm keeps its default fetch retries, which can miss a drop while reading a tarball.
+#
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the
@@ -500,7 +507,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
-    curl -fsSLo "$t/mise.tar.gz" \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
       "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -556,7 +563,7 @@ RUN set -eu; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      curl -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
+      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
       got=$(sha256sum "$file"); got=${got%% *}; \
       [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
       echo "tools: $tool: $url, sha256 $got"; \
@@ -602,7 +609,8 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # the ARG block): Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update. The base image's digest is the pin.
 # hadolint ignore=DL3018
-RUN apk add --no-cache git
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    sh /tmp/retry-fetch.sh apk add --no-cache git
 
 # ------------------------------------------------------------------------------------------------
 # go-licenses (pinned in go-third-party-notices.sh), for the go-notices stage, and gopls, for the
@@ -611,16 +619,18 @@ RUN apk add --no-cache git
 # other and beside go-modules, where one stage built them one after the other before the download.
 FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
-RUN go-third-party-notices.sh --install
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
 
 # `go install pkg@version` builds the module at that tag with its own go.mod, whatever this
 # checkout's go.work says, so the binary changes only with GOPLS_VERSION (or GO_VERSION), never
 # with a commit.
 FROM go-base AS gopls
 ARG GOPLS_VERSION
-RUN set -eu; \
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    set -eu; \
     mkdir -p /out; \
-    CGO_ENABLED=0 GOBIN=/out go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
+    CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
@@ -656,7 +666,8 @@ COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 # this cache has never held. A go whose own GOMODCACHE is the image's (`docker run`, with no pod's
 # GOMODCACHE) would read a sumdb directory there as its checksum cache, and with none it fetches
 # from sum.golang.org the checksums it lacks, as it does for any module not in the cache.
-RUN go mod download \
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    sh /tmp/retry-fetch.sh go mod download \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
 
@@ -785,17 +796,18 @@ ARG GO_SHA256
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
-RUN set -eu; \
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
-    curl -fsSLo "$t/uv.tar.gz" \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
       "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    curl -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    curl -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    curl -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    curl -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
-    curl -fsSLo "$t/yq" \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
       "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
-    curl -fsSLo "$t/chromium.zip" \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/chromium.zip" \
       "https://storage.googleapis.com/chrome-for-testing-public/${CHROMIUM_VERSION}/linux64/chrome-linux64.zip"; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
       "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
@@ -811,7 +823,8 @@ RUN set -eu; \
     for shim in pnpm pnpx yarn yarnpkg; do \
       ln -s "/opt/node/lib/node_modules/corepack/dist/$shim.js" "/out/bin/$shim"; \
     done; \
-    (cd /opt/language-servers && PATH="/opt/node/bin:$PATH" npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
+    (cd /opt/language-servers \
+      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -866,14 +879,16 @@ RUN set -eu; \
 # LICENSE and its bundled CPython's LICENSE.txt go to the notices stage.
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
-RUN set -eu; \
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    set -eu; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
-    curl -fsSLo "$t/sdk.tar.gz" \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/sdk.tar.gz" -C /opt --no-same-owner; \
-    /opt/google-cloud-sdk/install.sh --quiet --usage-reporting false --path-update false --command-completion false; \
+    sh /tmp/retry-fetch.sh /opt/google-cloud-sdk/install.sh \
+      --quiet --usage-reporting false --path-update false --command-completion false; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation component_manager/disable_update_check true; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation core/custom_ca_certs_file /etc/ssl/certs/ca-certificates.crt; \
     sdkpython=/opt/google-cloud-sdk/platform/bundledpythonunix/bin/python3; \
@@ -976,7 +991,9 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
-RUN apk add --no-cache acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    sh /tmp/retry-fetch.sh apk add --no-cache \
+      acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
       ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
       lzip patch xz zstd \
     && adduser -D -u 1000 builder \
@@ -992,7 +1009,7 @@ RUN set -eu; \
     [ "${musl%-r*}" = "$MUSL_VERSION" ] || { echo "tar: Alpine's musl-dev upstream version is ${musl%-r*}, but ARG MUSL_VERSION pins $MUSL_VERSION" >&2; exit 1; }; \
     scratch="$(mktemp -d)"; \
     url="https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz"; \
-    curl -fsSL --max-time 300 -o "$scratch/musl.tar.gz" "$url" || { echo "tar: musl's release did not download from $url (curl exit $?)" >&2; exit 1; }; \
+    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$scratch/musl.tar.gz" "$url" || { echo "tar: musl's release did not download from $url (curl exit $?)" >&2; exit 1; }; \
     printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
     sha256sum --check --strict "$scratch/SHA256SUMS"; \
     tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
@@ -1011,7 +1028,7 @@ RUN set -eu; \
     orig="tar_${TAR_VERSION%-*}.orig.tar.xz"; debian="tar_${TAR_VERSION}.debian.tar.xz"; \
     for file in "$orig" "$debian"; do \
       url="https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}"; \
-      curl -fsSL --max-time 300 -o "/src/$file" "$url" || { echo "tar: $file did not download from $url (curl exit $?)" >&2; exit 1; }; \
+      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "/src/$file" "$url" || { echo "tar: $file did not download from $url (curl exit $?)" >&2; exit 1; }; \
       echo "tar: $url"; \
     done; \
     printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
@@ -1262,7 +1279,7 @@ ARG PGDG_KEY_SHA256
 # hadolint ignore=DL3008
 RUN install -d -m 0755 /etc/apt/keyrings \
     && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -1380,7 +1397,7 @@ RUN set -eu; \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
     gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
-    fetch() { curl -fsSL "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; }; \
+    fetch() { curl --retry 1 --retry-all-errors -fsSL "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; }; \
     fetch oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \
     fetch "$omp_repo" "$omp_tag" LICENSE omp-LICENSE; \
     fetch "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt omp-coding-agent-THIRD-PARTY-NOTICES.txt; \
@@ -1399,19 +1416,19 @@ RUN set -eu; \
     fetch golang/go "go${GO_VERSION}" LICENSE go-LICENSE; \
     fetch golang/tools "gopls/v${GOPLS_VERSION}" LICENSE gopls-LICENSE; \
     crates() { \
-      curl -fsSIo /dev/null "$(gh_raw_url "$1" "$2" Cargo.lock)"; \
+      curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$1" "$2" Cargo.lock)"; \
       printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/Cargo.lock, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$3" "$1" "$2" > "/in/$4"; \
     }; \
     crates "$jj_repo" "$jj_tag" jj jj-crates; \
     crates astral-sh/uv "$UV_VERSION" uv uv-crates; \
     crates jdx/mise "${MISE_VERSION}" mise mise-crates; \
-    curl -fsSIo /dev/null "$(gh_raw_url golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod)"; \
+    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod)"; \
     printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/gopls/v%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$GOPLS_VERSION" > /in/gopls-modules; \
-    curl -fsSIo /dev/null "$(gh_raw_url kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod)"; \
+    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod)"; \
     printf 'kubectl links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/kubernetes/blob/v%s/go.mod, the module file of the release this image installs.\nThe k8s.io modules that file replaces with ./staging/src (kubectl itself, client-go, apimachinery, cli-runtime\nand component-base among them) are source of the Kubernetes release itself, each with its license file under\nhttps://github.com/kubernetes/kubernetes/tree/v%s/staging/src/k8s.io; the license of every other module is in\nhttps://github.com/kubernetes/kubernetes/tree/v%s/LICENSES/vendor.\n' "$KUBECTL_VERSION" "$KUBECTL_VERSION" "$KUBECTL_VERSION" > /in/kubectl-modules; \
-    curl -fsSIo /dev/null "$(gh_raw_url mikefarah/yq "v${YQ_VERSION}" go.mod)"; \
+    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url mikefarah/yq "v${YQ_VERSION}" go.mod)"; \
     printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
-    curl -fsSIo /dev/null "$(gh_raw_url "$stack_repo" "$stack_tag" go.mod)"; \
+    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$stack_repo" "$stack_tag" go.mod)"; \
     printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules
 # GCLOUD_VERSION, AZURE_CLI_PYTHON_VERSION, the three tar pins, azure-cli's lock and the tar
 # stage's licences come in after the fetches, which read none of them; the assembly RUN below is
@@ -1916,7 +1933,8 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # database `ensure` creates with that role as its owner. Right after the first `ensure` the step
 # sets session_replication_role to replica as that login: only the SET grant `ensure` gives it
 # lets a non-superuser do that, so a script without the grant fails the build here.
-RUN set -eu; \
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    set -eu; \
     scratch="$(mktemp -d)"; \
     export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
       CLOUDSDK_CONFIG="$scratch/gcloud" AZURE_CONFIG_DIR="$scratch/azure"; \
@@ -1925,7 +1943,9 @@ RUN set -eu; \
     gcloud --version; bq version; az version; \
     test "$(gcloud config get-value core/custom_ca_certs_file 2>/dev/null)" = /etc/ssl/certs/ca-certificates.crt; \
     test "$(gcloud config get-value component_manager/disable_update_check 2>/dev/null)" = true; \
-    for shim in pnpm yarn yarnpkg; do "$shim" --version; done; \
+    sh /tmp/retry-fetch.sh pnpm --version; \
+    sh /tmp/retry-fetch.sh yarn --version; \
+    yarnpkg --version; \
     pnpx --help > "$scratch/pnpx-help"; sed -n 1p "$scratch/pnpx-help"; \
     go version; goroot="$(go env GOROOT)"; echo "GOROOT: $goroot"; test "$goroot" = /opt/go; gcc --version; \
     test "$(env -u CGO_ENABLED go env CGO_ENABLED)" = 0; \
