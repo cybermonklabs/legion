@@ -298,7 +298,7 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) 
 
 // rootArchitectTopic is the Envoy role topic of the architect of issue's tree root: the role topic
 // prefix and that architect's claim token, as the daemon spells every role topic it publishes to.
-// A retro's agent sends what it finds there (R2), whichever architect owns the issue.
+// A retro after the close sends its findings there (R2), whichever architect owns the issue.
 func rootArchitectTopic(issue record.Issue) (string, error) {
 	token, err := stepClaim(issue, issue.Tree, claim.RoleArchitect)
 	if err != nil {
@@ -307,14 +307,22 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 	return notify.RoleTopicPrefix + string(token), nil
 }
 
-// findingsClause is what the task of a retro whose issue's pull request merged, open or closed,
-// says of its findings (R2): one the retro finds unmet goes to the tree's root architect on its
-// role topic, which puts it to the person as one decision, and one that another open child of the
-// same parent carries is pending and goes to no one.
+// pendingSiblingClause states the rule for both retro tasks: a requirement another open child of
+// the same parent carries stays pending and goes to no one.
+const pendingSiblingClause = " A requirement that another open child of the same parent carries is pending and goes to no one."
+
+// findingsClause is what the task of a retro after the close says of its findings (R2): an unmet
+// requirement goes to the tree's root architect on its role topic, which puts it to the person as
+// one decision. The task also includes pendingSiblingClause.
 func findingsClause(topic string) string {
 	return " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
-		", and that architect puts it to the person as one decision. A requirement that another open child of the same parent carries is pending and goes to no one."
+		", and that architect puts it to the person as one decision." + pendingSiblingClause
 }
+
+// openMergedFindingsClause tells the retro of an open issue whose pull request merged how to
+// report an unmet requirement and what is pending.
+const openMergedFindingsClause = " Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change." +
+	pendingSiblingClause
 
 // retroAfterCloseTask is the task of the retro after the close of stood's issue: it opens as every
 // retro task does (taskOpening: the working copy line, which every send writes again for the

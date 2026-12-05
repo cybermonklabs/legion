@@ -1,0 +1,3 @@
+If a parent's pass names an older base commit or none, return to `testing` under **Owner
+acceptance** in the shared daemon prompt.
+Return to `implementing` instead if no tester step comes before acceptance.

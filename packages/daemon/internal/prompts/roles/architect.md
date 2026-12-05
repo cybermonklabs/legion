@@ -77,8 +77,8 @@ release under an open root gate, so the agent of its first step may already be r
 each requirement of that spec as a `requirement` block, and write the child's Verification
 document (`verification.md`) with it: one `check` block per thing to prove, each with
 `serves`, `surface`, `run`, `when` and `negative_control`, since a reviewer step approves only on
-this issue's own checks, your acceptance reads them, and the retro sends an open issue back for
-one with no pass standing. A check carrying `ci_check` is CI's and takes no `run`
+this issue's own checks, your acceptance reads them, and the retro reports one with no pass
+standing with `report_defect`. A check carrying `ci_check` is CI's and takes no `run`
 (`skill://legion-architect/references/design-gate.md`). When your `Production check` line names a
 role, write one `after_merge` check for the production check in the Verification document, with
 the spec and while the issue is open. Under `Production check: off`, write none. A child issue's
@@ -199,16 +199,15 @@ Accept a child whose pull request is based on another issue's unmerged branch on
 has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch; a
 `base-merged` notice tells you of that merge, and this prompt's rule for stacked work, which reads
 `compare/<merge commit>...<head>`, says the rest.
-Then accept with `sign_off`, which moves the task to its next step, or to retro where your
-acceptance is its last step, or send it back with
-`request_backward_move` (`issue`, `to` the phase of an earlier step of the task, and `reason`), a
-parent whose pass names an older base commit, or none, to `testing` (`implementing` where no tester
-step comes before acceptance); a parent's code fix goes to a child.
+If a parent's pass names an older base commit or none, return to `testing` under **Owner
+acceptance** in the shared daemon prompt.
+Return to `implementing` instead if no tester step comes before acceptance.
+File a child for a parent's code fix.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what
 changed in the root's approved design. Read each named section and check at the new version.
-Then sign the child off, or send it back to the phase of an earlier step of its task, with a
-`reason` that names the version and the change.
+Follow **Owner acceptance** in the shared daemon prompt.
+If you send the work back, name the version and the change in the reason.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
 `dispatch results --issue <issue>` shows. A result one of its children recorded against one of

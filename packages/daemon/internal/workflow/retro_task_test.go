@@ -92,12 +92,11 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 	}
 }
 
-// The retro task of an issue still in the workflow whose pull request merged before its retro
-// sends a finding to the tree's root architect too (R2): it names the root architect's role topic
-// and never the owning architect's, beside the retro's first line, the run's steps and the pull
-// request. The control is the same issue whose pull request is open: its retro is the ordinary
-// one, and its task names no architect's topic.
-func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t *testing.T) {
+// The retro task of an open issue whose pull request merged directs it to report unmet
+// requirements as defects and leaves requirements of other open children pending. It names neither
+// architect's topic. The ordinary retro of an open pull request has none of those clauses or topics.
+// Both tasks retain their opening, steps and pull request number.
+func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -134,25 +133,26 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t 
 			if owner := architectTopic(t, "LEGION-209"); strings.Contains(task, owner) {
 				t.Fatalf("the retro task names %s, the owning architect's topic:\n%s", owner, task)
 			}
-			root := architectTopic(t, "LEGION-208")
-			if tc.merged && !strings.Contains(task, root) {
-				t.Fatalf("the retro task of an open issue whose pull request merged names no %s, the root architect's topic:\n%s", root, task)
+			if root := architectTopic(t, "LEGION-208"); strings.Contains(task, root) {
+				t.Fatalf("the open issue's retro task names %s, the root architect's topic:\n%s", root, task)
 			}
-			if !tc.merged && strings.Contains(task, root) {
-				t.Fatalf("the retro task of an open issue whose pull request is open names %s, want the ordinary retro task:\n%s", root, task)
+			for _, clause := range []string{openMergedFindingsClause, pendingSiblingClause} {
+				if got := strings.Contains(task, clause); got != tc.merged {
+					t.Fatalf("the retro task contains the selected findings clause: %t, want %t:\n%s", got, tc.merged, task)
+				}
 			}
 		})
 	}
 }
 
 // The findings clause holds of the issue's own merge alone, which put its work on the base
-// already (findingsClause). A pull request that merged into another issue's branch
+// already (openMergedFindingsClause). A pull request that merged into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, so its retro is the ordinary
-// one, and its task names no architect's topic. The control is the same issue whose pull request
-// merged into main, whose retro task names the root architect's. Both merge in testing, after the
-// implementer's move on, which no merge into another issue's branch lets the issue make
-// (record.LetsImplementationMove), and walk on from there to the retro by the moves walkTo makes
-// (retroRig.walkTo, which starts its walk at implementing).
+// one, with no such clause. The control is the same issue whose pull request merged into main,
+// whose retro task carries the clause. Neither task names the root architect's topic. Both merge
+// in testing, after the implementer's move on, which no merge into another issue's branch lets the
+// issue make (record.LetsImplementationMove), and walk on from there to the retro by the moves
+// walkTo makes (retroRig.walkTo, which starts its walk at implementing).
 func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNamesNoRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -185,10 +185,13 @@ func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNames
 			if len(retro) != 1 {
 				t.Fatalf("starts of the grandchild's retro = %+v, want one", retro)
 			}
-			root := architectTopic(t, "LEGION-208")
-			if names := strings.Contains(retro[0].Task, root); names == tc.stacked {
-				t.Fatalf("the retro task of an issue whose pull request merged into %s names %s, the root architect's topic: %t, want %t:\n%s",
-					tc.base, root, names, !tc.stacked, retro[0].Task)
+			if root := architectTopic(t, "LEGION-208"); strings.Contains(retro[0].Task, root) {
+				t.Fatalf("the retro task of an issue whose pull request merged into %s names %s, the root architect's topic:\n%s",
+					tc.base, root, retro[0].Task)
+			}
+			if has := strings.Contains(retro[0].Task, openMergedFindingsClause); has == tc.stacked {
+				t.Fatalf("the retro task of an issue whose pull request merged into %s carries the findings clause: %t, want %t:\n%s",
+					tc.base, has, !tc.stacked, retro[0].Task)
 			}
 		})
 	}

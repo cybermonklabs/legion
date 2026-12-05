@@ -114,7 +114,12 @@ func newLiveProof(t *testing.T, script string) liveProof {
 // on cfg before it boots: nothing here reads more of it than the project and the store.
 func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	t.Helper()
-	cfg := workflowConfig(t, natsURL)
+	return newLiveProofWithConfig(t, workflowConfig(t, natsURL), true)
+}
+
+// newLiveProofWithConfig keeps an existing notification stream when createStream is false.
+func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream bool) liveProof {
+	t.Helper()
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
 	p.cfg.DispatchURL = p.board.url
 	envoyServer := httptest.NewServer(p.notices)
@@ -125,8 +130,10 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	if p.project, err = claim.ProjectToken(cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	p.js = workflowJetStream(t, natsURL)
-	testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	p.js = workflowJetStream(t, cfg.NatsURLs[0])
+	if createStream {
+		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	}
 	ctx := context.Background()
 	if p.st, err = store.Open(ctx, p.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
@@ -195,9 +202,70 @@ func (p *liveProof) issue(key string) api.Issue {
 	return issue
 }
 
+// subjectRepoOf formats a GitHub "owner/name" repository as Envoy and the daemon's GitHub
+// consumer filter spell it: owner and name as two dot-separated segments, every dot inside a part
+// turned into "_", and case preserved.
+func subjectRepoOf(repo string) string {
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok {
+		return strings.ReplaceAll(repo, ".", "_")
+	}
+	return strings.ReplaceAll(owner, ".", "_") + "." + strings.ReplaceAll(name, ".", "_")
+}
+
 // subjectRepo is liveRepo as a GitHub envelope's subject spells it.
 func (p *liveProof) subjectRepo() string {
-	return strings.ReplaceAll(liveRepo, "/", ".")
+	return subjectRepoOf(liveRepo)
+}
+
+type recordingJetStream struct {
+	jetstream.JetStream
+	subjects []string
+}
+
+func (r *recordingJetStream) Publish(_ context.Context, subject string, _ []byte, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	r.subjects = append(r.subjects, subject)
+	return &jetstream.PubAck{}, nil
+}
+
+func TestRigGitHubSubjectsMatchDaemonPrefix(t *testing.T) {
+	t.Parallel()
+	// Expected prefixes match internal/intake's githubRepositoryPrefix (consume.go:1576)
+	// with "notifications.github." stripped: owner and name stay cased, dots become "_".
+	cases := []struct {
+		repo       string
+		wantPrefix string
+	}{
+		{repo: "acme/widgets", wantPrefix: "acme.widgets"},
+		{repo: "acme/socket.io", wantPrefix: "acme.socket_io"},
+		{repo: "Acme/Widgets", wantPrefix: "Acme.Widgets"},
+	}
+	for _, tc := range cases {
+		if got := subjectRepoOf(tc.repo); got != tc.wantPrefix {
+			t.Errorf("subjectRepoOf(%q) = %q, want %q", tc.repo, got, tc.wantPrefix)
+		}
+
+		js := &recordingJetStream{}
+		proof := liveProof{t: t, js: js}
+		proof.cfg.Project = "ACME"
+		publishRigPull(&proof, rigGitHubPull{number: 7, branch: "legion/ACME-1", head: "deadbeef", base: "main", repository: tc.repo}, "title", "opened", "ev")
+		wantPull := "notifications.github." + tc.wantPrefix + ".pr.7"
+		if len(js.subjects) != 1 || js.subjects[0] != wantPull {
+			t.Errorf("publishRigPull(%q) published on %v, want [%s]", tc.repo, js.subjects, wantPull)
+		}
+
+		js.subjects = nil
+		rig := &stepRecordsRig{liveProof: proof, githubRepository: tc.repo}
+		rig.publishReviewBy(7, "deadbeef", "APPROVED", "alice", "")
+		wantReview := "notifications.github." + tc.wantPrefix + ".pr.7.review"
+		if len(js.subjects) != 1 || js.subjects[0] != wantReview {
+			t.Errorf("publishReviewBy(%q) published on %v, want [%s]", tc.repo, js.subjects, wantReview)
+		}
+	}
+	var p liveProof
+	if got := p.subjectRepo(); got != "acme.widgets" {
+		t.Errorf("liveProof.subjectRepo() = %q, want %q", got, "acme.widgets")
+	}
 }
 
 // publish puts one Envoy envelope from source on the stream the daemon consumes, and returns its

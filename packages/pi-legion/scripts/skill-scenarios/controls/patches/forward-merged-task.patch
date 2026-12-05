@@ -1,0 +1,32 @@
+diff --git a/packages/daemon/internal/workflow/effects.go b/packages/daemon/internal/workflow/effects.go
+index cd464274f..ecfd1923b 100644
+--- a/packages/daemon/internal/workflow/effects.go
++++ b/packages/daemon/internal/workflow/effects.go
+@@ -1640,12 +1640,10 @@ const (
+ // a held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
+ // the record holds.
+ //
+-// The retro of an issue whose own pull request merged before its retro sends its findings as the
+-// retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
+-// already, so a requirement it finds unmet goes to the tree's root architect rather than back to
+-// a step. A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
+-// of the issue and adds no such clause. A record key that makes no claim token, which only a test
+-// writes, names no architect.
++// The retro of an open issue whose own pull request merged reports an unmet requirement as a defect
++// with report_defect, which starts the issue's next change (openMergedFindingsClause). A merge into
++// another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue and adds
++// no such clause.
+ //
+ // The task is the work as it was composed, with none of the daemon's decorations of a send: the
+ // start that sends it ends a testing task of a parent with the base-merge sentence
+@@ -1701,9 +1699,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
+ 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
+ 	}
+ 	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
+-		if topic, err := rootArchitectTopic(issue); err == nil {
+-			text += findingsClause(topic)
+-		}
++		text += openMergedFindingsClause
+ 	}
+ 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
+ 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",

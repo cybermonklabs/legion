@@ -1,0 +1,1 @@
+ Where any of these four sends the issue back, its `reason` names that cause and each defect you saw beside it, and none of those defects goes to `report_defect`.

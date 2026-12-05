@@ -6,8 +6,8 @@ Where it says to ask a person, a child's own architect sends the question to the
 ## Retro's result
 
 Retro's output is in `skill://legion-retro`, steps 3 to 5.
-When it reports it cannot compute, read or write the pull request body, it is still in its phase:
-answer it on its role topic from the deployment instructions, or open a `dispatch ask` naming the missing instruction.
+If retro cannot compute, read or write the pull request body, it stays in its phase.
+Answer on its deployment-specified role topic, or open a `dispatch ask` for the missing instruction.
 
 ## Accepting
 
@@ -49,22 +49,27 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
-Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.
+Then return to `testing` for the last round as **Owner acceptance** says.
+Return to `implementing` instead if no tester step comes before acceptance.
+In the reason, name the children that closed and the checks that need their code.
 The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
 The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back. Once the children close:
+If the pull request merged before its last round, move nothing back.
+Once the children close:
 
 1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
+
 2. Read each `ci_check` result in `dispatch results`.
+
 3. Post the results in the acceptance comment, then `sign_off`.
 
 ## After your sign-off
 
 The steps after your acceptance in the task run, then retro, then the merger merges the last step's head under the repository's rules; you start none of it.
-A person's request after your sign-off is a requirement of this issue: the role that holds the phase makes the `request_backward_move`.
+A person's request after your sign-off is no defect: write it into a new version of the spec, request its approval, and only the approved version moves the work.
 When the merger reports:
 
 - the issue moved back with `request_backward_move`: you start nothing;
@@ -79,9 +84,11 @@ When the merger reports:
   the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
   The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
 
-- a squash into a base other than the default branch:
-  tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
-  Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
+- the base is another Legion issue's recorded pull-request branch in the same project and repository:
+  the merger waits, whatever that pull request's state.
+  It waits for the base's change to reach the default branch and for this pull request to target it.
+  Start nothing.
+  Other bases merge as usual.
 
 ## A conflicting head
 

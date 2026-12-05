@@ -801,6 +801,7 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 		return reason + fmt.Sprintf(" The change reaches the default branch `%s` only if `%s` carries it there, directly or through later base merges.", issue.DefaultBranch, pr.Base) +
 			" The issue was already done before this merge. Do not write its status."
 	}
+	reason += stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
 	reason += stackedDefaultBranchClause(issue.DefaultBranch, path, checksProduction)
 	if checksProduction {
 		reason += stackedCheckClause(issue.DefaultBranch, path)
@@ -809,6 +810,10 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 		return reason + " " + endRootWords
 	}
 	return reason + " " + endChildWords
+}
+
+func stackedBaseMergeClause(defaultBranch, base string) string {
+	return fmt.Sprintf(" The change reaches the default branch `%s` only with the merge of `%s`, directly or through later base merges.", defaultBranch, base)
 }
 
 // stackedDefaultBranchClause gives the facts that the check clause does not say.

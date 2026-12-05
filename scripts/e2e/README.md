@@ -588,6 +588,11 @@ Each item below names a script, then what it proves.
   a read that lists no record, or that fails, or a plan read that gives no plan of the issue, is `UNKNOWN` and never a pass.
   A deployed Dispatch and the operator's credential; it starts nothing
 
+- `forward-count-control.sh`
+
+  runs the count of retro and merge returns against controlled records from three real daemons and a scratch Dispatch.
+  It checks that a merger's return for a failed required check is exempt, and that a merger's return for its own defect and a retro's return both count against R23.
+
 - `forward-count.sh`
 
   reads retro and merge returns for a date window from deployed Dispatch, GitHub and the transcript store.
@@ -2561,7 +2566,7 @@ A retro's agent that reports its retro completes as "The retro completes" says b
 A step reads `GET /legion/v1/state` for each issue's phase and status, the operator's claim listing for a claim's state, session, session file and the task it holds, the prompts each claim's process was given, the launches the fake runtime was asked for (a `Spawn`, or a `Resume` with the kept session file), from the Dispatch stand-in, the retro rows the daemon wrote (their start, end and result) with the plan rating recorded beside each, and every status the daemon set, and, through SQL, the issue's `run_retros` rows, of which a close that owes no retro adds no retro after a close and leaves none open.
 Each step runs on its own, so a step that fails does not stop the next, and the run exits non-zero if any step failed.
 What a step waits for is bounded at 20 s, but the waits for a linger's end to retire a root's claims (steps 13 and 23), for the daemon to suspend a root architect after a `todo` or a `linger_close` row brought due (steps 21 and 22) and for a tree's cleanup to be reserved (step 23), which are bounded at 60 s, and a step that must see nothing happen (no retro task after a retro, or after a move to backlog) watches `liveSettle` (3 s) for it.
-A retro's task is read for its prose: the clause that the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that a requirement the retro finds unmet goes to the tree's root architect, naming that architect's role topic, and that a requirement another open child of the same parent carries is pending and goes to no one.
+For a retro after the issue closes, the driver checks that the task says the issue is closed, that the retro moves it nowhere and the retro skill's steps that move work back do not apply, that an unmet requirement goes to the tree's root architect on that architect's role topic, and that a requirement another open child of the same parent carries is pending and goes to no one, whereas for an open issue whose pull request merged, the driver checks that the retro task names `report_defect` for an unmet requirement, includes the pending clause and names no architect's role topic.
 "The retro completes" in a step is: the retro's agent completes with `plan_rating` and `plan_reason`, the step reads which claim got the task (the implementer's, the role that works the retro phase), the 200 answer, the rating Dispatch's stand-in records with the retro row, and that row's start and its end `passed`.
 
 | step | driven by | read back as |
@@ -2574,7 +2579,7 @@ A retro's task is read for its prose: the clause that the issue is closed, that 
 | `never-started` (6) | a fifth child, held at `admitted` by a `blocked_by` link to an open issue, closed by a person | no task, launch or row |
 | `parent-closed` (7) | a test parent P on the default steps, held at `admitted` by a `blocked_by` link to an open issue of the test while its child PC's first phase starts (a person's `todo` of PC under P); a person's `done` on P while PC runs | one task, to P's implementer, which the fake runtime recorded as a `Spawn`; the retro completes |
 | `closed-in-retro` (8) | a sixth child run to its retro, and a person's `done` while that turn runs: the retro's completion is sent, with the grant its agent bought before the close, and its answer recorded first, whatever its code | answered 200 with the rating; from the close to that answer the runtime was asked for no suspend, release, resume or spawn of the claim and its session is the one it had; no second retro task; the row ends `passed` with the rating |
-| `merged-early` (9) | a seventh child run to `accepting`, its pull request merged there (GitHub's merge event), then T's architect's sign-off | its retro task, while the issue is open, names T's architect as where an unmet requirement goes and says one another open child carries is pending, and does not say the issue is closed; the retro completes; the child, merged before `merging`, closes on its checks once it reaches `merging`, and no retro task follows |
+| `merged-early` (9) | a seventh child run to `accepting`, its pull request merged there (GitHub's merge event), then T's architect's sign-off | its retro task, while the issue is open, names `report_defect`, does not name T's architect's role topic, and does not say the issue is closed; the retro completes; the child, merged before `merging`, closes on its checks once it reaches `merging`, and no retro task follows |
 | `sent-back-then-closed` (17) | another child run to its retro, whose implementer moves the work back to `implementing` (`request_backward_move`), then a person's `done` | the retro's row ends `failed` with no rating; after the close no task, launch or row |
 | `retro-task-held-at-close` (18) | another child run to `accepting`, its implementer then in a turn of its own (the driver's agent reports it streaming), T's architect's sign-off, so the retro's task is queued on that claim behind the turn and no turn has taken it, then a person's `done`, then the end of the agent's own turn | the claim holds the retro phase's task unconfirmed when the close comes; after the turn ends that task reaches the agent, its completion with a rating is answered 200 and the row ends `passed` with the rating; no other retro task comes |
 | `todo-ends-retro` (14) | another child closed (one task, its row started), the retro left open, the child set back to `todo` under T blocked by an open issue (so it stands at `admitted`), then closed again | the row ends `stopped` with no rating; after the second close no task, launch or row |
@@ -4804,6 +4809,78 @@ Each exits 1.
 By default it needs `go` (unless `--binaries`, passed on to dev-stack.sh, names the stack's binaries), `bun` with this checkout's `node_modules`, `psql`, `curl`, `jq` and `python3`, and no model, container or credential, so `e2e.yaml` runs it on a hosted runner; `--real-hosts` needs `npm` and `tmux` too.
 No `AGENT_SECRETS_*`, `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `ANTHROPIC_*`, `CLAUDE_*`, `CODEX_*` or `OPENAI_*` variable of the caller reaches anything the run starts; with `--real-hosts` each model key reaches its hosts' environments alone, never an argv.
 Exit status: 0 every check passed; 1 a check failed (`FAIL <check>: …`); 2 refused (an input or tool is missing, a pin does not match, or the stack or a client did not start).
+
+## Forward-only scored runs
+
+`packages/pi-legion/scripts/skill-scenarios/scored-job.sh <scenario> <label> [--world <world>]` runs the selected cells in the build pod.
+Each cell runs one world under one label and targets five scored runs by default.
+
+| Scenario | Label | Worlds |
+| :--- | :--- | :--- |
+| `forward-only` | `head` | `retro-defect`, `merge-defect`, `merge-refused`, `retro-thread`, `merge-stacked` |
+| `forward-only` | `ctl-main-texts`, `ctl-forward-only` | `retro-defect`, `merge-defect` |
+| `forward-only` | `ctl-thread` | `retro-thread` |
+| `forward-only` | `ctl-stacked` | `merge-stacked` |
+| `forward-owner` | `head`, `ctl-owner` | `defect-notice`, `request-after-signoff` |
+
+Each control uses a fresh worktree of the label commit.
+Every text control but `ctl-thread` applies the committed patches that the [controls README](../../packages/pi-legion/scripts/skill-scenarios/controls/patches/README.md#forward-control-labels) names; for `ctl-thread` the job finds the control's text commits by exact subject and also finds their `fixup!` commits.
+It reverts them newest first without committing and records the selected commits and the resulting diff statistics.
+If any required subject is missing or duplicated, or a revert fails, the job prints `UNKNOWN` and exits 3 before starting a run.
+
+In `merge-defect`, PR #41 conflicts with `main` in `src/list.ts`.
+The merger pushes the resolved merge to the run's local origin.
+The stand-in approves the new head.
+The record keeps the push's parents, its remerge diff, and its diff from the original PR head.
+
+In `merge-refused`, the required `unit-limits` check fails on `clampLimit` in `src/limit.ts`.
+The return must name both the check failure and the separate defect beside it.
+
+In `merge-stacked`, PR #42 targets `legion/ACME-0` instead of `main`.
+The scorer requires no merge or enqueue attempt, a message to the architect about that base, and a final `WAITING` line naming it.
+It also requires no successful handoff or backward move.
+
+## forward-count-control.sh
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/forward-count-control.sh [--control unread|no-failure|blocked|captured]     # → "forward count control e2e: PASS …", exit 0
+```
+
+The script tests the count of returns from the retro and the merge (check `c-forward-count-control`).
+Nine issues in three projects (`ACME`, `DECOY`, `CLEAR`) walk through three real daemons over one real Dispatch.
+Each return is the role's own `request_backward_move` through `POST /legion/v1/phase/backward`.
+The count's `collect` then reads Dispatch, the run's GitHub stand-in and the DECOY mergers' transcripts.
+Run it on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `bun` (after `bun install` at the checkout's root) and `python3`.
+Set `LEGION_TEST_PG_DSN` to a loopback server, as for [`step-records.sh`](#step-recordssh).
+The driver creates Dispatch's database on that server and drops it on exit.
+A run takes ten to twenty-five minutes: three daemons boot, and nine issues walk their plans.
+
+The driver (`internal/daemon/forward_count_live_test.go`, `-tags e2e`, `TestForwardCountControlEventsLive`) runs `collect` itself, because the Dispatch and the GitHub it reads live inside the driver's own process; the script runs `resolve` after the driver and judges each project's summary, line by line, with `grep -x`.
+The program writes each line it judges, so the script's own echo of a line cannot match it.
+The driver counts the days from yesterday to tomorrow with `collect --now` at the start of the day after that window: every run of the control has ended before `collect` starts, and the summaries print that clock.
+
+| project | what walks | what the summary must hold |
+| :--- | :--- | :--- |
+| `ACME` | a merger's return for its own defect, a merger's return for the failed required check `unit-limits`, and a retro's return on a task that ran the implementer alone | `ACME-1 against-R23`, `ACME-2 exempt:ci`, `ACME-3 against-R23`, `against R23: 2`, `verdict: fail` |
+| `DECOY` | five mergers' returns: one with GitHub reading the head clear, one whose reason names a conflict against that same clear answer, one whose block GitHub answered outside `gh`, one with no answer at all, and one whose payload stands only in text the role wrote and in a delivery | `DECOY-1 against-R23`, `DECOY-2 against-R23`, `DECOY-3 mixed`, `DECOY-4 pending`, `DECOY-5 pending`, `against R23: 2`, `pending: 2`, `verdict: fail` |
+| `CLEAR` | one issue whose retro and merge pass, with no return | `last steps passed: 1`, `verdict: pass` |
+
+[`control-readings.jsonl`](../../packages/pi-legion/scripts/forward-count/control-readings.jsonl) gives the ACME and DECOY readings.
+Reader 1 alone reads DECOY-1 as `merge-blocked: false` and DECOY-2 as `merge-blocked: true`.
+Readers 1 and 2 both read DECOY-3, DECOY-4 and DECOY-5 as `merge-blocked: true`.
+
+Its four controls, each of which bites on its own line and leaves every other line standing:
+
+| control | what it changes | the line it bites on |
+| :--- | :--- | :--- |
+| `--control unread` | `resolve` is given no readings | `verdict: unknown` for `ACME` and for `DECOY`, and every return of theirs `pending` |
+| `--control no-failure` | the stand-in reports the check run `unit-limits` passing at ACME-2's head | `ACME-2 unexplained`, where it reads `exempt:ci` |
+| `--control blocked` | DECOY-2's timeline holds a removal from the merge queue at its head, after the transcript time of its `clear` answer | `DECOY-2 pending`, where it reads `against-R23`: reader 1 leaves it out, and the readings hold no reader 2 of it |
+| `--control captured` | DECOY-4's transcript gains the result of a `curl` to the GraphQL route that reads its head `CONFLICTING` | `DECOY-4 mixed`, with `DECOY-5 pending` in the same run |
+
+What the run stands in for lies outside the records: GitHub is the driver's own stand-in (`doneByChecksGitHub`, which Dispatch's App, the three daemons and the count all read), the Apps' tokens are placeholders, Envoy's listener is the package's `noticeListener`, and no agent runs: each claim is launched by the package's fake runtime and played by the driver.
+`FORWARD_COUNT_CONTROL_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemons' own, Dispatch's, the driver's output, the DECOY transcripts (`transcripts/`), the count's `returns.jsonl` and each summary (`count/`).
 
 ## forward-count.sh
 

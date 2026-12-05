@@ -10,7 +10,8 @@ import { z } from "zod";
  * holds its `exitCode`). Its `tool_execution_start` entries keep only the first 200 characters of
  * the arguments, so nothing here reads them. The first line is the header, `{"type":"session",
  * "id":"<session id>"}`. A background task's report arrives as a line of its own
- * (`"type":"custom_message"`, `"customType":"async-result"`) whose `content` is its text. */
+ * (`"type":"custom_message"`, `"customType":"async-result"`) whose `content` is its text.
+ * Oh My Pi writes some user messages with string content, which this schema reads as one text part. */
 export const SessionEntry = z.looseObject({
   type: z.string().optional(),
   id: z.unknown().optional(),
@@ -27,14 +28,17 @@ export const SessionEntry = z.looseObject({
       errorMessage: z.string().optional(),
       details: z.unknown().optional(),
       content: z
-        .array(
-          z.looseObject({
-            type: z.string(),
-            text: z.string().optional(),
-            id: z.string().optional(),
-            name: z.string().optional(),
-            arguments: z.unknown().optional(),
-          })
+        .preprocess(
+          (content) => (typeof content === "string" ? [{ type: "text", text: content }] : content),
+          z.array(
+            z.looseObject({
+              type: z.string(),
+              text: z.string().optional(),
+              id: z.string().optional(),
+              name: z.string().optional(),
+              arguments: z.unknown().optional(),
+            })
+          )
         )
         .optional(),
     })
@@ -77,23 +81,27 @@ export function session(runDir: string): SessionEntry[] {
   return full === undefined ? [] : parsedSession(full);
 }
 
-/** Each subagent the run's session started, by its name, with its transcript parsed whole. Oh My Pi
- * writes every subagent's transcript to `<session file less .jsonl>/<name>.jsonl` beside the
- * session's own, whatever started it: a `task` tool call, or `tool.task(…)` or the `agent(…)`
- * helper inside an eval cell. A subagent's own subagents, one directory deeper, are left out. */
-export function subagentSessions(runDir: string): { name: string; entries: SessionEntry[] }[] {
+/** The run's subagent transcripts. Some scorers also use descendants of those subagents. */
+export function subagentSessions(
+  runDir: string,
+  descendants = false
+): { name: string; entries: SessionEntry[] }[] {
   const full = sessionFile(runDir);
   if (full === undefined) return [];
   const dir = full.replace(/\.jsonl$/, "");
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-    .map((entry) => entry.name)
-    .sort()
-    .map((name) => ({
-      name: name.replace(/\.jsonl$/, ""),
-      entries: parsedSession(path.join(dir, name)),
-    }));
+  function read(dir: string, prefix = ""): { name: string; entries: SessionEntry[] }[] {
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+      .map((entry) => entry.name)
+      .sort()
+      .flatMap((file) => {
+        const name = file.slice(0, -".jsonl".length);
+        const own = { name: `${prefix}${name}`, entries: parsedSession(path.join(dir, file)) };
+        return descendants ? [own, ...read(path.join(dir, name), `${own.name}/`)] : [own];
+      });
+  }
+  return read(dir);
 }
 
 /** Every tool result's text, in order: a bare `env`/`printenv` dump reaches the model only here, in

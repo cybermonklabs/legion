@@ -25,7 +25,8 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Ask a person only for what needs that person: their authority, their taste or risk appetite, or something only they can give.
 
-- Fix a fault's cause where the cause is, and add no new gate, check or job for it.
+- Fix a fault's cause.
+  Add no gate, check or job for it.
 
 ## 1. Decompose or adopt
 
@@ -87,7 +88,7 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
 
 Where your acceptance is the task's last step, your `sign_off` starts retro; otherwise the pass of the task's last step starts it, or holds a parent before it.
 Never message the implementer to start retro.
-A retro that reports a defect holds its completion until you say whether it moves the issue back, which only retro can do while it holds the phase.
+A retro or a merger reports a defect with `report_defect` and goes on: answer its `defect-reported` notice as your role prompt says.
 A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
 
 ## 6. Acceptance and the merge
@@ -98,7 +99,7 @@ read, against the goal, every check and requirement in `skill://legion-architect
 Run `task(agent="goal-red-team")` as your role prompt says, then `wait` for its report.
 Accept only when a pass stands for every `before_merge` check at the head the step before your acceptance passed, every requirement has a check (with no `before_merge` check, your comment says how each is proven), and none is unmet or read narrower than written:
 post a `dispatch comment` naming each check and its result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
-Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a job held back without its label, which has no pass standing until the implementer adds the label.
+Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a held-back job with no label, a `CONTRIBUTING.md` need: no pass stands until the implementer adds the label and names the need in the body.
 Finding asks, refusals and what follows: `skill://legion-architect/references/acceptance.md`.
 
 ## 7. Close

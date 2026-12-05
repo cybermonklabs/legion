@@ -507,6 +507,7 @@ Dispatch carries the approval over a few changes, which [Documents](/legion/disp
 Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
 A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
+A retro, which returns no task, reports the stale part with `report_defect` instead.
 The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
 The daemon only reads approvals and Dispatch's verdict on them; nothing in Legion approves a spec on a person's behalf, and the approval Dispatch records at your answer is yours, in your name.
 
@@ -751,6 +752,18 @@ When a merge fails, the decision is the merger's, on GitHub's own answer: wait f
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
 repository setting or an App permission only a person can change.
 
+A pull request whose base is the head of another Legion issue's pull request in the same project
+and repository is no merge of the merger's: it merges and enqueues nothing, tells the
+architect which base it waits on, and waits until that base's change is on the default branch and
+the pull request targets it. On a repository that deletes a merged branch, GitHub points the
+pull request at the default branch by itself when the base merges. A merge into such a base made
+all the same, by a person or by a merger of an older release, closes nothing and moves no phase:
+the daemon records the merge and tells the architect that owns the issue (the architect above a
+child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
+and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
+a root, without waiting for the base to merge; the production check, where the project runs one,
+waits for the merge that carries the change to the default branch.
+
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
@@ -841,8 +854,9 @@ Legion tells the owning architect at once, and no role reports them.
 A defect that a role finds after the task's last step passed starts one too: the role reports it
 with the `legion` tool's `report_defect`.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
-The retro's check gate does not change: a `before_merge` check with no pass at the head is a failed
-check, and the work goes back for it.
+The retro moves no work back, for any cause: a `before_merge` check with no pass at the head (but a
+failed `ci_check`, which is the merger's), a requirement it finds unmet and a stale design each go
+to `report_defect` too.
 The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
 Legion first moves to the head of the base that the last pull request merged into.
 It runs the default steps, or the steps of a plan that its owning architect gives for it before its
@@ -920,7 +934,12 @@ Each look's report gives `check_opened_at`, the RFC 3339 opening time its task g
 The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
 `check_opened_at` alone selects a report on that check: without it, `handoff_complete` completes a step, never a look, whatever phase the issue is in.
 A look's task ends when its look ends, and the daemon sends no task of a look that has ended.
-A child set back to `todo` keeps its open check while it runs again, and the check closes as not run when a later merge's check replaces it or when the run leaves with no merge.
+A check stays open when a child re-enters or a root is re-admitted.
+The daemon closes an open check as not run when it starts a next change.
+After re-entry or re-admission, a later merge into the default branch closes the earlier check as not run if it replaces that check.
+Leaving the workflow without such a merge also closes the earlier check as not run.
+If that check's bound comes due during the re-entered or re-admitted run and no look is open, the daemon closes it as not run instead of starting the last look.
+A merge into a stacked base provides a replacement at departure only if a later merge has already brought the change into the default branch.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
@@ -946,7 +965,7 @@ gives the agent its whole budget again. A look that began before a pause of the 
 counts its two hours from the resume, or from its agent's last ready after the resume where that is
 later, and counts nothing while that agent is still starting.
 The whole check is bounded at `production_check_hours` (336, fourteen days, by default), counted
-from its open: the look at that bound is the last.
+from its open: the look at that bound, if it starts, is the last.
 On the last look, a requirement still unobserved is `pending`, which closes the check as not run,
 and the agent writes so on the pull request.
 A requirement observed as not met is a `fail`.
@@ -992,12 +1011,12 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
 the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
 its retro resumes the kept session in a new pod.
 
-The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
-of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
-of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
-root, which puts it to you as one decision. A requirement that another open child of the same
-parent carries is pending and goes to no one. The retro of an open issue whose pull request merged
-sends its findings in the same way.
+The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
+daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
+the architect of the tree's root, which puts it to you as one decision. A requirement that another
+open child of the same parent carries is pending and goes to no one. If the issue is still open but
+its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
+which starts the issue's next change.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

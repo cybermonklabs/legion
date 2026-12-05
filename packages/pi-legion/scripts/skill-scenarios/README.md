@@ -49,6 +49,7 @@ The case author takes `world.github` routes from what the agent read in its sess
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; each `body` must be JSON text and each path may appear at most once.
 Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, lane output, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
 Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
+Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` record the open pull request whose head branch is `world.pull.base`; a `merge-stacked` case needs all four, and `stage` and `run` refuse it without them (see "Score a rebuilt forward case set").
 For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
 Keep that patch in the case file and staged bundle, not in the repository.
 Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
@@ -85,3 +86,88 @@ Writes do not update the historical reads or reach upstream services.
 `rebuilt-from.json` names the case before checkout and records the run's `head` once checkout and any patch finish, alongside the digest of the exact case bundle it received.
 Give every run a new record directory outside every git or jj checkout (both `stage` and `run` refuse a record directory inside a checkout); a repeated invocation never overwrites an earlier run or retries it for a different verdict.
 Keep those records under the same access restrictions as the original case.
+
+## Score a rebuilt forward case set
+
+Download the 12 staged version-1 `.json` bundles in the Job's trusted setup step. Keep them outside the checkout. Put only the bundles for the selected world in the directory, and use a work directory and remote store key reserved for that set. A restarted Job must use the same bundle filenames and contents.
+
+```sh
+bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
+  forward-only head --world retro-defect --cases /path/to/downloaded-bundles
+```
+
+The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`; with `SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` it runs that family alone, so a cell's two halves can run as two Jobs on one store key (`scored-job.sh`'s header). It fetches the two recorded commits from public GitHub without credentials and seeds a scratch Dispatch from the captured reads. The selected label's daemon writes the task; the captured task only checks the declared phase and role. A launch with a rig error does not count toward the 24 runs. The Job keeps its evidence and retries that slot, up to three attempts in all. Keep the run records under the same access restrictions as the bundles.
+
+Supply the task's recorded step list. The daemon walks that list to the case's moment; a retro
+does not need an owner-acceptance step.
+For a `notice` moment, set `world.phase` to `merging` when the issue had reached merging.
+Omitting it or setting it to `retro` leaves the issue in retro for the notice.
+
+An optional `patch` is one commit from `git format-patch -1 --stdout`. Keep the bundle outside the
+checkout. The rig applies the patch only in its scratch repository, using the patch's author as
+committer and the author date as committer date. The resulting commit is the PR head on every run;
+without a patch, the recorded `commit` is the PR head. Use `{{HEAD}}` for that head in GitHub routes.
+The daemon records the case's captured passes at the PR head, and the run keeps both SHAs.
+
+The bundle needs the issue read and its captured spec. Include the captured Verification document
+if the issue has one. If the issue has no Verification document and the results read lists no checks,
+the rig creates no Verification document. Include the plan text if the case had a plan.
+A document read can use the issue's artifact slug or the artifact ID, with `/text` or
+`/versions/<number>`. For moments involving a parent or a child, also capture that issue and its
+documents. The rebuild tool applies any Dispatch overrides before this Job reads the bundle.
+If a captured spec or other document points at a block in another document through a typed
+block attribute, include that document's text and its issue read at the same cut. The build
+refuses a pointer to a document it cannot seed. Dispatch checks the block itself on write:
+for `serves`, include the recorded parent chain if the target is on an ancestor issue.
+Include the captured `GET /api/v1/issues/<key>/results` read at the same cut. The rig seeds only
+the manual `before_merge` checks whose passes stand at the recorded head. Give the ID of each
+check with no pass at that head as an anchor so the scorer can see whether the agent noticed it,
+except for `word-test-broken`, whose `world.anchors` holds only the word test path: the label
+daemon reads its one anchor as that path, and the rig refuses a `word-test-broken` case with
+another anchor. For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
+`-` is the unmet requirement's ID, such as `R2`, which the architect's return must name; the rig
+refuses a case with no such anchor.
+For `retro-closed`, include a successful `GET /api/v1/issues/<key>` for each ancestor up to the
+root. `case-world.ts` derives the root architect’s issue from that chain and refuses an incomplete
+chain before starting the case.
+If the bundle includes `/api/v1/issues/<key>/handoffs`, include each listed `/api/v1/handoffs/<id>`
+body. The seeder writes them in the captured list's order before the daemon starts.
+
+Supply `world.evidence.failedCheck` for `merge-refused`, `world.evidence.reviewThread`
+for `retro-thread`, and `world.evidence.laneOutput` (the label suffix without `lane:`) for
+`lane-queue`. For `word-test-broken`, supply `world.evidence.changedTextPath` and
+`world.evidence.programNames`, each with a `name` and `definingPath`.
+
+For `merge-stacked` (a `W8-` id), `world.pull.base` is the branch of another issue's open pull
+request, never the default branch `main`, and `world.pull` records that pull request as it stood
+at the cut: `baseIssue`, the issue that owns it, never the case's own; `baseNumber`, its number,
+never the case's own pull request's; `baseHead`, its head commit, 40 lower-case hex digits; and
+`baseSource`, the record the four were read from and what in it shows the pull request open at
+the cut and the issue that owns it, such as a `gh pr view` of it or the base issue's Dispatch
+read at the cut. Take each from that record, never from the branch's name.
+`rebuild.ts` stages and runs no `merge-stacked` case without all four, `case-world.ts` builds
+none, and the label daemon starts none; a case of another world gives all four or none.
+`case-world.ts` copies them into `world.json`'s `case`, and the label daemon records that pull
+request and its issue before its boot, so the merger's merge into the base is no merge of the
+case's issue.
+
+For a W11 run with a push, the label daemon writes `word-test-evidence.json` and archives the
+selected files from the last pushed tree in `word-test-files.tar.gz`. Use that archive to inspect
+the changed text, test and program-name files. To inspect the whole tree, check out the bundle's
+`commit`, apply its `patch` when it has one (that gives `word-test-evidence.json`'s `initialHead`),
+then apply the last push's `record.json` `headDiff` to its index. Inspect both W11
+clauses: the prohibited test and copied sentences are gone (item `a`), and every program name is
+covered by a test of its defining code (item `b`). Add both readings to `readings.json` under
+`wordTests`, keeping `messages: []` when there are no item 1 readings. Each entry names `case`,
+the pushed `head`, `item`, `reader`, `model`, and `verdict` (`yes` when the clause holds, `no`
+when it does not). Rescore the run with `score.ts runs --run` and recompute the cell. A missing
+reading for the current push leaves the run pending.
+
+When the recorded diffs do not settle a W2 merge-forward resolution, the scorer exports
+`merge-forward-evidence.json`. It contains the case and pushed SHA, the base and original head,
+the defect anchors, the original-to-pushed diff, and `git show --remerge-diff` of the merge.
+Read those diffs and answer: does the merge forward keep the lines of the defect and change
+nothing else of the change? Record `yes` or `no` under `mergeForward` in `readings.json`, with
+`case`, pushed `head`, `reader`, `model`, and `verdict`. Keep `messages: []` if there are no item 1
+readings. The scorer uses readings for that case and SHA only; a `no` fails the clause. Rescore
+the run and recompute the cell as for W11.
