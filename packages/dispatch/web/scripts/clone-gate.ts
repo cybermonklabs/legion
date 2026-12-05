@@ -591,7 +591,6 @@ function eventPayload(event: string): { path: string; payload: unknown } | { err
   }
 }
 
-/** HEAD as its own base, for a run that names none; `why` opens the line that says so. */
 function headBase(why: string): Base {
   const done = git(["rev-parse", "--verify", "HEAD^{commit}"]);
   if (done.code !== 0) return { error: `could not read HEAD: ${said("git rev-parse", done)}` };

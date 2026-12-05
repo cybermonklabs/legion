@@ -1742,11 +1742,22 @@ own files.
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read: envoy-go-build compares
-every migration it holds with this run's tree, the range the push landed. A dispatch on
-main without it fails that check, which cannot tell what the run lands. A dispatch on
-another branch without it compares with the branch's merge
-base with main (.github/scripts/edited-migrations-base.sh).
+The commit main pointed at before the push the bypass check read. It has two readers, and a
+change to the input's name or to what the bypass check passes changes both.
+
+- envoy-go-build and text-checks take it through ci.yaml's `with:` and
+  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
+  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
+  push landed. A dispatch on main without it fails envoy-go-build's check, which cannot tell what
+  the run lands. A dispatch on another branch without it compares with the branch's merge base
+  with main.
+- The clone gate of dispatch-ui (packages/dispatch/web/scripts/clone-gate.ts, `baseCommit`)
+  reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not through
+  ci.yaml's `with:`, and compares the head's clone baseline with that commit's, so a bypass
+  push that grew the baseline fails. A dispatch without it, on main or on a branch, compares
+  the head's baseline with itself and passes, printing that the head is its own base: a branch
+  reaches main only through a pull request and the merge queue, where the gate reads the real
+  base.
 
 ## What a newer push cancels, and what is never cancelled
 

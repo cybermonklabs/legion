@@ -9,9 +9,10 @@
  * holds no mark the gate reads.
  *
  * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
- * packages/dispatch and packages/proof-editor are, with a baseline that holds no clone. Every row
- * but the `workflow_dispatch` one takes the head commit as the ratchet's base, so only the scan
- * and the marks decide it.
+ * packages/dispatch and packages/proof-editor are, which starts with a baseline that holds no
+ * clone. Every row but the `workflow_dispatch` one takes the head commit as the ratchet's base, so
+ * only the scan and the marks decide it; that row commits a baseline that grew and reads its base
+ * from the event.
  */
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
