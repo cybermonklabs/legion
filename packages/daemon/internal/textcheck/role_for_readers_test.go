@@ -92,7 +92,6 @@ type roleForReader struct {
 // whatever RoleFor answers at admitted.
 var roleForReaders = map[readerSite]roleForReader{
 	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                       {calls: 1, tests: []string{"TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"}},
-	{file: "internal/admit/admit.go", fn: "promotedRoles"}:                  {calls: 1, tests: []string{"TestReadmissionStartsTheTreesMidPhaseChildren", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:            {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall", "TestTheAdmissionReadsTheRunningDeploymentRole"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}:           {calls: 1, tests: []string{"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine", "TestTheOperatorRetriesADeploymentRolesClaim"}},
 	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}:        {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted", "TestADeploymentRoleReportsWithAVerdictAndACommit"}},
@@ -116,9 +115,10 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/architect_start.go", fn: "writeCarriedPhase"}: {calls: 1, tests: []string{"TestTheArchitectTaskOfEachShape", "TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole"}},
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}:                   {calls: 1, tests: []string{"TestRoleForAnswersEveryPhaseOfPhaseAll"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:            {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted", "TestABackwardMoveToStepNamesWhichStep", "TestADeploymentRoleMovesItsTaskBack"}},
-	// The role the hooks of a task's line work, read on the phases of its steps, its retro and its
-	// merge, which admitted never is (taskWorks).
-	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, tests: []string{"TestTwoTasksOfTwoRolesKeepTheirOwnCounts"}},
+	// The role of the retro and of the merge of a task's line, which admitted never is, beside the
+	// role the plan names for each step of the task, read on the step (taskWorks).
+	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, tests: []string{"TestTwoTasksOfTwoRolesKeepTheirOwnCounts",
+		"TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep"}},
 	// The role of a held task's step at the phase its hold is from, which a retry of a held claim
 	// names its task by (api's heldTaskOfRole); no hold is from admitted.
 	{file: "internal/record/record.go", fn: "HeldTasks"}: {calls: 1, tests: []string{"TestARetryOfAClaimRetriesTheHeldTaskOfItsRole"}},

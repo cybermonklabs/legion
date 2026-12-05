@@ -3971,7 +3971,7 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // phase never runs again.
 //
 // The roles are enumerated as every other sweep of them does, over claim.Roles (the engine's
-// everyClaim), and then the role of the deployment that runs the member's step where one does
+// everyClaim), and then the role of the deployment of each running step of the member
 // (promotedRoles).
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
@@ -4194,16 +4194,17 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 }
 
 // promotedRoles is the roles of member a promotion brings back (startMidPhaseMembers): Legion's
-// six (claim.Roles) and, after them, each role of the deployment that runs a step where member
-// stands, read with the member (record.Issue.RolesAt over record.StandsAt), so the checker of a
-// member at step is started with its phase's work, and the checker of a member held from step
-// comes back with no task, as a role of Legion's that has run on a held member does. A role that
-// no step of the member's runs at the moment is not among them.
+// six (claim.Roles) and, after them, the role of the deployment of each running step of member
+// (record.Issue.Running), in task id order, each once. So the checker of a member at step, or of
+// one task of a member whose other task stands in another phase, is started with its step's work,
+// and the checker of a member held from step comes back with no task, as a role of Legion's that
+// has run on a held member does. A role that no step of the member's runs at the moment is not
+// among them.
 func promotedRoles(member record.Issue) []claim.Role {
 	var running []claim.Role
-	for _, role := range member.RolesAt(record.StandsAt(member)) {
-		if !claim.IsBuiltin(role) {
-			running = append(running, role)
+	for _, step := range member.Running {
+		if !claim.IsBuiltin(step.Role) && !slices.Contains(running, step.Role) {
+			running = append(running, step.Role)
 		}
 	}
 	if len(running) == 0 {
