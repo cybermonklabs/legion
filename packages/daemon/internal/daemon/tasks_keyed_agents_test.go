@@ -92,6 +92,9 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 		t.Fatalf("after the failed review of a, its implementer's step ran again on %s in session %s, want the claim %s and the session %s it ran in first",
 			again.token, again.session, aImplements.token, aImplements.session)
 	}
+	if got, want := r.fileAt(r.lasts["a"], "a.txt"), "the work of task a\nrevision 1\n"; got != want {
+		t.Fatalf("the implementer's work after the failed review of a is %q, want the requested revision %q", got, want)
+	}
 	for _, own := range []walkedStep{aImplements, aReviews} {
 		for _, step := range r.walked {
 			if step.session == own.session && (step.task != "a" || step.phase != own.phase) {
@@ -227,7 +230,7 @@ func (r *tasksRig) branchesOfTasks() map[string]string {
 // whose pane the walk meets as a new one (ended, attach).
 func (r *tasksRig) loseSession(c *stepClaimant) {
 	r.t.Helper()
-	if err := os.Remove(r.local(sessionFile(c.session))); err != nil {
+	if err := os.Remove(r.local(c.issue, sessionFile(c.session))); err != nil {
 		r.t.Fatalf("delete the session file of %s: %v", c.token, err)
 	}
 	r.ended[c.token] = true

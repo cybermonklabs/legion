@@ -199,7 +199,7 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 func (l *taskCopiesLive) inCopy(task string, told toldCopy) {
 	l.t.Helper()
 	if told.branch == claim.IssueBranch(l.key) {
-		on, err := l.git.Try(l.local(told.dir), "git", "rev-parse", "--abbrev-ref", "HEAD")
+		on, err := l.git.Try(l.local(l.key, told.dir), "git", "rev-parse", "--abbrev-ref", "HEAD")
 		if err != nil || strings.TrimSpace(on) != told.branch {
 			l.t.Fatalf("task %s is told the working copy %s of %s, which holds no working copy of that branch in the issue's pod (git answered %q, %v)",
 				task, told.dir, told.branch, strings.TrimSpace(on), err)

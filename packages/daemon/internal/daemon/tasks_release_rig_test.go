@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -38,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -300,7 +302,7 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 			string(token), r.project, key, string(role), session, sessionFile(session), string(state), failures,
 			supervise.HashBootToken("interrupted-"+string(token)), contract, failure)
 		writePrompt(t, r.cfg, token)
-		r.keepSessionFile(session)
+		r.keepSessionFile(key, session)
 	}
 }
 
@@ -369,17 +371,19 @@ func (r *leftIssueRig) queued() []string {
 	return kinds
 }
 
-// meet waits for the daemon's launch of role's claim and plays its pane (attach), answering it.
+// meet waits for the daemon's launch of role's claim and plays its pane. It attaches every launch
+// observed while waiting, so each ready pane lets PodStarts admit the next launch, whatever order
+// the daemon starts the claims in.
 func (r *leftIssueRig) meet(role claim.Role) *stepClaimant {
 	r.t.Helper()
 	token := r.token(role)
-	r.awaitLaunch(token)
-	r.attach()
-	c, ok := r.claims[token]
-	if !ok {
-		r.t.Fatalf("the rig met no pane of %s's launch", token)
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		r.attach()
+		return r.claims[token] != nil
+	}) {
+		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, stepRecordsWait)
 	}
-	return c
+	return r.claims[token]
 }
 
 // resumedInItsSession fails the test unless the boot's first launch of role's claim resumed the

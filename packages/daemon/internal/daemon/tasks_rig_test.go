@@ -12,13 +12,13 @@
 //
 // tasksPod is the fake runtime grown the issue's pod: every launch of an issue goes into the pod
 // of that issue's Sandbox, which the first launch creates, as the Sandbox runtime finds an issue's
-// Sandbox by its name (issueSandboxName), and each create is logged (creates). The pod's disk is a
-// directory of the test (root): the pod's own path of each directory, under sandbox.TreeRoot, is
-// that path under root. The pod's creation makes the issue's clone of the GitHub repository and
-// the issue's working copy (sandbox.WorkspaceDir) on the issue's branch, as the pod's init
-// container does; each adoption of a task's branch makes that task's working copy beside it
-// (workspace.TaskDir), from the branch as GitHub holds it, as the shim's adoption does
-// (shim.adoptionDir), and logs the commit it started at (copies). Every git command in the pod
+// Sandbox by its name (issueSandboxName), and each create is logged (creates). Each issue's pod
+// has a separate directory under root: local maps that issue's pod paths onto its simulated disk.
+// The pod's creation makes the issue's clone of the GitHub repository and the issue's working copy
+// (sandbox.WorkspaceDir) on the issue's branch, as the pod's init container does; each adoption of
+// a task's branch makes that task's working copy beside the issue's (workspace.TaskDir), from the
+// branch as GitHub holds it, as the shim's adoption does (shim.adoptionDir), and logs the commit it
+// started at (copies). Every git command in the pod
 // takes the clone's one lock, as the pod's CloneLock does. The pod's disk holds the session file of
 // each agent (keepSessionFile), and a Resume of a session whose file is not there is refused as the
 // pod's launcher refuses a session no store holds (Resume).
@@ -89,7 +89,8 @@ type tasksRig struct {
 	repo *githubtest.GitRepo
 	// githubURL is the fake GitHub the daemon and the rig's agents call (serveGitHub).
 	githubURL string
-	// root is the pod's disk: the pod's path p is filepath.Join(root, p).
+	// root holds the simulated pods' disks: local maps a path within an issue's pod to its own
+	// directory under root.
 	root string
 	// git runs every git command of the pod and of the repository, under an environment of the
 	// test's own (fixturegit.Isolated).
@@ -207,7 +208,7 @@ func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	architect := r.worker(claim.RoleArchitect)
 	architect.walksSteps.Store(true)
 	architect.turnsAtArrival.Store(true)
-	r.keepSessionFile(architect.session)
+	r.keepSessionFile(r.key, architect.session)
 	return r
 }
 
@@ -323,8 +324,11 @@ func (r *tasksRig) taskDir(branch string) string {
 	return dir
 }
 
-// local is the pod's directory dir on the rig's disk.
-func (r *tasksRig) local(dir string) string { return filepath.Join(r.root, dir) }
+// local maps dir in issue's pod to that pod's disk on the rig's host. Pod paths such as the clone
+// directory and /sessions are shared names, not shared filesystems, across issues.
+func (r *tasksRig) local(issue, dir string) string {
+	return filepath.Join(r.root, "pods", issue, dir)
+}
 
 // tasksPod is the fake runtime grown the issue's pod and the working copies its shims make (the
 // rig's header says how).
@@ -375,7 +379,7 @@ func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 // launch, so the fake records none.
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if file := spec.ResumeSessionFile; file != "" {
-		if _, err := os.Stat(p.rig.local(file)); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {
 			p.mu.Lock()
 			p.refusedResumes = append(p.refusedResumes, string(spec.Claim)+" "+file)
 			p.mu.Unlock()
@@ -419,7 +423,7 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	if err != nil {
 		return err
 	}
-	clone := p.rig.local(located.Clone)
+	clone := p.rig.local(spec.Issue, located.Clone)
 	if err := os.MkdirAll(filepath.Dir(clone), 0o755); err != nil {
 		return err
 	}
@@ -430,7 +434,7 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	if _, err := p.gitLocked(clone, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); err == nil {
 		at = "origin/" + branch
 	}
-	_, err = p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(located.Dir), at)
+	_, err = p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, located.Dir), at)
 	return err
 }
 
@@ -487,14 +491,14 @@ func (p *tasksPod) adoptionDir(token claim.Token, branch string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	clone := p.rig.local(located.Clone)
+	clone := p.rig.local(spec.Issue, located.Clone)
 	if _, err := p.gitLocked(clone, "fetch", "--quiet", "origin"); err != nil {
 		return "", err
 	}
-	if _, err := p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(dir), "origin/"+branch); err != nil {
+	if _, err := p.gitLocked(clone, "worktree", "add", "--quiet", "-B", branch, p.rig.local(spec.Issue, dir), "origin/"+branch); err != nil {
 		return "", err
 	}
-	start, err := p.gitLocked(p.rig.local(dir), "rev-parse", "HEAD")
+	start, err := p.gitLocked(p.rig.local(spec.Issue, dir), "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
 	}
@@ -518,7 +522,7 @@ func (r *tasksRig) inPod(dir string, args ...string) string {
 	r.t.Helper()
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
-	out, err := r.pod.gitLocked(r.local(dir), args...)
+	out, err := r.pod.gitLocked(r.local(r.key, dir), args...)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -784,7 +788,7 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	if spec.ResumeSessionFile != "" {
 		session = strings.TrimSuffix(path.Base(spec.ResumeSessionFile), ".jsonl")
 	}
-	r.keepSessionFile(session)
+	r.keepSessionFile(spec.Issue, session)
 	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: r.key, role: spec.Role,
 		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
 		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
@@ -798,11 +802,11 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	return c
 }
 
-// keepSessionFile writes the file of session (sessionFile) on the pod's disk, as the agent's
+// keepSessionFile writes the file of session (sessionFile) on issue's pod disk, as the agent's
 // harness writes its session.
-func (r *tasksRig) keepSessionFile(session string) {
+func (r *tasksRig) keepSessionFile(issue, session string) {
 	r.t.Helper()
-	file := r.local(sessionFile(session))
+	file := r.local(issue, sessionFile(session))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		r.t.Fatal(err)
 	}
@@ -1056,10 +1060,16 @@ func (r *tasksRig) workStep(c *stepClaimant, step taskStep) {
 	}
 }
 
-// workOf is the files the implementer of task writes: <task>.txt, and, for a and c of a
-// conflicting walk, x.txt with its one line changed.
+// workOf is the files the implementer of task writes: <task>.txt, with a new revision on each
+// implementation after the first, and, for a and c of a conflicting walk, x.txt with its one line
+// changed. The revision follows the implementation steps the walk took, including the current
+// step (take), so a requested change produces new work rather than an empty commit.
 func (r *tasksRig) workOf(task string) map[string]string {
-	files := map[string]string{task + ".txt": "the work of task " + task + "\n"}
+	work := "the work of task " + task + "\n"
+	if attempt := r.took(task, phase.Implementing); attempt > 1 {
+		work += fmt.Sprintf("revision %d\n", attempt-1)
+	}
+	files := map[string]string{task + ".txt": work}
 	if r.conflicting && (task == "a" || task == "c") {
 		files["x.txt"] = "the line task " + task + " wrote\n"
 	}
@@ -1073,7 +1083,7 @@ func (r *tasksRig) workOf(task string) map[string]string {
 func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
-	at := r.local(step.dir)
+	at := r.local(r.key, step.dir)
 	on, err := r.git.Try(at, "git", "rev-parse", "--abbrev-ref", "HEAD")
 	if step.dir == "" || err != nil || strings.TrimSpace(on) != step.branch {
 		t.Fatalf("the implementer of task %s is told the directory %q on %s, which holds no working copy of that branch in the issue's pod (git answered %q, %v)",
@@ -1138,13 +1148,13 @@ func (r *tasksRig) repairJoin(step taskStep) {
 	}
 	// The merge stops at the conflict, which is what the repair is for.
 	r.pod.mu.Lock()
-	_, _ = r.pod.gitLocked(r.local(step.dir), merge...)
+	_, _ = r.pod.gitLocked(r.local(r.key, step.dir), merge...)
 	r.pod.mu.Unlock()
 	lines := ""
 	for _, task := range []string{"a", "c"} {
 		lines += "the line task " + task + " wrote\n"
 	}
-	if err := os.WriteFile(filepath.Join(r.local(step.dir), "x.txt"), []byte(lines), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(r.local(r.key, step.dir), "x.txt"), []byte(lines), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	r.inPod(step.dir, "add", "--all")
@@ -1208,7 +1218,7 @@ func (r *tasksRig) personReviews(number int, state, head string) string {
 func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
-	at := r.local(step.dir)
+	at := r.local(r.key, step.dir)
 	for _, path := range strings.Fields(r.inPod(step.dir, "ls-files")) {
 		content, err := os.ReadFile(filepath.Join(at, path))
 		if err != nil {

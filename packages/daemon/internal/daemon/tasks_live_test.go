@@ -614,7 +614,7 @@ func newLiveTasksRun(t *testing.T, proof liveProof, dispatch *scratchDispatch, i
 		architect := r.workerOf(issue.key, claim.RoleArchitect)
 		architect.walksSteps.Store(true)
 		architect.turnsAtArrival.Store(true)
-		r.keepSessionFile(architect.session)
+		r.keepSessionFile(issue.key, architect.session)
 	}
 	l := &liveTasksRun{tasksRig: r, played: map[string]map[claim.Token]bool{}}
 	l.startWalk(r.issues[0].key, false)

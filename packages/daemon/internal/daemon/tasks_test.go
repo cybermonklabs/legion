@@ -218,7 +218,7 @@ func (r *tasksRig) readsTheJoinedTree(also map[string]string) {
 	r.t.Helper()
 	want := map[string]string{}
 	for _, task := range []string{"a", "b", "c", "d"} {
-		want[task+".txt"] = "the work of task " + task + "\n"
+		want[task+".txt"] = r.workOf(task)[task+".txt"]
 	}
 	for path, content := range also {
 		want[path] = content
