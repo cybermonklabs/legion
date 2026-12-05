@@ -71,13 +71,17 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 	if got, want := (RunRetro{EndedBy: RetroEndReturn}).EndedHow(), "when the merger sent the work back"; got != want {
 		t.Errorf("EndedHow(RetroEndReturn) = %q, want %q", got, want)
 	}
+	if got, want := (RunRetro{EndedBy: RetroEndNextChange}).EndedHow(), "when a next change of the issue started"; got != want {
+		t.Errorf("EndedHow(RetroEndNextChange) = %q, want %q", got, want)
+	}
 }
 
 // The task of a retro of no phase is taken where its issue is out of the workflow, the retro after
-// its close, and where its issue stands in merging at the retro's own run (StandsAt), the retro
-// beside the merge: in merging, or held from it, as a merger whose claim failed or an escalation
-// holds it, which leaves the retro going on. Anywhere else in the workflow it is dropped: back in
-// its steps, held from an earlier step, held for its children, or in a later run.
+// its close, and where its issue stands in merging or verifying at the retro's own run (StandsIn),
+// the retro beside the merge: in merging, or held from it, as a merger whose claim failed or an
+// escalation holds it, which leaves the retro going on, and in verifying after the merge, whose
+// close the retro does not hold. Anywhere else in the workflow it is dropped: back in its steps,
+// held from an earlier step, held for its children, or in a later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
@@ -99,6 +103,8 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"closed, the retro after its close", issue(phase.Done, DoneStatus, 2), true},
 		{"in merging at the retro's run, the retro beside the merge", issue(phase.Merging, "retro", 2), true},
 		{"in merging at a later run", issue(phase.Merging, "retro", 3), false},
+		{"in verifying at the retro's run, after the merge", issue(phase.Verifying, "testing", 2), true},
+		{"in verifying at a later run", issue(phase.Verifying, "testing", 3), false},
 		{"held from merging for a failed worker", heldFrom(phase.Merging, "retro", 2), true},
 		{"held from merging for an escalation", heldEscalated, true},
 		{"held from merging for its children", heldForChildren, false},

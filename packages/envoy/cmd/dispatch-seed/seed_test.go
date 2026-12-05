@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
@@ -238,6 +239,68 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 		t.Logf("%s: %d of %d window rows hold a vector, over %d owners: the %d of them the rule takes of the plan's %d",
 			kind, counted.embedded, counted.windows, counted.owners, counted.takenOwners, len(taken[kind]))
 	}
+}
+
+// seededPairs reads a seeded database: how many (issue, session) pairs main's group by answers over
+// its events (legion's sessionWrote), how many rows issue_sessions holds, how many of them the group
+// by does not hold and how many of the group by's it lacks, first times compared, and how many rows
+// issue_sessions_fill holds.
+const seededPairs = `
+	with stored as (select issue_key, session_id, first_at from issue_sessions),
+	     logged as (select issue_key, actor->>'id' as session_id, min(created_at) as first_at
+	                  from events
+	                 where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null
+	                 group by 1, 2)
+	select (select count(*) from logged), (select count(*) from stored),
+	       (select count(*) from (select * from stored except all select * from logged) extra),
+	       (select count(*) from (select * from logged except all select * from stored) missing),
+	       (select count(*) from issue_sessions_fill)`
+
+// checkSeededPairs fails t where a seeded database owes the issue_sessions fill, or where
+// issue_sessions holds no pair or differs from main's group by over the events the seed wrote. Each
+// failure is an Errorf, so a control's run of it can be held to failing it
+// (explaintest.RequireControlFails).
+func checkSeededPairs(t testing.TB, database *store.Store) {
+	t.Helper()
+	var logged, stored, extra, missing, owed int
+	if err := database.Pool.QueryRow(context.Background(), seededPairs).Scan(&logged, &stored, &extra, &missing, &owed); err != nil {
+		t.Fatalf("read the seeded pairs: %v", err)
+	}
+	if owed != 0 {
+		t.Errorf("issue_sessions_fill holds %d rows after the seed, want none: a database migrated on an empty log owes no fill", owed)
+	}
+	if stored == 0 {
+		t.Errorf("issue_sessions holds no pair after the seed, of the %d main's group by reads from its events", logged)
+	}
+	if extra+missing > 0 {
+		t.Errorf("issue_sessions differs from main's group by over the seeded events: it holds %d rows the group by does not, and lacks %d of the group by's %d",
+			extra, missing, logged)
+	}
+	t.Logf("issue_sessions holds %d pairs; main's group by over the seeded events reads %d", stored, logged)
+}
+
+// TestSeedPopulatesIssueSessionsThroughTheTrigger seeds, at testScale, a fresh database migrated to
+// this head on an empty log (storetest.Open, the state Seed's own migration of an empty database
+// leaves), so 20261204124952 wrote no progress row of the issue_sessions fill: the seed's COPY into
+// events writes every (issue, session) pair through 20261204124951's insert trigger, and no boot of
+// a server on the seeded database has a fill to run. The seed is held to issue_sessions_fill holding
+// no row and to issue_sessions equalling main's group by over events, with more than 0 pairs
+// (checkSeededPairs).
+//
+// Control: a second database, seeded at once beside the first (seedAtOnce), with
+// events_issue_sessions_inserted disabled, holds no pair, and the check must fail it.
+func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
+	t.Parallel()
+	seeded, control := storetest.Open(t), storetest.Open(t)
+	if _, err := control.Pool.Exec(context.Background(),
+		`alter table events disable trigger events_issue_sessions_inserted`); err != nil {
+		t.Fatalf("disable events_issue_sessions_inserted on the control's database: %v", err)
+	}
+	seedAtOnce(t, testScale, seeded, control)
+	checkSeededPairs(t, seeded)
+	explaintest.RequireControlFails(t, "a seed with events_issue_sessions_inserted disabled", "the control",
+		"a seed whose COPY writes the pairs through the trigger from one that writes none", nil,
+		func(tb testing.TB) { checkSeededPairs(tb, control) })
 }
 
 // TestSeedBuildsTermStatisticsOnMainsSchema seeds the shape the measurement protocol's "before"

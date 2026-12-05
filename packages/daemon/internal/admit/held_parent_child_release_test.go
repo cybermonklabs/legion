@@ -64,7 +64,7 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 		"once it has the legion label, and its own architect or a person moves it. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " +
 		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
-		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open. " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}}
 	if got := gateNotices(t, pool, spParent, "retro-held"); !reflect.DeepEqual(got, want) {

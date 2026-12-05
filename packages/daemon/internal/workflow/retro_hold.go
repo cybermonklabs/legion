@@ -47,8 +47,8 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // refusal tells the owner to do about them (holdTexts.retro); and what starts the retro
 // (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
 // children ends with the sentence on a write the daemon has not taken yet and that write's rules
-// word for word (endChildWords), as the pr-merged notice does (waitingForTree); a resting root is
-// a tree of its own, which no status write of this architect ends. It names the retro and the
+// word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
+// is a tree of its own, which no status write of this architect ends. It names the retro and the
 // implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
 // (HeldNotice).
 func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) record.Notice {
@@ -237,9 +237,10 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // phases row, and the pull request. Its start raises its entry and the count of starts of its
 // place (start, which writes its step), not restart, which raises neither, since this act never
 // ran. On the line of the retro beside the merge the merger starts so, or, on a pull request
-// GitHub has already merged, the merge step alone, whose merge then closes the parent where it
-// merged into no other issue's branch (mergeClosesAtMove), and the same release gives the
-// implementer the retro as a task of no phase beside it (giveRetroBesideMerge): the release runs
+// GitHub has already merged, the merge step alone, whose merge the move then takes where it merged
+// into no other issue's branch (mergeClosesAtMove, closeMerged: the parent waits in verifying for
+// its close), and the same release gives the implementer the retro as a task of no phase beside it
+// (giveRetroBesideMerge), which goes on while the parent verifies: the release runs
 // the part of a move it shares with the pass of the last step (startMove). The act is
 // children_done, which the log line names: no row of the table moves a held issue.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {

@@ -57,9 +57,11 @@ func recordAs(t *testing.T, handler http.Handler, issue, session string, body ma
 	return decodeBody[roleAnswer](t, response)
 }
 
-// unnamed is a result body that names no role.
+// unnamed is resultBody with no role.
 func unnamed(check, verdict, commit string) map[string]any {
-	return map[string]any{"check": check, "verdict": verdict, "commit": commit}
+	body := resultBody(check, verdict, commit, nil)
+	delete(body, "role")
+	return body
 }
 
 // named is a result body that names role.
