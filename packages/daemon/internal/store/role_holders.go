@@ -26,6 +26,10 @@ import (
 // (supervise's settleRefusal), so its memory, the store and so Dispatch's set all keep the claim
 // holding its role.
 //
+// A phase worker's entry that moves the step's worker to a different claim queues one too, through
+// the engine's store wrapper that wakes the issue's board lane on commit (workflow's enter,
+// record.Store.EnqueueRoleHolders), so Dispatch's fold reaches the claim that works the step now.
+//
 // The row is keyed by the issue, so it is queued only for an issue of the claim's own project
 // (claim.KeyOfProject): a claim of another project's issue, which the operator's spawn makes under
 // this project's token, queues none, since only that project's daemon runs a row keyed by its
@@ -91,7 +95,10 @@ func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session 
 // this upsert would make due and take the lease of.
 //
 // A claim write that changes a holder calls it in its own transaction (putClaim); the daemon's
-// boot pass and the ready route call it in transactions of their own.
+// boot pass and the ready route call it in transactions of their own. A phase worker's entry that
+// moves the step's worker queues the republication through the record store instead
+// (record.Store.EnqueueRoleHolders), whose engine wrapper wakes the board lane on commit
+// (workflow's enter).
 func EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, project, issue string, nextAt time.Time) (bool, error) {
 	if !claim.KeyOfProject(project, issue) {
 		return false, nil

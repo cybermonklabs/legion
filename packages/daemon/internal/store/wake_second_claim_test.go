@@ -85,7 +85,7 @@ func readWorkerClaimFromPhases(st *Store) {
 	})
 }
 
-// The role's one backstop belongs to the claim that works its step (WorkerClaimReader), so the
+// The role's one backstop belongs to the claim that works its step (OwnsBackstop), so the
 // claim-keyed take-over cancels it only where the named claim is that worker (CancelPodBackstopsOf).
 // Two claims of one issue can hold one role: the implementer's step is worked by a numbered agent
 // `…-implementer-2`, its phases row names it, beside the role's own claim. A take-over that names
@@ -141,7 +141,7 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 }
 
 // A wake cancels the role's one backstop only where the woken claim is the step's worker
-// (WorkerClaimReader, TakePodWake). The implementer's step is worked by a numbered agent
+// (OwnsBackstop, TakePodWake).
 // `…-implementer-2`, the backstop's claim; the role's own claim is a second released claim of the
 // role. A wake of the role's own claim leaves the numbered agent's backstop, and a wake of the
 // numbered agent, the step's worker, drops it. The two wakes are each other's control: the dropped

@@ -252,7 +252,7 @@ func (s *Store) CancelPodBackstopsOf(ctx context.Context, project, issue string,
 			if err != nil {
 				return err
 			}
-			if worker == token {
+			if OwnsBackstop(token, worker) {
 				return CancelPodBackstops(ctx, tx, project, issue, role)
 			}
 		}

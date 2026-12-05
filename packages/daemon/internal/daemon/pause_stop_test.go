@@ -323,7 +323,7 @@ func TestAPauseStopMadeAgainWritesItsRecordsOnce(t *testing.T) {
 }
 
 // The pause's stop arms the open phase worker's backstop for the step's worker alone
-// (store.WorkerClaimReader, the one rule a release's arm and the backstop's cancel read too): where
+// (store.OwnsBackstop, the one rule a release's arm and the backstop's cancel read too): where
 // a numbered agent `…-implementer-2` works the implementer's step, a stop of the role's own claim —
 // a second claim of the role, not the worker — arms none, so the role's one backstop row is not
 // taken by a non-worker claim ahead of the worker that owes the phase. The control is the role-keyed

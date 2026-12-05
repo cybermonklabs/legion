@@ -432,11 +432,12 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return "", err
 		}
 	}
+	worker := issue.WorkerAt(at)
 	if place, ok := w.PlaceOf(at); ok {
 		step, planned := stepOf(w, place)
-		return stepRunsOn(issue, issue.WorkerAt(at), step, planned)
+		return stepRunsOn(issue, worker, step, planned)
 	}
-	return stepClaim(issue, issue.Key, issue.WorkerAt(at))
+	return stepClaim(issue, issue.Key, worker)
 }
 
 // agentOf is the name of the agent that works place on w (record.PlaceAgent, over the plan step
@@ -459,8 +460,8 @@ func stepRunsOn(issue record.Issue, role claim.Role, step record.PlanStep, plann
 }
 
 // entryClaim is the claim role's row names and the agent of the step role enters on w, the walk of
-// issue's run, for an issue that records steps: it reads the step at the place the issue stands in
-// once. token is the claim the step runs on (stepRunsOn, the one rule PlanStep.RunsAsAgent states,
+// issue's run, for an issue that records steps: it reads the step at the place the issue stands in.
+// token is the claim the step runs on (stepRunsOn, the one rule PlanStep.RunsAsAgent states,
 // shared with startAgent), and agent the name that works the place (agentOf, record.PlaceAgent).
 // enter names token on the row (claimNamed yields "" for the role's own), so a claim an earlier
 // step or version left never stays on a row whose step the role's own claim works.

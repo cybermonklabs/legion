@@ -53,6 +53,25 @@ func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
+// seedStepsPlanAt writes version 2 of key's owner plan for its run generation — one task a whose
+// steps are the ones given — and moves that task to running at place, as a run standing at a step of
+// it holds it. The numbered-step seeds (numberedStepIssue, movedWorkerIssue and the merger's)
+// differ only in those steps, that place and the phases row each writes after, so each builds its
+// steps and calls this for the plan and the move.
+func seedStepsPlanAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place record.TaskPlace, steps []record.PlanStep) {
+	t.Helper()
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return records.MoveTask(t.Context(), tx, key, generation, "a", place, record.TaskRunning)
+	})
+}
+
 // reviewRequestsChanges ends key's review round, in reviewing, with a request for changes whose
 // body is changesBody, as the review's settlement moves it (settleRound).
 func reviewRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {

@@ -1312,10 +1312,10 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	// it (record.WorkerClaim), and a completion from another claim of the role is refused as the
 	// step's worker's from the start (intake.StepWorkerFence), not only once the first handoff has
 	// written the claim. The claim a step runs on is the one rule PlanStep.RunsAsAgent states
-	// (entryClaim, which reads the entered step once): a second agent of a role runs its step on its
-	// own numbered claim, and a keyed agent that works a step of another role runs it on that role's
-	// own claim; the row names such a claim (claimNamed), and every other step runs on the role's
-	// own, whose claim the row names none of (claimNamed yields ""). The row's claim is set only
+	// (entryClaim, which reads the entered step): a second agent of a role runs its step on its own
+	// numbered claim, which the row names (claimNamed), and a keyed agent that works a step of
+	// another role runs it on that role's own claim, which the row names none of, as every other
+	// step's run on the role's own does (claimNamed yields ""). The row's claim is set only
 	// where the walk is stored (w.Stored, below): an unstored walk reads no plan step (stepOf
 	// answers none), so the entry leaves the claim the row already holds rather than name one from a
 	// plan it cannot read, and a claim an earlier step or version left never stays on a row whose
@@ -1348,15 +1348,21 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	// issue's role holders, so Dispatch's fold, which picks the holder by works_step, reaches the
 	// claim that now works the step: the publication putClaim queues on a role holder's change
 	// (store's roleHolder) does not see a works_step that this phases write alone moved
-	// (record.WorkerClaim).
-	project, projErr := claim.ProjectToken(issue.Project)
-	if projErr != nil {
-		return 0, "", projErr
+	// (record.WorkerClaim). The before and after read the worker through the one helper (rowWorker),
+	// and a failed read is returned, not dropped. The publication queues through the engine's store
+	// wrapper, which wakes the issue's board lane once tx commits (EnqueueRoleHolders, as
+	// EnqueueDesignGates does through e.store), so Dispatch does not keep the old works_step until
+	// the next outbox sweep.
+	before, err := rowWorker(issue, role, now)
+	if err != nil {
+		return 0, "", err
 	}
-	before, beforeErr := record.WorkerClaim(project, issue.Key, role, rows)
-	after, afterErr := record.WorkerClaimOfRow(project, issue.Key, role, row)
-	if beforeErr == nil && afterErr == nil && before != after {
-		if _, err := store.EnqueueRoleHolders(ctx, tx, project, issue.Key, e.now()); err != nil {
+	after, err := rowWorker(issue, role, row)
+	if err != nil {
+		return 0, "", err
+	}
+	if before != after {
+		if err := e.store.EnqueueRoleHolders(ctx, tx, issue.Key, e.now()); err != nil {
 			return 0, "", err
 		}
 	}

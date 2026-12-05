@@ -2098,6 +2098,9 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // project is the claim project token, the spelling `claims.project` holds, which the caller
 // converts to (the interface's own doc).
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
+	// The own-token expression below (coalesce over the start's claim) is a copy of store's
+	// startOwnTokenSQL: this package cannot import store, so a no-claim start's own token is spelled
+	// here once more, the way the claims table holds it.
 	rows, err := tx.Query(ctx, `with starts as (
 			select o.issue,
 				coalesce(o.payload->>'claim', 'legion-' || lower(split_part(o.issue, '-', 1)) || '-' || lower(o.issue) || '-' || coalesce(o.payload->>'role', '')) as token,
@@ -4490,6 +4493,30 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 		on conflict (issue) where kind = 'design_gates_publish'
 		do update set payload = excluded.payload, lease_token = `+queueAgainLeaseSQL+`
 		where outbox.payload is distinct from excluded.payload`,
+		string(row.Kind), row.Issue, string(row.Payload), row.NextAt); err != nil {
+		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
+	}
+	return nil
+}
+
+// EnqueueRoleHolders writes the one role_holders_publish row of issue: it makes the pending row of
+// that issue due again rather than queue beside it, so one row per issue waits on its board lane,
+// and the executor reads the live set when it runs (the interface's own doc). The unique partial
+// index of 20261116165926_role_holders_publish makes one row per issue the table's rule. A row a
+// lane holds has its lease marked queued again (queueAgainLeaseSQL), so the lane runs it once more
+// with the newer set when its send ends. This writes no wake: only the engine's store wrapper,
+// which holds the board lane, wakes it on commit (daemon's projectRecords.EnqueueRoleHolders). The
+// free store.EnqueueRoleHolders holds this statement too, which package store cannot import record
+// to share, for the claim writes that queue it (store's putClaim).
+func (s *Postgres) EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error {
+	row, err := NewOutboxRow(issue, RoleHoldersPublish{Issue: issue}, nextAt)
+	if err != nil {
+		return fmt.Errorf("enqueue the role-holders publish of %s: %w", issue, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1, $2, $3::jsonb, 0, $4, '')
+		on conflict (issue) where kind = 'role_holders_publish'
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
 		string(row.Kind), row.Issue, string(row.Payload), row.NextAt); err != nil {
 		return fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}

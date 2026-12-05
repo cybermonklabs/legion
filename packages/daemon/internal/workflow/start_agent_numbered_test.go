@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // numberedStepIssue seeds LEGION-208 standing at the implementer's step of a plan `implementer
@@ -22,22 +23,11 @@ func numberedStepIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
 	roles := record.BuiltinDeployment.Roles
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact",
-			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
-		task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2,
-			BlockText: "Build the widget.", State: record.TaskWaiting}
-		steps := []record.PlanStep{
-			{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer),
-				Type: roles[string(claim.RoleImplementer)].Type, Agent: claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)},
-			{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: roles[string(claim.RoleTester)].Type},
-			{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type},
-		}
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "a", stepPlace(1), record.TaskRunning)
+	seedStepsPlanAt(t, pool, root.Key, root.Generation, stepPlace(1), []record.PlanStep{
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer),
+			Type: roles[string(claim.RoleImplementer)].Type, Agent: claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)},
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: roles[string(claim.RoleTester)].Type},
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 3, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type},
 	})
 	return issueOf(t, pool, engine, root.Key), walkSecondAgent(t, root.Key, claim.RoleImplementer)
 }
@@ -113,38 +103,48 @@ func movedWorkerIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.
 	root := stepRoot(t, pool, phase.Implementing)
 	numbered := walkSecondAgent(t, root.Key, claim.RoleImplementer)
 	roles := record.BuiltinDeployment.Roles
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact",
-			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
-		task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2,
-			BlockText: "Build the widget.", State: record.TaskWaiting}
-		steps := []record.PlanStep{
-			{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer),
-				Type: roles[string(claim.RoleImplementer)].Type, Agent: "implementer"},
-			{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type},
-		}
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		if err := records.MoveTask(t.Context(), tx, root.Key, root.Generation, "a", stepPlace(1), record.TaskRunning); err != nil {
-			return err
-		}
-		return records.PutPhase(t.Context(), tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: numbered,
-			StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: stepClock})
+	seedStepsPlanAt(t, pool, root.Key, root.Generation, stepPlace(1), []record.PlanStep{
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer),
+			Type: roles[string(claim.RoleImplementer)].Type, Agent: "implementer"},
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type},
 	})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: numbered,
+		StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: stepClock})
 	return issueOf(t, pool, engine, root.Key), numbered
+}
+
+// republishStore wraps a record.Store and records the issue of each role-holder publication it
+// queues, woken once the queueing transaction commits, as the engine's store wrapper does in the
+// daemon (projectRecords.EnqueueRoleHolders, which wakes the board lane on commit). The test reads
+// woke to tell a publication queued through the wrapper, which wakes the lane at commit, from one
+// queued without that wake.
+type republishStore struct {
+	record.Store
+	woke []string
+}
+
+func (s *republishStore) EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error {
+	if err := s.Store.EnqueueRoleHolders(ctx, tx, issue, nextAt); err != nil {
+		return err
+	}
+	store.OnCommit(ctx, func() { s.woke = append(s.woke, issue) })
+	return nil
 }
 
 // An entry that moves the step's worker between two claims (here from a numbered agent's claim an
 // earlier version left to the role's own that works the step now, record.WorkerClaim) queues a
-// role-holders publication, so Dispatch's fold reaches the claim that works the step now: the
-// publication a claim write queues on a holder change (store's roleHolder) does not see a works_step
-// the phases write alone moved. The control, the republish removed, queues none.
+// role-holders publication through the engine's store wrapper, which wakes the issue's board lane
+// once tx commits (EnqueueRoleHolders, as EnqueueDesignGates does), so Dispatch's fold reaches the
+// claim that works the step now without waiting for the next outbox sweep: the publication a claim
+// write queues on a holder change (store's roleHolder) does not see a works_step the phases write
+// alone moved. The control, the republish queued without the commit wake (store.EnqueueRoleHolders
+// direct), wakes the lane for none.
 func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
+	wrapped := &republishStore{Store: engine.store}
+	engine.store = wrapped
 	issue, numbered := movedWorkerIssue(t, pool, engine)
 	if own := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)); numbered == own {
 		t.Fatalf("UNKNOWN: the numbered claim %s equals the role's own token, so no worker move happens", numbered)
@@ -165,6 +165,9 @@ func TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders(t *testing.T) 
 	if publishes != 1 {
 		t.Fatalf("role-holders publications queued for %s = %d, want 1: an entry that moves the step's worker must republish the role holders", issue.Key, publishes)
 	}
+	if len(wrapped.woke) != 1 || wrapped.woke[0] != issue.Key {
+		t.Fatalf("the board lane woken for the role-holders republish = %v, want [%s] once: the entry queues through the engine's store wrapper that wakes the lane on commit", wrapped.woke, issue.Key)
+	}
 }
 
 // Merging runs no plan step, so entering it takes entryClaim's unplanned branch (stepOf finds no
@@ -178,25 +181,12 @@ func TestEnteringMergingClearsALeftoverClaimOnTheRow(t *testing.T) {
 	root := stepRoot(t, pool, phase.Merging)
 	numbered := walkSecondAgent(t, root.Key, claim.RoleMerger)
 	roles := record.BuiltinDeployment.Roles
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact",
-			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: stepClock}
-		task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2,
-			BlockText: "Build the widget.", State: record.TaskWaiting}
-		steps := []record.PlanStep{
-			{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: roles[string(claim.RoleImplementer)].Type},
-			{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type},
-		}
-		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		if err := records.MoveTask(t.Context(), tx, root.Key, root.Generation, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
-			return err
-		}
-		return records.PutPhase(t.Context(), tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: numbered,
-			Entry: 1, EntryTask: "merge", EntryRaisedAt: stepClock})
+	seedStepsPlanAt(t, pool, root.Key, root.Generation, record.TaskPlace{Kind: record.PlaceMerge}, []record.PlanStep{
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: roles[string(claim.RoleImplementer)].Type},
+		{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: roles[string(claim.RoleReviewer)].Type},
 	})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: numbered,
+		Entry: 1, EntryTask: "merge", EntryRaisedAt: stepClock})
 	issue := issueOf(t, pool, engine, root.Key)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		w, err := engine.walk(ctx, tx, issue)

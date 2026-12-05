@@ -761,8 +761,8 @@ func dropTakenOverWakes(ctx context.Context, tx pgx.Tx, project, issue string, t
 // it out (UnfinishedPodResumesTx). A held wake already pairs with release 0, and this leaves it as
 // it is. A cancel calls this whether the project runs or is paused (CancelIssueRelease).
 //
-// A role whose stop the mark does not record and whose claim a close, a linger or an operator
-// took over is not one of paired. Its wake's start finishes without acting, or waits for an
+// A claim whose stop the mark does not record and that a close, a linger or an operator took over
+// is not one of paired. Its wake's start finishes without acting, or waits for an
 // operator's resume, so the claim takes no first turn from it. A kept resume would then be warned
 // and recorded stuck, and it would refuse the claim's next wake. The cancel deletes that resume
 // instead (dropTakenOverWakes).

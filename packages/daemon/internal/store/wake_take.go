@@ -274,8 +274,8 @@ func startNamesClaim(token string) string {
 // startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built from the start's
 // own row `outbox` the way the claims table holds it (ownTokenSQL over the start's issue, project
 // and role columns): the claim a start that names none is read by, which startNamesClaim and
-// startNamesClaimIn share so the two read one token. It is one fixed string, so it is a const.
-const startOwnTokenSQL = `'legion-' || lower(split_part(outbox.issue, '-', 1)) || '-' || lower(outbox.issue) || '-' || coalesce(outbox.payload->>'role', '')`
+// startNamesClaimIn share so the two read one token.
+var startOwnTokenSQL = ownTokenSQL("lower(split_part(outbox.issue, '-', 1))", "outbox.issue", "coalesce(outbox.payload->>'role', '')")
 
 // startNamesClaimIn is startNamesClaim for any claim of tokens, an SQL expression of a text[]: a
 // start that names no claim is read by the role's own claim among tokens, and only it (ClaimOf),

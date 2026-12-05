@@ -4023,6 +4023,16 @@ type Store interface {
 	// queued again (queuedAgainMark): the lane keeps the row, and its finish frees the row to run
 	// again with the newer set rather than delete it.
 	EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error
+	// EnqueueRoleHolders writes the one role_holders_publish row of issue, due at nextAt. The row
+	// the outbox holds is made due again rather than queued beside it: its next_at moves to the
+	// earlier of the two, and a row a lane holds keeps its lease with queuedAgainMark after it
+	// (queueAgainLeaseSQL), as EnqueueDesignGates' does, so the lane runs it once more with the
+	// live set once its send ends. The payload names the issue alone, since the executor reads the
+	// set when the row runs (RoleHoldersPublish). A phase worker's entry that moves the step's
+	// worker queues the republication through this, the engine's store wrapper waking the issue's
+	// board lane on commit (workflow's enter, daemon's projectRecords), as the claim writes that
+	// change a holder queue their own through the store (store.EnqueueRoleHolders).
+	EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
 	// RoleHolders is the session of each claim of issue that holds its role
 	// (supervise.HoldsRole), by role, that the claim holds (claim_sessions holds every name of it
 	// for that claim): the set a role-holder publication sends.
@@ -4617,8 +4627,7 @@ func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim
 // caller already holds it (handoff and backward pass phaseRowOn, handoffPosition and WorkerClaim
 // pass PhaseRowOf): row.Claim where that row runs a step of the plan (StepTask set) and names a
 // claim of project (claim.Token.Project), the role's own token (claim.NewToken) otherwise. Every
-// reader that holds the role's one row reads the worker through here rather than build a one-row
-// slice for WorkerClaim.
+// reader that holds the role's one row reads the worker through here.
 func WorkerClaimOfRow(project, issue string, role claim.Role, row PhaseRow) (claim.Token, error) {
 	if row.StepTask != "" && row.Claim != "" {
 		if of, ok := row.Claim.Project(); ok && of == project {

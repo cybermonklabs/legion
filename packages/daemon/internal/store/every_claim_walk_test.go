@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -24,7 +25,9 @@ import (
 // every claim it suspended that is still released, stillReleasedClaims), the wake that brings one
 // claim back (TakePodWake records a resume naming the claim), the cancel's read of a release row
 // that names no claim (unrecordedStops reads it as the role's own token, not every claim of the
-// role), and the slot holders' read (HolderClaims keys a start and a wake by claim). A row's
+// role), the slot holders' read (HolderClaims keys a start and a wake by claim), and the finish of
+// a replacement that took a pod a pause held (endTakenPodHold retells the start of each wake still
+// coming back, read by the start's own claim, startNamesClaim). A row's
 // control reads the claim by role — the role's own token alone where the walk must reach a second
 // claim, or every claim of the role where it must leave one alone — under which the walk acts on
 // the wrong set of claims.
@@ -38,6 +41,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"the wake names the second claim of a role it brings back", wakeNamesSecondClaim},
 		{"the cancel leaves a second claim an earlier release left released", cancelLeavesASecondClaimAnEarlierReleaseLeft},
 		{"the slot holders' read gives each claim its own start and wake", holderClaimsReadEachClaimsOwnStartAndWake},
+		{"the finish of a replacement reaches the second claim's held wake", endTakenPodHoldReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
@@ -273,4 +277,77 @@ func holderClaimsReadEachClaimsOwnStartAndWake(t *testing.T) {
 	if b, ok := by[second]; !ok || b.WakeAt.IsZero() || !b.StartQueuedAt.IsZero() {
 		t.Fatalf("the second claim read %+v (found %t), want its own wake and no start: HolderClaims keys a start and a wake by claim, not role", b, ok)
 	}
+}
+
+// endTakenPodHoldReachesSecondClaim seeds two claims of the implementer role — the role's own and a
+// numbered agent's — each with the start of a wake (wakeStartRow), and an open pod_resume of the
+// second claim alone. The finish of an act that took the issue's held pod (FinishPodReplacement
+// through endTakenPodHold) retells the start of each wake still coming back, read by the start's own
+// claim (startNamesClaim over the resume's claim): so it retells the second claim's start, whose
+// resume is open, and leaves the own claim's, whose is not. The role join — a resume read by the
+// start's role, every claim of the role — would retell the own start too, on the second claim's resume.
+func endTakenPodHoldReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	servingReleasedClaim(t, st, claim.RoleImplementer)
+	second := secondAgentClaimToken(t, claim.RoleImplementer)
+	pause, _ := pauseLegion(t, st, pausedAt)
+	stopAndHold(t, st, pause, pausedAt.Add(time.Minute))
+	endPause(t, st, pause.ID, pausedAt.Add(2*time.Minute))
+	r := PodReplacement{Operation: "round", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)}
+	if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+		t.Fatalf("record the replacement: %v", err)
+	}
+	const ownTask, secondTask = "the own claim's wake task", "the second claim's wake task"
+	queueClaimWakeStart(t, st, "", ownTask)
+	queueClaimWakeStart(t, st, second, secondTask)
+	if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+		values (0, 'legion', $1, 'implementer', $2, 'checks', now())`, rootIssue, string(second)); err != nil {
+		t.Fatalf("open the resume of the second claim: %v", err)
+	}
+	if _, err := st.FinishPodReplacement(ctx, "legion", rootIssue, r.Operation, nil, nil, retellHeldWake); err != nil {
+		t.Fatalf("finish the replacement: %v", err)
+	}
+	if task, want := wakeStartTaskOf(t, st, second), retellHeldWake(pods.WakeChecks, "the wake's detail", secondTask); task != want {
+		t.Fatalf("the second claim's wake start task = %q, want %q retold: the finish reaches the second claim, whose resume is open", task, want)
+	}
+	if task := wakeStartTaskOf(t, st, ""); task != ownTask {
+		t.Fatalf("the own claim's wake start task = %q, want %q unchanged: its resume is not open, so the finish leaves it; the role join would retell it", task, ownTask)
+	}
+}
+
+// queueClaimWakeStart queues the outbox start of a wake of the implementer (wakeStartRow) for the
+// root issue, carrying task, and naming token where it is not empty (record.SuperviseRequest.Claim);
+// an empty token queues a start that names no claim, the role's own. queueWakeStart queues one of
+// the role naming no claim with a fixed task; this one names a second claim and takes the task.
+func queueClaimWakeStart(t *testing.T, st *Store, token claim.Token, task string) {
+	t.Helper()
+	if _, err := st.Pool().Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', 'implementer',
+			'generation', 1, 'task', $2::text, 'wakeKind', $3::text, 'wakeDetail', 'the wake''s detail',
+			'claim', nullif($4::text, ''))), 0, now(), '', '')`,
+		rootIssue, task, pods.WakeChecks, string(token)); err != nil {
+		t.Fatalf("queue the wake start of %s naming %q: %v", rootIssue, token, err)
+	}
+}
+
+// wakeStartTaskOf is the task the queued start of the implementer's wake that names token carries;
+// an empty token reads the start that names no claim.
+func wakeStartTaskOf(t *testing.T, st *Store, token claim.Token) string {
+	t.Helper()
+	var task string
+	var err error
+	if token == "" {
+		err = st.Pool().QueryRow(context.Background(), `select payload->>'task' from outbox where issue = $1
+			and kind = 'supervise' and payload->>'op' = 'start' and payload->>'claim' is null`, rootIssue).Scan(&task)
+	} else {
+		err = st.Pool().QueryRow(context.Background(), `select payload->>'task' from outbox where issue = $1
+			and kind = 'supervise' and payload->>'op' = 'start' and payload->>'claim' = $2`, rootIssue, string(token)).Scan(&task)
+	}
+	if err != nil {
+		t.Fatalf("read the wake start of %s naming %q: %v", rootIssue, token, err)
+	}
+	return task
 }

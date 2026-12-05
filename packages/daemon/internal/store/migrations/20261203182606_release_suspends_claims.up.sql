@@ -33,10 +33,8 @@
 -- paragraph (migrations.WayBack), run with every daemon on that database stopped and before the
 -- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. It writes each mark
 -- in flight back as the role each of its tokens names, the token's last part (claim.Token.Cut),
--- and finds the claim of a role by the token it builds from that role. The role a claim stores is
--- not that role where this release moved the claim to the role of the step its key works, or of the
--- production check's look it is started for: it is the role of that step or look, the last part of
--- another claim's token. The way back then drops pod_releases.claims and deletes this migration's
+-- each once, in the order the stops recorded them, since the release before reads the set as roles.
+-- The way back then drops pod_releases.claims and deletes this migration's
 -- version row, which is what makes the version the store reports that release's own again, and is
 -- owed to the roll-forward, which then runs this file again. What the way back costs is the claims
 -- each record named, which the roles it keeps stand for.
