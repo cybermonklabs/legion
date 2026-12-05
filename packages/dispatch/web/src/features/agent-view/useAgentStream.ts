@@ -48,6 +48,7 @@ export type AgentStreamStatus =
 
 export type EarlierTurns =
   | { kind: "unavailable" }
+  | { kind: "waiting"; disabled: true }
   | {
       kind: "page";
       disabled: boolean;
@@ -415,7 +416,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     }
     return controls;
   }, [disabled, history.gaps, loadGap]);
-  const target = historyTopControl(history);
+  const target = historyTopControl(history, replays === 0 && heard.conversation.messages.length > 0);
   const control: AgentHistoryView["control"] =
     target?.kind === "page"
       ? {

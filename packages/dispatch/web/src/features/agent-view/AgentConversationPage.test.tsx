@@ -552,6 +552,31 @@ function userFrame(seq: number, at: number, text: string, dispatchMessageId?: st
   } as const satisfies AgentStreamFrame;
 }
 
+test("the first live turn shows a disabled earlier-turn control until the replay settles it", async () => {
+  const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+    new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
+  );
+  spies.push(read);
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates(),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+
+  const live = userFrame(3, 3, "A turn before the replay");
+  view.frame(live);
+  expect(await thread.findByText("Waiting to check for earlier turns.")).toBeTruthy();
+  expect(thread.getByRole("button", { name: "Load earlier turns" })).toHaveProperty("disabled", true);
+  expect(read).not.toHaveBeenCalled();
+
+  answer(sockets.latest(), [live]);
+  expect(thread.queryByRole("button", { name: "Load earlier turns" })).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
+
 // A person's direct message becomes the session's own user turn, so the session streams it as a
 // user message tagged with its Dispatch id, and Dispatch stores it too. It shows once, where the
 // session took it, and a message another person sent still names its author.

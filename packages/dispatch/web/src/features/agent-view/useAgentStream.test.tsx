@@ -708,8 +708,10 @@ test("a failed native restore leaves a pageable gap before the first new live tu
       { beforeMessageId: "t5", error: false, kind: "gap" },
     ]);
     await act(async () => {});
+    // The tail page adds t6 but does not prove adjacency to t5. The next page does.
     expect(result.current.history.gaps).toMatchObject([
       { beforeMessageId: "t5", error: false, kind: "gap" },
+      { beforeMessageId: "t6", error: false, kind: "gap" },
     ]);
     await act(async () => {
       lastPage.resolve({
@@ -839,6 +841,114 @@ test("a same-session notice clears turns and results, cancels a pending page, an
       "new tail",
     ]);
     expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 1 });
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test.each([true, false])("a duplicate page needs coverage to clear a gap (%s)", async (covered) => {
+  const frames = Array.from({ length: 5 }, (_, i) => turn(`t${i + 1}`, i + 1, i + 1));
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: covered ? frames : frames.slice(-1),
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  });
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: null, frames: frames.slice(0, 4) });
+
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, { earlier: "tail" });
+    liveFrame(second, PLANNER, turn("t5", 5, 5));
+    expect(result.current.history.gaps).toMatchObject([
+      { beforeMessageId: "t5", error: false, kind: "gap" },
+    ]);
+    await act(async () => {});
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["tail"]);
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+    ]);
+    if (covered) {
+      expect(result.current.history.gaps).toEqual([]);
+    } else {
+      expect(result.current.history.gaps).toMatchObject([
+        { beforeMessageId: "t5", disabled: false, error: true, kind: "gap" },
+      ]);
+    }
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("an expired top press resubscribes despite an inline gap and the replay restarts both walks", async () => {
+  const frames = Array.from({ length: 10 }, (_, i) => turn(`t${i + 1}`, i + 1, i + 1));
+  const read = spyOn(api, "getAgentStreamHistory")
+    .mockRejectedValueOnce(new ApiError(503, { code: "STREAM_UNAVAILABLE" }))
+    .mockRejectedValueOnce(new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" }))
+    .mockResolvedValueOnce({
+      earlier: "new before t5",
+      frames: frames.slice(4, 8),
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    })
+    .mockResolvedValueOnce({
+      frames: frames.slice(0, 4),
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    });
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: "old before t5", frames: frames.slice(4, 6) });
+
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    const sub = subscription(second, PLANNER);
+    responder(second, PLANNER, true);
+    await act(async () =>
+      replay(second, PLANNER, { earlier: "old before t9", frames: frames.slice(8) })
+    );
+    expect(result.current.history.gaps).toMatchObject([
+      { beforeMessageId: "t9", error: true, kind: "gap" },
+    ]);
+
+    await act(() => pressEarlier(result.current));
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["old before t9", "old before t5"]);
+    expect(subscription(second, PLANNER)).not.toBe(sub);
+    responder(second, PLANNER, true);
+    await act(async () =>
+      replay(second, PLANNER, { earlier: "new before t9", frames: frames.slice(8) })
+    );
+    expect(result.current.history.gaps).toEqual([]);
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
+      frames.slice(4).map(({ message }) => message.id)
+    );
+
+    await act(() => pressEarlier(result.current));
+    expect(read.mock.calls.map((call) => call[1])).toEqual([
+      "old before t9",
+      "old before t5",
+      "new before t9",
+      "new before t5",
+    ]);
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(
+      frames.map(({ message }) => message.id)
+    );
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
   } finally {
     read.mockRestore();
   }

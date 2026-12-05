@@ -578,13 +578,13 @@ function HistoryPageButton({
 }: {
   disabled: boolean;
   label: string;
-  load: () => Promise<void>;
+  load?: (() => Promise<void>) | undefined;
 }): ReactNode {
   return (
     <button
       className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
       disabled={disabled}
-      onClick={() => void load()}
+      onClick={load === undefined ? undefined : () => void load()}
       type="button"
     >
       {label}
@@ -596,18 +596,22 @@ function EarlierTurnsControl({
   control,
   keepPlace,
 }: {
-  control: Extract<EarlierTurns, { kind: "page" }>;
+  control: Extract<EarlierTurns, { kind: "page" | "waiting" }>;
   keepPlace: () => void;
 }): ReactNode {
   return (
     <div className="pb-2">
-      <p className={`text-sm ${textMutedOnCanvas}`}>Earlier turns are available.</p>
+      <p className={`text-sm ${textMutedOnCanvas}`}>
+        {control.kind === "waiting"
+          ? "Waiting to check for earlier turns."
+          : "Earlier turns are available."}
+      </p>
       <HistoryPageButton
         disabled={control.disabled}
         label="Load earlier turns"
-        load={() => control.load(keepPlace)}
+        load={control.kind === "page" ? () => control.load(keepPlace) : undefined}
       />
-      {control.error ? (
+      {control.kind === "page" && control.error ? (
         <p className={`mt-1 text-sm ${dangerText}`} role="status">
           Could not load earlier turns. Try again.
         </p>
@@ -849,7 +853,7 @@ export function AgentThread({
             {/* One wrapper around everything the viewport scrolls: the hook's `ResizeObserver`
                 measures the viewport's first element child as the transcript's height. */}
             <div>
-              {earlierTurns?.kind === "page" ? (
+              {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
                 <EarlierTurnsControl
                   control={earlierTurns}
                   keepPlace={follow.keepPlaceForPrepend}
