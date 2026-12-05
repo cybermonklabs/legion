@@ -487,6 +487,116 @@ func TestAResumeReadsAgainACommitTheCloneHoldsNow(t *testing.T) {
 	}
 }
 
+// The commit a pull request's tip is read from is a fact of this collection's own reading of
+// the repository: a collector that read a tip from the window's merges alone wrote the pull
+// line of such a pull request naming no commit at all, and left every head of one whose base
+// branch those merges name no commit of unread (readTip). A resume reads such a block again,
+// whichever carrier the directory holds it in, and says why on its standard error: the verdicts
+// the block holds stand in the memo, so no merge is made twice, and the heads gain their
+// readings once the clone holds that commit. The git file and the pair verdicts it leaves are
+// the ones an uninterrupted collection of this window writes.
+func TestAResumeReadsAgainABlockNamingAnotherMergeCommitThanThisCollectionsOwn(t *testing.T) {
+	t.Parallel()
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	for _, carrier := range []struct {
+		name  string
+		holds func(t *testing.T, dir string, blocks []byte)
+	}{
+		{
+			name: "its git record",
+			holds: func(t *testing.T, dir string, blocks []byte) {
+				t.Helper()
+				writeRecord(t, dir, rawPath(CollectGitDir, "acme__repo-1.jsonl"), blocks)
+				removeRaw(t, dir, raw.RawManifestFile, gitFile)
+			},
+		},
+		{
+			name: "its whole git file",
+			holds: func(t *testing.T, dir string, blocks []byte) {
+				t.Helper()
+				writeRaw(t, dir, gitFile, blocks)
+				removeRaw(t, dir, raw.RawManifestFile)
+			},
+		},
+	} {
+		t.Run(carrier.name, func(t *testing.T) {
+			t.Parallel()
+			dirs := t.TempDir()
+			whole, lacked := filepath.Join(dirs, "whole"), filepath.Join(dirs, "lacked")
+			fixture := newFixtureOnADeletedBase(t, whole)
+			if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+				t.Fatalf("the collection whose clone holds every commit: %v", err)
+			}
+			// The same window collected against a clone of the pull requests' heads, which
+			// holds no commit GitHub records a pull request merged as.
+			clone, fetch := cloneOfBranches(t, fixture.clone, "main", "head-10", "head-20")
+			cfg := fixture.cfg
+			cfg.Out = lacked
+			cfg.GitDirs = map[string]string{"acme/repo-1": clone}
+			if _, err := Collect(context.Background(), cfg); err != nil {
+				t.Fatalf("the collection whose clone lacks that commit: %v", err)
+			}
+
+			// Those blocks as the collector that read a tip from the window's merges alone
+			// wrote them, and the operator's fetch of the commit this collection reads it from.
+			blocks := withoutTheMergeCommit(t, readRaw(t, lacked, gitFile), 20)
+			again := filepath.Join(dirs, "again")
+			copyRawDirectory(t, lacked, again)
+			carrier.holds(t, again, blocks)
+			fetch("merge-20")
+			cfg.Out = again
+			cfg.Resume = true
+			var said strings.Builder
+			cfg.Stderr = &said
+			if _, err := Collect(context.Background(), cfg); err != nil {
+				t.Fatalf("the resume of the blocks of another reading: %v", err)
+			}
+
+			read, held := headReading(gitLines(t, filepath.Join(again, gitFile)), 20, fixture.head20)
+			switch {
+			case !held:
+				t.Errorf("the git file the resume wrote holds no reading of the head %s of #20:\n%s",
+					fixture.head20, readRaw(t, again, gitFile))
+			case len(read.Verdicts) == 0:
+				t.Errorf("the resume read the head of #20 against no base commit of its chain, and the clone " +
+					"holds the commit its tip is read from")
+			}
+			if !strings.Contains(said.String(), fixture.merge20) {
+				t.Errorf("the resume said %q, and said nowhere that the block of #20 names another commit than "+
+					"%s, the one it reads that pull request's tip from", said.String(), fixture.merge20)
+			}
+			// The files of the repository an uninterrupted collection of this window writes: the
+			// block read again carries the commit this collection reads the tip from, and the
+			// readings and pair verdicts that rest on it.
+			for _, name := range []string{gitFile, rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl")} {
+				if got, want := readRaw(t, again, name), readRaw(t, whole, name); !bytes.Equal(got, want) {
+					t.Errorf("the %s the resume wrote is not the uninterrupted collection's:\n got %s\nwant %s",
+						name, got, want)
+				}
+			}
+		})
+	}
+}
+
+// withoutTheMergeCommit is the git lines with the commit the pull request's pull line names as
+// the one GitHub records it merged as taken away, as a collector that read a tip from the
+// window's merges alone wrote them.
+func withoutTheMergeCommit(t *testing.T, content []byte, pr int) []byte {
+	t.Helper()
+	var written []byte
+	named := false
+	for _, line := range parseGitLines(t, content) {
+		if line.Kind == raw.GitPullLine && line.PR == pr && line.Pull.Merge != "" {
+			line.Pull.Merge, named = "", true
+		}
+		written = append(written, gitLineBytes(t, line)...)
+	}
+	if !named {
+		t.Fatalf("the block of #%d names no merge commit, so this test proves nothing:\n%s", pr, content)
+	}
+	return written
+}
+
 // Four repositories of the recorded windows were read with no clone given, so every head and
 // base commit of them is an input the window lacks. A resume given a clone of one of them reads
 // it again, whether its readings stand in the git record of a collection a stop ended or in the

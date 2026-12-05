@@ -571,7 +571,7 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, git *cloneReads
 			"that wrote it and no facts of the window", failed, raw.GitError)
 	}
 	if why == "" {
-		if now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks)); len(now) > 0 {
+		if now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks, pullMerges(pulls))); len(now) > 0 {
 			why = fmt.Sprintf("the clone holds %d of the commits it names as ones no clone held, %s among them, "+
 				"which git can read now", len(now), now[0])
 		}
@@ -751,18 +751,21 @@ func gitBlockErrors(blocks []gitBlock) int {
 
 // gitUnreachable is each commit the lines name as one no clone held, sorted and each once: the
 // head of a head-unreachable line, the base commit of a base-unreachable one and, where such a
-// line names no base commit, the commit its pull request merged as, whose first parent is the
-// tip the head's verdicts would have run to (readTip). Most of the commits a recorded window
-// needs and the clones lacked are heads a force push replaced, which refs/pull/<n>/head no
-// longer names and an operator fetches by their sha, so the clone given a collection after that
-// fetch holds them and git can read what rests on them.
-func gitUnreachable(lines []raw.GitLine) []string {
+// line names no base commit, the commit the tip its head's verdicts would have run to is read
+// from, whose first parent that tip is (readTip). That commit is the one this collection reads
+// the pull request's tip from (merges), and the one the lines' own pull line names where this
+// collection reads it from none: what the collection that wrote the lines named is a fact of
+// its reading and not of this one's. Most of the commits a recorded window needs and the clones
+// lacked are heads a force push replaced, which refs/pull/<n>/head no longer names and an
+// operator fetches by their sha, so the clone given a collection after that fetch holds them
+// and git can read what rests on them.
+func gitUnreachable(lines []raw.GitLine, merges map[int]string) []string {
 	var wanted []string
 	merge := ""
 	for _, line := range lines {
 		if line.Kind == raw.GitPullLine {
 			// The one pull line of a block, which every missing line of it is of.
-			merge = line.Pull.Merge
+			merge = cmp.Or(merges[line.PR], line.Pull.Merge)
 		}
 		if line.Kind != raw.GitMissingLine {
 			continue
@@ -780,11 +783,23 @@ func gitUnreachable(lines []raw.GitLine) []string {
 	return slices.DeleteFunc(slices.Compact(wanted), func(sha string) bool { return sha == "" })
 }
 
+// pullMerges is the commit this collection reads the tip of each pull request from, by that
+// pull request, and no member for one it reads a tip from no commit at all (prGit.merge).
+func pullMerges(pulls []prGit) map[int]string {
+	merges := make(map[int]string, len(pulls))
+	for _, pull := range pulls {
+		if pull.merge != "" {
+			merges[pull.number] = pull.merge
+		}
+	}
+	return merges
+}
+
 // gitBlockUnreachable is each commit the blocks name as one no clone held.
-func gitBlockUnreachable(blocks []gitBlock) []string {
+func gitBlockUnreachable(blocks []gitBlock, merges map[int]string) []string {
 	var wanted []string
 	for _, block := range blocks {
-		wanted = append(wanted, gitUnreachable(block.lines)...)
+		wanted = append(wanted, gitUnreachable(block.lines, merges)...)
 	}
 	slices.Sort(wanted)
 	return slices.Compact(wanted)
@@ -925,13 +940,14 @@ func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads,
 		}
 		blocks = nil
 	}
-	now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks))
+	merges := pullMerges(pulls)
+	now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks, merges))
 	failed, again, prefix := 0, 0, 0
 	for _, block := range blocks {
 		switch errs := gitErrors(block.lines); {
 		case errs > 0:
 			failed, again = failed+errs, again+1
-		case len(c.holdsUnreachable(ctx, git, gitUnreachable(block.lines))) > 0:
+		case len(c.holdsUnreachable(ctx, git, gitUnreachable(block.lines, merges))) > 0:
 			again++
 		default:
 			c.takeGitLines(block.lines, kept)
@@ -967,14 +983,18 @@ func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads,
 // fitsPulls says why the blocks are not the first blocks of the git file this collection writes,
 // "" where they are: each block ending at a done line that names this collection's own rule
 // (raw.GitRuleReadHeads), the commits' block first, then the first pull requests of this
-// collection's, in its own order, and a verdict at the heads this collection merges and at no
-// others (readHeads).
+// collection's, in its own order, a verdict at the heads this collection merges and at no
+// others (readHeads), and the commit this collection reads each pull request's tip from
+// (gitNeeds).
 //
 // The rule is what tells a block of a collector that merged every head from one of this
 // collection's where the verdicts alone cannot: a block whose every head is a head a read
 // names, one of them cut short at the bound that collector merged to, holds verdicts where
-// this collection holds verdicts and nowhere else. Reading such a block again costs no merge:
-// the verdicts it holds are git's own (takeVerdictLines).
+// this collection holds verdicts and nowhere else. The merge commit tells a block of a
+// collector that read a tip from the window's merges alone: it names none for a pull request
+// whose base branch those merges name no commit of, and left every head of it unread, where
+// this collection reads the tip from the commit GitHub records it merged as (readTip). Reading
+// such a block again costs no merge: the verdicts it holds are git's own (takeVerdictLines).
 func fitsPulls(blocks []gitBlock, pulls []prGit, reads map[headKey]bool) string {
 	for at, block := range blocks {
 		for _, line := range block.lines {
@@ -995,6 +1015,21 @@ func fitsPulls(blocks []gitBlock, pulls []prGit, reads map[headKey]bool) string 
 			return "the first block it holds is a pull request's and not the base commits'"
 		case at > 0 && (at > len(pulls) || pulls[at-1].number != done.PR):
 			return fmt.Sprintf("its block %d is #%d's, which is no block of this collection's own order", at+1, done.PR)
+		case at > 0 && gitBlockMerge(block) != pulls[at-1].merge:
+			return fmt.Sprintf("its block %d names %q as the commit #%d merged as, and this collection reads that "+
+				"pull request's tip from %q", at+1, gitBlockMerge(block), done.PR, pulls[at-1].merge)
+		}
+	}
+	return ""
+}
+
+// gitBlockMerge is the commit the block's pull line names the pull request as merged as, which
+// the tip its heads are read against is read from (readTip): "" where it names none, and of the
+// commits' block, which holds no pull line.
+func gitBlockMerge(block gitBlock) string {
+	for _, line := range block.lines {
+		if line.Kind == raw.GitPullLine {
+			return line.Pull.Merge
 		}
 	}
 	return ""
