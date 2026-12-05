@@ -103,8 +103,9 @@ export type ArtifactVersionContent = ArtifactVersionText | ArtifactVersionBlob;
  * post that stands unedited, on every other kind, and from a Dispatch older than the fields.
  * `question_document` is the document a `#id` in an ask's, a comment's or a message's
  * `first_line` resolves against for the caller (`refs.ScopeOf`): its id, or null where that text
- * belongs to no document for them. It is absent on a document or a block candidate, whose text is
- * no such record's, and from a Dispatch older than the field.
+ * belongs to no document for them. A document candidate names itself and a block candidate names
+ * null, since a block's text is no reference source's. It is absent only from a Dispatch older
+ * than the field.
  */
 export interface IDCandidate {
   readonly kind: "ask" | "comment" | "message" | "artifact" | "block";
