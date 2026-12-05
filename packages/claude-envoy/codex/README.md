@@ -80,27 +80,47 @@ LEGION_TEST_CODEX=/absolute/path/to/codex \
 Use a new or empty build output directory.
 The proof prints counts and its isolated evidence directory; it contacts no model service.
 
-For the served Chromium proof, use the same driver with the real local listener/Dispatch configuration:
+For the served Chromium proof, the real-stack recovery driver runs the missing, disabled and untrusted cases on its own stack and single browser:
+
+```bash
+LEGION_TEST_CODEX=/absolute/path/to/codex \
+  bun scripts/e2e/envoy-session-recovery.ts head codex-admission
+```
+
+It builds the current checkout's plugin under `TMPDIR`, installs it through the published host's marketplace, and sends from the real live-view composer.
+It asserts the actionable failure while the native PID lives, no accept request or acceptance, no native user row, no inbox/queue handoff, an unchanged native queue revision and no model request for the Send.
+`scripts/e2e/README.md`, “Native Send stop, death and recovery proof”, documents all inputs, selectors, evidence records and cleanup.
+
+To supply a native fixture to a separately served stack and external browser, use the same native driver with the real local listener/Dispatch configuration:
 
 ```bash
 LEGION_TEST_CODEX=/absolute/path/to/codex \
   LEGION_TEST_CODEX_PLUGIN="$TMPDIR/codex-admission-plugin" \
   LEGION_TEST_ENVOY_CONFIG=/absolute/path/to/local-envoy.json \
-  bun packages/claude-envoy/tests/codex-native-admission.ts --served
+  bun packages/claude-envoy/tests/codex-native-admission.ts --served untrusted
 ```
 
+`--served` requires exactly one of `missing`, `disabled` or `untrusted`.
+The fixtures use the same native capability setup as the standalone controls: remove only `UserPromptSubmit`, pass the host `--disable hooks`, or continue at its review without trusting its hooks.
+Standalone duplicate, killed-claim, profile, project-trust and bypass controls are unchanged.
 Keep the command's stdin open.
-The JSON `served-hook-missing-ready` record gives the native session id, PID, transcript, plugin state directory and evidence directory.
-The installed plugin's actual MCP server reads the supplied configuration, registers with the local listener and receives Sends through its production relay and `DispatchClient`; the isolated driver's fake HTTP client is not used in this mode.
-The configuration must enable Envoy and Dispatch and supply their local URLs and credentials, including the local NATS connection or listener relay settings the served stack uses.
-Wait for that session to appear on the served Agents page, open its live view in Chromium and send a unique plain Send.
-Capture the refusal text, the delivery's error outcome, zero accept calls, zero native user rows with that message id, and no inbox or native queue handoff while the reported PID is still live.
-Close stdin only after capturing the browser and HTTP evidence; the driver then checks that the host is still live and stops it.
+The earlier `served-codex-started` record captures the native PID/start identity and evidence path immediately after launch, including if setup later fails.
+The `served-codex-ready` JSON record gives `capability`, `version`, native `sessionId`, `pid` and process `start`, `transcriptPath`, `codexHome`, `stateDirectory`, `installed`, `decisions`, `modelRequests` and `evidence`.
+The installed plugin's actual MCP server reads the supplied configuration, registers with the local listener and receives Sends through its production relay and `DispatchClient`; the isolated driver's fake client is not used in this mode.
+The configuration must enable Envoy and Dispatch and supply their local URLs and credentials, including the stack's local NATS connection or listener relay settings.
+A stack started with `scripts/e2e/envoy-session-delivery.sh --serve` supplies this at `<stack evidence>/sessions/pi/home/.config/legion/envoy.json`.
+Its `serve.json` records the initial session IDs and the banner gives Dispatch's URL.
+The browser must send `X-Dispatch-User: live-delivery`.
+Wait for the fixture's session to appear on the served Agents page, open `/agents/<sessionId>/live`, choose Steer and send a unique plain Send.
+Capture the failure text, failed delivery, zero accept requests, zero native user rows, unchanged native queue revision and no inbox handoff while the recorded native PID/start identity still lives.
+The queue is the published host's `codexHome/queue_1.sqlite` (`queued_items` and `queued_thread_revisions`); inbox/host-handoff evidence is under `stateDirectory/codex-inbox/<sessionId>` and `stateDirectory/turns/<sessionId>.json`.
+Close stdin with EOF only after capturing the browser and HTTP evidence; the fixture checks that its host is still live, then stops it and closes its terminal/model.
+Await fixture exit before stopping the separately owned stack with SIGTERM and closing the external browser.
+The stack drops only its own database.
 
-For the negative control, build the Codex plugin from `f63050977edcb3e6191aead14d7d1e6338accc0b` into a separate empty output directory and run this head's `--served` driver with `LEGION_TEST_CODEX_PLUGIN` naming that old build.
-The driver removes only `UserPromptSubmit` in both cases.
-With the old build, the same served live view must remain on “Waiting for the session to confirm…” while its reported PID lives.
-The parent proof owns the served stack, Chromium, message and HTTP assertions; a fake client or the manual native counts alone do not prove the UI.
+For an external historical control, supply a plugin built from an immutable source archive outside the checkout through `LEGION_TEST_CODEX_PLUGIN`, and select the required native capability with `--served`.
+The parent owns the historical source/build, separate served stack, browser, message and HTTP assertions, and any Waiting screenshot while that native host lives.
+No historical revision or old-head mode is built into this tooling; a fake client or native counts alone do not prove the UI.
 
 
 ```bash

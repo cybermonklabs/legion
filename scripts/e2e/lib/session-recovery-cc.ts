@@ -1,0 +1,79 @@
+import { join } from "node:path";
+import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
+import { type HostProof, requireCondition } from "./session-recovery-host";
+
+export async function claudeRecovery(
+  proof: HostProof,
+  selection: string,
+  model: { held: (marker: string) => boolean; release: (marker: string) => void }
+): Promise<void> {
+  const { host, page, emit, latest, getThread } = proof;
+  await proof.open();
+  if (selection === "all") {
+    const token = `recovery-${crypto.randomUUID()}`;
+    const marker = `${token}-hold`;
+    const first = await proof.send(`hold-evidence-${marker}. Reply ok.`);
+    await waitFor("the Send's actual model step", () => model.held(marker));
+    await waitFor(
+      "the held Send's persisted native user row",
+      () => proof.counts(marker).users === 1
+    );
+    await proof.stop("SIGTERM");
+    const stoppedToken = `recovery-${crypto.randomUUID()}`;
+    const stopped = await proof.send(`${stoppedToken}. Reply ok.`);
+    await proof.start(true);
+    model.release(marker);
+    await proof.once(first, marker);
+    await proof.once(stopped, stoppedToken);
+  }
+  const token = `recovery-rename-${crypto.randomUUID()}`;
+  const id = await proof.send(`/rename ${token}`);
+  await waitFor(
+    "Claude's actual /rename reply to commit",
+    async () => !!(await latest(id)).reply_id
+  );
+  const thread = await getThread(id);
+  const reply = thread.replies.find(
+    (row) => row.author.kind === "session" && row.author.id === proof.session
+  );
+  if (reply === undefined) throw new Error("the /rename reply is not from its addressed session");
+  await page.getByText(reply.body, { exact: true }).waitFor();
+  const metadata = {
+    native: proof.counts(token),
+    replyReportsNoOutput: reply.body === "/rename ran in this session and printed nothing.",
+    replyReportsNotRun: reply.body.includes("was not run:"),
+  };
+  emit({
+    kind: "command-reply-live",
+    host,
+    session: proof.session,
+    id,
+    ...metadata,
+    receipt: await latest(id),
+  });
+  await proof.stop("SIGKILL");
+  await waitFor("the listener to declare the /rename host gone", proof.gone);
+  await page.reload();
+  await page.getByText(reply.body, { exact: true }).waitFor();
+  const after = await getThread(id);
+  requireCondition(
+    after.replies.some((row) => row.id === reply.id) && (await latest(id)).reply_id === reply.id,
+    "the stored /rename reply disappeared after host death"
+  );
+  requireCondition(
+    (await page
+      .locator(`[data-message-id="dispatch:${id}"]`)
+      .getByText(/Not delivered:/)
+      .count()) === 0,
+    "the answered /rename command became not delivered"
+  );
+  await page.screenshot({ path: join(proof.evidence, "screenshots", `cc-${id}-command-gone.png`) });
+  emit({
+    kind: "scenario-complete",
+    host,
+    scenario: "command-with-reply",
+    id,
+    ...metadata,
+    receipt: await latest(id),
+  });
+}

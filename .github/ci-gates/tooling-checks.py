@@ -32,6 +32,9 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
                                                                  "compiles daemon-pane.ts, which `scripts/e2e/plan-pointer-drive.ts#workerPane` imports"),
     ("packages/envoy-client/test/fake-dispatch.ts", f"`scripts/e2e/lib/agent-replay.test.ts#startFakeDispatch` imports it by path, and "
                                                     f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that test"),
+    ("packages/envoy-client/test/subscribe-answer.ts", "`packages/pi-shared/test/omp-harness.ts#deliveryFor` imports it, and "
+                                                     f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles "
+                                                     "omp-harness.ts through `scripts/e2e/envoy-session-recovery.ts#ownMessages`"),
     ("packages/envoy-client/test/keyed-layer.ts", "`scripts/dispatch/__tests__/moved-approval-production-check.test.ts#keyedLayer` "
                                                   f"imports it by path, and {at(TOOLING_JOB, 'Typecheck the Dispatch census script')} "
                                                   "compiles that test"),
@@ -41,6 +44,10 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("packages/pi-shared/src/**", "packages/claude-envoy's build bundles it; scripts/sessions and scripts/dispatch typecheck against it; "
                                   "`scripts/e2e/completion-head.ts#paneHandoffReport` imports packages/pi-shared/src/handoff-record.ts, "
                                   f"which {at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles"),
+    ("packages/pi-shared/test/omp-harness.ts", "`scripts/e2e/envoy-session-recovery.ts#ownMessages` imports it, and "
+                                             f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles that driver"),
+    ("packages/pi-shared/test/omp-natives.ts", "`packages/pi-shared/test/omp-harness.ts#linkOmpNatives` imports it, and "
+                                             f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles omp-harness.ts"),
     (".github/actions/install-changie/**", at(TOOLING_JOB, "./.github/actions/install-changie")),
     (".github/ci-tools.yaml", "`.github/actions/install-changie/action.yml#ci_tools_field` and `.github/actions/install-changie/action.yml#ci_tools_fetch` installs the tarball of the changie row, "
                               "or of changie-aarch64 on an arm64 runner"),

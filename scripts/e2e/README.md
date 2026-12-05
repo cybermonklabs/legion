@@ -4750,116 +4750,130 @@ Do not edit the script while a run is going: bash reads it as it runs.
 
 ### Native Send stop, death and recovery proof
 
-`envoy-session-recovery.ts` drives the served stack with one Chromium browser and real Oh My Pi and Claude Code processes.
-It carries the original held-model-step stop/resume reproduction: the already-written Claude Send stays one native user row with no card, and a second Send published while stopped arrives once after resume.
-It then holds actual accept and slash-refusal HTTP requests in a loopback reverse proxy.
-Claude receives an unknown slash command.
-Oh My Pi receives `/record`, whose built-in has only a terminal handler at the `.omp-pin` revision.
-The host's `sendUserInput` returns `terminal-only` before it can submit that command as a prompt.
-An unknown Oh My Pi command is not a valid refusal input because the host can send it to the model.
-Once the refusal's reply request is held, the driver rejects a native user row or written receipt before it kills the host.
-It checks Oh My Pi's message tag against the stored message ID and Claude's row against the synthetic body token.
-It checks again after death, before any expiry wait.
-For each host it sends from the live-view composer, sends SIGTERM during accept and releases that accept only after the process exited, and sends SIGKILL while a slash refusal's reply is held.
-The reply is dropped rather than committed after death.
-Both no-resume cases must persist as unconfirmed and show the live-view not-delivered and late-resume warning.
-The accept-death case sends the same synthetic text as a new stored message to a genuinely new session, not a same-message Retry.
-The driver also resumes each host before and after the bound, checking one native row, no card, real write receipts, the live-view transition and drained session-consumer acknowledgements.
-A DOM observer rejects any not-delivered transition in the before-bound case.
-On the head only, a fresh unknown Oh My Pi slash is also sent as a positive prompt case.
-It must finish with one native user row, no card and a written receipt.
-After the native assistant turn finishes, the driver waits for the listener's `last_seen` to advance through a real heartbeat and rejects any stored reply to that slash.
-The head also sends Pi's `/whoami`, which completes without output.
-It requires a positive written receipt and a delivered notice before it kills the host.
-After SIGKILL and the listener's `gone` response, a browser reload must still show that command as delivered.
-The native transcript must contain no added user row or card, and Dispatch must contain no reply.
-Claude's `/rename <generated name>` probe requires its stored reply to remain visible after host death.
-Its records include `replyReportsNoOutput` and `replyReportsNotRun`, so the evidence states what the actual host answered.
+`envoy-session-recovery.ts head` drives the current checkout's served stack with one Chromium browser and real Oh My Pi, Claude Code and published Codex processes.
+The driver owns the stack, HTTP holds, browser, replacement processes and cleanup.
+`lib/session-recovery-host.ts` holds the shared host operations and death/resume windows; `lib/session-recovery-cc.ts`, `lib/session-recovery-pi.ts` and `lib/session-recovery-codex.ts` hold the host-specific scenarios.
+There are no historical-build modes or pinned revisions in this proof.
+Pre-fix runs remain recorded evidence, not a permanent runtime feature.
 
-Run these two commands separately from the authoritative checkout; the pod already supplies `TMPDIR`, `LEGION_TEST_PG_DSN` and the model gateway's `ANTHROPIC_BASE_URL` and key file.
-No copy of a sessions database is needed.
-Model markers, immutable source archives and evidence remain under a fresh directory in `TMPDIR`.
-The driver reuses caller-supplied `GOCACHE`, `GOMODCACHE` and `BUN_INSTALL_CACHE_DIR`; otherwise it creates those caches in its evidence directory.
-Readiness comes from the harness's atomic `serve.json`, which records the actual child PIDs, start identities and session IDs after setup.
-The harness records each process's start identity immediately after creation, not during cleanup.
-The driver accepts those recorded identities only after it validates the initial hosts' run-specific arguments.
-It records each replacement process's identity immediately after creation and checks that identity again when the host registers.
-The owned harness starts under `setsid`, and the driver waits until its recorded PID leads both its session and process group.
-Freezing that harness cannot stop a member of the controller's process group.
-The driver and harness signal through `lib/process-tree.sh`'s `signal_group` or `freeze_if`, held to each recorded start identity.
-An ended process, a zombie or a reused PID receives no termination signal.
-Neither script searches a pod-wide process list or adopts a process found during cleanup.
-The driver closes the persistent browser context itself, even when Playwright exposes no `Browser`.
-Cleanup attempts every close even if one fails, then reports the original proof error together with any cleanup errors.
-The harness finishes teardown with its saved exit status even if another SIGINT or SIGTERM arrives.
-The shared proof wait uses one whole-run guard, `LEGION_PROOF_DEADLINE_MS` (epoch milliseconds, default one hour from launch), not a separate timeout for each readiness condition.
+The original held-model-step Claude reproduction sends a person's Send, stops the host after its native user row exists, publishes another Send while it is stopped, and resumes it.
+Both Sends must appear once as native user rows, with no card, written receipts and drained consumer acknowledgements.
+For both Claude and Pi, four more windows hold actual HTTP requests at a loopback reverse proxy:
 
-```sh
-cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts head
-cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts baseline
-```
+- `accept-never`: SIGTERM while accept is in flight, commit that accept only after process death, never resume that session, and require Dispatch's unconfirmed outcome and the live-view not-delivered/late-resume notice.
+  Then send the same synthetic text as a new stored message to a genuinely new session, and require one native row.
 
-The baseline is pinned to `2dcdc1fc374ac81ef626755519de2fc1f4b8cfa2`.
-That invocation uses `--build-from` **and** `--dispatch-from-build`, so the listeners, bridge, plugins, Dispatch server and web app really precede the fix.
-It requires the native Claude Send to appear as a user row and a card after stop/resume, and requires each accept/reply death window to remain accepted without a reply or failure past the same local bound.
-An unsupported route, failed import or zero selected tests fails the driver; none counts as a negative control.
-The added command cases also have narrow selectors:
+- `slash-never`: hold the actual slash-refusal reply, reject any native user row or written receipt before SIGKILL and again after death, drop the reply, and require the same bounded unconfirmed outcome.
+  Claude receives an unknown slash command.
+  Pi receives `/record`, whose built-in has only a terminal handler at `.omp-pin`; unknown Pi slash text is a prompt, not a refusal input.
+
+- `before-bound`: resume after the held accept commits and before expiry, require one native row, no card and a written receipt, and reject any not-delivered DOM transition.
+
+- `after-bound`: wait for the persisted unconfirmed outcome and its visible warning, resume, and require one native row and a written receipt that removes the warning.
+
+Pi's separate unknown-slash prompt must finish with one native user row, no card and a written receipt.
+After its assistant turn finishes, a real heartbeat must advance the listener's `last_seen`, with no false interruption reply stored.
+Pi's `/whoami` must complete without output, acquire a written receipt and show delivered while live.
+After SIGKILL, the listener's `gone` response and a browser reload, it must still show delivered, with no added native user row, card or fabricated reply.
+Claude's `/rename <generated name>` must retain its stored reply visibly after host death.
+Its evidence includes `replyReportsNoOutput` and `replyReportsNotRun`, so it records what the actual host answered.
+All these scenarios remain in `all`.
+
+The same browser and stack then drive three live Codex 0.154.0 cases: `UserPromptSubmit` missing, disabled and untrusted.
+The driver builds this checkout's Codex plugin under its evidence directory and runs the native admission driver's served fixtures serially.
+Each fixture installs that plugin through the published host's own marketplace commands.
+The installed MCP plugin registers with the production listener relay and uses the real `DispatchClient`; its isolated fake-client router is not used as browser evidence.
+The browser sends a unique plain Send and requires the explicit failure explaining that it did not reach the agent and how to enable and trust `UserPromptSubmit` in `/hooks`, while the recorded native PID still lives.
+It requires no acceptance or accept request, no native user row, no marked inbox file or durable host-queue handoff, no change in the published host's native queue revision, and no new model request for that session.
+The untrusted fixture chooses to continue without trusting at the host's own hook-review screen.
+Only model replies and the HTTP hold boundaries are fixtures; no SQL row mutation supplies these assertions.
+
+Run from the authoritative checkout.
+`TMPDIR`, the loopback `LEGION_TEST_PG_DSN`, the model gateway's `ANTHROPIC_BASE_URL` and its key file must be available as for `--serve`.
+`LEGION_TEST_CODEX` is required for `all` and `codex-admission` and must name the real absolute published 0.154.0 executable, not a shim.
+No copy of a sessions database is needed: the stack and the final Go fixture each create and drop their own database.
+The driver reuses caller-supplied `GOCACHE`, `GOMODCACHE` and `BUN_INSTALL_CACHE_DIR`; otherwise the stack uses caches under its evidence directory.
+Keep caller-supplied caches, installations and toolchains under `TMPDIR`.
 
 ```sh
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts head all
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts head command-completion
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts head silent-command
-cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts receipt-baseline silent-command
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts head codex-admission
 ```
 
-`command-completion` runs Claude's reply probe and Pi's silent command case.
-`silent-command` runs only Pi's added case.
-Both selectors omit the earlier browser cases and final Codex check, which remain in the default `all` run.
-The `receipt-baseline` mode builds the complete served stack from `788189e8ec62ae94aeca69ce19c765d5a5eea303`.
-It records `/whoami` while live, then waits for the listener's `gone` response and Dispatch's unconfirmed outcome.
-It must exit nonzero at the final stays-delivered assertion, not at setup or a missing test.
-The original `baseline` mode and its pinned revision remain unchanged.
+Omitting the selector after `head` selects `all`.
+`command-completion` runs only Claude's reply probe and Pi's silent command.
+`silent-command` runs only Pi's silent command.
+`codex-admission` runs only the three live served Codex cases.
+All selections use the same stack/browser owner; focused selections omit the other scenarios and the final Codex slash check, not stack setup.
 
-The hybrid model forwards only the harness's initial subscription/role setup to the configured gateway, because Claude Code's deferred MCP tools need its real ToolSearch setup.
-Later responses are local, with the original held-step markers released by an explicit condition rather than a fixed readiness delay.
+The hybrid model forwards only the stack's initial subscription/role setup to the configured gateway, because Claude's deferred MCP tools need its real ToolSearch setup.
+Later responses are local; explicit conditions release held steps, never a readiness sleep.
 The model never reads a key or logs requests.
-The Oh My Pi wrapper removes only `--no-ui`, as in the original reproduction.
-Neither resumed host receives an extra user prompt.
+The Oh My Pi wrapper removes only `--no-ui`.
+Neither resumed host receives an extra prompt.
 A fresh Claude session gets an initial prompt so it can register.
-A fresh Oh My Pi session gets a separate `recovery-bootstrap-<uuid>` native prompt before any tested Send, because Pi does not persist an empty session.
-The driver waits for that bootstrap's terminal `agent_end` and its real session file containing the bootstrap user message followed by a successfully finished assistant message.
-Only then does it open the live-view composer and begin the accept-in-flight stop/resume case; the tested Send is not the bootstrap.
+A fresh Pi session gets a separate `recovery-bootstrap-<uuid>` native prompt before any tested Send, because Pi persists no empty session.
+Its terminal `agent_end` and real session file must contain the bootstrap user row followed by a successfully finished assistant row before the tested Send starts.
 `SESSION_DELIVERY_OMP` selects an absolute real Oh My Pi executable, and `SESSION_RECOVERY_CHROMIUM` may select another Chromium executable (default `/usr/local/bin/chromium`).
-If the worker image's `/opt/omp/bin/omp` predates `.omp-pin`, install the exact `.omp-pin` revision under `TMPDIR` and pass its real absolute executable as `SESSION_DELIVERY_OMP` for both invocations.
-Use the installed executable, not a mise shim: the harness isolates each host's home and configuration.
-This override changes no global tool path, authentication or shared configuration.
+If `/opt/omp/bin/omp` predates `.omp-pin`, install that exact revision under `TMPDIR` and pass its real executable as `SESSION_DELIVERY_OMP`.
+This changes no global tool path, authentication or shared configuration.
 
-The driver sets the existing local test inputs to live window `10s`, gone horizon `30s`, listener reap interval `1s`, and host heartbeat `1000ms`.
-The harness passes the first two through `isolated_exec` to **both** listeners and Dispatch, and the reap interval to both listeners.
-These are run-local settings, not a second timeout: production defaults remain five minutes, one hour and one minute, and the harness's ordinary heartbeat remains `10000ms`.
-The deadline assertion waits for the persisted outcome; the baseline assertion observes accepted-without-word past acceptance plus 35 seconds.
+Readiness comes from the stack's atomic `serve.json`, recording the actual PIDs, process start identities and session IDs after setup.
+The driver validates the initial hosts' run-specific arguments before capturing their resume environment.
+It records replacement identities immediately after creation and checks them again at registration.
+The stack and replacements start under `setsid`; signalling uses `lib/process-tree.sh`, held to the recorded start identity, not a pod-wide process search.
+An ended process, zombie or reused PID receives no termination signal.
+The stack owns its original children and database; the driver owns replacements, HTTP servers, NATS connection and persistent browser context.
+Each native served fixture owns its own native child, terminal and local model until the driver closes its stdin and awaits its exit.
+Cleanup releases holds, attempts every close, restores local configs and lets the stack tear down its services and database even after a failure.
+The original proof error remains the thrown cause if cleanup also fails.
+The stack's teardown keeps its saved exit status even if another SIGINT or SIGTERM arrives.
 
-Codex's slash case runs after the browser closes.
-The driver sets `GOFLAGS=-p=1`, `GOMAXPROCS=1`, `GOGC=40` and `GOMEMLIMIT=768MiB` for that Go process and its compiler children.
-This serializes package compilation and sets a Go memory target while the served stack still runs.
-The equivalent narrow invocation from `packages/envoy` is:
+The driver sets run-local heartbeat `1000ms`, live window `10s`, gone horizon `30s` and listener reap interval `1s`.
+The stack passes the windows to both listeners and Dispatch and the reap interval to both listeners.
+Production defaults remain five minutes, one hour and one minute.
+Expiry assertions wait for the persisted outcome.
+`LEGION_PROOF_DEADLINE_MS` is one whole-run guard (epoch milliseconds, default one hour from launch), not a separate timeout per readiness condition.
+
+After the browser closes, `all` also runs the existing Codex slash child-death fixture against real registered Dispatch handlers and isolated PostgreSQL.
+It holds the actual refusal request, kills the router child, expires the stored delivery and recovers exactly one refusal.
+An unsupported route, failed import or zero selected tests fails the driver.
+Its Go process and compiler children use `GOFLAGS=-p=1`, `GOMAXPROCS=1`, `GOGC=40` and `GOMEMLIMIT=768MiB` while the stack remains up.
+The equivalent narrow command is:
 
 ```sh
-DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=1 GOMAXPROCS=1 GOGC=40 GOMEMLIMIT=768MiB go test ./internal/dispatch/api -run '^TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal$' -count=1 -timeout=180s -v
+cd -- "$LEGION_WORKSPACE" && cd -- "$LEGION_WORKSPACE/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" GOFLAGS=-p=1 GOMAXPROCS=1 GOGC=40 GOMEMLIMIT=768MiB go test ./internal/dispatch/api -run '^TestCodexSlashProcessDeathExpiresAndRecoversItsRefusal$' -count=1 -timeout=180s -v
 ```
 
-That existing fixture starts the actual Codex router child against real registered Dispatch handlers and its isolated PostgreSQL database, holds the actual refusal request, kills the child, expires the stored record and recovers exactly one refusal.
-For the baseline only, the driver copies `lib/session_recovery_baseline_test.go` into the immutable archive's API test directory and runs `TestBaselineCodexSlashProcessDeathStaysAcceptedWithoutWord`.
-Its child, `lib/session-recovery-baseline-codex.ts`, imports the old router and HTTP client from that archive, calls its real slash `prepare` branch, and dies while the real baseline server's refusal request is held.
-The fixture then reads that server's persisted delivery after the bound; it adds no production route or fake accept response.
-Both Go fixtures use the pod DSN only to create and drop their own databases.
+The final `all-scenarios-passed` record appears only after every browser/process scenario, live Codex admission case and the slash child-death fixture passes.
+`selected-scenario-passed` identifies a focused selection.
+`proof.jsonl` contains times, IDs, PIDs/start identities, counts, receipt outcomes and evidence paths.
+`http.json` records each accept/reply request on arrival (`phase: request`), including any held request, and each forwarded response (`phase: response`) with status.
+Neither file contains request bodies, credentials or process environments.
+`codex-<capability>.jsonl` holds the served fixture's start, ready and exit records; its `evidence` path holds the private native transcript, model-request identities, terminal log and installed plugin state.
+Admission `scenario-complete` records include the still-live PID, refusal latency, acceptance and native-row counts, queue revisions, model count, receipt and screenshot.
+The evidence directory also keeps stack/build/process logs, model-step markers, `codex.log` and screenshots.
+`stack-ready` reports Dispatch, listener, config path, initial sessions and the loopback Chromium CDP address.
+Keep the automated proof's tab in front.
+Do not open an observer tab during the run: a background page can pause the registry poller.
+Use the separate served stack below for interactive browser checks.
+Screenshots remain evidence for a separate visual review, not a claim that review happened.
 
-The final `all-scenarios-passed` record is emitted only after all browser/process cases and the selected real Codex test passed.
-`proof.jsonl` and `http.json` contain only IDs, kinds, times, counts and outcome metadata; they contain no request body, token or process environment.
-The printed evidence path also holds the harness's ordinary private native transcripts, logs, model-step markers and `codex.log`.
-The driver restores its config changes, stops its own resumed processes and lets the harness stop its services and drop its database on success or failure.
-The driver saves deadline and written-state screenshots under `screenshots/` for visual review.
-Its `stack-ready` record includes the loopback Chromium debug address, so an operator can inspect that same browser without starting another.
-Visual review is a separate operator action; screenshots alone are not that review.
+For manual browser controls, start a separate `envoy-session-delivery.sh --serve` stack and keep it running.
+Its `serve.json` supplies session IDs and the banner supplies Dispatch's URL; the browser must send `X-Dispatch-User: live-delivery`.
+The real local config is `<stack evidence>/sessions/pi/home/.config/legion/envoy.json` (or `sessions/cc/config/envoy.json`).
+Pass it as `LEGION_TEST_ENVOY_CONFIG` to `packages/claude-envoy/tests/codex-native-admission.ts --served untrusted`, with `LEGION_TEST_CODEX_PLUGIN` pointing at a separately supplied historical build outside this checkout.
+The native fixture accepts `missing`, `disabled` or `untrusted`; it has no old-head mode or pinned revision.
+Its `served-codex-ready` record supplies the native session ID, PID/start identity, transcript, Codex home, plugin state, installed plugin, model-request log and evidence path.
+Open `/agents/<sessionId>/live`, choose Steer and send from the composer while fixture stdin stays open.
+The parent owns the historical build, message/HTTP assertions and screenshot of Waiting while that untrusted host lives.
+The same separate stack/browser seam lets the parent inspect a stored mixed-writer delivery row at `/agents/<sessionId>/live`, without adding SQL mutation to this proof.
+The parent owns that row's setup and must capture its stored fields and the visible Failed outcome.
+Close the native fixture's stdin (EOF, not a newline) and await its exit before stopping the stack with SIGTERM to its recorded controller PID.
+The fixture closes its native host/model/terminal; the stack stops its services and drops only its own database.
+Close the external browser context separately and retain only the evidence required for publication.
 
 ## nats-callout-sessions.sh
 

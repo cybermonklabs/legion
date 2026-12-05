@@ -43,9 +43,13 @@ import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user
 
 const codex = z.string().min(1).parse(process.env["LEGION_TEST_CODEX"])
 const built = z.string().min(1).parse(process.env["LEGION_TEST_CODEX_PLUGIN"])
-const served = process.argv[2] === "--served"
-if (process.argv.length > (served ? 3 : 2))
-  throw new Error("usage: codex-native-admission.ts [--served]")
+const [mode, capability, ...extra] = process.argv.slice(2)
+const served = mode === "--served"
+const servedCapability = served
+  ? z.enum(["missing", "disabled", "untrusted"]).parse(capability)
+  : undefined
+if ((!served && mode !== undefined) || extra.length > 0)
+  throw new Error("usage: codex-native-admission.ts [--served missing|disabled|untrusted]")
 const servedConfig = served
   ? z.string().min(1).parse(process.env["LEGION_TEST_ENVOY_CONFIG"])
   : undefined
@@ -249,6 +253,19 @@ function spawnHost(rig: Rig, args: readonly string[]) {
     terminal,
   })
   children.push(child)
+  if (served) {
+    const started = processStarted(child.pid)
+    assert.ok(started, "the served native host exited before its identity was recorded")
+    console.log(
+      JSON.stringify({
+        kind: "served-codex-started",
+        capability: servedCapability,
+        pid: child.pid,
+        start: started,
+        evidence: root,
+      }),
+    )
+  }
   return { child, terminal }
 }
 
@@ -400,6 +417,46 @@ function nativeRouter(options: {
     },
     warn: options.warn,
   })
+}
+
+// Shared native capability setup: the served mode changes neither the resolver nor the router.
+async function startCapability(rig: Rig, capability: string, profiled = false) {
+  const rollouts = (): string[] => {
+    const directory = join(rig.codexHome, "sessions")
+    if (!existsSync(directory)) return []
+    return [...new Bun.Glob("**/rollout-*.jsonl").scanSync({ absolute: true, cwd: directory })]
+  }
+  const before = new Set(rollouts())
+  const { child, terminal } = spawnHost(rig, [
+    ...(capability === "disabled" ? ["--disable", "hooks"] : []),
+    ...(profiled ? ["--profile", "off"] : []),
+    "native-control",
+  ])
+  if (capability === "untrusted") {
+    // Continue without trusting at Codex's own review, as the person does in this control.
+    await until(
+      () => (terminalText(rig).includes("Hooks need review") ? true : undefined),
+      "the untrusted host's hook review",
+    )
+    terminal.write("3")
+    await Bun.sleep(250)
+    terminal.write("\r")
+  }
+  const transcript = await until(
+    () => rollouts().find((path) => !before.has(path)),
+    `the ${capability} control host's own transcript`,
+  )
+  const sessionId = z.string().parse(/rollout-.*-([0-9a-f-]{36})\.jsonl$/.exec(transcript)?.[1])
+  await until(
+    () =>
+      readFileSync(transcript, "utf8")
+        .split("\n")
+        .some((line) => line && JSON.parse(line).payload?.type === "task_complete")
+        ? true
+        : undefined,
+    `the ${capability} control host's first turn`,
+  )
+  return { child, transcript, sessionId }
 }
 
 async function nativeProof(): Promise<void> {
@@ -659,50 +716,7 @@ async function nativeProof(): Promise<void> {
         false,
       )
     }
-    const rollouts = (): string[] => {
-      try {
-        return [
-          ...new Bun.Glob("**/rollout-*.jsonl").scanSync({
-            absolute: true,
-            cwd: join(rig.codexHome, "sessions"),
-          }),
-        ]
-      } catch {
-        // A rig whose host has started no session yet wrote no sessions directory.
-        return []
-      }
-    }
-    const before = new Set(rollouts())
-    const { child, terminal } = spawnHost(rig, [
-      ...(capability === "disabled" ? ["--disable", "hooks"] : []),
-      ...(profiled ? ["--profile", "off"] : []),
-      "native-control",
-    ])
-    if (capability === "untrusted") {
-      // An untrusted hook stops the terminal at its review before the session starts. The person
-      // chooses to go on without trusting, which is the case this control proves.
-      await until(
-        () => (terminalText(rig).includes("Hooks need review") ? true : undefined),
-        "the untrusted host's hook review",
-      )
-      terminal.write("3")
-      await Bun.sleep(250)
-      terminal.write("\r")
-    }
-    const transcript = await until(
-      () => rollouts().find((path) => !before.has(path)),
-      `the ${capability} control host's own transcript`,
-    )
-    const sessionId = z.string().parse(/rollout-.*-([0-9a-f-]{36})\.jsonl$/.exec(transcript)?.[1])
-    await until(
-      () =>
-        readFileSync(transcript, "utf8")
-          .split("\n")
-          .some((line) => line && JSON.parse(line).payload?.type === "task_complete")
-          ? true
-          : undefined,
-      `the ${capability} control host's first turn`,
-    )
+    const { child, transcript, sessionId } = await startCapability(rig, capability, profiled)
     // The host ran a prompt and this plugin's admission hook did not run for it.
     assert.equal(decisions(rig).length, 0)
     let enqueued = 0
@@ -899,20 +913,31 @@ async function nativeProof(): Promise<void> {
 }
 
 try {
-  if (served) {
+  if (servedCapability !== undefined) {
     // The browser uses the installed MCP server, listener relay and real DispatchClient, not
     // nativeRouter's isolated fake client. The configuration belongs to the parent's served stack.
-    const rig = await prepare("served-hook-missing", true)
-    const live = await start(rig)
+    const rig = await prepare(
+      `served-hook-${servedCapability}`,
+      servedCapability === "missing",
+      servedCapability !== "untrusted",
+    )
+    const live = await startCapability(rig, servedCapability)
+    const started = processStarted(live.child.pid)
+    assert.ok(started, "the served native host needs its process start identity")
     console.log(
       JSON.stringify({
-        case: "served-hook-missing-ready",
+        kind: "served-codex-ready",
+        capability: servedCapability,
         version,
-        sessionId: live.record.session_id,
+        sessionId: live.sessionId,
         pid: live.child.pid,
-        transcriptPath: live.options.transcriptPath,
+        start: started,
+        transcriptPath: live.transcript,
+        codexHome: rig.codexHome,
         stateDirectory: rig.stateDirectory,
         installed: rig.installed,
+        decisions: rig.decisions,
+        modelRequests: join(root, "model-request-identities.jsonl"),
         evidence: root,
       }),
     )
