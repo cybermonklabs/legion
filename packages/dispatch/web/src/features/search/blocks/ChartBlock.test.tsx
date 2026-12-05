@@ -366,3 +366,16 @@ test("every place shows its label, level where a word fits and slanted where it 
   expect(narrow).not.toEqual(wide);
   expect(Math.max(...narrow)).toBeLessThan(344);
 });
+
+// The side panel at 1440 by 900 gives the chart a box 395 px wide (c32's chart in the preview of
+// 6d603608): each of the seven places has 49.6 px, 41.6 px inside its padding. "progress", the
+// longest word of "In progress", is wider than that in the 12 px face, so a level label breaks it
+// inside the word, "In progres" over "s", which the rule above slants a label to prevent.
+test("at the side panel's width, a place narrower than its label's longest word slants the labels", () => {
+  const { host, resize } = drawChart(sevenStatuses);
+  resize(395);
+  expect(labelRow(host).getAttribute("data-labels")).toBe("slanted");
+  expect(
+    Array.from(labelRow(host).querySelectorAll("[title]"), (label) => label.getAttribute("title"))
+  ).toEqual(SEVEN_LABELS);
+});
