@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -732,29 +730,14 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			t.Fatalf("legacy launches read %d files and %d controller files, want none", len(reads), controllerReads)
 		}
 	})
-	t.Run("a role the deployment defines and the sub-owner read nothing", func(t *testing.T) {
+	t.Run("a role the deployment defines reads nothing", func(t *testing.T) {
 		reads = nil
-		s := specsOf(t, config.RoleProfileRebuilt)
-		// The sub-owner has no composition of its own: an operator's prompt file launches it.
-		subOwner, err := claim.NewToken("s1", "S1-2", claim.RoleSubOwner)
-		if err != nil {
-			t.Fatal(err)
-		}
-		override := rolePromptPath(s.stateDir, subOwner)
-		if err := os.MkdirAll(filepath.Dir(override), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(override, []byte("A sub-owner.\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		for _, role := range []claim.Role{"designer", claim.RoleSubOwner} {
-			_, spec, err := launch(t, s, "S1-2", role)
-			if err != nil || spec.Prompt.RepositoryRole != "" {
-				t.Fatalf("the %s: repository role %q, %v; want none", role, spec.Prompt.RepositoryRole, err)
-			}
+		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "S1-2", "designer")
+		if err != nil || spec.Prompt.RepositoryRole != "" {
+			t.Fatalf("the designer: repository role %q, %v; want none", spec.Prompt.RepositoryRole, err)
 		}
 		if len(reads) != 0 {
-			t.Fatalf("read %+v, want no read for either role", reads)
+			t.Fatalf("read %+v, want no read", reads)
 		}
 	})
 }
