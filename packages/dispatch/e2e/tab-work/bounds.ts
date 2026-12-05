@@ -22,6 +22,17 @@
  * receive. A silence breaks no bound and is no `crashOf`, so its UNKNOWNs exit 2: spec v6 lets only
  * a named crash of the UNKNOWN's own page exit 1.
  *
+ * A TAB WHOSE RENDERER STOPPED ANSWERING
+ * (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985). A tab whose renderer,
+ * with no crash, answers no call of the browser spec's after the load in the load's time, and then
+ * no probe of its own in `HANG_PROBE_MS`, stopped answering. Each call of the context's clock
+ * waits on every page the context holds open, so the browser spec bounds each call after the load
+ * that waits on the pages (`withinBound`), probes each open page once a bound passes
+ * (`unansweredPages`), closes each that does not answer, and then steps, reads and waits on it no
+ * more. `judgeLost` judges it as a silence: it breaks no bound and is no `crashOf`, and each class
+ * window and group the tab could not then measure is UNKNOWN, naming where it stopped answering,
+ * so its UNKNOWNs exit 2 (spec v7 R1).
+ *
  * THE OWNER OF A READ, for a window that the test hook makes. A hook window is judged by the owner
  * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c): the owner
  * that Dispatch's broker gives the event (`EventOwnerKey`,
@@ -790,8 +801,8 @@ export interface LiveTab {
    *  the end where the measure lost the tab before it, so the end was not observed. */
   readonly mostOpenAtOnce: number;
   readonly openAtEnd: number | null;
-  /** How the measure lost the tab before the end, where `openAtEnd` is null: it went silent, or,
-   *  where this is absent, its renderer crashed. */
+  /** How the measure lost the tab before the end, where `openAtEnd` is null: it went silent, its
+   *  renderer stopped answering, or, where this is absent, its renderer crashed. */
   readonly lostBy?: LostTab["cause"];
   /** Whether it subscribed to the whole events view. */
   readonly subscribedEventsView: boolean;
@@ -804,10 +815,18 @@ export interface LiveTab {
   }[];
 }
 
+/** What a `live` breach of a tab the measure lost before the end says of the loss. */
+const LOST_BEFORE_THE_END: Readonly<Record<LostTab["cause"], string>> = {
+  crash: "the renderer crashed",
+  hung: "the renderer stopped answering",
+  silent: "the tab went silent",
+};
+
 /** The `live` group: each tab holds exactly 1 `/ws/live` socket, no tab subscribes to the whole
  *  events view, and a tab receives 0 frames of a class event that changed none of its shown
- *  reads. UNKNOWN where a tab opened no `/ws/live` socket. A tab whose renderer crashed, or that
- *  went silent, is judged on what it did before, and holds no bound at an end it never reached. */
+ *  reads. UNKNOWN where a tab opened no `/ws/live` socket. A tab whose renderer crashed or stopped
+ *  answering, or that went silent, is judged on what it did before, and holds no bound at an end
+ *  it never reached. */
 export function judgeLive(tabs: readonly LiveTab[]): GroupVerdict {
   const breaches: Breach[] = [];
   const unknowns: GroupUnknown[] = [];
@@ -823,7 +842,7 @@ export function judgeLive(tabs: readonly LiveTab[]): GroupVerdict {
     }
     const atEnd = tab.openAtEnd;
     if (tab.mostOpenAtOnce > 1 || (atEnd !== null && atEnd !== 1)) {
-      const lost = tab.lostBy === "silent" ? "the tab went silent" : "the renderer crashed";
+      const lost = LOST_BEFORE_THE_END[tab.lostBy ?? "crash"];
       const end = atEnd === null ? `; ${lost} before the end` : `, ${atEnd} at the end`;
       breaches.push(
         breach(
@@ -939,7 +958,7 @@ export function judgeSignIn(steps: SignInSteps): GroupVerdict {
 
 /** The `sockets` group: each page holds 0 `/ws/doc` sockets, since no page edits a document (the
  *  editor child's bound, INFRA-7133). Never UNKNOWN of its own: 0 sockets is a pass, and a tab
- *  whose renderer crashed, or that went silent, is UNKNOWN by `judgeLost`. */
+ *  whose renderer crashed or stopped answering, or that went silent, is UNKNOWN by `judgeLost`. */
 export function judgeSockets(
   pages: readonly { readonly page: TabWorkPage; readonly docSockets: number }[]
 ): GroupVerdict {
@@ -950,7 +969,7 @@ export function judgeSockets(
 }
 
 // ---------------------------------------------------------------------------------------------
-// A tab lost to a renderer crash or to silence
+// A tab lost to a renderer crash, to silence, or to a renderer that stopped answering
 
 /** A tab's renderer crash, with Chromium's words of it: null where Chromium wrote none. */
 export interface TabCrash extends RendererCrash {
@@ -964,8 +983,9 @@ export const SILENCE_WAITS = {
   heartbeat: { ms: 90_000, what: "heartbeat on its /ws/live socket" },
   // A tab's marker can wait behind its own work: at `production-10x` on 2026-12-05 the issue page,
   // drawing a conversation of 4,630 comments, took more than 60 s to receive one. A tab that has
-  // stopped answering is caught by the heartbeat wait of the quiet step before any window, so the
-  // marker wait is the load's and costs time only on a tab that is busy.
+  // stopped answering is caught before any window, by the heartbeat wait of the quiet step or by
+  // the bound on a call of the clock (`HANG_PROBE_MS`), so the marker wait is the load's and costs
+  // time only on a tab that is busy.
   marker: { ms: 600_000, what: "frame of the marker" },
 } as const;
 
@@ -977,15 +997,78 @@ export interface TabSilence {
   readonly missed: keyof typeof SILENCE_WAITS;
 }
 
-/** A tab the measure lost before the run's end, and how: its renderer crashed, or it went silent.
- *  Only a crash is a breach and the cause (`crashOf`) of the UNKNOWNs it makes. */
+/** How long a probe of one page may go unanswered before the page has stopped answering, once a
+ *  call of the browser spec's that waits on the pages passed the load's bound. The probe,
+ *  `page.evaluate(() => true)`, needs nothing of the page but one turn of its main thread, and the
+ *  longest the measure has seen a main thread held is one render pass of the issue page at
+ *  `production-10x`, about 80 s (`LOAD_TIMEOUT_MS`, e2e/tab-work.e2e.ts): 120 s waits out such a
+ *  pass with room. A probe is sent only after a call has waited the load's whole bound, so it
+ *  costs time only where a page already holds the run. */
+export const HANG_PROBE_MS = 120_000;
+
+/** A tab whose renderer stopped answering with no crash: in the step or class window `where`, a
+ *  call of the measure that waits on it passed the load's bound, and it answered no probe in
+ *  `HANG_PROBE_MS`. */
+export interface TabHang {
+  readonly page: TabWorkPage;
+  readonly where: CrashWhere;
+}
+
+/** What a call raced against a bound came to: its value where it settled first, and nothing
+ *  where the bound passed first. */
+export type Bounded<T> =
+  | { readonly settled: true; readonly value: T }
+  | { readonly settled: false };
+
+/** Races `call` against `ms` of real time: its value where it settles first, and its error thrown
+ *  where it fails first. Where the bound passes first, the call runs on, and the caller may wait
+ *  on it again. The bound's timer ends with the race, so none outlives it. */
+export async function withinBound<T>(call: Promise<T>, ms: number): Promise<Bounded<T>> {
+  const passed = Promise.withResolvers<Bounded<T>>();
+  // The bound is the caller's, which it names and justifies: the race ends at the first of the
+  // call and the bound, so a call that answers is never held to it.
+  const timer = setTimeout(() => passed.resolve({ settled: false }), ms);
+  try {
+    return await Promise.race([
+      call.then((value): Bounded<T> => ({ settled: true, value })),
+      passed.promise,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The pages of `pages` that answer no `probe` within `ms`, in the order given, each probed at once
+ *  on a bound of its own. A probe that fails is an answer: a page that is closed, crashed or
+ *  navigating away answered, and only a page that answers nothing stopped answering. */
+export async function unansweredPages<P>(
+  pages: readonly P[],
+  probe: (page: P) => Promise<unknown>,
+  ms: number
+): Promise<P[]> {
+  const answered = await Promise.all(
+    pages.map(async (page) => {
+      const answer = probe(page).then(
+        () => undefined,
+        () => undefined
+      );
+      return (await withinBound(answer, ms)).settled;
+    })
+  );
+  return pages.filter((_, at) => answered[at] === false);
+}
+
+/** A tab the measure lost before the run's end, and how: its renderer crashed, it went silent, or
+ *  its renderer stopped answering. Only a crash is a breach and the cause (`crashOf`) of the
+ *  UNKNOWNs it makes. */
 export type LostTab =
   | (TabCrash & { readonly cause: "crash" })
-  | (TabSilence & { readonly cause: "silent" });
+  | (TabSilence & { readonly cause: "silent" })
+  | (TabHang & { readonly cause: "hung" });
 
 /** What a tab the measure lost makes of the run: the breach that names a crash, and none for a
- *  silence; an UNKNOWN for each class window and group the tab could not measure; and what the
- *  tab's line says of the loss. */
+ *  silence or a hang; an UNKNOWN for each class window and group the tab could not measure; and
+ *  what the tab's line says of the loss. */
 export interface LostJudgment {
   readonly breach: Breach | null;
   readonly unknowns: readonly GroupUnknown[];
@@ -998,9 +1081,9 @@ export interface CrashJudgment extends LostJudgment {
   readonly breach: Breach;
 }
 
-/** Whether `lost`, where a tab's renderer crashed or it went silent, cut short the tab's step or
- *  class window `where`, of a run that entered `steps` in that order: the loss came in `where`, or
- *  before it. */
+/** Whether `lost`, where a tab's renderer crashed or stopped answering or it went silent, cut
+ *  short the tab's step or class window `where`, of a run that entered `steps` in that order: the
+ *  loss came in `where`, or before it. */
 export function cutByCrash(
   lost: RendererCrash | undefined,
   steps: readonly CrashWhere[],
@@ -1011,25 +1094,34 @@ export function cutByCrash(
   return at !== -1 && steps.indexOf(where) >= at;
 }
 
-/** What each UNKNOWN of a lost tab says: where its renderer crashed, or where it went silent and
- *  what it received no frame of. */
+/** What each UNKNOWN of a lost tab says: where its renderer crashed, where it went silent and
+ *  what it received no frame of, or where its renderer stopped answering. */
 function lostWhy(lost: LostTab): string {
   if (lost.cause === "crash") return `the renderer crashed at ${lost.where}`;
+  if (lost.cause === "hung") return `the renderer stopped answering at ${lost.where}`;
   const wait = SILENCE_WAITS[lost.missed];
   return `the tab went silent at ${lost.where}: it received no ${wait.what} in ${wait.ms / 1000} s`;
 }
+
+/** How the error of a loss the run never entered says the tab was lost. */
+const LOST_HOW: Readonly<Record<LostTab["cause"], string>> = {
+  crash: "crashed",
+  hung: "stopped answering",
+  silent: "went silent",
+};
 
 /** The UNKNOWN of each class window and group a lost tab could not measure, in a run that entered
  *  `steps` (its steps and class windows) in that order. The step or class window the tab was lost
  *  in is cut short, and so is each one after it, since the measure reads the tab no more: each
  *  class window of them is UNKNOWN for `requests`, the quiet step for `polls` and the hidden step
  *  for `hidden`, and `lists`, `live` and `sockets`, which count over the whole run, are UNKNOWN for
- *  the tab wherever it was lost. A crash is each UNKNOWN's one cause (`crashOf`); a silence is
- *  no cause of one. */
+ *  the tab wherever it was lost. A crash is each UNKNOWN's one cause (`crashOf`); a silence or a
+ *  hang is no cause of one. */
 function lostUnknowns(lost: LostTab, steps: readonly CrashWhere[]): GroupUnknown[] {
   if (!steps.includes(lost.where)) {
-    const how = lost.cause === "crash" ? "crashed" : "went silent";
-    throw new Error(`the tab ${lost.page} ${how} at ${lost.where}, which the run never entered`);
+    throw new Error(
+      `the tab ${lost.page} ${LOST_HOW[lost.cause]} at ${lost.where}, which the run never entered`
+    );
   }
   const at: RendererCrash = { page: lost.page, where: lost.where };
   const why = lostWhy(lost);
@@ -1069,9 +1161,10 @@ export function judgeCrash(crash: TabCrash, steps: readonly CrashWhere[]): Crash
 }
 
 /** A tab the measure lost, in a run that entered `steps` in that order: a crash as `judgeCrash`
- *  judges it; and a tab that went silent, which breaks no bound, with an UNKNOWN that names where
- *  it went silent and what it received no frame of, and no cause, for each class window and group
- *  the silence cut short. So a silence's UNKNOWNs exit 2. */
+ *  judges it; and a tab that went silent or whose renderer stopped answering, which breaks no
+ *  bound, with an UNKNOWN that names where it was lost (and, for a silence, what it received no
+ *  frame of), and no cause, for each class window and group the loss cut short. So a silence's
+ *  and a hang's UNKNOWNs exit 2. */
 export function judgeLost(lost: LostTab, steps: readonly CrashWhere[]): LostJudgment {
   if (lost.cause === "crash") return judgeCrash(lost, steps);
   return { breach: null, unknowns: lostUnknowns(lost, steps), why: lostWhy(lost) };

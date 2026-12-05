@@ -24,7 +24,14 @@
  * is measured through every step and class. A tab that, with no crash, receives no frame of a
  * window's marker or no heartbeat in the time `SILENCE_WAITS` gives went silent: the row notes the
  * step or class window, records it no more and steps, reads and waits on it no more, but leaves it
- * open. `judgeLost` (`e2e/tab-work/bounds.ts`) judges either loss.
+ * open. A tab whose renderer stops answering, with no crash, holds each call that waits on it, and
+ * each call of the context's clock waits on every page the context holds open: so each such call
+ * after the load is bounded by the load's time (`LOAD_TIMEOUT_MS`), and where the bound passes,
+ * each open tab that answers no probe of its own in `HANG_PROBE_MS` stopped answering. The row
+ * notes the step or class window and the call, closes the tab, steps, reads and waits on it no
+ * more, and goes on with the call and with every other tab; where every tab answers, the bound's
+ * passing is the run's own failure, and the row throws naming the call. `judgeLost`
+ * (`e2e/tab-work/bounds.ts`) judges each loss.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -58,6 +65,7 @@ import {
   field,
   type GroupUnknown,
   type GroupVerdict,
+  HANG_PROBE_MS,
   type HiddenTab,
   issueOfOwnerAnswer,
   judgeHidden,
@@ -84,7 +92,9 @@ import {
   type SignedOutStop,
   type SignInSteps,
   TAB_WORK_GROUPS,
+  unansweredPages,
   withCrashes,
+  withinBound,
 } from "./tab-work/bounds";
 import {
   type ClassContext,
@@ -802,7 +812,8 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   let grid = { originMs: 0 };
   // The steps and class windows the tabs have gone through, in order, the last the one they are
   // in now; and each loss of a tab, with how and where the measure lost it and how long the log
-  // was. A tab that went silent can crash after, so it is lost twice; its first loss cuts it short.
+  // was. A tab that went silent can crash or stop answering after, so it is lost twice; its first
+  // loss cuts it short.
   let stepNow: CrashWhere = "the load";
   const entered: CrashWhere[] = [stepNow];
   const enter = (where: CrashWhere) => {
@@ -818,8 +829,15 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   /** Whether the measure lost `page` to `cause`. */
   const lostTo = (page: TabWorkPage, cause: LostTab["cause"]) =>
     lost.some((item) => item.page === page && item.cause === cause);
-  /** The closes of the crashed tabs, which every clock call of the context waits for. */
+  /** The closes of the tabs the measure closed, whose renderer crashed or stopped answering,
+   *  which every clock call of the context waits for. */
   const closing: Promise<unknown>[] = [];
+  /** Each tab the context holds open, which every clock call of the context waits on: a tab the
+   *  measure closed leaves it, and a tab that went silent stays in it. */
+  const opened = new Map<TabWorkPage, Page>();
+  /** Whether the measure closed the tab `name`, since its renderer crashed or stopped answering:
+   *  a call on it then fails, and the failure is its loss's. */
+  const wasClosed = (name: TabWorkPage) => lostTo(name, "crash") || lostTo(name, "hung");
   /** Steps, reads and waits on the tab `name` no more: it leaves the tabs the clock and
    *  `setHidden` step, the live sockets a heartbeat waits on, and the requests a settle waits on. */
   const forget = (name: TabWorkPage) => {
@@ -827,6 +845,56 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     openLive.delete(name);
     lastFrame.delete(name);
     for (const [request, page] of inFlight) if (page === name) inFlight.delete(request);
+  };
+  /** Forgets the tab `name` and closes it, so that it holds the context's clock no more. */
+  const closeTab = (name: TabWorkPage, page: Page) => {
+    forget(name);
+    opened.delete(name);
+    closing.push(page.close().catch(() => undefined));
+  };
+  /** Probes each tab the context holds open, once the call `what` waited the load's bound on
+   *  them: a tab that answers no probe in `HANG_PROBE_MS` stopped answering at the step or class
+   *  window the tabs are in. It is lost as hung and closed, which ends the call's wait on it. A tab
+   *  that went silent is still open and still holds the clock, so it is probed too, and a hang is
+   *  its second loss. Answers how many tabs it closed. */
+  const loseHung = async (what: string): Promise<number> => {
+    // The probe asks the page's main thread for one turn and nothing more, and its bound is
+    // `HANG_PROBE_MS`, which `e2e/tab-work/bounds.ts` justifies.
+    const hung = await unansweredPages(
+      [...opened],
+      ([, page]) => page.evaluate(() => true),
+      HANG_PROBE_MS
+    );
+    for (const [name, page] of hung) {
+      const silentAt = lossOf(name)?.where;
+      const since = silentAt === undefined ? "" : `, silent since ${silentAt},`;
+      lost.push({ cause: "hung", page: name, seq: log.length, where: stepNow });
+      diagnose(
+        `tab ${name}${since} stopped answering at ${stepNow}: ${what} had no answer in ${LOAD_TIMEOUT_MS / 1000} s, and the tab answered no probe in ${HANG_PROBE_MS / 1000} s; it is closed`
+      );
+      closeTab(name, page);
+    }
+    return hung.length;
+  };
+  /** Waits for `call`, the measure's `what`, a call after the load that waits on every tab the
+   *  context holds open or on one, at most the load's bound (`LOAD_TIMEOUT_MS`) at a time. The
+   *  bound alone tells a renderer that stopped answering: each time it passes, each tab that
+   *  answers no probe is lost and closed (`loseHung`), which ends the call's wait on it, and the
+   *  wait goes on. Where every tab answered and the call still has no answer, its wait is the
+   *  run's own failure, and it throws naming the call. */
+  const bounded = async <T>(what: string, call: Promise<T>): Promise<T> => {
+    for (;;) {
+      const waited = await withinBound(call, LOAD_TIMEOUT_MS);
+      if (waited.settled) return waited.value;
+      if ((await loseHung(what)) === 0) {
+        // The call may have answered while the tabs answered their probes: then nothing held it.
+        const late = await withinBound(call, 0);
+        if (late.settled) return late.value;
+        throw new Error(
+          `${what}: no answer in ${LOAD_TIMEOUT_MS / 1000} s, and every tab the context holds open answered a probe in ${HANG_PROBE_MS / 1000} s`
+        );
+      }
+    }
   };
   const record = (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
@@ -839,8 +907,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       chromiumLogFrom = bytes.length;
       lost.push({ cause: "crash", page: name, seq: log.length, where: stepNow, words });
       diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? "Chromium wrote no reason"}`);
-      forget(name);
-      closing.push(page.close().catch(() => undefined));
+      closeTab(name, page);
     });
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it
     // does after its silence is no work the measure counts, as a closed crashed tab does nothing.
@@ -891,9 +958,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           request.method() === "GET" &&
           listFamilyOf(readKey("GET", url)) !== undefined
         ) {
-          // A crashed tab, closed, may no longer answer for its request: its answer is then none.
+          // A tab the measure closed, crashed or stopped answering, may no longer answer for its
+          // request: its answer is then none.
           const response = await request.response().catch((error: unknown) => {
-            if (lostTo(name, "crash")) return null;
+            if (wasClosed(name)) return null;
             throw error;
           });
           const body: unknown = await response?.json().catch(() => undefined);
@@ -1031,27 +1099,39 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   });
   // Once, on the context: its clock is every page's of it.
   await context.clock.install();
-  /** Runs one call of the context's clock. While a crashed tab stays open, every clock call of
-   *  the context fails `Target crashed`, and so does one in flight as a tab crashes: Playwright
-   *  1.64.1 adds the call's init script to every page before it moves any page's clock, and that
-   *  is the step a crashed page fails. Such a failure, once a crash was seen, is that crash, so the
-   *  call runs once more after the crashed tab is closed; any other failure is the run's. */
-  const onClock = async (call: () => Promise<void>) => {
-    await Promise.all(closing);
+  /** Runs one call of the context's clock, `what`, which waits on every tab the context holds
+   *  open, each wait bounded as `bounded` bounds it. While a crashed tab stays open, every clock
+   *  call of the context fails `Target crashed`, and so does one in flight as a tab crashes:
+   *  Playwright 1.64.1 adds the call's init script to every page before it moves any page's clock,
+   *  and that is the step a crashed page fails. Such a failure, once a crash was seen, is that
+   *  crash, so the call runs once more after the crashed tab is closed. A tab that stops answering
+   *  holds the call until its bound passes and `bounded` closes the tab. Where the close fails the
+   *  call, it failed in that same first step, before any page's clock moved, and it runs once more
+   *  as after a crash. Where the call then returns, the hung tab held it in the step that moves
+   *  each page's clock, which drops a closed page's failure (`safeNonStallingEvaluateInAllFrames`),
+   *  so every other tab's clock moved once and the call is not run again: a `runFor` run twice
+   *  would move them twice. Any other failure is the run's. */
+  const onClock = async (what: string, call: () => Promise<void>) => {
+    const closes = `the close of each tab the measure closed, before ${what}`;
+    await bounded(closes, Promise.all(closing));
+    const lostFrom = lost.length;
     try {
-      await call();
+      await bounded(what, call());
     } catch (error) {
-      if (closing.length === 0 || !message(error).includes("Target crashed")) throw error;
-      await Promise.all(closing);
-      await call();
+      const crashed = closing.length > 0 && message(error).includes("Target crashed");
+      const hung = lost.slice(lostFrom).some((item) => item.cause === "hung");
+      if (!crashed && !hung) throw error;
+      await bounded(closes, Promise.all(closing));
+      await bounded(what, call());
     }
   };
-  /** `setHidden` of every tab the measure still reads; a tab that crashes as it is set is set no
-   *  more. */
+  /** `setHidden` of every tab the measure still reads, each bounded as `bounded` bounds it; a tab
+   *  that crashes or stops answering as it is set is set no more. */
   const setTabsHidden = async (hidden: boolean) => {
     for (const [name, page] of [...tabs]) {
-      await setHidden(page, hidden).catch((error: unknown) => {
-        if (!lostTo(name, "crash")) throw error;
+      const what = `setHidden of the ${name} tab to ${hidden ? "hidden" : "shown"}`;
+      await bounded(what, setHidden(page, hidden)).catch((error: unknown) => {
+        if (!wasClosed(name)) throw error;
       });
     }
   };
@@ -1061,6 +1141,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   for (const name of pages) {
     const page = await context.newPage();
     tabs.set(name, page);
+    opened.set(name, page);
     record(page, name);
     const assets = new Map<string, Response>();
     page.on("response", (response) => {
@@ -1140,16 +1221,19 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   // pause reaches it, so the pause is retried with wider slack if that happens.
   const pauseSlacksMs = [0, 10_000, 30_000, 60_000, 120_000, 300_000] as const;
   for (const [attempt, slackMs] of pauseSlacksMs.entries()) {
-    // A tab that crashes as its clock is read is read no more.
+    // A tab that crashes or stops answering as its clock is read is read no more.
     const clocks = (
-      await Promise.all(
-        [...tabs].map(([name, page]) =>
-          page
-            .evaluate(() => Date.now())
-            .catch((error: unknown) => {
-              if (lostTo(name, "crash")) return null;
-              throw error;
-            })
+      await bounded(
+        "page.evaluate of each tab's clock for the pause after the load",
+        Promise.all(
+          [...tabs].map(([name, page]) =>
+            page
+              .evaluate(() => Date.now())
+              .catch((error: unknown) => {
+                if (wasClosed(name)) return null;
+                throw error;
+              })
+          )
         )
       )
     ).filter((clock): clock is number => clock !== null);
@@ -1163,7 +1247,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       );
     }
     try {
-      await onClock(() => context.clock.pauseAt(originMs));
+      await onClock("context.clock.pauseAt for the pause after the load", () =>
+        context.clock.pauseAt(originMs)
+      );
       grid = { originMs };
       break;
     } catch (error) {
@@ -1250,7 +1336,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       }
       if (move.move !== "jump") throw new Error(`the quiet step cannot ${move.move}`);
       const stepFrom = log.length;
-      await onClock(() => context.clock.pauseAt(gridTime(grid, move.toIndex)));
+      await onClock("context.clock.pauseAt for a jump of the quiet step", () =>
+        context.clock.pauseAt(gridTime(grid, move.toIndex))
+      );
       clockIndex = move.toIndex;
       await settle("a quiet step");
       for (const request of startedSince(stepFrom))
@@ -1300,7 +1388,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       }
       const from = log.length;
       const fromIndex = clockIndex;
-      await onClock(() => context.clock.pauseAt(gridTime(grid, move.toIndex)));
+      await onClock("context.clock.pauseAt for a jump past the timers", () =>
+        context.clock.pauseAt(gridTime(grid, move.toIndex))
+      );
       clockIndex = move.toIndex;
       await settle("a jump past the timers");
       timers = afterStep(timers, {
@@ -1313,7 +1403,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     return "the clock found no point for a window in 60 moves";
   };
   const stepOn = async (what: string) => {
-    await onClock(() => context.clock.runFor(SETTLE_MS));
+    await onClock(`context.clock.runFor for ${what}`, () => context.clock.runFor(SETTLE_MS));
     clockIndex += 1;
     await settle(what);
   };
@@ -1350,7 +1440,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     const fromIndex = clockIndex;
     const openedSeq = log.length;
     const openAt = gridTime(grid, clockIndex + 1);
-    await onClock(() => context.clock.pauseAt(openAt));
+    await onClock(
+      `context.clock.pauseAt for the open of ${classType ?? "the calibration"}'s window`,
+      () => context.clock.pauseAt(openAt)
+    );
     clockIndex += 1;
     state = stepWindow(state, { input: "open", seq: openedSeq });
     const observedFrom = observer.events.length;
@@ -1567,7 +1660,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         await heartbeat();
         continue;
       }
-      await onClock(() => context.clock.pauseAt(gridTime(grid, to)));
+      await onClock("context.clock.pauseAt for a jump of the hidden step", () =>
+        context.clock.pauseAt(gridTime(grid, to))
+      );
       clockIndex = to;
       await settle("a hidden step");
     }
@@ -1607,7 +1702,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       });
     }
   }
-  await Promise.all(pending);
+  await bounded("the answers of the tabs' list reads", Promise.all(pending));
   writeFileSync(
     join(run.out, "raw", "observer.json"),
     `${JSON.stringify(observer.frames.map((frame) => serverFrame(frame)))}\n`

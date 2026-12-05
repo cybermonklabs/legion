@@ -34,7 +34,9 @@ import {
   SIGNED_OUT_CLOCK_MS,
   TAB_WORK_GROUPS,
   type TabCrash,
+  unansweredPages,
   withCrashes,
+  withinBound,
 } from "../tab-work/bounds";
 import type { TabWorkPage } from "../tab-work/pages";
 import { API_OPERATIONS } from "../tab-work/reads";
@@ -1160,6 +1162,135 @@ describe("a renderer crash", () => {
     ]);
   });
 
+  // A tab whose renderer stopped answering with no crash
+  // (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985): a call of the measure
+  // that waits on it passed the load's bound, and it answered no probe of its own. The measure
+  // closes it, so that it holds the context's clock no more, and judges it as a silence: it breaks
+  // no bound and is no UNKNOWN's `crashOf`, so its UNKNOWNs exit 2 (spec v7 R1).
+  const hungInComment: LostTab = { cause: "hung", page: "inbox", where: "comment.created" };
+
+  test("a tab whose renderer stopped answering breaks no bound, and each class window and group it could not then measure is UNKNOWN, with no cause", () => {
+    const why = "the renderer stopped answering at comment.created";
+    const judged = judgeLost(hungInComment, STEPS);
+    expect(judged.breach).toBeNull();
+    expect(judged.why).toBe(why);
+    expect(judged.unknowns).toEqual([
+      { classType: "comment.created", group: "requests", page: "inbox", why },
+      { classType: "issue.created", group: "requests", page: "inbox", why },
+      { classType: null, group: "hidden", page: "inbox", why },
+      { classType: null, group: "lists", page: "inbox", why },
+      { classType: null, group: "live", page: "inbox", why },
+      { classType: null, group: "sockets", page: "inbox", why },
+    ]);
+    expect(judged.unknowns.filter((item) => "crashOf" in item)).toEqual([]);
+    // Its UNKNOWNs join their groups' verdicts, and it adds no breach.
+    expect(
+      withCrashes([judgeLive([])], [judged]).map((item) => [
+        item.group,
+        item.breaches.length,
+        item.unknowns.length,
+      ])
+    ).toEqual([
+      ["requests", 0, 2],
+      ["hidden", 0, 1],
+      ["lists", 0, 1],
+      ["live", 0, 1],
+      ["sockets", 0, 1],
+    ]);
+    // A tab that stopped answering in the quiet step is lost from there: its polls too.
+    const inQuiet = judgeLost({ cause: "hung", page: "inbox", where: "the quiet step" }, STEPS);
+    expect(inQuiet.breach).toBeNull();
+    expect(inQuiet.unknowns.map((item) => [item.group, item.classType])).toEqual([
+      ["requests", "architecture.sync_failed"],
+      ["requests", "comment.created"],
+      ["requests", "issue.created"],
+      ["hidden", null],
+      ["polls", null],
+      ["lists", null],
+      ["live", null],
+      ["sockets", null],
+    ]);
+    expect(new Set(inQuiet.unknowns.map((item) => item.why))).toEqual(
+      new Set(["the renderer stopped answering at the quiet step"])
+    );
+    // A loss the run never entered is the measure's own mistake.
+    expect(() => judgeLost({ ...hungInComment, where: "ask.opened" }, STEPS)).toThrow(
+      "the tab inbox stopped answering at ask.opened, which the run never entered"
+    );
+  });
+
+  test("beside a tab whose renderer stopped answering, every other tab's breaches and UNKNOWNs are those of a run with no loss", () => {
+    const pages: readonly TabWorkPage[] = ["issue", "inbox"];
+    const classes = ["architecture.sync_failed", "comment.created", "issue.created"] as const;
+    const windows = pages.flatMap((page) =>
+      classes.map((classType) =>
+        window({
+          classType,
+          event: onA(classType),
+          page,
+          reads: [{ answer: "unchanged", key: INBOX, requests: 1 }],
+        })
+      )
+    );
+    // The issue tab opened no /ws/live socket, with no loss: a plain UNKNOWN. The Inbox tab held
+    // two at once before its renderer stopped answering.
+    const live = pages.map(
+      (page): LiveTab => ({
+        classFrames: [],
+        liveSocketsOpened: page === "issue" ? 0 : 2,
+        mostOpenAtOnce: page === "issue" ? 0 : 2,
+        openAtEnd: page === "issue" ? 0 : 1,
+        page,
+        subscribedEventsView: false,
+      })
+    );
+    /** The run's verdicts where `hung` is the one lost tab, or the measure lost none. */
+    const judge = (hung: LostTab | undefined): GroupVerdict[] => {
+      const of = (page: TabWorkPage) => (page === hung?.page ? hung : undefined);
+      const verdicts = [
+        judgeRequests(windows.filter((item) => !cutByCrash(of(item.page), STEPS, item.classType))),
+        // A closed tab's sockets are judged up to its loss, and its end was not observed.
+        judgeLive(
+          live.map(
+            (tab): LiveTab =>
+              of(tab.page) === undefined ? tab : { ...tab, lostBy: "hung", openAtEnd: null }
+          )
+        ),
+      ];
+      return hung === undefined ? verdicts : withCrashes(verdicts, [judgeLost(hung, STEPS)]);
+    };
+    const itemsOf = (verdicts: readonly GroupVerdict[], page: TabWorkPage) => ({
+      breaches: verdicts.flatMap((item) => item.breaches).filter((item) => item.page === page),
+      unknowns: verdicts.flatMap((item) => item.unknowns).filter((item) => item.page === page),
+    });
+    const hungRun = judge(hungInComment);
+    // The issue tab's measurements are kept: its breaches and UNKNOWNs are a run's with no loss.
+    expect(itemsOf(hungRun, "issue")).toEqual(itemsOf(judge(undefined), "issue"));
+    expect(itemsOf(hungRun, "issue").breaches.map((item) => [item.group, item.classType])).toEqual(
+      classes.map((classType) => ["requests", classType])
+    );
+    // The Inbox tab keeps the breaches of what it did before it stopped answering, and no breach
+    // names the hang; each part of it after is UNKNOWN, with no cause.
+    const inbox = itemsOf(hungRun, "inbox");
+    expect(inbox.breaches.map((item) => [item.group, item.classType, item.why])).toEqual([
+      ["requests", "architecture.sync_failed", "a request to a read that the event did not change"],
+      [
+        "live",
+        null,
+        "/ws/live sockets: 2 open at once; the renderer stopped answering before the end",
+      ],
+    ]);
+    expect(inbox.breaches.filter((item) => item.crash !== undefined)).toEqual([]);
+    expect(inbox.unknowns.map((item) => [item.group, item.classType, item.crashOf])).toEqual([
+      ["requests", "comment.created", undefined],
+      ["requests", "issue.created", undefined],
+      ["hidden", null, undefined],
+      ["lists", null, undefined],
+      ["live", null, undefined],
+      ["sockets", null, undefined],
+    ]);
+  });
+
   test("live: a crashed tab is judged up to its crash, and the end it never reached breaks no bound", () => {
     const crashed: LiveTab = {
       classFrames: [],
@@ -1188,5 +1319,35 @@ describe("a renderer crash", () => {
     ).toBe("Check failed: heap.");
     expect(crashWords("[1204/225001.000001:WARNING:x.cc:1] nothing of a crash\n")).toBeNull();
     expect(crashWords("")).toBeNull();
+  });
+});
+
+// The bound on a call after the load that waits on the measured pages, and the probe that finds
+// the page that stopped answering once the bound passes
+// (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985). A promise that has
+// settled wins its race against a bound of 1 ms however busy the machine is: its answer runs as
+// a microtask, and the bound's timer only after every microtask.
+describe("a call's bound, and the probe of each page once it passes", () => {
+  /** A call that never answers, as one a renderer that stopped answering holds. */
+  const never = () => new Promise<never>(() => undefined);
+
+  test("a call that settles before its bound answers its value, one that fails throws, and one the bound passes answers that it did not settle", async () => {
+    expect(await withinBound(Promise.resolve(7), 1)).toEqual({ settled: true, value: 7 });
+    await expect(withinBound(Promise.reject(new Error("Target crashed")), 1)).rejects.toThrow(
+      "Target crashed"
+    );
+    expect(await withinBound(never(), 1)).toEqual({ settled: false });
+  });
+
+  test("the pages that stopped answering are those whose probe has no answer within its bound; a probe that fails is an answer", async () => {
+    const probes: Readonly<Record<string, () => Promise<unknown>>> = {
+      inbox: never,
+      issue: () => Promise.resolve(true),
+      spec: () => Promise.reject(new Error("Target page, context or browser has been closed")),
+    };
+    const probe = (page: TabWorkPage) => probes[page]?.() ?? never();
+    expect(await unansweredPages(["issue", "inbox", "spec"], probe, 1)).toEqual(["inbox"]);
+    expect(await unansweredPages(["issue", "spec"], probe, 1)).toEqual([]);
+    expect(await unansweredPages([], probe, 1)).toEqual([]);
   });
 });

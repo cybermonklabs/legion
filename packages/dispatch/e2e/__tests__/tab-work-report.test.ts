@@ -286,6 +286,48 @@ test("a renderer crash the run names beside a tab that went silent exits 2", () 
   ).toEqual([...wentSilent.unknowns]);
 });
 
+// A tab whose renderer stopped answering with no crash
+// (dispatch://INFRA-7690/comment/2491abed-73cc-434f-bf2b-a0eb9e5bb985): its UNKNOWNs name where it
+// stopped answering and no crash as their cause, so they exit 2 (spec v7 R1).
+const stoppedAnswering = judgeLost({ cause: "hung", page: "inbox", where: "comment.created" }, [
+  "the load",
+  "the quiet step",
+  "the calibration",
+  "comment.created",
+  "the hidden step",
+]);
+
+test("a run whose only UNKNOWNs are a tab's whose renderer stopped answering exits 2, printing each with the hang as its cause", () => {
+  expect(stoppedAnswering.breach).toBeNull();
+  expect(stoppedAnswering.unknowns.filter((item) => item.crashOf !== undefined)).toEqual([]);
+  const run = verdict({ unknowns: stoppedAnswering.unknowns });
+  expect(exitOf(run)).toBe(2);
+  const report = reportLines(run);
+  const why = "the renderer stopped answering at comment.created";
+  // The tab's line says so too: its `unknowns` hold the loss's `why`.
+  expect(stoppedAnswering.why).toBe(why);
+  expect(report).toContain(`UNKNOWN requests: inbox comment.created: ${why}`);
+  expect(report).toContain(`UNKNOWN hidden: inbox: ${why}`);
+  expect(report).toContain(`UNKNOWN live: inbox: ${why}`);
+  expect(report.at(-1)).toBe("tab-work: UNKNOWN (exit 2)");
+  // A hang's UNKNOWN of a group left out of --check decides nothing, as any UNKNOWN of one.
+  expect(exitOf(verdict({ checked: ["polls"], unknowns: stoppedAnswering.unknowns }))).toBe(0);
+});
+
+test("a renderer crash the run names beside another tab whose renderer stopped answering exits 2", () => {
+  const run = verdict({
+    breaches: [crashed.breach],
+    unknowns: [...crashed.unknowns, ...stoppedAnswering.unknowns],
+  });
+  expect(exitOf(run)).toBe(2);
+  expect(reportLines(run).at(-1)).toBe("tab-work: UNKNOWN (exit 2)");
+  // The verdict file reads the hang back as written, with no crash as its cause.
+  expect(readVerdict(JSON.stringify(run))).toEqual(run);
+  expect(
+    readVerdict(JSON.stringify(run)).unknowns.filter((item) => item.crashOf === undefined)
+  ).toEqual([...stoppedAnswering.unknowns]);
+});
+
 test("the summary names each page's totals and each breach and UNKNOWN by name, then each checked group", () => {
   const summary = summaryBlock(
     [line("issue"), line("inbox")],
