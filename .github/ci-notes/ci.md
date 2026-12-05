@@ -1724,12 +1724,12 @@ It selects only `formal_models` among filtered jobs.
 The router's always-run jobs and final checks still run.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 
-The standalone `formal-models-deep.yaml` runs every model on main at 07:23 UTC and accepts
-the same selection as `models` on a manual dispatch. Each deep router dispatch has its own
-workflow-level group. At deep depth each leg has a concurrency group keyed by ref and the
-matrix entry's `id` (the model, or `<model>/<leg>` for a leg of a depth's `legs`), with
-`cancel-in-progress: false`. A newer run can replace a pending run of the same ref and entry,
-but never a running one. A dispatch off main does not share a leg group with the schedule.
+The daily deep run of the models is ci-results.yaml's scheduled run, at 03:23 UTC on main
+([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input)).
+Each deep router dispatch has its own workflow-level group. At deep depth each leg has a
+concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
+leg of a depth's `legs`), with `cancel-in-progress: false`. A newer run can replace a pending run
+of the same ref and entry, but never a running one.
 
 ## The commit a change is measured against
 
@@ -4168,8 +4168,7 @@ log and to the Actions step summary, and uploads the Go test events on failure a
 on success.
 
 All jobs run on the standard `ubuntu-24.04-arm` runner. The limit is 25 minutes for the
-select job, 25 minutes per selected model's leg at `ci` or 350 minutes at `deep`, and
-5 minutes for the fuzz corpus cleanup. The schedule starts one run per day.
+select job and 25 minutes per selected model's leg at `ci` or 350 minutes at `deep`.
 Standard runners in this public repository cost $0 in runner charges.
 
 ## The Lean model of the airlock, and why its fuzz run is two minutes
@@ -4182,8 +4181,8 @@ on one side and not on the other fails here rather than in production.
 The `ci` depth fuzzes for two minutes because that time counts against the model's five-minute
 limit, which the required CI leg enforces with `--enforce-limit`. The deep run fuzzes for 1,800 seconds.
 The leg restores the Go fuzz corpus at both depths and saves it only at deep depth on main.
-The standalone deep workflow [deletes superseded corpora](ci-caches.md#what-fuzz-corpus-superseded-deletes)
-after the legs finish.
+Nothing prunes older corpora:
+[the two fuzz corpus families](ci-caches.md#the-two-fuzz-corpus-families) says how GitHub evicts them.
 
 ## Why the container smoke test is a job of its own
 

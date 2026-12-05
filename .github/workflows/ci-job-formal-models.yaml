@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       ci-ok-changes:
-        description: The router's changes result, empty in the standalone deep workflow.
+        description: ci.yaml's toJSON(needs.changes), which each ci-ok report step reads (.github/actions/ci-ok-report); a call that passes none reports no ci-ok.
         type: string
         default: ''
       depth:
@@ -16,13 +16,6 @@ on:
         description: Space-separated model IDs. Leave empty for the default selection.
         type: string
         default: ''
-    outputs:
-      models:
-        description: The selected matrix, including which models run fuzz tests.
-        value: ${{ jobs.formal-models.outputs.models }}
-      save-fuzz-corpus:
-        description: Whether this run may save and prune fuzz corpora.
-        value: ${{ jobs.formal-models.outputs.save-fuzz-corpus }}
 
 env:
   GOPROXY: https://proxy.golang.org|direct
