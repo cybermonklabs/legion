@@ -354,11 +354,13 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue of the admission line, `blocked` for one a Dispatch link or an open
+`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head its last pull request merged), `blocked` for one a Dispatch link or an open
 child below it holds, and `unlisted` for one the record holds in the workflow that stands in
 none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
-slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, or a
-stranded claim names it: an answered root reads `waiting`, and an issue at work whose worker runs, one `held` and a root
+slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
+stranded claim names it, or its next change's start waits for the head its last pull request
+merged: an answered root reads `waiting`, a next change whose record names no merged head reads
+`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). The daemon serves
@@ -426,18 +428,26 @@ Check, in order:
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
    branch, as the implement App, and again before the worker of each tree member's first step
    starts, so no agent's push is the one that creates it (GitHub can refuse that push on a large
-   repository). A branch GitHub already has is kept as it is. While GitHub refuses the read of the
-   base branch's ref or the create, the architect or the worker waiting for it does not start. The
-   daemon retries, backing off to about a minute, and logs each refusal as an error whose `msg` is
-   `outbox row failed`, with `kind` `issue_branch` and an `error` naming the repository, the ref,
-   GitHub's status and its body:
+   repository). A branch GitHub already has is kept as it is. While GitHub answers with a rate
+   limit, a 5xx, a 401 or nothing, the architect or the worker waiting for it does not start: the
+   daemon retries, backing off to about a minute, and logs each failure as an error whose `msg` is
+   `outbox row failed`, with `kind` `issue_branch`.
+
+   A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
+   409, a create's 422, a base ref that names no commit, or a branch name the deployment's
+   private-name rules match. The daemon logs it once, records it, tells the owning architect once
+   for each generation (a `branch-refused` notice), and starts the issue's roles without the write,
+   so the first push makes the branch. The daemon logs the refusal for good like this:
 
    ```text
-   {"level":"ERROR","msg":"outbox row failed","row":81,"kind":"issue_branch","error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
+   {"level":"ERROR","msg":"outbox issue branch refused for good and dropped, and its architect is told once a generation","row":81,"issue":"WIDGETS-12","write":"create","refusal":"forbidden","told":true,"error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
    ```
 
-   Fix what GitHub names, such as the implement App's permissions or a ruleset on `legion/*`
-   branches. The next attempt then creates the branch, and the tree starts.
+   `legion state` lists the refusal in its `refused issue branches` block. Fix what GitHub names,
+   such as the implement App's permissions or a ruleset on `legion/*` branches. The issue's next
+   branch row, at its next change or its next run, then clears the refusal from `legion state` once
+   a create ends with no error — the branch it makes or one the roles' first push made already
+   standing — or a next change's move writes the branch.
 6. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot
@@ -646,8 +656,8 @@ whether the provider marked the error retryable, and the send that follows it lo
 provider error can clear; the task goes to the same session again after a wait`, with the attempt
 and the wait. The re-sent prompt tells the agent the turn stopped, names the HTTP status the
 provider answered when it answered one, and carries none of the provider's own words. A content
-filter is sent again because the session has already stepped down to the next model of its
-fallback chain, so the next prompt goes to another model
+filter is sent again because Oh My Pi's router has already cooled the model that refused, so the
+next prompt goes to the next model of its fallback chain that is not cooling
 ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#starting-fresh-when-a-session-is-lost-or-wedged));
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
 too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
@@ -661,77 +671,38 @@ waits for the compaction's end instead, as everything the claim is owed does. An
 waits for none of this: the daemon publishes the round's message to the role's own topic, and the
 round ends at its bound whether or not a turn of that role succeeds.
 
-**Two provider errors do hold the issue**, for its architect. One is an error whose HTTP status is
-a client error, 400 to 499, that is none of 401, 403, 408 and 429. A malformed request is the case
-it exists for. The other is OpenAI's cyber-policy refusal of the session's content, which Oh My Pi
-gives the code `cyber_policy`, whatever status it came with (a gateway relays it as a 503, and a
-request Oh My Pi held after such a refusal carries none). The claim fails with `why` reading
+**One provider error holds the issue**, for its architect: an error whose HTTP status is a client
+error, 400 to 499, that is none of 401, 403, 408 and 429, and that is no `cyber_policy` refusal
+(below). A malformed request is the case it exists for. The claim fails with `why` reading
 `a provider error that cannot clear ended this claim's turn: <cause>`, where the cause names that
-status, or `OpenAI's cyber_policy refusal of this session's content`, and the hold is the
-architect's to retry or escalate as any held phase is. The claim's own record carries that
-failure under the cause word `provider_error` for the first, and `cyber_policy` for the second,
-with the same sentence as its `detail`; a plugin older than the contract of entry
-20261125174608 (cyber-policy) is served `provider_error` for both.
+status, and the hold is the architect's to retry or escalate as any held phase is. The claim's own
+record carries that failure under the cause word `provider_error`, with the same sentence as its
+`detail`.
 
-**Before a `cyber_policy` refusal reaches the daemon, the plugin tries four times inside the same
-turn.** A content filter is often stochastic, so pi-legion climbs one ladder
-(`packages/pi-legion/src/cyber-policy-ladder.ts`), one try per rung:
+**OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
+refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400,
+and a request Oh My Pi held after such a refusal carries none). Oh My Pi's router serves the
+session's next run on the next model of its `retry.fallbackChains` that is not cooling, in the same
+session, and pi-legion reads the refusal as a content filter, as it reads every provider's: where
+Oh My Pi left a refusal where it is, pi-legion records it with Oh My Pi
+(`ctx.models.recordFailure`) and makes no switch of its own. Oh My Pi cools every OpenAI route
+for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
+cooldown runs; the first run after it ends serves on the session's own model again. Nothing else
+ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
+of the daemon's, no message and no input. pi-legion keeps no cooldown and no deadline, and makes
+no return of its own. The daemon sends the task again on the ladder above, as for every error that
+clears, and the re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
+of this session's content`. The return sends the session's history to OpenAI again, the refused
+content included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
+ladder that retried the refused request four times inside the turn is removed, with its
+`LEGION_CYBER_POLICY_*` settings.
 
-1. It sends the refused request again as it was.
-2. It sends the request again with one message appended:
-   `LEGION_CYBER_POLICY_RETRY_MESSAGE`, by default "The provider's content filter blocked your
-   last response. Continue the task, and do not reproduce exploit code, payloads or credentials
-   verbatim; describe them instead."
-3. It compacts the session into a text summary written by the session's model (Oh My Pi's `soft`
-   method, whatever `compaction.methodOrder` says, since provider-native compaction and
-   snapcompact keep the refused text) and sends the request from the summary. The newest turn
-   group, which holds the refused request, is summarized too, so the request no longer carries
-   the refused text; the summary request itself carries it once more. A session with nothing to
-   compact, as a new one is at the shipped `compaction.keepRecentTokens` of 20000, gets the turn
-   Oh My Pi resumes after the empty compaction instead, which sends the request again as it was.
-4. It sends the request again on the first model below the session's own in its
-   `retry.fallbackChains` whose family is the same as the session model's family. For an OpenAI
-   model, that is an OpenAI model. A model whose family Oh My Pi cannot tell (a gateway's alias
-   name) gets no fourth rung. The model returns after the refusal cooldown, as after a content
-   filter's step.
-
-Each rung waits first: `LEGION_CYBER_POLICY_RETRY_WAIT_MS` (15000),
-`LEGION_CYBER_POLICY_MESSAGE_WAIT_MS`, `LEGION_CYBER_POLICY_COMPACT_WAIT_MS` and
-`LEGION_CYBER_POLICY_FALLBACK_WAIT_MS` (25000 each). A wait is 0 to 25000 milliseconds, because Oh
-My Pi gives the plugin's settle handler 30 seconds; a larger value is cut to 25000, with a warning.
-Set these variables, and the message, in `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`.
-Each rung's request goes as input from outside the session, so Oh My Pi's hold ends for that one
-request, and the next refusal starts the hold again. A compaction whose own summary is refused
-counts as a refused rung, and the fourth rung comes next. A compaction that fails for another
-reason sends the request again as it was, and one that is stopped ends the pass. Once 28 seconds
-have passed since a rung's settle handler started, it starts no model switch and sends nothing,
-because Oh My Pi stops waiting for it at 30; a switch already under way runs to its end, and the
-refusal cooldown brings the model back. An abort ends the pass too. The bound is one pass per
-refusal: each rung once, and no refusal starts another pass until a model answers. The daemon's
-prompt stays open through the pass, so its result is the result of the last rung that ran. If a rung
-succeeds, the agent continues its work and the daemon gets no refusal. Only when the last rung is
-refused does the refusal reach the daemon, with its code, as described below. Two kinds of turn
-get no pass, and their refusal reaches the daemon at once: a refused reply that carries tool
-calls, and a turn that ends while a background job's result is due.
-
-**A pane whose ladder has compacted once runs no background compaction for the rest of its
-process.** To summarize the newest turn group, the ladder registers a `session_before_compact`
-handler at its first compaction. Oh My Pi runs no speculative or background compaction while any
-such handler is registered, and it has no way to remove one, so from then on that pane's
-threshold compactions run in the foreground and hold the turn while they summarize. Only a pane
-whose session model is OpenAI's, refused three times in a row, reaches that rung; no other pane
-changes. The ladder has no setting that turns it off: the daemon's hold of a claim failed under
-`cyber_policy`, described below, stays the backstop.
-
-**Keep the fallback chain of an OpenAI role inside the OpenAI family.** Oh My Pi itself walks the
-chain on a `cyber_policy` refusal before the plugin sees the turn: when a model of another family
-follows an OpenAI model in `retry.fallbackChains`, Oh My Pi switches to that family at once, and
-the ladder does not run. The ladder's own rungs never change family.
-
-**The agent of a claim failed under `cyber_policy` is launched again only by a decision, and
-always in a new session.** Each copy of the refused content sent to OpenAI again adds a refusal to
-the organization's record, and a prompt from the daemon is input from outside the session, which
-ends Oh My Pi's own hold. So no start the daemon makes by itself launches such an agent again: a
+**A claim a daemon before this release failed under `cyber_policy` stays held: its agent is
+launched again only by a decision, and always in a new session.** That daemon failed the claim on
+the refusal, on the belief that each prompt it sent ended Oh My Pi's hold and sent the refused
+content to OpenAI again; this release fails no claim under `cyber_policy`, and keeps the hold of
+the claims that daemon failed until a decision retries them. So no start the daemon makes by
+itself launches such an agent again: a
 role's next phase start, a child architect's next phase start, the starts a re-admission gives the
 tree's members and a production check's look each finish without acting and log `outbox start
 finishes without acting: its claim is held for OpenAI's cyber_policy refusal of its session's
@@ -761,11 +732,7 @@ session`, the claim's run of provider-error turns goes back to zero, and `--fres
 nothing for such a claim. Nothing of the refused session comes back, so the architect's `reason`
 is where what the role must know goes. A start row that a daemon before this release queued
 records no decision, so a held claim's start from such a row is refused as the daemon's own starts
-are and, where it is of the issue's working phase, holds the issue as above. One send can still
-slip through: a turn that ran no prompt of the daemon's is reported over HTTP while its end reaches
-the daemon over the worker stream, in no fixed order, so a task the claim holds can go before the
-report lands. That prompt's own result then names `cyber_policy` and fails the claim, so the race
-costs one send at most.
+are and, where it is of the issue's working phase, holds the issue as above.
 
 **After a rollback, a held claim reads as `provider_error`, and the older daemon does not hold
 it.** The store keeps the hold in a column of its own (`claims.held_for`, store migration
@@ -779,14 +746,14 @@ release writes on a decided start, so with every daemon of the database stopped,
 message, a background job's result — has no prompt result, so the daemon judges it from the
 plugin's turn-outcome report, which carries the HTTP status the provider answered, the code
 `cyber_policy` where Oh My Pi's own classifier marks the refusal as one, and marks the turn
-`unprompted`. The same rule holds: a status that cannot clear, or the code, fails the claim at
-once, with `why` reading `a provider error that cannot clear ended a turn this claim's agent ran
-with no prompt of the daemon's: <cause>`, holds the issue under the cause word `provider_error` or
-`cyber_policy`, and so ends the plugin's reminders. Any other refusal, or one whose report carries
-no status and no code, fails nothing and logs `supervise: a turn that ran no prompt of the daemon's
-ended in a provider error`; the reminders keep their pace of one every 5 minutes, and the turn
-counts in the claim's run of provider-error turns below. Nothing is sent again for such a turn: it
-carried no task.
+`unprompted`. The same rule holds: a status that cannot clear fails the claim at once, with `why`
+reading `a provider error that cannot clear ended a turn this claim's agent ran with no prompt of
+the daemon's: <cause>`, holds the issue under the cause word `provider_error`, and so ends the
+plugin's reminders. Any other refusal fails nothing, the code `cyber_policy` whatever its status
+among them, and one whose report carries no status and no code, and logs `supervise: a turn that
+ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
+every 5 minutes, and the turn counts in the claim's run of provider-error turns below. Nothing is
+sent again for such a turn: it carried no task.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
@@ -1410,8 +1377,8 @@ The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
 Each of those gets one prompt and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
 
-A merged root's merger is never named silent.
-The merge ends the merger's work, but the root stands in `merging` until the rest of its tree leaves the workflow, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
+A merged issue's merger is never named silent.
+The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
 No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.
