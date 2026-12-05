@@ -14,9 +14,15 @@ export interface OutlineNode {
   pos: number;
 }
 
-export const outlineMoveKey = new PluginKey<{ from: number; to: number; at: number }>(
-  "outline-move"
-);
+/** One move, in the positions immediately before its two delete/insert steps. */
+export interface OutlineMove {
+  from: number;
+  to: number;
+  at: number;
+  step: number;
+}
+
+export const outlineMoveKey = new PluginKey<readonly OutlineMove[]>("outline-move");
 
 function isList(node: Node): boolean {
   return node.type.name === "bullet_list" || node.type.name === "ordered_list";
@@ -124,27 +130,58 @@ function fits(node: Node, depth: number): boolean {
   return true;
 }
 
+/** Sections are document structure, independent of the reader's folds. */
+function sectionEnd(doc: Node, pos: number): number {
+  const $pos = doc.resolve(pos);
+  const node = $pos.nodeAfter;
+  if (!node) return pos;
+  let end = pos + node.nodeSize;
+  if (node.type.name !== "heading") return end;
+  for (let index = $pos.index() + 1; index < $pos.parent.childCount; index++) {
+    const next = $pos.parent.child(index);
+    if (next.type.name === "heading" && next.attrs.level <= node.attrs.level) break;
+    end += next.nodeSize;
+  }
+  return end;
+}
+
+function rangeEnd(doc: Node, from: number, to: number): number {
+  const $from = doc.resolve(from);
+  let pos = from;
+  let end = to;
+  for (let index = $from.index(); pos < to && index < $from.parent.childCount; index++) {
+    end = Math.max(end, sectionEnd(doc, pos));
+    pos += $from.parent.child(index).nodeSize;
+  }
+  return end;
+}
+
 /** Deletes only the moved content and carries the selection's offsets to its destination. */
 export function moveOutlineRange(
   tr: Transaction,
   from: number,
   to: number,
-  destination: number
+  destination: number,
+  options?: { wrapper?: Node; expandSections?: boolean }
 ): boolean {
-  if (destination >= from && destination <= to) return false;
   const $from = tr.doc.resolve(from);
-  const $to = tr.doc.resolve(to);
+  if (!$from.sameParent(tr.doc.resolve(to))) return false;
+  if (options?.expandSections !== false) to = rangeEnd(tr.doc, from, to);
+  if (destination >= from && destination <= to) return false;
   const $dest = tr.doc.resolve(destination);
-  if (!$from.sameParent($to)) return false;
   for (let depth = 1; depth <= $dest.depth; depth++) {
     if (!isOutlineContainer($dest.node(depth)) && $dest.node(depth).type.name !== "list_item") {
       return false;
     }
   }
   const content = tr.doc.slice(from, to).content;
-  if (!$dest.parent.canReplace($dest.index(), $dest.index(), content)) return false;
-  for (let index = 0; index < content.childCount; index++) {
-    if (!fits(content.child(index), containerDepth($dest))) return false;
+  // Undo can recreate a source list that the cut emptied. The wrapper carries attributes,
+  // never saved text: its children are the moved blocks' current content.
+  const wrapper = options?.wrapper;
+  const inserted = wrapper ? Fragment.from(wrapper.copy(content)) : content;
+  if (!$dest.parent.canReplace($dest.index(), $dest.index(), inserted)) return false;
+  for (let index = 0; index < inserted.childCount; index++) {
+    if (!fits(inserted.child(index), containerDepth($dest))) return false;
   }
   const removeList = isList($from.parent) && from === $from.start() && to === $from.end();
   if (removeList && $from.sameParent($dest)) return false;
@@ -156,9 +193,13 @@ export function moveOutlineRange(
   const selection = tr.selection;
   const firstStep = tr.steps.length;
   tr.delete(removeFrom, removeTo);
-  const at = tr.mapping.slice(firstStep).map(destination);
-  tr.insert(at, content);
-  tr.setMeta(outlineMoveKey, { from, to, at });
+  const insertion = tr.mapping.slice(firstStep).map(destination);
+  tr.insert(insertion, inserted);
+  const at = insertion + (wrapper ? 1 : 0);
+  tr.setMeta(outlineMoveKey, [
+    ...(tr.getMeta(outlineMoveKey) ?? []),
+    { from, to, at, step: firstStep },
+  ]);
   const relocate = (pos: number) =>
     pos >= from && pos <= to ? at + pos - from : tr.mapping.slice(firstStep).map(pos);
   if (selection instanceof TextSelection) {
@@ -182,20 +223,30 @@ export function moveSelectedOutline(
   for (let index = 0; index < nodes.length; ) {
     const first = nodes[index];
     const $first = state.doc.resolve(first.pos);
-    let end = first.pos + first.node.nodeSize;
+    let end = sectionEnd(state.doc, first.pos);
     let last = index;
-    while (last + 1 < nodes.length && nodes[last + 1].pos === end) {
+    while (last + 1 < nodes.length && nodes[last + 1].pos <= end) {
       last++;
-      end += nodes[last].node.nodeSize;
+      end = Math.max(end, sectionEnd(state.doc, nodes[last].pos));
     }
     const $end = state.doc.resolve(end);
     const neighbour = direction === -1 ? $first.nodeBefore : $end.nodeAfter;
     if (neighbour && $first.sameParent($end)) {
-      runs.push({
-        from: first.pos,
-        to: end,
-        destination: direction === -1 ? first.pos - neighbour.nodeSize : end + neighbour.nodeSize,
-      });
+      let destination =
+        direction === -1 ? first.pos - neighbour.nodeSize : sectionEnd(state.doc, end);
+      if (direction === -1 && first.node.type.name === "heading") {
+        // The preceding section ends immediately before this heading, even when its last
+        // sibling is a paragraph or list. Move across that section, not into its body.
+        let pos = first.pos;
+        for (let sibling = $first.index() - 1; sibling >= 0; sibling--) {
+          const node = $first.parent.child(sibling);
+          pos -= node.nodeSize;
+          if (node.type.name !== "heading") continue;
+          if (node.attrs.level === first.node.attrs.level) destination = pos;
+          if (node.attrs.level <= first.node.attrs.level) break;
+        }
+      }
+      runs.push({ from: first.pos, to: end, destination });
     }
     index = last + 1;
   }
@@ -209,5 +260,6 @@ export function moveSelectedOutline(
     );
   }
   if (!tr.docChanged) return undefined;
+  // ProseMirror's selection-scroll flag follows the reader's moved text, not page place-keeping.
   return tr.scrollIntoView();
 }

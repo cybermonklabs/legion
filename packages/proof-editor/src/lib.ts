@@ -51,7 +51,6 @@ import { collab, collabServiceCtx, type CollabService, type YSyncOpts } from '@m
 import { listener } from '@milkdown/plugin-listener';
 import { cursor } from '@milkdown/plugin-cursor';
 import { clipboard } from '@milkdown/plugin-clipboard';
-import { block } from '@milkdown/kit/plugin/block';
 import { nord } from '@milkdown/theme-nord';
 import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
 import { collabCursorPlugin } from './collab-cursor-plugin';
@@ -720,7 +719,6 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
-    .use(block)
     .use(outlinerFoldsPlugin)
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)

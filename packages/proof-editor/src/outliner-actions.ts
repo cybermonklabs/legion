@@ -156,11 +156,18 @@ function linkBox(view: EditorView, canLink: () => boolean) {
       }
       if (open) return;
       open = true;
-      input.value =
-        view.state.doc
-          .resolve(range.from)
-          .marks()
-          .find((mark) => mark.type.name === "link")?.attrs.href ?? "";
+      // marks() at `from` describes the character before the selection at a mark boundary.
+      // Read the selected text instead, including when its first inline node is a hard break.
+      let address: string | undefined;
+      let foundText = false;
+      view.state.doc.nodesBetween(range.from, range.to, (node) => {
+        if (!foundText && node.isText) {
+          foundText = true;
+          address = node.marks.find((mark) => mark.type.name === "link")?.attrs.href;
+        }
+        return !foundText;
+      });
+      input.value = address ?? "";
       input.setCustomValidity("");
       document.body.append(form);
       input.focus();

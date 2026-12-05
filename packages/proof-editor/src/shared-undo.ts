@@ -1,5 +1,6 @@
 import { closeHistory, isHistoryTransaction } from "@milkdown/kit/prose/history";
-import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
+import { Fragment, type Node } from "@milkdown/kit/prose/model";
+import { Plugin, PluginKey, Selection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import {
@@ -9,9 +10,166 @@ import {
   yUndoPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { blockIdOf } from "./editor/schema/block-ids";
+import { outlineFoldsKey } from "./outliner-folds";
+import {
+  moveOutlineRange,
+  type OutlineMove,
+  type OutlineNode,
+  outlineMoveKey,
+} from "./outliner-structure";
 import { readThePage } from "./progressive-build";
 
 const liveUndoManagers = new WeakMap<EditorView, EditorUndoManager>();
+
+type UndoItem = Y.UndoManager["undoStack"][number];
+
+interface MovePlace {
+  parent: string | null;
+  before: string | null;
+  after: string | null;
+  index: number;
+  /** Only the attributes of a list emptied by this move, never its old text. */
+  wrapper?: Node;
+}
+
+interface MoveBack {
+  blocks: readonly string[];
+  place: MovePlace;
+}
+
+const moveHistory = Symbol("outline-move-history");
+
+function inverseMove(doc: Node, move: OutlineMove): MoveBack {
+  let $from = doc.resolve(move.from);
+  let $to = doc.resolve(move.to);
+  const blocks: string[] = [];
+  for (let index = $from.index(); index < $to.index(); index++) {
+    const id = blockIdOf($from.parent.child(index));
+    if (!id) throw new Error("An outliner move requires stable block IDs");
+    blocks.push(id);
+  }
+  let wrapper: Node | undefined;
+  if (
+    ($from.parent.type.name === "bullet_list" || $from.parent.type.name === "ordered_list") &&
+    move.from === $from.start() &&
+    move.to === $from.end()
+  ) {
+    wrapper = $from.parent.copy(Fragment.empty);
+    const from = $from.before();
+    const to = $from.after();
+    $from = doc.resolve(from);
+    $to = doc.resolve(to);
+  }
+  return {
+    blocks,
+    place: {
+      parent: $from.depth === 0 ? null : blockIdOf($from.parent),
+      before: $from.nodeBefore ? blockIdOf($from.nodeBefore) : null,
+      after: $to.nodeAfter ? blockIdOf($to.nodeAfter) : null,
+      index: $from.index(),
+      wrapper,
+    },
+  };
+}
+
+/** Cut and paste must reach Yjs separately. Its same-name diff otherwise rewrites the
+ * paragraphs a move passes, giving their live text types to different block IDs.
+ * The intermediate state never paints: both writes run in this same synchronous command.
+ * A cut creates new Yjs types: concurrent edits to the not-yet-delivered old moved types do
+ * not follow it. Undo/Redo instead read the moved blocks' current, post-delivery content. */
+function dispatchMove(view: EditorView, tr: Transaction, localHistory: boolean): MoveBack[] {
+  const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
+  const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
+  const folded = new Set<string>();
+  for (const pos of outlineFoldsKey.getState(view.state)?.folded ?? []) {
+    const node = view.state.doc.nodeAt(pos);
+    const id = node && blockIdOf(node);
+    if (id) folded.add(id);
+  }
+  let first: Transaction | undefined;
+  for (let index = 0; index < tr.steps.length; index++) {
+    const part = view.state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
+    if (first) part.setMeta("appendedTransaction", first);
+    else closeHistory(part);
+    if (index === tr.steps.length - 1) {
+      part.setSelection(Selection.fromJSON(part.doc, tr.selection.toJSON()));
+      // This is ProseMirror's moved-selection scroll, not the page's saved reading place.
+      if (tr.scrolledIntoView) part.scrollIntoView();
+    }
+    view.dispatch(part);
+    first ??= part;
+  }
+  // A cut temporarily removes its fold anchors. Restore this reader's folds by block ID
+  // only after the paste, without adding document content or an undo step.
+  if (folded.size > 0) {
+    const restore = new Set<number>();
+    view.state.doc.descendants((node, pos) => {
+      const id = blockIdOf(node);
+      if (id && folded.has(id)) restore.add(pos);
+    });
+    view.dispatch(
+      view.state.tr.setMeta(outlineFoldsKey, { restore }).setMeta("addToHistory", false)
+    );
+  }
+  return inverse;
+}
+
+/** Resolve the inverse against today's blocks, not saved paragraph contents. Neighbour IDs
+ * keep its insertion point through peer typing and insertions; a deleted parent stays deleted. */
+function replayMove(view: EditorView, back: MoveBack): MoveBack[] {
+  const { doc } = view.state;
+  const needed = new Set(back.blocks);
+  for (const id of [back.place.parent, back.place.before, back.place.after]) if (id) needed.add(id);
+  const found = new Map<string, OutlineNode>();
+  doc.descendants((node, pos) => {
+    const id = blockIdOf(node);
+    if (id && needed.has(id)) found.set(id, { node, pos });
+    return found.size < needed.size;
+  });
+  const blocks: OutlineNode[] = [];
+  for (const id of back.blocks) {
+    const block = found.get(id);
+    if (block) blocks.push(block);
+  }
+  if (blocks.length === 0) return [];
+  const first = blocks[0];
+  const last = blocks[blocks.length - 1];
+  const $first = doc.resolve(first.pos);
+  if (!blocks.every(({ pos }) => $first.sameParent(doc.resolve(pos)))) return [];
+  const parent = back.place.parent === null ? { node: doc, pos: -1 } : found.get(back.place.parent);
+  if (!parent) return [];
+  const after = back.place.after && found.get(back.place.after);
+  const before = back.place.before && found.get(back.place.before);
+  let destination: number;
+  if (after && doc.resolve(after.pos).parent === parent.node) destination = after.pos;
+  else if (before && doc.resolve(before.pos).parent === parent.node)
+    destination = before.pos + before.node.nodeSize;
+  else
+    destination = doc
+      .resolve(parent.pos + 1)
+      .posAtIndex(Math.min(back.place.index, parent.node.childCount));
+  const tr = view.state.tr;
+  if (
+    !moveOutlineRange(tr, first.pos, last.pos + last.node.nodeSize, destination, {
+      wrapper: back.place.wrapper,
+      // Passed paragraphs can now follow this heading. They were not part of the original cut.
+      expandSections: false,
+    })
+  )
+    return [];
+  return dispatchMove(view, tr, false);
+}
+
+function moveItem(moves: readonly MoveBack[]): UndoItem {
+  // UndoManager's public stack entries hold delete sets plus extensible metadata. A move's
+  // history is operational metadata, not Yjs's deletion of its stale pre-cut text types.
+  return {
+    deletions: Y.createDeleteSet(),
+    insertions: Y.createDeleteSet(),
+    meta: new Map([[moveHistory, moves]]),
+  };
+}
 
 function runSharedUndo(view: EditorView, action: "undo" | "redo"): boolean {
   const manager: Y.UndoManager | undefined =
@@ -73,6 +231,97 @@ export class EditorUndoManager extends Y.UndoManager {
     if (this.undoing || this.redoing) super.stopCapturing();
   }
 
+  recordMove(moves: readonly MoveBack[]): void {
+    this.clear(false, true);
+    const stackItem = moveItem(moves);
+    this.undoStack.push(stackItem);
+    this.emit("stack-item-added", [
+      { stackItem, type: "undo", origin: ySyncPluginKey, changedParentTypes: new Map() },
+      this,
+    ]);
+  }
+
+  private pop(action: "undo" | "redo"): UndoItem | null {
+    const stack = action === "undo" ? this.undoStack : this.redoStack;
+    const opposite = action === "undo" ? this.redoStack : this.undoStack;
+    while (stack.length > 0) {
+      const item = stack[stack.length - 1];
+      const moves = item.meta.get(moveHistory) as readonly MoveBack[] | undefined;
+      if (!moves) {
+        // Native UndoManager skips empty entries internally. Isolate one entry so an earlier
+        // text edit invalidated by a cut cannot also skip our next operational move entry.
+        stack.pop();
+        const one = [item];
+        let result: UndoItem | null;
+        if (action === "undo") {
+          this.undoStack = one;
+          try {
+            result = super.undo();
+          } finally {
+            this.undoStack = stack;
+          }
+        } else {
+          this.redoStack = one;
+          try {
+            result = super.redo();
+          } finally {
+            this.redoStack = stack;
+          }
+        }
+        if (result) {
+          // Plugin state read the isolated native stack during its Yjs transaction. Publish
+          // the restored stack's availability before another command or menu reads it.
+          separateUndoStep(this.view);
+          return result;
+        }
+        continue;
+      }
+      stack.pop();
+      this.undoing = action === "undo";
+      this.redoing = action === "redo";
+      const inverse: MoveBack[] = [];
+      try {
+        for (const move of moves) inverse.unshift(...replayMove(this.view, move));
+        if (inverse.length === 0) continue;
+        const stackItem = moveItem(inverse);
+        opposite.push(stackItem);
+        this.emit("stack-item-added", [
+          {
+            stackItem,
+            type: action === "undo" ? "redo" : "undo",
+            origin: this,
+            changedParentTypes: new Map(),
+          },
+          this,
+        ]);
+        // yUndoPlugin stores a relative selection under its binding key. This operation has
+        // already carried the current selection with the current text, so do not restore one
+        // captured before the cut on a subsequent native Yjs transaction.
+        const binding = ySyncPluginKey.getState(this.view.state)?.binding;
+        if (binding) item.meta.delete(binding);
+        this.emit("stack-item-popped", [
+          { stackItem: item, type: action, origin: this, changedParentTypes: new Map() },
+          this,
+        ]);
+        separateUndoStep(this.view);
+        return item;
+      } finally {
+        this.undoing = false;
+        this.redoing = false;
+      }
+    }
+    separateUndoStep(this.view);
+    return null;
+  }
+
+  override undo(): UndoItem | null {
+    return this.pop("undo");
+  }
+
+  override redo(): UndoItem | null {
+    return this.pop("redo");
+  }
+
   override destroy(): void {
     // Plugin reconfiguration replaces the yUndo view, not its state. Remove its old stack
     // listeners without detaching the manager's document observers.
@@ -104,7 +353,11 @@ export function separateUndoStep(view: EditorView): void {
 export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
   if (view.isDestroyed || !view.editable) return;
   closeSharedUndoStep(view);
-  view.dispatch(closeHistory(tr));
+  if (tr.getMeta(outlineMoveKey)) {
+    const manager = liveUndoManagers.get(view);
+    const inverse = dispatchMove(view, tr, !manager);
+    manager?.recordMove(inverse);
+  } else view.dispatch(closeHistory(tr));
   separateUndoStep(view);
 }
 

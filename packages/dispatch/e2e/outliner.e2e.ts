@@ -1,3 +1,6 @@
+/** These scenarios need the live document server: two readers exchange structural moves,
+ * peer edits and Undo/Redo, and assertions compare the persisted document with both editors.
+ * Local folds must leave the server's document token unchanged, including on closed issues. */
 import { createIssue, createProject, getArtifactText, patchIssue } from "./api";
 import {
   documentEditor,
@@ -8,10 +11,12 @@ import {
   placeCaret,
   selectEditorQuote,
 } from "./editor";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 async function keys(page: Page) {
+  // The context's user agent is fixed at creation; document loading cannot change this platform.
   const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
   return {
     move: mac ? "Meta+Shift" : "Alt+Shift",
@@ -36,18 +41,38 @@ function listItems(editor: Locator): Promise<[string, string | null][]> {
   );
 }
 
+async function blockControl(page: Page, source: Locator, name: string) {
+  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop.
+  await source.click();
+  await source.hover();
+  const controls = page.locator(".proof-outline-controls:visible");
+  const id = await settledValue("source block ID", () =>
+    source.evaluate((element) => (element.closest("li") ?? element).getAttribute("data-block-id"))
+  );
+  if (!id) throw new Error("The target block has no stable ID");
+  await expect(controls).toHaveAttribute("data-outline-block-id", id);
+  return controls.getByRole("button", { name, exact: true });
+}
+
 async function dragBlock(page: Page, source: Locator, target: Locator, edge: "before" | "after") {
-  const handle = source.getByRole("button", { name: "Move block", exact: true });
+  const handle = await blockControl(page, source, "Move block");
   await expect(handle).toHaveCount(1);
-  const start = await handle.boundingBox();
-  const end = await target.boundingBox();
+  const start = await settledValue("source handle geometry", () => handle.boundingBox());
+  const end = await settledValue("destination block geometry", () => target.boundingBox());
   if (!start || !end) throw new Error("Missing visible drag endpoints");
-  const destination = await target.evaluate((element) => {
-    const rect = (element.closest("li") ?? element).getBoundingClientRect();
-    return { top: rect.top, bottom: rect.bottom };
-  });
+  // This context's pointer capabilities are fixed at creation; document layout cannot change them.
+  const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+  expect(start.x).toBeGreaterThanOrEqual(0);
+  expect(start.width).toBe(24);
+  expect(start.height).toBe(coarse ? 44 : 24);
+  const destination = await settledValue("destination line geometry", () =>
+    target.evaluate((element) => {
+      const rect = (element.closest("li") ?? element).getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    })
+  );
   // The handle is entirely to the left of its text, not an overlay on the words.
-  const text = await source.boundingBox();
+  const text = await settledValue("source text geometry", () => source.boundingBox());
   if (!text) throw new Error("Missing source text");
   expect(start.x + start.width).toBeLessThanOrEqual(text.x);
   await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
@@ -60,7 +85,7 @@ async function dragBlock(page: Page, source: Locator, target: Locator, edge: "be
   );
   const line = page.locator(".proof-outline-drop-line");
   await expect(line).toBeVisible();
-  const indicator = await line.boundingBox();
+  const indicator = await settledValue("drop indicator geometry", () => line.boundingBox());
   if (!indicator) throw new Error("Missing drop indicator");
   expect(
     Math.abs(indicator.y - (edge === "before" ? destination.top : destination.bottom))
@@ -76,7 +101,7 @@ test("selected blocks move by platform key, sync with their IDs, and undo withou
 }) => {
   const { editor, issue } = await openOutliner(
     page,
-    "First\n\n## Heading\n\nThird\n\nPeer text\n",
+    "First\n\n## Heading\n\nThird\n\n## Peer text\n",
     "Peer text"
   );
   const bob = await asUser(browser, "bob");
@@ -207,7 +232,7 @@ test("nested items move with their children by selection and by the gutter, neve
   expect(await listItems(editor)).toEqual(flat);
 });
 
-// SLOW(>=2s): Two real readers exchange a root-block drag and its undo.
+// SLOW(>=2s): Two real readers exchange a root drag, a later edit inside the moved block, Undo and Redo.
 test("a root gutter drag shows its exact destination, syncs, and has one undo step", async ({
   page,
   browser,
@@ -219,6 +244,8 @@ test("a root gutter drag shows its exact destination, syncs, and has one undo st
     await openSpec(other, issue.key, "Omega");
     const rows = editor.locator(":scope > p, :scope > h2");
     const peerRows = documentEditor(other).locator(":scope > p, :scope > h2");
+    let omega = "Omega";
+    const key = await keys(page);
     for (const edge of ["before", "after"] as const) {
       await dragBlock(
         page,
@@ -226,13 +253,73 @@ test("a root gutter drag shows its exact destination, syncs, and has one undo st
         editor.locator(":scope > p", { hasText: "Alpha" }),
         edge
       );
-      const moved =
-        edge === "before" ? ["Omega", "Alpha", "Heading"] : ["Alpha", "Omega", "Heading"];
+      const moved = edge === "before" ? [omega, "Alpha", "Heading"] : ["Alpha", omega, "Heading"];
       await expect.poll(() => documentTexts(rows)).toEqual(moved);
       await expect.poll(() => documentTexts(peerRows)).toEqual(moved);
-      await page.keyboard.press(`${(await keys(page)).mod}+z`);
-      await expect.poll(() => documentTexts(rows)).toEqual(["Alpha", "Heading", "Omega"]);
-      await expect.poll(() => documentTexts(peerRows)).toEqual(["Alpha", "Heading", "Omega"]);
+      await placeCaret(other, "after", omega);
+      await other.keyboard.type(" plus peer");
+      omega += " plus peer";
+      const withPeer =
+        edge === "before" ? [omega, "Alpha", "Heading"] : ["Alpha", omega, "Heading"];
+      await expect.poll(() => documentTexts(rows)).toEqual(withPeer);
+      await editor.focus();
+      await page.keyboard.press(`${key.mod}+z`);
+      await expect.poll(() => documentTexts(rows)).toEqual(["Alpha", "Heading", omega]);
+      await expect.poll(() => documentTexts(peerRows)).toEqual(["Alpha", "Heading", omega]);
+      await page.keyboard.press(`${key.mod}+Shift+z`);
+      await expect.poll(() => documentTexts(rows)).toEqual(withPeer);
+      await expect.poll(() => documentTexts(peerRows)).toEqual(withPeer);
+      await page.keyboard.press(`${key.mod}+z`);
+      await expect.poll(() => documentTexts(rows)).toEqual(["Alpha", "Heading", omega]);
+      await expect.poll(() => documentTexts(peerRows)).toEqual(["Alpha", "Heading", omega]);
+    }
+  } finally {
+    await bob.close();
+  }
+});
+
+// SLOW(>=2s): Two real readers exchange whole heading sections by key and drag, with local folds and Undo.
+test("heading sections move by key and drag whether folded or open, and keep their local fold", async ({
+  page,
+  browser,
+}) => {
+  const original = ["Alpha", "Alpha body", "Beta", "Beta body", "Gamma", "Gamma body"];
+  const moved = ["Beta", "Beta body", "Alpha", "Alpha body", "Gamma", "Gamma body"];
+  const { editor, issue } = await openOutliner(
+    page,
+    "# Alpha\n\nAlpha body\n\n# Beta\n\nBeta body\n\n# Gamma\n\nGamma body\n",
+    "Gamma body"
+  );
+  const bob = await asUser(browser, "bob");
+  try {
+    const other = await bob.newPage();
+    await openSpec(other, issue.key, "Gamma body");
+    const peer = documentEditor(other);
+    const rows = editor.locator(":scope > h1, :scope > p");
+    const peerRows = peer.locator(":scope > h1, :scope > p");
+    const beta = editor.locator("h1", { hasText: "Beta" });
+    const body = editor.locator(":scope > p", { hasText: "Beta body" });
+    const key = await keys(page);
+    for (const closed of [true, false]) {
+      await (await blockControl(page, beta, closed ? "Fold block" : "Unfold block")).click();
+      for (const method of ["key", "drag"]) {
+        if (method === "key") {
+          await placeCaret(page, "after", "Beta");
+          await page.keyboard.press(`${key.move}+ArrowUp`);
+        } else {
+          await dragBlock(page, beta, editor.locator("h1", { hasText: "Alpha" }), "before");
+        }
+        await expect.poll(() => documentTexts(rows)).toEqual(moved);
+        await expect.poll(() => documentTexts(peerRows)).toEqual(moved);
+        if (closed) await expect(body).toHaveAttribute("hidden", "until-found");
+        else await expect(body).not.toHaveAttribute("hidden");
+        await expect(peer.locator("[data-outline-hidden]")).toHaveCount(0);
+        await page.keyboard.press(`${key.mod}+z`);
+        await expect.poll(() => documentTexts(rows)).toEqual(original);
+        await expect.poll(() => documentTexts(peerRows)).toEqual(original);
+        if (closed) await expect(body).toHaveAttribute("hidden", "until-found");
+        else await expect(body).not.toHaveAttribute("hidden");
+      }
     }
   } finally {
     await bob.close();
@@ -264,10 +351,12 @@ test("heading and list folds are reader-local and preserve remote edits", async 
     const nested = editor.locator("li > ul");
     await expect(nested).toHaveAttribute("hidden", "until-found");
     await expect(peer.locator("li > ul")).not.toHaveAttribute("hidden");
-    await editor
-      .locator("h1", { hasText: "Section" })
-      .getByRole("button", { name: "Fold block", exact: true })
-      .click();
+    const sectionFold = await blockControl(
+      page,
+      editor.locator("h1", { hasText: "Section" }),
+      "Fold block"
+    );
+    await sectionFold.click();
     await expect(editor.locator(":scope > ul")).toHaveAttribute("hidden", "until-found");
     await expect(editor.locator("h2")).toHaveAttribute("hidden", "until-found");
     await expect(editor.locator("h1", { hasText: "End" })).not.toHaveAttribute("hidden");
@@ -283,10 +372,12 @@ test("heading and list folds are reader-local and preserve remote edits", async 
     await page.keyboard.press(`${key.mod}+Alt+f`);
     await expect(editor.locator(":scope > ul")).not.toHaveAttribute("hidden");
     await expect(nested).toHaveAttribute("hidden", "until-found");
-    await editor
-      .locator("li > p", { hasText: "Parent" })
-      .getByRole("button", { name: "Unfold block", exact: true })
-      .click();
+    const parentFold = await blockControl(
+      page,
+      editor.locator("li > p", { hasText: "Parent" }),
+      "Unfold block"
+    );
+    await parentFold.click();
     await expect(nested).not.toHaveAttribute("hidden");
     await expect(editor.locator("li > p", { hasText: "Hidden needle" })).toBeVisible();
   } finally {
@@ -329,6 +420,12 @@ test("Mod-K and URL paste link selected text, cancel restores focus, and empty-s
     await dialog.getByRole("button", { name: "Apply", exact: true }).click();
     await expect.poll(() => documentTexts(editor.locator("a"))).toEqual(["these words"]);
     await expect(peer.locator("a")).toHaveAttribute("href", "https://example.com/first");
+    await selectEditorQuote(page, "these words");
+    await page.keyboard.press(`${key.mod}+k`);
+    await expect(dialog.getByLabel("Address", { exact: true })).toHaveValue(
+      "https://example.com/first"
+    );
+    await page.keyboard.press("Escape");
     await page.keyboard.press(`${key.mod}+z`);
     await expect(editor.locator("a")).toHaveCount(0);
     await expect(peer.locator("a")).toHaveCount(0);
@@ -414,7 +511,8 @@ test("a closed issue cannot be changed by the new shortcuts, paste or gutter but
   const editor = documentEditor(page);
   await expect(editor).toHaveAttribute("contenteditable", "false");
   const before = await getArtifactText(issue.primary_artifact_id);
-  await expect(editor.getByRole("button", { name: "Move block", exact: true })).toHaveCount(0);
+  await editor.locator("h1").hover();
+  await expect(page.getByRole("button", { name: "Move block", exact: true })).toHaveCount(0);
   const key = await keys(page);
   await selectEditorQuote(page, "Task");
   for (const chord of [`${key.move}+ArrowDown`, `${key.mod}+Enter`, `${key.mod}+k`]) {
@@ -425,7 +523,7 @@ test("a closed issue cannot be changed by the new shortcuts, paste or gutter but
   await expect(editor.locator('input[data-task-checkbox="true"]')).not.toBeChecked();
   await expect(editor.locator("a")).toHaveCount(0);
   await expect(page.getByRole("dialog", { name: "Link address", exact: true })).toHaveCount(0);
-  await editor.locator("h1").getByRole("button", { name: "Fold block", exact: true }).click();
+  await (await blockControl(page, editor.locator("h1"), "Fold block")).click();
   await expect(editor.locator(":scope > ul")).toHaveAttribute("hidden", "until-found");
   const after = await getArtifactText(issue.primary_artifact_id);
   expect(after.token).toBe(before.token);

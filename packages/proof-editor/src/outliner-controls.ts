@@ -1,16 +1,15 @@
-import { blockServiceInstance } from "@milkdown/kit/plugin/block";
-import type { Node } from "@milkdown/kit/prose/model";
-import { NodeSelection, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
-import { AddMarkStep, RemoveMarkStep, ReplaceStep } from "@milkdown/kit/prose/transform";
-import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
+import type { Node, ResolvedPos } from "@milkdown/kit/prose/model";
+import { NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { foldRange, outlineFoldsKey, toggleFold } from "./outliner-folds";
 import {
   isOutlineContainer,
   itemAt,
   moveOutlineRange,
+  moveSelectedOutline,
   type OutlineNode,
-  outlineNodes,
+  selectedOutlineNodes,
 } from "./outliner-structure";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 
@@ -20,352 +19,445 @@ interface DragRange {
   cancelled?: boolean;
 }
 interface ControlsState {
-  decorations: DecorationSet;
+  pointed: number | null;
   drag: DragRange | null;
+  layout: number;
+}
+interface ControlChange {
+  pointed?: number | null;
+  drag?: DragRange | null;
 }
 const controlsKey = new PluginKey<ControlsState>("outline-controls");
 
-/** Ordinary text edits only map existing widgets. They do not scan or redraw the document. */
-function inlineEdit(tr: Transaction): boolean {
-  return tr.steps.every((step, index) => {
-    if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) return true;
-    if (!(step instanceof ReplaceStep)) return false;
-    const $from = tr.docs[index].resolve(step.from);
-    const $to = tr.docs[index].resolve(step.to);
-    return (
-      $from.sameParent($to) &&
-      $from.parent.isTextblock &&
-      step.slice.content.content.every((node) => node.isInline)
-    );
-  });
+/** Resolve only the pointed-at or caret block. Tables and typed blocks remain opaque. */
+function outlineAt($pos: ResolvedPos): OutlineNode | undefined {
+  for (let depth = 1; depth < $pos.depth; depth++) {
+    const node = $pos.node(depth);
+    if (!isOutlineContainer(node) && node.type.name !== "list_item") return undefined;
+  }
+  if ($pos.parent.type.name === "heading" || $pos.parent.type.name === "list_item")
+    return { node: $pos.parent, pos: $pos.before() };
+  if ($pos.parent.type.name !== "paragraph") return undefined;
+  return itemAt($pos) ?? { node: $pos.parent, pos: $pos.before() };
 }
 
-function pointNode(view: EditorView, event: DragEvent, listItem: boolean): OutlineNode | undefined {
+function caretNode(view: EditorView): OutlineNode | undefined {
+  const { selection, doc } = view.state;
+  if (selection instanceof NodeSelection) {
+    const node = selection.node;
+    if (
+      node.type.name === "paragraph" ||
+      node.type.name === "heading" ||
+      node.type.name === "list_item"
+    )
+      return outlineAt(doc.resolve(selection.from + 1));
+  }
+  return outlineAt(doc.resolve(selection.from));
+}
+
+function pointNode(view: EditorView, event: MouseEvent): OutlineNode | undefined {
   const rect = view.dom.getBoundingClientRect();
   const left = Math.max(rect.left + 1, Math.min(rect.right - 1, event.clientX));
-  // Native drag events can still target the block the pointer just left.
-  // Hit-test the current coordinates instead of that target or the text selection.
+  // A native drag can still target the block it just left. Hit-test its current coordinates.
   const target = view.root.elementFromPoint(left, event.clientY)?.closest("p,h1,h2,h3,h4,h5,h6");
-  let pos: number | undefined;
-  if (target && view.dom.contains(target)) pos = view.posAtDOM(target, 0);
-  else {
-    const hit = view.posAtCoords({ left, top: event.clientY });
-    if (hit) {
-      const inside = hit.inside >= 0 ? view.state.doc.nodeAt(hit.inside) : null;
-      pos = inside?.isTextblock ? hit.inside + 1 : hit.pos;
-    }
-  }
-  if (pos === undefined) return undefined;
-  const $pos = view.state.doc.resolve(pos);
-  if (listItem) {
-    const item = itemAt($pos);
-    if (item) return item;
-  }
-  for (let depth = 1; depth < $pos.depth; depth++) {
-    if (!isOutlineContainer($pos.node(depth)) && $pos.node(depth).type.name !== "list_item") {
-      return undefined;
-    }
-  }
-  if ($pos.parent.type.name === "paragraph" || $pos.parent.type.name === "heading") {
-    return { node: $pos.parent, pos: $pos.before() };
-  }
-  return undefined;
+  if (target && view.dom.contains(target))
+    return outlineAt(view.state.doc.resolve(view.posAtDOM(target, 0)));
+  const hit = view.posAtCoords({ left, top: event.clientY });
+  if (!hit) return undefined;
+  const inside = hit.inside >= 0 ? view.state.doc.nodeAt(hit.inside) : null;
+  return outlineAt(view.state.doc.resolve(inside?.isTextblock ? hit.inside + 1 : hit.pos));
 }
 
-/** Milkdown supplies root drag serialization. Its private active node cannot select nested
- * items through the public API, so those handles supply their own NodeSelection and slice.
- * Both paths use the same structural drop command and never use the browser's text drop. */
-export const outlinerControlsPlugin = $prose((ctx) => {
-  const service = ctx.get(blockServiceInstance.key);
-  let active: { node: Node; pos: number } | undefined;
-  const widgetCleanups = new WeakMap<globalThis.Node, () => void>();
+function canFold(doc: Node, { node, pos }: OutlineNode): boolean {
+  if (node.type.name === "list_item") return node.childCount > 1;
+  if (node.type.name !== "heading") return false;
+  const $pos = doc.resolve(pos);
+  const next = $pos.parent.maybeChild($pos.index() + 1);
+  return next !== null && (next.type.name !== "heading" || next.attrs.level > node.attrs.level);
+}
 
-  function controls(doc: Node, folded: ReadonlySet<number>): DecorationSet {
-    const result: Decoration[] = [];
-    for (const { node, pos } of outlineNodes(doc)) {
-      const item = node.type.name === "list_item";
-      const at = item ? pos + 2 : pos + 1;
-      const canFold = (item || node.type.name === "heading") && foldRange(doc, pos) !== undefined;
-      const closed = folded.has(pos);
-      result.push(
-        Decoration.widget(
-          at,
-          (view, getPos) => {
-            const wrapper = document.createElement("span");
-            wrapper.className = "proof-outline-controls";
-            wrapper.contentEditable = "false";
-            const drag = document.createElement("button");
-            drag.type = "button";
-            drag.className = "proof-outline-drag";
-            drag.setAttribute("aria-label", "Move block");
-            drag.setAttribute("data-outline-drag", "");
-            drag.draggable = true;
-            drag.addEventListener("pointermove", (event) => service.mousemoveCallback(view, event));
-            // The widget's mapped position is current even after a collaborator edits above it.
-            const position = () => {
-              const current = getPos();
-              return current === undefined ? undefined : current - (item ? 2 : 1);
-            };
-            let native = false;
-            drag.addEventListener("mousedown", (event) => {
-              const current = position();
-              if (view.isDestroyed || !view.editable || current === undefined) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-                return;
-              }
-              native = active?.pos === current && active.node === view.state.doc.nodeAt(current);
-              if (!native) {
-                event.stopImmediatePropagation();
-                view.dispatch(
-                  view.state.tr
-                    .setSelection(NodeSelection.create(view.state.doc, current))
-                    .setMeta("addToHistory", false)
-                );
-                view.focus();
-              }
-            });
-            drag.addEventListener("dragstart", (event) => {
-              const current = position();
-              const currentNode = current === undefined ? null : view.state.doc.nodeAt(current);
-              if (
-                view.isDestroyed ||
-                !view.editable ||
-                current === undefined ||
-                !currentNode ||
-                !event.dataTransfer
-              ) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-                return;
-              }
-              view.dispatch(
-                view.state.tr
-                  .setMeta(controlsKey, {
-                    from: current,
-                    to: current + currentNode.nodeSize,
-                  })
-                  .setMeta("addToHistory", false)
-              );
-              if (native) return;
-              event.stopImmediatePropagation();
-              const selection = NodeSelection.create(view.state.doc, current);
-              const slice = selection.content();
-              const serialized = view.serializeForClipboard(slice);
-              event.dataTransfer.setData("text/html", serialized.dom.innerHTML);
-              event.dataTransfer.setData("text/plain", serialized.text);
-              event.dataTransfer.effectAllowed = "move";
-              const dom = view.nodeDOM(current);
-              if (dom instanceof HTMLElement) event.dataTransfer.setDragImage(dom, 0, 0);
-              view.dragging = { slice, move: true };
-            });
-            drag.addEventListener("dragend", () => {
-              view.dragging = null;
-              if (!view.isDestroyed)
-                view.dispatch(
-                  view.state.tr.setMeta(controlsKey, null).setMeta("addToHistory", false)
-                );
-            });
-            service.addEvent(drag);
-            widgetCleanups.set(wrapper, () => service.removeEvent(drag));
-            // A keyboard user uses the platform move shortcut while this handle has focus.
-            drag.addEventListener("keydown", (event) => {
-              const current = position();
-              if (view.isDestroyed || !view.editable || current === undefined) return;
-              const mac = navigator.userAgent.includes("Mac");
-              const modifier = mac
-                ? event.metaKey && !event.altKey
-                : event.altKey && !event.metaKey;
-              if (
-                !event.shiftKey ||
-                !modifier ||
-                event.ctrlKey ||
-                event.isComposing ||
-                (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-              )
-                return;
-              event.preventDefault();
-              const $current = view.state.doc.resolve(current);
-              const currentNode = view.state.doc.nodeAt(current);
-              if (!currentNode) return;
-              const end = current + currentNode.nodeSize;
-              const before = event.key === "ArrowUp";
-              const neighbour = before
-                ? $current.nodeBefore
-                : view.state.doc.resolve(end).nodeAfter;
-              if (!neighbour) return;
-              const destination = before ? current - neighbour.nodeSize : end + neighbour.nodeSize;
-              const tr = view.state.tr;
-              if (moveOutlineRange(tr, current, end, destination)) {
-                dispatchAsOwnUndoStep(view, tr);
-                view.focus();
-              }
-            });
-            wrapper.append(drag);
-            if (canFold) {
-              const fold = document.createElement("button");
-              fold.type = "button";
-              fold.className = "proof-outline-fold";
-              fold.setAttribute("aria-label", closed ? "Unfold block" : "Fold block");
-              fold.setAttribute("aria-expanded", String(!closed));
-              fold.addEventListener("mousedown", (event) => event.preventDefault());
-              fold.addEventListener("click", () => {
-                const current = position();
-                if (current !== undefined) toggleFold(view, current);
+/** Like Milkdown's BlockProvider, one handle lives outside the editable, never in a block.
+ * Its public clipboard serializer also supports nested items and whole heading sections. */
+export const outlinerControlsPlugin = $prose(
+  () =>
+    new Plugin<ControlsState>({
+      key: controlsKey,
+      state: {
+        init: () => ({ pointed: null, drag: null, layout: 0 }),
+        apply(tr, previous, oldState) {
+          const change = tr.getMeta(controlsKey) as ControlChange | undefined;
+          let pointed = change?.pointed === undefined ? previous.pointed : change.pointed;
+          let drag = change?.drag === undefined ? previous.drag : change.drag;
+          let layout = previous.layout;
+          if (tr.docChanged) {
+            let anchor =
+              previous.pointed ??
+              (oldState.selection instanceof NodeSelection
+                ? oldState.selection.from
+                : outlineAt(oldState.selection.$from)?.pos);
+            let changedAbove = false;
+            for (const map of tr.mapping.maps) {
+              if (anchor === undefined) break;
+              const before = anchor;
+              map.forEach((from) => {
+                if (from < before) changedAbove = true;
               });
-              wrapper.append(fold);
+              anchor = map.map(anchor, 1);
             }
-            return wrapper;
-          },
-          {
-            side: -1,
-            key: `outline-${node.attrs.blockId ?? pos}-${canFold}-${closed}`,
-            stopEvent: () => true,
-            destroy(dom) {
-              widgetCleanups.get(dom)?.();
-            },
+            if (changedAbove) layout++;
+            if (pointed !== null) {
+              const mapped = tr.mapping.mapResult(pointed, 1);
+              pointed = mapped.deletedAcross ? null : mapped.pos;
+            }
+            if (drag && !drag.cancelled) {
+              const from = tr.mapping.mapResult(drag.from, 1);
+              const to = tr.mapping.mapResult(drag.to, -1);
+              drag =
+                from.deletedAcross || to.deletedAcross
+                  ? { ...drag, cancelled: true }
+                  : { from: from.pos, to: to.pos };
+            }
           }
-        )
-      );
-    }
-    return DecorationSet.create(doc, result);
-  }
-
-  let line: HTMLElement | undefined;
-  function hideLine(): void {
-    if (line) line.hidden = true;
-  }
-  function destination(view: EditorView, event: DragEvent): number | undefined {
-    const source = controlsKey.getState(view.state)?.drag;
-    if (!view.editable || !source || source.cancelled) return undefined;
-    const listItem = view.state.doc.nodeAt(source.from)?.type.name === "list_item";
-    const target = pointNode(view, event, listItem);
-    if (!target) return undefined;
-    const dom = view.nodeDOM(target.pos);
-    if (!(dom instanceof HTMLElement)) return undefined;
-    const rect = dom.getBoundingClientRect();
-    const first = target.node.type.name === "list_item" ? dom.querySelector("p") : dom;
-    const head = first?.getBoundingClientRect() ?? rect;
-    const after = event.clientY >= head.top + head.height / 2;
-    const pos = after ? target.pos + target.node.nodeSize : target.pos;
-    // Validation and the displayed line use precisely the transaction the drop will use.
-    if (!moveOutlineRange(view.state.tr, source.from, source.to, pos)) return undefined;
-    if (line) {
-      line.hidden = false;
-      line.style.top = `${after ? rect.bottom : rect.top}px`;
-      line.style.left = `${rect.left}px`;
-      line.style.width = `${rect.width}px`;
-    }
-    return pos;
-  }
-
-  function dragOver(view: EditorView, event: DragEvent): boolean {
-    if (!controlsKey.getState(view.state)?.drag) return false;
-    event.preventDefault();
-    if (destination(view, event) === undefined) hideLine();
-    else if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-    return true;
-  }
-
-  return new Plugin<ControlsState>({
-    key: controlsKey,
-    state: {
-      init: (_, state) => ({ decorations: controls(state.doc, new Set()), drag: null }),
-      apply(tr, previous, oldState, state) {
-        const change = tr.getMeta(controlsKey) as DragRange | null | undefined;
-        let drag = change === undefined ? previous.drag : change;
-        if (drag && !drag.cancelled && tr.docChanged) {
-          const from = tr.mapping.mapResult(drag.from, 1);
-          const to = tr.mapping.mapResult(drag.to, -1);
-          drag =
-            from.deletedAcross || to.deletedAcross
-              ? { ...drag, cancelled: true }
-              : { from: from.pos, to: to.pos };
-        }
-        const revealed =
-          (outlineFoldsKey.getState(oldState)?.folded.size ?? 0) >
-          (outlineFoldsKey.getState(state)?.folded.size ?? 0);
-        const rebuild =
-          revealed ||
-          tr.getMeta(outlineFoldsKey) !== undefined ||
-          (tr.docChanged && !inlineEdit(tr));
-        if (!tr.docChanged && change === undefined && !rebuild) return previous;
-        return {
-          drag,
-          decorations: rebuild
-            ? controls(state.doc, outlineFoldsKey.getState(state)?.folded ?? new Set())
-            : previous.decorations.map(tr.mapping, tr.doc),
-        };
+          return pointed === previous.pointed &&
+            drag === previous.drag &&
+            layout === previous.layout
+            ? previous
+            : { pointed, drag, layout };
+        },
       },
-    },
-    props: {
-      attributes: (state) => ({
-        "data-outline-dragging": controlsKey.getState(state)?.drag ? "true" : "false",
-      }),
-      decorations: (state) => controlsKey.getState(state)?.decorations,
-      handleDOMEvents: {
-        dragenter: dragOver,
-        dragover: dragOver,
-        drop(view, event) {
-          const source = controlsKey.getState(view.state)?.drag;
-          if (!source) return false;
+      props: {
+        attributes: (state) => ({
+          "data-outline-dragging": controlsKey.getState(state)?.drag ? "true" : "false",
+        }),
+      },
+      view(view) {
+        const wrapper = document.createElement("div");
+        wrapper.className = "proof-outline-controls";
+        wrapper.contentEditable = "false";
+        wrapper.hidden = true;
+        // Reserve an independent slot for the insert control; this module installs no menu.
+        const insertSlot = document.createElement("span");
+        insertSlot.className = "proof-outline-insert-slot";
+        insertSlot.setAttribute("aria-hidden", "true");
+        const drag = document.createElement("button");
+        drag.type = "button";
+        drag.className = "proof-outline-drag";
+        drag.setAttribute("aria-label", "Move block");
+        drag.setAttribute("data-outline-drag", "");
+        drag.draggable = true;
+        const fold = document.createElement("button");
+        fold.type = "button";
+        fold.className = "proof-outline-fold";
+        wrapper.append(insertSlot, drag, fold);
+        (view.dom.parentElement ?? document.body).append(wrapper);
+        const line = document.createElement("div");
+        line.className = "proof-outline-drop-line";
+        line.setAttribute("aria-hidden", "true");
+        line.hidden = true;
+        document.body.append(line);
+        const coarse = window.matchMedia?.("(any-pointer: coarse)");
+        let active: OutlineNode | undefined;
+        let frame: number | undefined;
+        let closedBefore: boolean | undefined;
+        let destroyed = false;
+
+        const hideLine = () => {
+          if (!line.hidden) line.hidden = true;
+        };
+        const setPointed = (pos: number | null) => {
+          if (view.isDestroyed || controlsKey.getState(view.state)?.pointed === pos) return;
+          view.dispatch(
+            view.state.tr.setMeta(controlsKey, { pointed: pos }).setMeta("addToHistory", false)
+          );
+        };
+        const position = () => {
+          frame = undefined;
+          if (destroyed || view.isDestroyed || !active) return;
+          const dom = view.nodeDOM(active.pos);
+          if (!(dom instanceof HTMLElement) || dom.closest("[data-outline-hidden]")) {
+            wrapper.hidden = true;
+            return;
+          }
+          const text = active.node.type.name === "list_item" ? dom.querySelector("p") : dom;
+          const rect = (text ?? dom).getBoundingClientRect();
+          const rootPos = view.state.doc.resolve(active.pos + 1).before(1);
+          const root = view.nodeDOM(rootPos);
+          if (!(root instanceof HTMLElement)) {
+            wrapper.hidden = true;
+            return;
+          }
+          // Nested items share the page margin, not the bullet or checkbox's own slot.
+          const left = root.getBoundingClientRect().left;
+          // The entire control surface ends before the text column, even on a phone. Coarse
+          // controls stack vertically in the existing margin instead of reserving text width.
+          const compact = String(coarse?.matches || left < 72);
+          if (wrapper.dataset.compact !== compact) wrapper.dataset.compact = compact;
+          wrapper.style.left = `${left}px`;
+          wrapper.style.top = `${rect.top}px`;
+          wrapper.hidden = drag.hidden && fold.hidden;
+        };
+        const schedulePosition = () => {
+          if (frame === undefined) frame = window.requestAnimationFrame(position);
+        };
+        const update = (previous?: EditorView["state"]) => {
+          const state = controlsKey.getState(view.state);
+          if (!state?.drag || state.drag.cancelled) hideLine();
+          let target: OutlineNode | undefined;
+          if (!coarse?.matches && state?.pointed !== null && state?.pointed !== undefined) {
+            const node = view.state.doc.nodeAt(state.pointed);
+            if (node) target = { node, pos: state.pointed };
+          }
+          const controlFocused = wrapper.contains(document.activeElement);
+          const readingSelection =
+            !view.editable &&
+            view.dom.contains(view.dom.ownerDocument.getSelection()?.anchorNode ?? null);
+          if (!target && (view.hasFocus() || controlFocused || readingSelection))
+            target = caretNode(view);
+          if (!target) {
+            active = undefined;
+            if (!wrapper.hidden) wrapper.hidden = true;
+            return;
+          }
+          const changed = active?.pos !== target.pos;
+          if (active?.node.attrs.blockId !== target.node.attrs.blockId)
+            wrapper.dataset.outlineBlockId = target.node.attrs.blockId ?? "";
+          active = target;
+          const accessChanged = drag.hidden !== !view.editable;
+          if (accessChanged) drag.hidden = !view.editable;
+          const foldable = canFold(view.state.doc, target);
+          const foldabilityChanged = fold.hidden === foldable;
+          if (foldabilityChanged) fold.hidden = !foldable;
+          const closed = outlineFoldsKey.getState(view.state)?.folded.has(target.pos) ?? false;
+          if (closedBefore !== closed) {
+            fold.setAttribute("aria-label", closed ? "Unfold block" : "Fold block");
+            fold.setAttribute("aria-expanded", String(!closed));
+            closedBefore = closed;
+          }
+          const oldFolds = previous && outlineFoldsKey.getState(previous)?.folded;
+          const folds = outlineFoldsKey.getState(view.state)?.folded;
+          let foldedLayout =
+            previous !== undefined && oldFolds !== folds && oldFolds?.size !== folds?.size;
+          if (!foldedLayout && previous !== undefined && oldFolds !== folds && folds) {
+            for (const pos of folds) {
+              if (!oldFolds?.has(pos)) {
+                foldedLayout = true;
+                break;
+              }
+            }
+          }
+          const changedAbove =
+            previous !== undefined && controlsKey.getState(previous)?.layout !== state?.layout;
+          // Typing within the same block changes neither its first-line position nor its handle.
+          // No layout read, animation frame, document walk or decoration rebuild on that path.
+          if (changed || accessChanged || foldabilityChanged || foldedLayout || changedAbove)
+            schedulePosition();
+          if (!wrapper.hidden && drag.hidden && fold.hidden) wrapper.hidden = true;
+        };
+        const pointer = (event: MouseEvent) => {
+          if (coarse?.matches || controlsKey.getState(view.state)?.drag) return;
+          setPointed(pointNode(view, event)?.pos ?? null);
+        };
+        const leave = (event: MouseEvent) => {
+          if (
+            event.relatedTarget instanceof globalThis.Node &&
+            wrapper.contains(event.relatedTarget)
+          )
+            return;
+          if (!controlsKey.getState(view.state)?.drag) setPointed(null);
+        };
+        const focus = () => update();
+        const blur = (event: FocusEvent) => {
+          if (
+            event.relatedTarget instanceof globalThis.Node &&
+            wrapper.contains(event.relatedTarget)
+          )
+            return;
+          update();
+        };
+        const mediaChange = () => {
+          setPointed(null);
+          update();
+          schedulePosition();
+        };
+        const resized = () => {
+          if (active) schedulePosition();
+        };
+        view.dom.addEventListener("mousemove", pointer);
+        view.dom.addEventListener("mouseleave", leave);
+        view.dom.addEventListener("focus", focus);
+        view.dom.addEventListener("blur", blur);
+        view.dom.ownerDocument.addEventListener("selectionchange", focus);
+        wrapper.addEventListener("mouseleave", leave);
+        window.addEventListener("scroll", resized, true);
+        window.addEventListener("resize", resized);
+        coarse?.addEventListener("change", mediaChange);
+        fold.addEventListener("mousedown", (event) => event.preventDefault());
+        fold.addEventListener("click", () => {
+          if (!destroyed && active) toggleFold(view, active.pos);
+        });
+        drag.addEventListener("mousedown", (event) => {
+          if (destroyed || !view.editable) event.preventDefault();
+        });
+        drag.addEventListener("dragstart", (event) => {
+          if (destroyed || !view.editable || !active || !event.dataTransfer) {
+            event.preventDefault();
+            return;
+          }
+          let from = active.pos;
+          let to = from + active.node.nodeSize;
+          const selected = selectedOutlineNodes(view.state);
+          const first = selected[0];
+          const last = selected.at(-1);
+          let sources = [active];
+          if (
+            first &&
+            last &&
+            from >= first.pos &&
+            from < last.pos + last.node.nodeSize &&
+            view.state.doc.resolve(first.pos).sameParent(view.state.doc.resolve(last.pos))
+          ) {
+            from = first.pos;
+            to = last.pos + last.node.nodeSize;
+            sources = selected;
+          }
+          for (const { node, pos } of sources) {
+            if (node.type.name === "heading")
+              to = Math.max(to, foldRange(view.state.doc, pos)?.to ?? to);
+          }
+          const slice = view.state.doc.slice(from, to);
+          const serialized = view.serializeForClipboard(slice);
+          event.dataTransfer.setData("text/html", serialized.dom.innerHTML);
+          event.dataTransfer.setData("text/plain", serialized.text);
+          event.dataTransfer.effectAllowed = "move";
+          const dom = view.nodeDOM(active.pos);
+          if (dom instanceof HTMLElement) event.dataTransfer.setDragImage(dom, 0, 0);
+          view.dragging = { slice, move: true };
+          const tr = view.state.tr;
+          if (tr.selection.from < from || tr.selection.to > to)
+            tr.setSelection(NodeSelection.create(tr.doc, from));
+          view.dispatch(
+            tr.setMeta(controlsKey, { drag: { from, to } }).setMeta("addToHistory", false)
+          );
+        });
+        const endDrag = () => {
+          view.dragging = null;
+          hideLine();
+          if (!destroyed && !view.isDestroyed)
+            view.dispatch(
+              view.state.tr.setMeta(controlsKey, { drag: null }).setMeta("addToHistory", false)
+            );
+        };
+        drag.addEventListener("dragend", endDrag);
+        drag.addEventListener("keydown", (event) => {
+          if (destroyed || !view.editable || !active || event.isComposing) return;
+          const mac = navigator.userAgent.includes("Mac");
+          const modifier = mac ? event.metaKey && !event.altKey : event.altKey && !event.metaKey;
+          if (
+            !event.shiftKey ||
+            !modifier ||
+            event.ctrlKey ||
+            (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+          )
+            return;
           event.preventDefault();
-          const at = destination(view, event);
+          event.stopPropagation();
+          view.dispatch(
+            view.state.tr
+              .setSelection(NodeSelection.create(view.state.doc, active.pos))
+              .setMeta("addToHistory", false)
+          );
+          const tr = moveSelectedOutline(view.state, event.key === "ArrowUp" ? -1 : 1);
+          if (tr) dispatchAsOwnUndoStep(view, tr);
+          view.focus();
+        });
+        const destination = (event: DragEvent): number | undefined => {
+          const source = controlsKey.getState(view.state)?.drag;
+          if (!view.editable || !source || source.cancelled) return undefined;
+          let target = pointNode(view, event);
+          if (!target) return undefined;
+          if (view.state.doc.nodeAt(source.from)?.type.name === "list_item")
+            target = itemAt(view.state.doc.resolve(target.pos + 1)) ?? target;
+          const dom = view.nodeDOM(target.pos);
+          if (!(dom instanceof HTMLElement)) return undefined;
+          const rect = dom.getBoundingClientRect();
+          const first = target.node.type.name === "list_item" ? dom.querySelector("p") : dom;
+          const head = first?.getBoundingClientRect() ?? rect;
+          const after = event.clientY >= head.top + head.height / 2;
+          const pos = after ? target.pos + target.node.nodeSize : target.pos;
+          if (!moveOutlineRange(view.state.tr, source.from, source.to, pos)) return undefined;
+          line.style.top = `${after ? rect.bottom : rect.top}px`;
+          line.style.left = `${rect.left}px`;
+          line.style.width = `${rect.width}px`;
+          line.hidden = false;
+          return pos;
+        };
+        const over = (event: DragEvent) => {
+          if (!controlsKey.getState(view.state)?.drag) return;
+          event.preventDefault();
+          if (destination(event) === undefined) hideLine();
+          else if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        };
+        const drop = (event: DragEvent) => {
+          const source = controlsKey.getState(view.state)?.drag;
+          if (!source) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const at = destination(event);
           hideLine();
           view.dragging = null;
-          const tr = view.state.tr.setMeta(controlsKey, null);
+          view.dispatch(
+            view.state.tr
+              .setMeta(controlsKey, { drag: null, pointed: null })
+              .setMeta("addToHistory", false)
+          );
+          const tr = view.state.tr;
           if (
             view.editable &&
             at !== undefined &&
             moveOutlineRange(tr, source.from, source.to, at)
           ) {
+            // ProseMirror scrolls the moved selection; this is not the page's saved reading place.
             dispatchAsOwnUndoStep(view, tr.scrollIntoView());
             view.focus();
-          } else view.dispatch(tr.setMeta("addToHistory", false));
-          return true;
-        },
-        dragleave(view, event) {
-          // relatedTarget can be null when a native drag crosses blocks in this editor.
+          }
+        };
+        const dragLeave = (event: DragEvent) => {
           const target =
             event.relatedTarget instanceof globalThis.Node
               ? event.relatedTarget
               : view.root.elementFromPoint(event.clientX, event.clientY);
           if (!view.dom.contains(target)) hideLine();
-          return false;
-        },
+        };
+        // Capture before ProseMirror's native text-drop path; all handles share this command.
+        view.dom.addEventListener("dragenter", over, true);
+        view.dom.addEventListener("dragover", over, true);
+        view.dom.addEventListener("drop", drop, true);
+        view.dom.addEventListener("dragleave", dragLeave);
+        update();
+        return {
+          update(_updated, previous) {
+            update(previous);
+          },
+          destroy() {
+            destroyed = true;
+            if (frame !== undefined) window.cancelAnimationFrame(frame);
+            view.dragging = null;
+            wrapper.remove();
+            line.remove();
+            view.dom.removeEventListener("mousemove", pointer);
+            view.dom.removeEventListener("mouseleave", leave);
+            view.dom.removeEventListener("focus", focus);
+            view.dom.removeEventListener("blur", blur);
+            view.dom.ownerDocument.removeEventListener("selectionchange", focus);
+            view.dom.removeEventListener("dragenter", over, true);
+            view.dom.removeEventListener("dragover", over, true);
+            view.dom.removeEventListener("drop", drop, true);
+            view.dom.removeEventListener("dragleave", dragLeave);
+            window.removeEventListener("scroll", resized, true);
+            window.removeEventListener("resize", resized);
+            coarse?.removeEventListener("change", mediaChange);
+          },
+        };
       },
-    },
-    view(view) {
-      active = undefined;
-      service.bind(ctx, (message) => {
-        active =
-          message.type === "show"
-            ? { node: message.active.node, pos: message.active.$pos.pos }
-            : undefined;
-      });
-      // Milkdown reconfigures plugin views when collaboration adopts a progressive build.
-      // The editor DOM and its existing widgets stay in place through that reconfiguration.
-      for (const handle of view.dom.querySelectorAll<HTMLElement>("[data-outline-drag]")) {
-        service.addEvent(handle);
-      }
-      line = document.createElement("div");
-      line.className = "proof-outline-drop-line";
-      line.setAttribute("aria-hidden", "true");
-      line.hidden = true;
-      document.body.append(line);
-      return {
-        update(view) {
-          const drag = controlsKey.getState(view.state)?.drag;
-          if (!drag || drag.cancelled) hideLine();
-        },
-        destroy() {
-          line?.remove();
-          for (const handle of view.dom.querySelectorAll<HTMLElement>("[data-outline-drag]")) {
-            service.removeEvent(handle);
-          }
-          service.unBind();
-        },
-      };
-    },
-  });
-});
+    })
+);

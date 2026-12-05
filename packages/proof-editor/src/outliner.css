@@ -1,30 +1,37 @@
-.proof-editor .ProseMirror {
-  padding-inline-start: 96px;
-}
-
 .proof-outline-controls {
-  position: relative;
-  display: inline-block;
-  width: 0;
-  height: 0;
-  vertical-align: baseline;
+  --proof-outline-size: 24px;
+  --proof-outline-height: 24px;
+  position: fixed;
+  z-index: 190;
+  display: grid;
+  grid-template-columns: repeat(3, var(--proof-outline-size));
+  width: calc(3 * var(--proof-outline-size));
+  transform: translateX(-100%);
   user-select: none;
 }
 
-/* The slot at -96px belongs to the separate insert control. */
+.proof-outline-controls[hidden],
+.proof-outline-controls button[hidden] {
+  display: none;
+}
+
+/* The first, independent slot belongs to the separate insert control. */
+.proof-outline-insert-slot {
+  width: var(--proof-outline-size);
+  pointer-events: none;
+}
+
 .proof-outline-controls button {
-  position: absolute;
-  top: -1.25em;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
-  min-height: 24px;
+  width: var(--proof-outline-size);
+  min-width: var(--proof-outline-size);
+  height: var(--proof-outline-height);
+  min-height: var(--proof-outline-height);
   padding: 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: var(--blockquote-color, #666);
-  line-height: 24px;
+  line-height: var(--proof-outline-height);
   cursor: pointer;
 }
 
@@ -35,7 +42,7 @@
 }
 
 .proof-outline-controls .proof-outline-drag {
-  left: -72px;
+  grid-column: 2;
   cursor: grab;
 }
 
@@ -44,7 +51,7 @@
 }
 
 .proof-outline-controls .proof-outline-fold {
-  left: -48px;
+  grid-column: 3;
 }
 
 .proof-outline-fold::before {
@@ -55,8 +62,25 @@
   content: "▸";
 }
 
-.ProseMirror[contenteditable="false"] .proof-outline-drag {
-  display: none;
+/* Narrow margins use one column, never an overlay on the text. */
+.proof-outline-controls[data-compact="true"] {
+  grid-template-columns: var(--proof-outline-size);
+  grid-template-rows: repeat(3, var(--proof-outline-height));
+  width: var(--proof-outline-size);
+}
+
+.proof-outline-controls[data-compact="true"] .proof-outline-insert-slot {
+  grid-row: 3;
+}
+
+.proof-outline-controls[data-compact="true"] .proof-outline-drag {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.proof-outline-controls[data-compact="true"] .proof-outline-fold {
+  grid-column: 1;
+  grid-row: 2;
 }
 
 /* A floating selection bar must not intercept a block's native drop target. */
@@ -119,26 +143,11 @@
   border-radius: 4px;
 }
 
+/* Margin controls use the 24px WCAG target width, rather than covering text or changing its
+   column. Coarse pointers keep 44px height and separate vertical slots for all three controls. */
 @media (any-pointer: coarse) {
-  .proof-editor .ProseMirror {
-    padding-inline-start: 164px;
-  }
-
-  .proof-outline-controls button {
-    top: -1.9em;
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
-    line-height: 44px;
-  }
-
-  .proof-outline-controls .proof-outline-drag {
-    left: -120px;
-  }
-
-  .proof-outline-controls .proof-outline-fold {
-    left: -76px;
+  .proof-outline-controls {
+    --proof-outline-height: 44px;
   }
 
   .proof-link-box button {

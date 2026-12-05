@@ -3,7 +3,7 @@ import { type EditorState, Plugin, PluginKey, TextSelection } from "@milkdown/ki
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
-import { itemAt, outlineMoveKey } from "./outliner-structure";
+import { itemAt, type OutlineMove, outlineMoveKey } from "./outliner-structure";
 
 interface FoldRange {
   from: number;
@@ -15,7 +15,7 @@ interface FoldState {
   decorations: DecorationSet;
 }
 
-type FoldChange = { toggle: number } | { reveal: number };
+type FoldChange = { toggle: number } | { reveal: number } | { restore: ReadonlySet<number> };
 export const outlineFoldsKey = new PluginKey<FoldState>("outline-folds");
 const guardedSyncViews = new WeakSet<Plugin>();
 
@@ -94,20 +94,28 @@ export const outlinerFoldsPlugin = $prose(
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
           if (previous.folded.size === 0 && !change) return previous;
-          const folded = new Set<number>();
-          const move = tr.getMeta(outlineMoveKey) as
-            | { from: number; to: number; at: number }
-            | undefined;
+          const restoring = change && "restore" in change ? change.restore : undefined;
+          const folded = new Set<number>(restoring);
+          const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[] | undefined;
           const missing = new Set<string>();
           for (const pos of previous.folded) {
-            const mapped = tr.mapping.mapResult(pos, 1);
-            const relocated =
-              move && pos >= move.from && pos < move.to ? move.at + pos - move.from : undefined;
-            const at = relocated ?? mapped.pos;
+            if (restoring) break;
+            let at = pos;
+            let step = 0;
+            let relocated = false;
+            for (const move of moves ?? []) {
+              at = tr.mapping.slice(step, move.step).map(at, 1);
+              if (at >= move.from && at < move.to) {
+                at = move.at + at - move.from;
+                relocated = true;
+              } else at = tr.mapping.slice(move.step, move.step + 2).map(at, 1);
+              step = move.step + 2;
+            }
+            const mapped = tr.mapping.slice(step).mapResult(at, 1);
+            at = mapped.pos;
             const id = oldState.doc.nodeAt(pos)?.attrs.blockId as string | null | undefined;
             if (id && tr.doc.nodeAt(at)?.attrs.blockId !== id) missing.add(id);
-            else if ((relocated !== undefined || !mapped.deletedAcross) && foldRange(tr.doc, at))
-              folded.add(at);
+            else if ((relocated || !mapped.deletedAcross) && foldRange(tr.doc, at)) folded.add(at);
             else if (id) missing.add(id);
           }
           // Yjs can replace a whole parent for a remote edit. Stable block IDs, not that replace

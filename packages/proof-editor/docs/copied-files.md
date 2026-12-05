@@ -100,7 +100,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
-34. `src/lib.ts` installs Milkdown's `block` plugin and the Legion-owned `outliner-folds`, `outliner-actions` and `outliner-controls` plugins after `listTabPlugin`.
+34. `src/lib.ts` installs the Legion-owned `outliner-folds`, `outliner-actions` and `outliner-controls` plugins after `listTabPlugin`.
     Its GFM registration uses `outlinerGfm`, which replaces only the preset's task input rule with the access- and creation-gated rule in `outliner-actions`.
     `src/lib.css` imports `outliner.css` for gutter controls, the drop indicator and the link address box.
     All structural commands, reader-local folds, link and task actions remain in the new modules.
@@ -115,6 +115,8 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     Progressive conversion repairs are non-history, and nested derived writes use the initiating edit's history flag.
     The constructor puts the collab plugins before other plugin views.
     Its direct `keydown` and `beforeinput` handlers route shared Undo and Redo without replacing the ask key guard.
+    Shared structural moves use operational history entries in the same manager as native text Undo and Redo.
+    Those entries preserve passed blocks and restore the moved unit's current content.
     These reuse the shared-undo lifetime and batch conventions from cybermonklabs/legion#7156.
 
 ## The two micromark copies

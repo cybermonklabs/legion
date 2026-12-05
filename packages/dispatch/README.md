@@ -39,20 +39,34 @@ Move a paragraph, heading or list item with Cmd+Shift+Up/Down on macOS.
 Use Alt+Shift+Up/Down on other systems.
 Ctrl+Shift+Up/Down still selects text.
 A text selection moves every block or item it touches, with each item's descendants.
+A heading moves with its whole section, whether folded or unfolded.
 You can also drag the left-gutter handle to the destination line.
 Each move is one undo step.
 Mod+Z undoes your own document edits without undoing another reader's changes.
 Mod+Shift+Z redoes them.
 Undo and Redo also work while the document's remaining blocks load.
 
+One control set sits in the page margin and takes no space from the text column.
+With a coarse pointer, it follows the caret's block.
+Each coarse-pointer control is 24 px wide and 44 px tall.
+Read-only documents show fold controls but no drag handle.
+
+A move cuts and pastes the moved unit in the shared document.
+Passed blocks retain their identity and peer edits.
+Later peer edits in the moved unit survive Undo and Redo.
+An edit made inside the moved unit before that peer receives the move can be lost.
+The mover's earlier Undo steps inside that unit need not reach past the move.
+
 Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
 `Mod` means Cmd on macOS and Ctrl elsewhere.
 A heading folds its section up to, but not including, the next heading of equal or higher level.
+Its fold moves with it.
 A list item folds the blocks after its first paragraph.
 Folds affect only your view, not the shared document or undo history.
 Browser Find can reveal folded text.
 
 Select editable text and press Mod+K to enter a link address.
+The address box shows the existing link's address.
 Apply writes the link, and Escape or Cancel returns to the selected text without a change.
 Pasting a URL over selected text links those words instead of replacing them.
 With no editable selection, Mod+K still opens Dispatch search.
