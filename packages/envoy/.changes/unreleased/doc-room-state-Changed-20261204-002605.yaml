@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Dispatch keeps one row of room state for each document (`doc_room_state`: its history
+  generation, its head and whether it was removed), and each transaction that changes the
+  document's stored history writes that row: a browser append, the appends of an API write, a
+  prune, a rebuild, a delete of the history and the removal of the document. A prune, a rebuild
+  and a delete raise the generation once, and a room that reads a higher generation than the one
+  it loaded closes and loads again, also where the bounds of the stored versions cannot tell the
+  new history from the old one. The head notification `dispatch_doc_head` carries the generation
+  as `g`; a payload without it is the release before's. `docs.ReadRoomHead` reads a document's
+  room state through the caller's transaction or pool, and `Service.ResidentRoomHead` gives a
+  resident room's kept generation and head with no database read. No room writer holds a session
+  advisory lock on a pooled connection now: a snapshot, a history delete, a compaction and a
+  room's batch of browser updates take `pg_advisory_xact_lock` in their own transaction, and a
+  prune holds its session lock on a connection of its own, one at a time in a process. The lock
+  key is the one the release before uses, so the writers of both releases still exclude each
+  other while a deploy rolls.
+time: 2026-12-04T00:26:05Z
+custom:
+    Issue: doc-room-state

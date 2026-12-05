@@ -498,12 +498,12 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 }
 
 // readFork is a transaction's one read of write's document. It first takes the document's
-// advisory lock with the head (headUnderDocumentLock), which the transaction then holds until it
-// ends, as every durable writer of the document takes it before it appends: no append of this
-// process or another lands between this read and the transaction's commit, so the head read here
-// is the one every append of the transaction meets, and the room's cursor beside it is exact - a
-// writer of this process advances it inside that lock, after the commit that raised the head, and
-// what this transaction stored of the room itself is folded in (roomBehindHead,
+// advisory lock with the head (historyHeadUnderDocumentLock), which the transaction then holds
+// until it ends, as every durable writer of the document takes it before it appends: no append
+// of this process or another lands between this read and the transaction's commit, so the head
+// read here is the one every append of the transaction meets, and the room's cursor beside it is
+// exact - a writer of this process advances it inside that lock, after the commit that raised the
+// head, and what this transaction stored of the room itself is folded in (roomBehindHead,
 // transactionCursor). The lock assigns the transaction no transaction id (pg_advisory_xact_lock),
 // and the head counts the appends the transaction has queued for its write phase, which the table
 // does not hold yet (transactionHead). Only the room's own durable writers wait for the lock -
@@ -532,14 +532,21 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err := s.allowInject(ctx, websocket.InjectInfo{Room: write.artifactID, Op: websocket.OpApply}); err != nil {
 		return nil, fmt.Errorf("%w: %w", websocket.ErrInjectRefused, err)
 	}
-	head, err := headUnderDocumentLock(ctx, tx, write.artifactID)
+	stored, err := historyHeadUnderDocumentLock(ctx, tx, write.artifactID)
 	if err != nil {
 		return nil, err
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
-		return s.warmFork(write, live)
+	live := s.srv.GetDoc(write.artifactID)
+	if live != nil && !closedIssueCommentMark(ctx, write) {
+		behind, err := s.roomBehindHead(ctx, write.artifactID, live, stored)
+		if err != nil {
+			return nil, err
+		}
+		if !behind {
+			return s.warmFork(write, live)
+		}
 	}
-	return s.coldFork(ctx, write, head)
+	return s.coldFork(ctx, write, stored)
 }
 
 // closedIssueCommentMark is whether write is a comment's anchor on a closed issue: the read
@@ -558,12 +565,14 @@ func closedIssueCommentMark(ctx context.Context, write *liveWrite) bool {
 	return write.ownerClosed && commentMarkAnchor(ctx)
 }
 
-// roomBehindHead reports whether live, the room resident for a document, stands behind head, the
-// document's durable head read under its advisory lock (headUnderDocumentLock): an update the
-// other process appended that this room's catch-up has not taken in yet. Under that lock no other
-// write of this process sits between its commit and its cursor advance, so a difference from the
-// cursor this transaction sees (below) is the answer, not a reader landing in that window. A room
-// that kept no cursor is not judged behind: nothing says it is.
+// roomBehindHead reports whether live, the room resident for a document, stands behind stored,
+// the document's durable head and history generation read under its advisory lock
+// (historyHeadUnderDocumentLock): an update the other process appended that this room's catch-up
+// has not taken in yet, or a history replaced under the room at a generation past the one it
+// loaded. Under that lock no other write of this process sits between its commit and its cursor
+// advance, so a difference from the cursor this transaction sees (below) is the answer, not a
+// reader landing in that window. A room that kept no cursor is not judged behind: nothing says it
+// is.
 //
 // The head counts what this transaction has stored of the room itself and not yet committed: the
 // run an earlier operation of it flushed (Ledger.flushThrough - a version's capture, a snapshot)
@@ -574,6 +583,12 @@ func closedIssueCommentMark(ctx context.Context, write *liveWrite) bool {
 // behind, and the write forks the committed store, which holds neither that update nor anything
 // after it.
 //
+// A room on a replaced history is left resident here and asked for: this transaction holds the
+// document's lock, and a close flushes the room's persistence, whose appends take that lock. The
+// catch-up this asks for runs on room sync's lane once this transaction has ended, reads the
+// generation itself and closes and reloads the room (catchUpFor, closeReplaced). The write itself
+// forks the store, which holds the new history.
+//
 // Why a false verdict would matter. It sends the write down the cold path, which reads the stored
 // document - and the store of a room still writing is behind the room by whatever its persistence
 // worker has not appended yet. A version prefix of that need not be a state the document ever held:
@@ -583,12 +598,26 @@ func closedIssueCommentMark(ctx context.Context, write *liveWrite) bool {
 // admits them, appendBrowser), so the cold path costs it the same exposure for the moment until
 // its catch-up lands; a warm fork from a room missing the other process's rows would instead be
 // refused at its append.
-func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Doc, head int64) bool {
+func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Doc, stored historyHead) (bool, error) {
 	cursor := s.cursorOf(live)
 	if cursor == nil {
-		return false
+		return false, nil
 	}
-	return transactionCursor(ctx, room, cursor).heldThrough() != head
+	read := transactionCursor(ctx, room, cursor)
+	// The lock passes on at a writer's commit, so the run that writer is storing can still be in
+	// flight here: this verdict waits for it rather than reading a room as behind for a version
+	// that may never be stored, or as at the head for one that may not be (roomCursor.resolved).
+	if err := read.resolved(ctx); err != nil {
+		return false, err
+	}
+	stand := standOf(read)
+	if !roomOffHistory(stand, stored) {
+		return false, nil
+	}
+	if stored.generation > stand.generation {
+		s.catchUps.request(room, catchUpAsked)
+	}
+	return true, nil
 }
 
 // warmFork is readFork's fork of live, the room resident for write's document: the room as of an
@@ -654,7 +683,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 // What an upload's version takes out (uploadCapture) is what this read held: the stored updates
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no
 // room holds is a browser edit whose append may not have reached the store this read loaded.
-func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*crdt.Doc, error) {
+func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead) (*crdt.Doc, error) {
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -671,9 +700,15 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
-		loaded.Update = nil
-		return s.warmFork(write, live)
+	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) {
+		behind, err := s.roomBehindHead(ctx, write.artifactID, live, stored)
+		if err != nil {
+			return nil, err
+		}
+		if !behind {
+			loaded.Update = nil
+			return s.warmFork(write, live)
+		}
 	}
 	fork, err := buildFork(write.clientID, loaded.Update)
 	loaded.Update = nil
@@ -752,6 +787,22 @@ func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {
 // all for a cold write (coldFork).
 func (w *liveWrite) heldThrough() int64 {
 	return w.withOwnAppends(w.point.cursor.heldThrough())
+}
+
+// historyGeneration is the history generation the room instance this write's fork was read from
+// loaded (roomCursor): a transaction appends versions, never a generation, so a write's is its
+// room's. Only appendingCursor reads it, which hands the gate no cursor at all for a cold write
+// (coldFork).
+func (w *liveWrite) historyGeneration() int64 {
+	return w.point.cursor.historyGeneration()
+}
+
+// resolved waits for the in-flight versions of the room instance this write's fork was read
+// from, another writer's run (roomCursor.resolved). This write's own appends are not in flight
+// until its commit records them (Ledger.takeRoomCursors), by which time its gate has read the
+// cursor for the last time.
+func (w *liveWrite) resolved(ctx context.Context) error {
+	return w.point.cursor.resolved(ctx)
 }
 
 // withOwnAppends folds into base, the version the document a write is made on stands at, the
@@ -1007,9 +1058,14 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 // The origin carries rendering, the operation's own rendering of what the update leaves, which the
 // room's update observer takes when it can (renderedReplica.changedBy). An update the room already
 // held is no commit: ygo calls no update observer for it, so there is nothing for the observer to
-// classify. marginRoom is the room document a margin write's fork was warm-built from, or the zero
-// pointer (liveWrite.marginRooms): the update is tagged margin-only when the document it reaches is
-// that one (liveWriteOrigin.marginOnly). shadow, on the write's last update, is the shadow whose
+// classify, and this cancels the suppression slot it queued and broadcasts nothing. A catch-up of
+// the room between the commit and here is one way the room comes to hold it: the commit's
+// versions are landed by then, and a catch-up reading them as the committed run applies the
+// write's own stored row, which changes nothing in Yjs
+// (TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting). marginRoom is the
+// room document a margin write's fork was warm-built from, or the zero pointer
+// (liveWrite.marginRooms): the update is tagged margin-only when the document it reaches is that
+// one (liveWriteOrigin.marginOnly). shadow, on the write's last update, is the shadow whose
 // window the update's drain closes.
 func (s *Service) publishLiveUpdate(room string, update []byte, version persistence.Version, rendering publishedRendering, marginRoom weak.Pointer[crdt.Doc], shadow *roomShadow) error {
 	ctx := withOwnerVerified(context.Background())

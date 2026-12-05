@@ -24,9 +24,9 @@ var errLockNotHeld = errors.New("the unlock reports this session did not hold th
 // FreeSessionLock gives back a session-level advisory lock taken on conn, and then conn itself.
 // unlock is a statement that answers pg_advisory_unlock's boolean, run with args. conn goes back
 // to its pool once Postgres answers true. Every session-level advisory lock Dispatch takes on a
-// pooled connection is given back this way: a loop's lease (freeLeaseOn), a document room's lock
-// (internal/dispatch/docs, lockRoom and a room's batch of browser updates, appendRoomTx), the
-// files backfill's lock (internal/dispatch/files) and the migration runner's key
+// pooled connection is given back this way: a loop's lease (freeLeaseOn), the decision step's
+// (internal/dispatch/docs, decision_step.go), the files backfill's lock
+// (internal/dispatch/files) and the migration runner's key
 // (internal/dispatch/store, unlockMigrations). The migration runner gives it back through
 // FreeSessionLockThenReset, which resets the connection's session between the unlock and the
 // release so a migration's leftover setting does not reach the pool's next caller.

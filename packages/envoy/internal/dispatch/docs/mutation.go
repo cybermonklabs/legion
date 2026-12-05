@@ -1327,15 +1327,18 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.
 }
 
 // loadTree is the tree of the document a socket's admission check reads (heldTree, else the stored
-// document decoded), with the durable state it decoded the document from, nil when this server
-// holds the document. A durable history that does not decode is ErrDocumentUnloadable and fails
+// document decoded), with the durable state it decoded the document from, its head and the history
+// generation of that one read (StoredLoad), nil when this server holds the document. The state
+// travels to the room's load as the socket's preload (offerPreload), which is taken only while
+// the stored head and the generation are still the ones read here (takePreload), so the load
+// reads them from here. A durable history that does not decode is ErrDocumentUnloadable and fails
 // the room, as ygo's own load of it would.
-func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node, *persistence.LoadResult, error) {
+func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node, *StoredLoad, error) {
 	tree, held, err := s.heldTree(ctx, artifactID)
 	if err != nil || held {
 		return tree, nil, err
 	}
-	loaded, err := s.persistence.Load(ctx, artifactID)
+	loaded, err := s.persistence.LoadRoom(ctx, artifactID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, nil, err
@@ -1601,12 +1604,12 @@ func modelBlockPath(path pmdoc.BlockPath) model.BlockPath {
 // The join comes after VerifyMark, not before it: VerifyMark waits for a mark whose append is
 // still in flight and re-reads the document on each of the room's updates (marks.go), and a
 // write joined before it would have the first of those reads take the fork under the document's
-// advisory lock (readFork, headUnderDocumentLock) and freeze it, so the wait would read the same
-// frozen tree while holding the lock the awaited append waits on.
+// advisory lock (readFork, historyHeadUnderDocumentLock) and freeze it, so the wait would read
+// the same frozen tree while holding the lock the awaited append waits on.
 //
 // It comes before SnapshotVersion because that is the first call that takes the lock. Without
 // the join the version's capture takes it with no write joined (captureLiveTextAndAuthors,
-// headUnderDocumentLock), and the transaction's first join - a comment's margin write
+// historyHeadUnderDocumentLock), and the transaction's first join - a comment's margin write
 // (applyMargin), or nothing at all on an ask, which pins its version over rooms that were never
 // asked to store - then asks for the flush while the transaction holds the lock every other
 // process's append waits on, so the flush is skipped and the other process's room is never stored
@@ -2385,7 +2388,7 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 // roll its transaction back and take the comment with it (Service.flushThrough). Decided first,
 // the transaction appends nothing of the room at all, and the read of the pool that owns loads is
 // exact: this transaction holds the document's advisory lock from the head it read
-// (headUnderDocumentLock), so the store stands at that head and no append can move it
+// (historyHeadUnderDocumentLock), so the store stands at that head and no append can move it
 // (storedWithUpdates). The mark such a version pins is the store's too: VerifyMark reads the
 // same stored tree for it, so a mark only the room holds is no anchor at all
 // (closedIssueCommentAnchor).
@@ -2406,10 +2409,11 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if s.afterReadWarm != nil {
 		s.afterReadWarm(room)
 	}
-	// The head under the document's advisory lock, which this transaction holds from here to its
-	// end: every append, this process's own included, waits for it, so no room's cursor moves and
-	// the head stays where it is read until this transaction's own appends move it.
-	head, err := headUnderDocumentLock(ctx, tx, room)
+	// The head and the history generation under the document's advisory lock, which this
+	// transaction holds from here to its end: every append, this process's own included, waits
+	// for it, so no room's cursor moves and the head stays where it is read until this
+	// transaction's own appends move it, and no replacement of the history raises the generation.
+	history, err := historyHeadUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2431,15 +2435,36 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	}
 	var read []byte
 	var point roomPoint
+	offHistory := false
 	if !fromStore {
+		// The cursor the Apply below reads is read from the committed run: the document's lock
+		// this transaction holds passes on at another writer's commit, so that writer's run can
+		// still be in flight here, and a version it may never store is no proof that the room
+		// holds what the store does. The wait is made here rather than inside the Apply, which
+		// holds the room (roomCursor.resolved).
+		if err := s.residentCursorResolved(ctx, room); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
 		var readErr error
 		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			if cursor := s.cursorOf(live); cursor != nil && cursor.heldThrough() != head {
+			if cursor := s.cursorOf(live); cursor != nil && roomOffHistory(cursor.stand(), history) {
+				// A room behind the head, or one standing on a history replaced under it: the
+				// version is taken from the store either way, and a replaced history is asked
+				// for below, once this closure has let the room go.
 				fromStore = true
+				offHistory = history.generation > cursor.historyGeneration()
 				return
 			}
 			read, point, _, readErr = s.readPoint(room, live)
 		})
+		if offHistory {
+			// A room off its document's stored history is closed and loaded again
+			// (dispatch://INFRA-7423), which this transaction cannot do while it holds the
+			// document's lock: a close flushes the room's persistence, whose appends take that
+			// lock. The follower reads the generation once this transaction has ended and closes
+			// it (catchUpFor, closeReplaced).
+			s.catchUps.request(room, catchUpAsked)
+		}
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr
 		}

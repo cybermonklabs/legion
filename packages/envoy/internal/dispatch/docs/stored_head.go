@@ -160,12 +160,21 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 // room - caught up through rooms first when others says another process may have stored what it
 // lacks - or the stored document when no room is resident here or its catch-up did not bring it
 // to the head.
+//
+// A catch-up that finds the history replaced under the room (catchUpReplaced) closes nothing
+// here, as no caller of catchUpRoom does: this asks the follower for a catch-up of the room
+// before it reads the store, and that catch-up, on room sync's lane, reads the generation again
+// and closes and reloads the room (catchUpFor, closeReplaced). The verdict itself is then read
+// from the stored document, which holds the history the room does not.
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
 	if live := s.srv.GetDoc(room); live != nil {
 		current := true
 		if others {
 			outcome, err := s.catchUpRoom(ctx, rooms, room, live)
+			if outcome == catchUpReplaced {
+				s.catchUps.request(room, catchUpAsked)
+			}
 			current = err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		}
 		if current {

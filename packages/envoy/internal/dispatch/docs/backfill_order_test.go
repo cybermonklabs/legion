@@ -2,13 +2,9 @@ package docs
 
 import (
 	"context"
-	"sync"
 	"testing"
 
-	"github.com/reearth/ygo/persistence"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,38 +45,19 @@ func TestStoredOrderBackfillStampOverAnUnstoredEdit(t *testing.T) {
 
 // The backfill takes the document's advisory lock before it reads the room's queue, so it never
 // stores an update the room's own worker has already committed. The window is the worker's, in
-// AppendRoomFlush: it has committed bob's edit and holds the lock, and has not marked that
-// update stored yet. A writer that reads the queue without the lock sees the edit unstored and
-// queues it to store, and only then blocks on the lock at its first append; by the time it takes
-// the lock the worker has marked the edit stored and advanced the instance's cursor to its
-// version, so the gate passes and the edit is appended a second time, under the stamp. The
-// backfill's service serves this browser, as any service may: nothing keeps a browser off the
-// rooms it stamps.
+// AppendRoomFlush: it has committed bob's edit and holds the room's state and that edit's
+// version in flight until it has marked the edit stored (appendRoomTx). A writer that reads the
+// queue without the lock sees the edit unstored and queues it to store, and only then blocks on
+// the lock at its first append; by the time it takes the lock the worker has marked the edit
+// stored and landed its version on the instance's cursor, so the gate passes and the edit is
+// appended a second time, under the stamp. The backfill's service serves this browser, as any
+// service may: nothing keeps a browser off the rooms it stamps.
 func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	appends, ok := service.persistence.(*PgVersioned)
-	if !ok {
-		t.Fatalf("the service appends through %T, which holds no window between a commit and its mark", service.persistence)
-	}
-	// The worker is held between its commit and the mark that makes the edit stored, with the
-	// document's advisory lock in its hand. Released before the service's own cleanup, which
-	// cannot shut down while an append is held here.
-	committed, release := make(chan persistence.Version, 1), make(chan struct{})
-	var opened, closed sync.Once
-	releaseWorker := func() { closed.Do(func() { close(release) }) }
-	testcleanup.Add(t, releaseWorker)
-	appends.afterAppendCommit = func(room string, version persistence.Version) {
-		held := false
-		if room == artifactID {
-			opened.Do(func() { held = true })
-		}
-		if !held {
-			return
-		}
-		committed <- version
-		<-release
-	}
+	// The worker is held twice: where its run is read and the room's state is free, and then
+	// between its commit and the landing of that run, where the mark it owes is still to come.
+	window := holdBatchWindow(t, service, artifactID)
 
 	// Bob's paragraph repeats the first block's id, which is what gives the backfill something
 	// to stamp at all.
@@ -90,7 +67,7 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 	}
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob,
 		appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
-	edit := testwait.Receive(t, "bob's edit to commit, which opens the window it is held in", committed)
+	testwait.Receive(t, "bob's batch to read its run", window.measured)
 
 	var report BlockIDBackfill
 	backfilled := make(chan error, 1)
@@ -98,11 +75,16 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 		report = service.backfillBlockIDs(context.Background(), artifactID)
 		backfilled <- report.Err
 	}()
-	// The backfill waits on the document's advisory lock the worker holds, which it takes as
-	// soon as its transaction begins - before it reads the room's queue, which is the whole
-	// point. Taking it at the first append instead is what stored the edit twice.
+	// The backfill waits on the document's advisory lock the worker's transaction holds, which
+	// it takes as soon as that transaction begins - before it reads the room's queue, which is
+	// the whole point. Taking it at the first append instead is what stored the edit twice.
 	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", backfilled)
-	releaseWorker()
+	window.releaseMeasure()
+	edit := testwait.Receive(t, "bob's edit to commit, which opens the window it is held in", window.committed)
+	// Postgres granted the backfill that lock at the commit, and it waits inside the window for
+	// the run's versions before it reads anything of the room (storeRepair).
+	waitForResolutionWaiters(t, service, artifactID, 1, backfilled)
+	window.releaseCommit()
 	if err := testwait.Receive(t, "backfillBlockIDs to return once the worker was released", backfilled); err != nil {
 		t.Fatalf("the backfill failed: %v", err)
 	}

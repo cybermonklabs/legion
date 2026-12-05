@@ -174,7 +174,8 @@ func waitForLandedAppends(t *testing.T, service *Service, artifactID string) {
 }
 
 // awaitAppendLandedOrQueued returns once the room's latest update has either landed or is waiting
-// for the document's advisory lock (withRoomLock's pg_advisory_lock), whichever the code under test
+// for the document's advisory lock (the lockRoomTxStatement an append's opening pipeline sends),
+// whichever the code under test
 // makes it do.
 func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
@@ -182,7 +183,7 @@ func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string
 	deadline := time.Now().Add(roomWait(t))
 	for time.Now().Before(deadline) {
 		if !service.hasPendingUpdates(artifactID) &&
-			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_advisory_lock(hashtext%") > 0) {
+			(!service.hasDurableAppend(artifactID) || lockWaits(t, ctx, service.store, "%pg_advisory_xact_lock(hashtext%") > 0) {
 			return
 		}
 		time.Sleep(2 * time.Millisecond)

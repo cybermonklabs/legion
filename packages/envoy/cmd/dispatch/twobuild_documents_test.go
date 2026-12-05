@@ -30,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -364,8 +365,9 @@ func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 }
 
 // documentSocket is a document socket as a page's provider holds it: authenticated with the
-// page's token, reading every frame the room sends until the connection ends. answered closes once
-// the room has sent its first sync step 2, its answer to a sync step 1 (awaitRoomAnswer).
+// page's token, reading every frame the room sends until the connection ends, and applying every
+// sync message it reads to its own copy of the document (text). answered closes once the room has
+// sent its first sync step 2, its answer to a sync step 1 (awaitRoomAnswer).
 type documentSocket struct {
 	artifactID string
 	scope      string
@@ -373,10 +375,24 @@ type documentSocket struct {
 	answered   chan struct{}
 	ended      chan struct{}
 	endErr     error
+	// doc is the socket's copy of the document, which the reader applies the room's sync messages
+	// to and text renders. The socket sends the room nothing of its own but the sync step 1
+	// awaitRoomAnswer asks with, so what the copy holds is what the room sent it. crdt.Doc takes
+	// its own lock for each transaction, so the reader applies while the test renders, as a
+	// docstest.Peer's Doc is read.
+	doc *crdt.Doc
+	// mu guards applyErr, which the reader writes while the test reads it.
+	mu sync.Mutex
+	// applyErr is the first sync message the room sent that the socket could not read or apply.
+	// The reader goes on reading after one, so a row that reads the connection alone is unchanged
+	// by it, and text fails the test with it: a copy that missed a message is no document to read.
+	applyErr error
 }
 
 // openDocumentSocket opens server's socket for the document with page's parameters, authenticates
 // as the page's provider does, and returns once the server has answered with the socket's scope.
+// From then on the socket applies every sync message the room sends to its own copy of the
+// document (text).
 func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
@@ -390,7 +406,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		}
 		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
 	}
-	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan struct{}), ended: make(chan struct{})}
+	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan struct{}), ended: make(chan struct{}), doc: crdt.New()}
 	t.Cleanup(func() {
 		_ = connection.Close()
 		<-socket.ended
@@ -427,7 +443,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 				continue
 			}
 			if kind == hocuspocusSync {
-				if step, _, err := ygsync.ReadSyncMessage(decoder.RemainingBytes()); err == nil && step == ygsync.MsgSyncStep2 && !roomAnswered {
+				if step := socket.applySync(decoder.RemainingBytes()); step == ygsync.MsgSyncStep2 && !roomAnswered {
 					roomAnswered = true
 					close(socket.answered)
 				}
@@ -506,6 +522,64 @@ func (s *documentSocket) closed() bool {
 	}
 }
 
+// applySync applies one sync message the room sent to the socket's copy of the document, and
+// answers which kind of message it was (ygsync.MsgSyncStep2 for the room's answer to a sync step
+// 1), or -1 for one it could not read. It keeps the first message it could not read or apply,
+// which text fails the test with, and reads on: whether the socket is open is the connection's
+// answer, not its copy's.
+func (s *documentSocket) applySync(payload []byte) int {
+	kind, _, err := ygsync.ReadSyncMessage(payload)
+	if err != nil {
+		s.noteApplyFailure(fmt.Errorf("read a sync message of document %s: %w", s.artifactID, err))
+		return -1
+	}
+	if _, err := ygsync.ApplySyncMessage(s.doc, payload, nil); err != nil {
+		s.noteApplyFailure(fmt.Errorf("apply a sync message of document %s: %w", s.artifactID, err))
+	}
+	return kind
+}
+
+// noteApplyFailure keeps err as the socket's first failure to read or apply a sync message.
+func (s *documentSocket) noteApplyFailure(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.applyErr == nil {
+		s.applyErr = err
+	}
+}
+
+// text renders the socket's copy of the document, every sync message the room has sent it
+// applied, as the page renders its own copy (renderDocument). It fails the test when the socket
+// could not read or apply one of those messages.
+func (s *documentSocket) text(t *testing.T) string {
+	t.Helper()
+	s.mu.Lock()
+	failed := s.applyErr
+	s.mu.Unlock()
+	if failed != nil {
+		t.Fatalf("the socket for document %s holds no copy of it: %v", s.artifactID, failed)
+	}
+	return renderDocument(s.doc)
+}
+
+// awaitText waits for the room to have sent the socket what makes its copy render want, and fails
+// the test when the connection closes first or the copy never renders it. It asks the room for
+// nothing: the socket sent its one sync step 1 as it opened (awaitRoomAnswer), so what arrives
+// after that is what the room sends its sockets of its own accord.
+func (s *documentSocket) awaitText(t *testing.T, want string) {
+	t.Helper()
+	testwait.Until(t, "the room of document "+s.artifactID+" to send the socket the document it renders as "+strconv.Quote(want)+" (what the socket's copy renders, last read)", func() (string, bool) {
+		got := s.text(t)
+		if got == want {
+			return got, true
+		}
+		if s.closed() {
+			t.Fatalf("the socket for document %s closed before its copy rendered\n%q\nit renders\n%q: %v", s.artifactID, want, got, s.endErr)
+		}
+		return got, false
+	})
+}
+
 // corpusFiles is every markdown file of a corpus directory, by name.
 func corpusFiles(t *testing.T, dir string) []string {
 	t.Helper()
@@ -529,7 +603,9 @@ func corpusFiles(t *testing.T, dir string) []string {
 // X's own corpus: a document created on X answers /text on Y and takes an append edit there, and X
 // then renders it as its first render with the appended paragraph after it; on Y, a document socket
 // opened with X's page parameters is admitted writable, its room answers its sync step 1, and it
-// is still open once every socket's room has answered. A version X wrote holding every typed
+// is still open once every socket's room has answered. A socket held open on Y across an edit X
+// makes through its API takes that edit, which Y's resident room sends it
+// (requireResidentRoomTakesTheWritersEdit). A version X wrote holding every typed
 // block X creates and Y reads is approved, the answer to its decision block makes Y write the
 // next version, and the approval is carried to it: Y's version keeps each block X wrote, those Y
 // reads but does not create yet included (typedBlocksMarkdown). A body holding every reference form
@@ -554,6 +630,9 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 			writer.process.createProject(t, project, "Two builds")
 			t.Run("corpus", func(t *testing.T) {
 				requireCorpusCrossesBuilds(t, builds, writer, reader, project)
+			})
+			t.Run("a room resident on the reader takes the writer's edit", func(t *testing.T) {
+				requireResidentRoomTakesTheWritersEdit(t, writer, reader, project)
 			})
 			t.Run("approval carry", func(t *testing.T) {
 				requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
@@ -693,6 +772,34 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	}
 	t.Logf("%d corpus documents of the %s read, took an edit and kept a socket open on the %s, admitted %s by a fleet reading version %d and creating up to %d",
 		len(files), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
+}
+
+// requireResidentRoomTakesTheWritersEdit holds a document socket open on the reader across an
+// edit the writer makes through its API, and requires the room that socket holds open to send
+// that edit on: the socket's own copy of the document, which nothing but the room's frames
+// writes, renders the writer's paragraph.
+//
+// It is the open room requireCorpusCrossesBuilds cannot show. That row opens its socket after the
+// edit, so the room it opens loads the document whole, and a reader whose resident rooms never
+// heard the other build's commits would pass it. Here the reader's room holds the document before
+// the writer's edit commits, and the socket takes that edit from the room it was already in.
+func requireResidentRoomTakesTheWritersEdit(t *testing.T, writer, reader documentSide, project string) {
+	t.Helper()
+	const seed = "The reader's room is open across the writer's edit.\n"
+	_, artifactID := createDocument(t, writer.process, project, "A room resident on the "+reader.name, seed)
+	socket := openDocumentSocket(t, reader.process, artifactID, reader.page)
+	socket.awaitRoomAnswer(t)
+	before := socket.text(t)
+	if before != seed {
+		t.Fatalf("the room of document %s on the %s answered the socket's sync step 1 with\n%q\nwant the document as the %s created it\n%q",
+			artifactID, reader.name, before, writer.name, seed)
+	}
+	paragraph := "Appended on the " + writer.name + " while the " + reader.name + " held its room open."
+	appendParagraph(t, writer.process, artifactID, paragraph)
+	socket.awaitText(t, withParagraph(before, paragraph))
+	if socket.closed() {
+		t.Errorf("the %s closed the socket its room sent the %s's edit to: %v", reader.name, writer.name, socket.endErr)
+	}
 }
 
 // typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.

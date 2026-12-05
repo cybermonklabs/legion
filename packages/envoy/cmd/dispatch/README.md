@@ -2020,7 +2020,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
-| Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
+| Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock for one transaction of this pool (`withRoomTx`: snapshots, deletions). |
 | Leases (`store.LeasePoolSize`) | 33 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
@@ -2031,6 +2031,9 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
 | Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
+
+A document's prune (`PruneAfter`) holds one connection outside every pool and outside that count, `application_name=dispatch-prune <process id>`: its two transactions share one session-level advisory lock on the document, which a pooled connection may not carry past them, and it closes the connection when it ends.
+No production path prunes, and one prune of a process holds one such connection at a time, which is why it is not counted, as the test hooks' fan-out connection is not.
 
 Two processes at their ceiling hold 248, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
@@ -2133,6 +2136,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
+
+- **Stored documents: the room state row and the head notification.**
+  This build writes each document's room state row (`doc_room_state`: the history generation, the head and whether the document was removed) in every transaction that changes its stored history, and the build before reads nothing of it and writes nothing to it.
+  So while both serve, the build before's appends leave the row behind the stored history, and its prunes, rebuilds and history deletes change the history with no row write.
+  This build's readers read the stored history wherever the row's head is not the head of the stored history (`docs.ReadRoomHead` answers `Recorded` false there), and keep the bounds rule beside the generation, which tells the build before's prunes apart when its later appends do not regrow the head past the room's.
+  One case stays: the build before prunes and appends back to exactly the row's head; only the bounds rule can see it, until this build writes the row again.
+  The head notification `dispatch_doc_head` carries the generation as `g`: the build before decodes the payload with `json.Unmarshal`, which drops `g`, and this build reads a payload with no `g` as the build before's.
+  The room writers of both builds take the lock on one key, `hashtext` of the document: this build's transaction locks and the build before's session locks exclude each other.
 
 - **NATS.**
   The settings of the stream `ENVOY_NOTIFICATIONS` and of the delivery durables carry a generation in their metadata (`dispatch.stream-generation`, `dispatch.consumer-generation`).
@@ -3530,6 +3541,13 @@ it reads `doc_updates` under `ACCESS SHARE` and writes only the table it creates
 The release before it neither reads nor writes the table:
 a document only that release appends to during the roll is compacted by the new release's queue on its next append or load.
 It refuses and rewrites no existing row; its census answers `0`.
+
+Migration `20261202233927_doc_room_state` creates `doc_room_state (artifact_id, generation, head, removed, removed_at)` with the check `removed = (removed_at is not null)` and the partial index `doc_room_state_removed_at` on `(removed_at) where removed`:
+one row per document recording its durable history generation, its stored head version, and whether the document has been removed and when.
+It has no foreign key, as `doc_compaction_owed` has none: a removal deletes the artifact's row in its own transaction (`removeArtifact`), and the room state row outlives it with `removed` set, so that a process that missed the removal reads it; the next removal deletes each removed row older than one day.
+It runs no backfill: reading `doc_updates` would cross the pre-deploy census limit, a reader that finds no row reads the document's history, and a document gets its row at its next stored change.
+The release before this one neither reads nor writes the table, so it serves beside this release while a deploy rolls.
+It is a new table that touches no existing row; its census answers `0`.
 
 Migration `20261101143201_duty_holds` creates `duty_holds (name, holder, token, expires_at)`, one row per name a process holds by renewing it (`duty.Hold`):
 the events outbox's publisher holds `dispatch-outbox` there, and each delivery intake holds one name per durable (Running more than one process, above).

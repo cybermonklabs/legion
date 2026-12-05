@@ -404,8 +404,13 @@ func (s outsideSchemaStore) document() *crdt.Doc {
 	return doc
 }
 
-func (s outsideSchemaStore) Load(context.Context, string) (persistence.LoadResult, error) {
-	return persistence.LoadResult{Update: crdt.EncodeStateAsUpdateV1(s.document(), nil)}, nil
+func (s outsideSchemaStore) LoadRoom(context.Context, string) (docs.StoredLoad, error) {
+	return docs.StoredLoad{Update: crdt.EncodeStateAsUpdateV1(s.document(), nil)}, nil
+}
+
+func (s outsideSchemaStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, err
 }
 
 func (s outsideSchemaStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
