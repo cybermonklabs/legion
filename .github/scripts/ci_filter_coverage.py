@@ -2156,6 +2156,9 @@ ENV_ALLOWED = frozenset({
     # These inputs select model checks or locate pinned tools, and do not change a Go build.
     "MERGE_GROUP_BASE", "MODEL", "MODEL_LEG", "MODEL_IDS", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
+    # postgres-roundtrips.sh selects measurements with these, not what go builds.
+    "ROUND_TRIPS_EVERY",
+    "ROUND_TRIPS_MODE",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
     # ci-job-lint.yaml and docs-site.yaml set it, since a pull request's own workflow files run them
