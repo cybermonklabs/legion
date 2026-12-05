@@ -3,7 +3,8 @@
 # proposals documents and against the specs its answers name (the Verification document's check
 # c-answers of dispatch://INFRA-7159).
 #
-#   answers-check.sh --issue <KEY> [--table <file>]
+#   answers-check.sh --issue <KEY> [--table <file>] [--findings-version <n>]
+#                    [--proposals-version <n>]
 #
 # The table is one JSON array of rows, each
 #   {"entry", "parent_answer", "answer", "evidence", "holders": [<link>...],
@@ -13,19 +14,26 @@
 # body; the body's `answers` array is the table). With --table <file> the array is read from that
 # file instead, which is the array itself.
 #
-# The ids are every entry id of the issue's findings and proposals documents at version 2
-# (`dispatch doc-read --issue <KEY> --artifact findings-md --version 2`, the same for proposals-md):
-# each heading line `### <id>: ...` whose id starts `F-` or `P-`. Each id must have exactly one row;
-# a row whose entry is in neither document is refused.
+# The ids are every entry id of the issue's findings document at version 3 and proposals document
+# at version 2 (`dispatch doc-read --issue <KEY> --artifact findings-md --version 3`, and
+# `--artifact proposals-md --version 2`): each heading line `### <id>: ...` whose id starts `F-` or
+# `P-`. --findings-version <n> and --proposals-version <n> (each a positive whole number) read
+# other versions. Each id must have exactly one row; a row whose entry is in neither document is
+# refused.
 #
 # Each row: `answer` and `evidence` are not empty; a rejected answer (its `answer` or
 # `parent_answer` begins "reject") must carry `rejected_by`, a `dispatch://<KEY>/comment/<uuid>`
-# link. Each holder of the form
-# `dispatch://<KEY>/spec#b-<block>` must name a block that that spec holds: the spec's approved
-# version is read from its `Approval: approved v<n>` line (`dispatch read --issue <KEY> --artifact
-# spec`), the newest version when there is no such line, and that version must hold the opener line
-# `:::<type>{#<block>}`. A holder of the form `dispatch://<KEY>/artifact/<slug>#<id>` must name an
-# entry the same way: the artifact's newest version must hold a heading `### <id>: ...`.
+# link. Each holder names the version the row read as the last part of its link, `@v<n>`; a holder
+# with no version is wrong. A holder has one of two forms:
+#   dispatch://<KEY>/spec#b-<block>@v<n>
+#     Version n of KEY's spec (`dispatch doc-read --issue <KEY> --artifact spec --version <n>`)
+#     must hold the opener line `:::<type>{#<block>}`. When `dispatch read --issue <KEY> --artifact
+#     spec` prints an `Approval: approved v<k>` line, an n above k is wrong: nobody approved
+#     version n when the row read it. With no such line, any version that holds the block passes.
+#   dispatch://<KEY>/artifact/<slug>#<id>@v<n>
+#     Version n of KEY's artifact SLUG (`dispatch doc-read --issue <KEY> --artifact <slug>
+#     --version <n>`) must hold a heading `### <id>: ...`.
+# Each read is made once per key, artifact and version.
 #
 # It prints one line per id (`<id>: ok` or `<id>: <what is wrong>`), then any extra-row line, then
 # `answers-check: <n> ids, <m> wrong`. It exits 0 only when nothing is wrong, 1 when a row is
@@ -38,7 +46,7 @@ prog=answers-check
 # usage MSG: a usage error. It names the fault and the command line, and exits 2.
 usage() {
   printf '%s: %s\n' "$prog" "$1" >&2
-  printf 'Usage: %s --issue <KEY> [--table <file>]\n' "$prog" >&2
+  printf 'Usage: %s --issue <KEY> [--table <file>] [--findings-version <n>] [--proposals-version <n>]\n' "$prog" >&2
   exit 2
 }
 
@@ -51,17 +59,27 @@ die_read() {
 issue=
 table_file=
 have_table=false
+findings_version=3
+proposals_version=2
 while [ $# -gt 0 ]; do
   case $1 in
     --issue) [ $# -ge 2 ] || usage "--issue needs a value"; issue=$2; shift 2 ;;
     --issue=*) issue=${1#--issue=}; shift ;;
     --table) [ $# -ge 2 ] || usage "--table needs a value"; table_file=$2; have_table=true; shift 2 ;;
     --table=*) table_file=${1#--table=}; have_table=true; shift ;;
+    --findings-version) [ $# -ge 2 ] || usage "--findings-version needs a value"; findings_version=$2; shift 2 ;;
+    --findings-version=*) findings_version=${1#--findings-version=}; shift ;;
+    --proposals-version) [ $# -ge 2 ] || usage "--proposals-version needs a value"; proposals_version=$2; shift 2 ;;
+    --proposals-version=*) proposals_version=${1#--proposals-version=}; shift ;;
     -h | --help) usage "help" ;;
     *) usage "unknown argument '$1'" ;;
   esac
 done
 [ -n "$issue" ] || usage "--issue <KEY> is required"
+[[ $findings_version =~ ^[1-9][0-9]*$ ]] ||
+  usage "--findings-version must be a positive whole number, not '$findings_version'"
+[[ $proposals_version =~ ^[1-9][0-9]*$ ]] ||
+  usage "--proposals-version must be a positive whole number, not '$proposals_version'"
 
 # ---- the table ------------------------------------------------------------------------------
 
@@ -86,26 +104,43 @@ if [ "$(jq -r 'type' <<<"$table_json" 2>/dev/null)" != array ]; then
   die_read "the table is not a JSON array"
 fi
 
+# ---- the document reads ---------------------------------------------------------------------
+
+declare -A doc_cache=()
+
+# doc_at KEY ARTIFACT VERSION: set DOC to the markdown of version VERSION of KEY's artifact
+# ARTIFACT, cached per key, artifact and version. A failed read exits 2 and names the command.
+doc_at() {
+  local key=$1 artifact=$2 ver=$3 ck=$1$'\x1f'$2$'\x1f'$3
+  if [ -n "${doc_cache[$ck]+set}" ]; then
+    DOC=${doc_cache[$ck]}
+    return 0
+  fi
+  if ! DOC=$(dispatch doc-read --issue "$key" --artifact "$artifact" --version "$ver" 2>&1); then
+    die_read "dispatch doc-read --issue $key --artifact $artifact --version $ver failed: $DOC"
+  fi
+  doc_cache[$ck]=$DOC
+}
+
 # ---- the ids --------------------------------------------------------------------------------
 
-# doc_ids_of ARTIFACT: append ARTIFACT's F-/P- entry ids (version 2) to doc_ids and is_doc_id, in
-# document order. The read is at the top level, so a failed read exits 2 (not a quiet empty list).
+# doc_ids_of ARTIFACT VERSION: append the F-/P- entry ids of version VERSION of this issue's
+# ARTIFACT to doc_ids and is_doc_id, in document order. The read is at the top level, so a failed
+# read exits 2 (not a quiet empty list).
 doc_ids_of() {
-  local artifact=$1 out id
-  if ! out=$(dispatch doc-read --issue "$issue" --artifact "$artifact" --version 2 2>&1); then
-    die_read "dispatch doc-read --issue $issue --artifact $artifact --version 2 failed: $out"
-  fi
+  local id
+  doc_at "$issue" "$1" "$2"
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     doc_ids+=("$id")
     is_doc_id[$id]=1
-  done < <(grep -oE '^### [FP]-[A-Za-z0-9_-]+' <<<"$out" | sed 's/^### //')
+  done < <(grep -oE '^### [FP]-[A-Za-z0-9_-]+' <<<"$DOC" | sed 's/^### //')
 }
 
 declare -a doc_ids=()
 declare -A is_doc_id=()
-doc_ids_of findings-md
-doc_ids_of proposals-md
+doc_ids_of findings-md "$findings_version"
+doc_ids_of proposals-md "$proposals_version"
 
 # ---- the rows -------------------------------------------------------------------------------
 
@@ -125,67 +160,56 @@ done
 
 # ---- holder checks --------------------------------------------------------------------------
 
-declare -A spec_doc_cache=() artifact_doc_cache=()
+declare -A approved_cache=()
 
-# spec_doc KEY: set DOC to the markdown of KEY's approved spec version (its newest when no approval
-# line), cached per key. A failed read exits 2.
-spec_doc() {
-  local key=$1 read_out ver
-  if [ -n "${spec_doc_cache[$key]+set}" ]; then
-    DOC=${spec_doc_cache[$key]}
+# approved_version KEY: set APPROVED to the k of the `Approval: approved v<k>` line that `dispatch
+# read --issue KEY --artifact spec` prints (empty when it prints none), cached per key. A failed
+# read exits 2.
+approved_version() {
+  local key=$1 read_out
+  if [ -n "${approved_cache[$key]+set}" ]; then
+    APPROVED=${approved_cache[$key]}
     return 0
   fi
   if ! read_out=$(dispatch read --issue "$key" --artifact spec 2>&1); then
     die_read "dispatch read --issue $key --artifact spec failed: $read_out"
   fi
-  ver=$(grep -oE 'Approval: approved v[0-9]+' <<<"$read_out" | head -1 | grep -oE '[0-9]+$' || true)
-  if [ -n "$ver" ]; then
-    if ! DOC=$(dispatch doc-read --issue "$key" --artifact spec --version "$ver" 2>&1); then
-      die_read "dispatch doc-read --issue $key --artifact spec --version $ver failed: $DOC"
-    fi
-  else
-    if ! DOC=$(dispatch doc-read --issue "$key" --artifact spec 2>&1); then
-      die_read "dispatch doc-read --issue $key --artifact spec failed: $DOC"
-    fi
-  fi
-  spec_doc_cache[$key]=$DOC
+  APPROVED=$(grep -oE 'Approval: approved v[0-9]+' <<<"$read_out" | head -1 | grep -oE '[0-9]+$' || true)
+  approved_cache[$key]=$APPROVED
 }
 
-# artifact_doc KEY SLUG: set DOC to the markdown of KEY's newest version of artifact SLUG, cached
-# per pair. A failed read exits 2.
-artifact_doc() {
-  local key=$1 slug=$2 ck=$1$'\x1f'$2
-  if [ -n "${artifact_doc_cache[$ck]+set}" ]; then
-    DOC=${artifact_doc_cache[$ck]}
-    return 0
-  fi
-  if ! DOC=$(dispatch doc-read --issue "$key" --artifact "$slug" 2>&1); then
-    die_read "dispatch doc-read --issue $key --artifact $slug failed: $DOC"
-  fi
-  artifact_doc_cache[$ck]=$DOC
-}
-
-# check_holder HOLDER: set REASON empty when the holder names a block or entry that is held, else
-# to the reason.
+# check_holder HOLDER: set REASON empty when the holder names its version and that version holds
+# the block or entry it names (for a spec, a version no newer than the approved one), else to the
+# reason.
 check_holder() {
-  local holder=$1 key block slug entry
+  local holder=$1 link=$1 ver= key block slug entry
   REASON=
-  if [[ $holder =~ ^dispatch://([A-Z0-9][A-Z0-9-]*)/spec#b-(.+)$ ]]; then
+  if [[ $holder =~ ^(.+)@v([1-9][0-9]*)$ ]]; then
+    link=${BASH_REMATCH[1]}; ver=${BASH_REMATCH[2]}
+  fi
+  if [[ $link =~ ^dispatch://([A-Z0-9][A-Z0-9-]*)/spec#b-(.+)$ ]]; then
     key=${BASH_REMATCH[1]}; block=${BASH_REMATCH[2]}
-    spec_doc "$key"
+    [ -n "$ver" ] || { REASON="holder $holder names no version"; return 0; }
+    approved_version "$key"
+    if [ -n "$APPROVED" ] && [ "$ver" -gt "$APPROVED" ]; then
+      REASON="holder $holder names v$ver, newer than the approved v$APPROVED"
+      return 0
+    fi
+    doc_at "$key" spec "$ver"
     if grep '^:' <<<"$DOC" | grep -qF -e "{#${block}}" -e "{#${block} "; then
       return 0
     fi
-    REASON="holder $holder names no block the $key spec holds"
+    REASON="holder $holder names no block that v$ver of the $key spec holds"
     return 0
   fi
-  if [[ $holder =~ ^dispatch://([A-Z0-9][A-Z0-9-]*)/artifact/([^#]+)#(.+)$ ]]; then
+  if [[ $link =~ ^dispatch://([A-Z0-9][A-Z0-9-]*)/artifact/([^#]+)#(.+)$ ]]; then
     key=${BASH_REMATCH[1]}; slug=${BASH_REMATCH[2]}; entry=${BASH_REMATCH[3]}
-    artifact_doc "$key" "$slug"
+    [ -n "$ver" ] || { REASON="holder $holder names no version"; return 0; }
+    doc_at "$key" "$slug" "$ver"
     if grep -qE "^### ${entry}([^A-Za-z0-9_-]|\$)" <<<"$DOC"; then
       return 0
     fi
-    REASON="holder $holder names no entry the $key/$slug document holds"
+    REASON="holder $holder names no entry that v$ver of the $key/$slug document holds"
     return 0
   fi
   REASON="holder $holder is of no known form"
