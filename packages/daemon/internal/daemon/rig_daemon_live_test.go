@@ -211,14 +211,10 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
 	})
 	github.refs[base] = world.Case.BaseCommit
-	// A merge-stacked case's base pull request, which readRigWorld has checked: GitHub's stand-in
-	// holds it and the store records it before the boot (rigDaemonOver, seedAt).
-	basePull, err := caseBasePull(world)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A merge-stacked case's base pull request, which readRigWorld has read and checked (basePull):
+	// GitHub's stand-in holds it and the store records it before the boot (rigDaemonOver, seedAt).
 	r := rigDaemonOver(t, proof, dispatch, github, rigDaemonWorld{
-		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, basePull: basePull,
+		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, basePull: world.basePull,
 	})
 	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
 		t.Fatal(err)

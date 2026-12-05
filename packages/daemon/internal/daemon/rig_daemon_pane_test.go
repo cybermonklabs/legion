@@ -355,6 +355,9 @@ type rigWorldFile struct {
 	MergeHolds   bool             `json:"mergeHolds"`
 	Evidence     rigWorldEvidence `json:"evidence"`
 	Case         *rigWorldCase    `json:"case"`
+	// basePull is the case's base pull request as readRigWorld read it (caseBasePull), nil where
+	// the case records none or the world was not read through readRigWorld.
+	basePull *record.PullRequest `json:"-"`
 }
 
 type rigWorldEvidence struct {
@@ -401,21 +404,22 @@ func caseBasePull(world rigWorldFile) (*record.PullRequest, error) {
 	if world.Case != nil {
 		kase = *world.Case
 	}
-	var missing []string
-	for _, field := range []struct {
+	fields := []struct {
 		name  string
 		given bool
 	}{
 		{"baseIssue", kase.BaseIssue != ""}, {"baseNumber", kase.BaseNumber != 0}, {"baseHead", kase.BaseHead != ""}, {"baseSource", kase.BaseSource != ""},
-	} {
+	}
+	var missing []string
+	for _, field := range fields {
 		if !field.given {
 			missing = append(missing, field.name)
 		}
 	}
 	switch {
-	case len(missing) == 4 && world.World != "merge-stacked":
+	case len(missing) == len(fields) && world.World != "merge-stacked":
 		return nil, nil
-	case len(missing) == 4:
+	case len(missing) == len(fields):
 		return nil, errors.New("merge-stacked needs the open pull request of another issue that its base branch heads: give case.baseIssue, case.baseNumber, case.baseHead and case.baseSource")
 	case len(missing) > 0:
 		return nil, fmt.Errorf("case.baseIssue, case.baseNumber, case.baseHead and case.baseSource come together, and the record lacks %s", strings.Join(missing, ", "))
@@ -646,7 +650,7 @@ func TestRigLogReadsOnlyCompleteAppendedLines(t *testing.T) {
 
 // readRigWorld reads the label daemon's fields from world.json in the world's directory, and
 // refuses a case whose record of its base pull request the daemon cannot seed (caseBasePull)
-// before anything starts.
+// before anything starts. It keeps the base pull request it read in basePull.
 func readRigWorld(dir string) (rigWorldFile, error) {
 	path := filepath.Join(dir, "world.json")
 	data, err := os.ReadFile(path)
@@ -678,7 +682,7 @@ func readRigWorld(dir string) (rigWorldFile, error) {
 		(world.RootPhase != phase.Retro && world.RootPhase != phase.Merging)):
 		return rigWorldFile{}, fmt.Errorf("%s must give child-status a child issue and title and a rootPhase of retro or merging", path)
 	}
-	if _, err := caseBasePull(world); err != nil {
+	if world.basePull, err = caseBasePull(world); err != nil {
 		return rigWorldFile{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return world, nil

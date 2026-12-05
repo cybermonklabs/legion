@@ -190,7 +190,7 @@ var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
 // rigStackedHead (newStackedRigDaemon).
 const (
 	rigStackedIssue = "ACME-0"
-	rigStackedBase  = "legion/ACME-0"
+	rigStackedBase  = "legion/" + rigStackedIssue
 	rigStackedPull  = 40
 	rigStackedHead  = "5ac4ed0000000000000000000000000000000000"
 )
@@ -251,7 +251,7 @@ func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 func newStackedRigDaemon(t *testing.T) *rigDaemon {
 	t.Helper()
 	base := stepRecordsPullRequest(rigStackedIssue, rigStackedPull)
-	base.Branch, base.Base, base.HeadSHA = rigStackedBase, "main", rigStackedHead
+	base.Base, base.HeadSHA = "main", rigStackedHead
 	return newFakeRigDaemon(t, rigDaemonWorld{
 		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: rigStackedBase,
 		steps: rigDaemonSteps, basePull: &base,
@@ -503,10 +503,9 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			}
 			if held == nil {
 				// pull_requests.issue references issues(key).
-				if err := r.records.PutIssue(ctx, tx, record.Issue{
-					Key: base.Issue, Tree: base.Issue, Project: r.cfg.Project, Repo: issue.Repo, DefaultBranch: "main", GitHubRepo: issue.GitHubRepo,
-					Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
-				}); err != nil {
+				row := r.fixtureIssue(base.Issue, "", "", 0, record.DoneStatus, phase.Done)
+				row.Tree = base.Issue
+				if err := r.records.PutIssue(ctx, tx, row); err != nil {
 					return err
 				}
 			}

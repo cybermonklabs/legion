@@ -1464,7 +1464,8 @@ func (g *doneByChecksGitHub) open(number int, branch, head string) {
 }
 
 // openOn opens a pull request into base. A base the stand-in has not seen starts at main's head.
-// The head is a commit after the head branch's tip, or after the base's tip on a new head branch.
+// The head is a commit after the head branch's tip, or after the base's tip on a new head branch
+// or on one that already stands at head, which would otherwise be its own parent.
 func (g *doneByChecksGitHub) openOn(number int, branch, head, base string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
