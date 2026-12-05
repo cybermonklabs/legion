@@ -25,3 +25,9 @@ It reads `write_suggestions`, not `related_checks`.
 `AskAnswer.Line` is the one rendering of an ask's answer the server shows: the labels it selected, `", "` between them, then `" - "` and the text it was given, with either half alone where the other is empty and nothing where both are. An ask's answer part (`refs.AskParts`), whose text and identity hash the index stores, the `payload_summary` of an `ask.answered` envelope (`dispatch-outbox`) and the Inbox's reply row of an answer (`api`'s `answerReplyRows`) are each that line; `testdata/cases/ask-answer-lines.json` is the table that holds it and the TypeScript client's own renderer to the same answer.
 
 A display tree a read shows beside a stored text stands on a `model` row only where no event payload carries that row: an item block's text, a text read's ask, a session answer and the ask it answers, a reply row's first line, a priority act's description, an issue summary's components reason, a backlink's excerpt. Where a payload does carry the row — a graph node's text and pin, an ask's resolution reason — the tree stands on a read shape of the API package's own (`api/display_trees.go`), so no payload gains a field. Every such field is `omitempty` and is written only for a caller that sent `Dispatch-Trees: 1`.
+
+`model.MessageDelivery.WithdrawnAt` records when a stop removed a message from that attempt's session queue.
+The database column `message_deliveries.withdrawn_at` is nullable. SQL `NULL` means no withdrawal.
+HTTP responses omit `withdrawn_at` when the model pointer is nil and include the timestamp otherwise.
+The withdrawal does not overwrite the delivery state or acceptance fields.
+`model.MessageWithdrawnEventPayload` carries the message ID, attempt, session ID, original target and stopped turn ID, but no message text.
