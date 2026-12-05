@@ -790,49 +790,10 @@ func TestTheMovedDayTriggersProbeReadsEvalRebuildsThroughItsPartialIndexes(t *te
 	if probe == nil {
 		t.Fatalf("eval_rebuild_record_moved holds no `if ... then`:\n%s", source)
 	}
-	reads, outline := rebuildsReadBy(t, store, "select "+probe[1])
-	if want := []string{"eval_rebuilds_building", "eval_rebuilds_staged"}; !slices.Equal(reads, want) {
-		t.Errorf("the probe of eval_rebuild_record_moved, %s, reads eval_rebuilds by %v, want %v:\n%s", probe[1], reads, want, outline)
+	plan, _ := explaintest.AnalyzedPlan(t, ctx, store.Pool, "select "+probe[1])
+	if reads, want := explaintest.ReadsOf(t, plan, "eval_rebuilds"), []string{"eval_rebuilds_building", "eval_rebuilds_staged"}; !slices.Equal(reads, want) {
+		t.Errorf("the probe of eval_rebuild_record_moved, %s, reads eval_rebuilds by %v, want %v:\n%s", probe[1], reads, want, explaintest.Outline(t, plan))
 	}
-}
-
-// rebuildsReadBy explains statement with sequential scans off, in a transaction of store's that it
-// rolls back, and answers how the plan reads eval_rebuilds, each way once and in byte order: the
-// index each index scan of it, and each bitmap of a bitmap scan of it, reads, and the node type of
-// any other read of it, a Seq Scan among them; and the plan's outline, for a failure.
-func rebuildsReadBy(t *testing.T, store *Store, statement string) ([]string, string) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the plan's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
-		t.Fatalf("turn sequential scans off: %v", err)
-	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+statement).Scan(&raw); err != nil {
-		t.Fatalf("explain %s: %v", statement, err)
-	}
-	plan := explaintest.OnePlan(t, raw)
-	var reads []string
-	for _, node := range explaintest.Nodes(t, plan) {
-		switch {
-		case node.Relation != "eval_rebuilds" || node.Type == "Bitmap Heap Scan":
-		case node.Type == "Index Scan" || node.Type == "Index Only Scan":
-			reads = append(reads, node.Index)
-		default:
-			reads = append(reads, node.Type)
-		}
-	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "eval_rebuilds") {
-		for _, index := range scan.BitmapIndexScans {
-			reads = append(reads, index.Index)
-		}
-	}
-	slices.Sort(reads)
-	return slices.Compact(reads), explaintest.Outline(t, plan)
 }
 
 // TestTheTablesARewriteUpdatesHoldTheOptionsThatKeepTheirSize: eval_days, eval_range_figures and

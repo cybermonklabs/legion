@@ -1775,14 +1775,16 @@ func TestARewriteWhoseMergeAfterItsCommitFailsLogsItsCommitAndDrain(t *testing.T
 	t.Logf("backend %d waited for the hold; the pass answered %v; the rewrite logged its line", waiter, passErr)
 }
 
-// TestBothFirstPaintBatchPathsUseTheSameDrainAfterCommit: over movePierToQuay's marked cuts with
-// their first paints owed again, a trigger on delivery_changes makes every outbox drain fail after
-// commit. One owed cut is folded through FoldFirstPaint and a second through refoldStaleBatch's
-// owed-first-paint branch. Both commit their first paints and record ready_through, and both log
-// firstPaintDrainWarning at WARN through the one post-commit drain path (firstPaintCommitted).
-// Not parallel: it reads the default logger's records. Red where refoldStaleOnce drains through
-// Store.drainChanges with its own warning instead of firstPaintCommitted.
-func TestBothFirstPaintBatchPathsUseTheSameDrainAfterCommit(t *testing.T) {
+// TestEachFirstPaintPathKeepsItsPaintAndWarnsWhenTheDrainAfterItsCommitFails: over
+// movePierToQuay's marked cuts with their first paints owed again, a trigger on delivery_changes
+// fails every outbox drain. One owed cut is folded through FoldFirstPaint and a second through
+// refoldStaleBatch's owed-first-paint branch, and each drains the outbox after its commit. Each
+// path's first paint stands (its cut records ready_through), and each path logs one WARN carrying
+// the drain's failure, which tells an operator the fold's change was not moved into the delivery
+// change log. Not parallel: it reads the default logger's records. Red where a path whose drain
+// after its commit fails answers an error or rolls its first paint back, so its cut records no
+// ready_through, or logs no WARN of the failed drain.
+func TestEachFirstPaintPathKeepsItsPaintAndWarnsWhenTheDrainAfterItsCommitFails(t *testing.T) {
 	r := newRefresherRig(t)
 	ctx, pool := t.Context(), r.database.Pool
 	marked := movePierToQuay(t, r)
@@ -1791,11 +1793,12 @@ func TestBothFirstPaintBatchPathsUseTheSameDrainAfterCommit(t *testing.T) {
 		t.Fatalf("movePierToQuay marked %d cuts, and the check needs two", len(cuts))
 	}
 	through := refresherToday.AddDate(0, 0, FigureLead)
+	const drainFailure = "forced drain failure"
 	r.exec(t, "owe every marked cut's first paint", `update eval_figure_cuts_stale set ready_through = null`)
-	r.exec(t, "make delivery_changes inserts fail so the post-commit outbox drain logs its warning", `
+	r.exec(t, "make delivery_changes inserts fail so every drain after a commit fails", `
 		create or replace function fail_delivery_changes_drain() returns trigger language plpgsql as $$
 		begin
-			raise exception 'forced drain failure';
+			raise exception '`+drainFailure+`';
 		end $$;
 		create trigger fail_delivery_changes_drain before insert on delivery_changes
 		for each row execute function fail_delivery_changes_drain()`)
@@ -1808,27 +1811,46 @@ func TestBothFirstPaintBatchPathsUseTheSameDrainAfterCommit(t *testing.T) {
 
 	paint, err := FoldFirstPaint(ctx, pool, r.build, cuts[0].project, cuts[0].repo)
 	if err != nil || !paint.Folded {
-		t.Fatalf("FoldFirstPaint of %+v answered %+v (%v), want Folded", cuts[0], paint, err)
+		t.Fatalf("FoldFirstPaint of %+v answered %+v (%v) when the drain after its commit failed, want Folded", cuts[0], paint, err)
 	}
+	folded := len(recorder.Records())
 	pass := r.registry.newRefresh(r.build, r.now, r.batch)
 	batch, err := pass.refoldStaleBatch(ctx, cuts[1], 1, 1)
 	if err != nil || !batch.painted || batch.done {
-		t.Fatalf("refoldStaleBatch of %+v answered %+v (%v), want painted and not done", cuts[1], batch, err)
+		t.Fatalf("refoldStaleBatch of %+v answered %+v (%v) when the drain after its commit failed, want painted and not done", cuts[1], batch, err)
 	}
+	records := recorder.Records()
 
 	marks := r.staleMarks(t)
-	for _, cut := range cuts[:2] {
-		if mark := marks[cut]; mark.ready == nil || !mark.ready.Equal(through) {
-			t.Errorf("cut %+v stands marked at %s, want ready_through %s", cut, mark, through.Format(time.DateOnly))
+	for _, path := range []struct {
+		name    string
+		cut     staleCut
+		records []slog.Record
+	}{
+		{"FoldFirstPaint", cuts[0], records[:folded]},
+		{"refoldStaleBatch", cuts[1], records[folded:]},
+	} {
+		if mark := marks[path.cut]; mark.ready == nil || !mark.ready.Equal(through) {
+			t.Errorf("the drain after %s's commit failed, and its cut %+v stands marked at %s, want ready_through %s: its first paint did not stand", path.name, path.cut, mark, through.Format(time.DateOnly))
 		}
-	}
-	var warnings []string
-	for _, record := range recorder.Records() {
-		if record.Level == slog.LevelWarn {
-			warnings = append(warnings, record.Message)
+		var warnings []string
+		ofTheDrain := 0
+		for _, record := range path.records {
+			if record.Level != slog.LevelWarn {
+				continue
+			}
+			line := record.Message
+			record.Attrs(func(attr slog.Attr) bool {
+				line += " " + attr.String()
+				return true
+			})
+			warnings = append(warnings, line)
+			if strings.Contains(line, drainFailure) {
+				ofTheDrain++
+			}
 		}
-	}
-	if len(warnings) != 2 || warnings[0] != firstPaintDrainWarning || warnings[1] != firstPaintDrainWarning {
-		t.Errorf("the two first-paint batch paths logged WARN messages %q, want two %q", warnings, firstPaintDrainWarning)
+		if ofTheDrain != 1 {
+			t.Errorf("the drain after %s's commit failed, and it logged %d WARNs carrying %q, want one; its WARNs: %q", path.name, ofTheDrain, drainFailure, warnings)
+		}
 	}
 }

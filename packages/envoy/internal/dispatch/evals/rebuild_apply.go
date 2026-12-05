@@ -470,17 +470,12 @@ const (
 
 // stagedRangeApplies applies a rebuild's staged range figures ($1) of one cut (project $2, repo
 // $3) ending on the end days $5, of every length of $4 (FigureLengths, so each length is a range of
-// the staged rows' primary key), built from the shared staged-figure rule (stagedWrites): an update
-// only where the stored figure stands as it was staged against (was_*) and the staged figure moves
-// it, an insert where no stored figure stood and none stands (on conflict do nothing), in the byte
-// order of their keys, and a delete only where the stored figure stands as it was staged against.
-// So a stored figure a write moved since it was staged is left as that write left it: the write
-// folded it from the rows as they stood. And each leaves a staged figure that folds a day whose
-// rows a statement moved since the rebuild began building (applyMoved): such a write may leave the
-// stored figure as it was staged against, a write of a build that folds no stored figure or one
-// whose fold answers those figures again, and the staged figure then folds rows that no longer
-// stand. The batch's check after them (stagedSkipped) finds each figure so left, and its span is
-// folded from the rows instead. A staged row of a project deleted since is left.
+// the staged rows' primary key), under the staged-figure rule (stagedWrites). Each of its
+// statements leaves a staged figure that folds a day whose rows a statement moved since the
+// rebuild began building (applyMoved): such a write may leave the stored figure as it was staged
+// against, a write of a build that folds no stored figure or one whose fold answers those figures
+// again, and the staged figure then folds rows that no longer stand. The batch's check after them
+// (stagedSkipped) finds each figure so left, and its span is folded from the rows instead.
 var stagedRangeApplies = stagedWrites(stagedRanges, appliedRows(applyRangeSpan))
 
 // stagedDayApplies applies a rebuild's staged day figures ($1) of one cut (project $2, repo $3) of
@@ -505,8 +500,8 @@ var stagedDayApplies = stagedWrites(stagedDays, appliedRows(applyDaySpan))
 // key: where none did, no staged figure folds a moved day.
 var stagedSkipped = stagedOwners + `
 		select case when ` + applyMoved.probe("") + `
-			then ` + stagedLeft(stagedRanges, appliedRows(applyRangeSpan), applyMoved) + ` or ` +
-	stagedLeft(stagedDays, appliedRows("s.day >= $6 and s.day < $7"), applyMoved) + `
+			then ` + stagedLeft(stagedRanges, appliedRows(applyRangeSpan)) + ` or ` +
+	stagedLeft(stagedDays, appliedRows("s.day >= $6 and s.day < $7")) + `
 			else false end`
 
 // stagedBatch is one batch of a cut's staged figures (applyStagedFigures): its end days, from first

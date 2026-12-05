@@ -9,12 +9,13 @@
 // the subplan it begins (a CTE's plan is `CTE <name>`) and the output list a VERBOSE plan prints
 // of it (Nodes), with each node's children and subtree read from those positions (Children,
 // Subtree), each bitmap heap scan with the bitmap it reads its rows through (BitmapHeapScans),
-// each scan with the relation it reads, a Bitmap Index Scan's being its bitmap heap scan's, and
-// the rows it read of it (ScanReads), and the scans of one relation no index condition keys
-// (ScansWithoutIndexCondOf). It also answers, from the catalog, the first key column of a named
-// index and whether a scan's condition names it, which is what tells a read served by an index
-// from one that reads the whole index and filters it, and it holds a whole plan to that
-// (RequireIndexKeyed) and builds the generic plan a prepared statement settles on, which is the
+// each scan with the relation it reads, a Bitmap Index Scan's being its bitmap heap scan's,
+// and the rows it read of it (ScanReads), the ways a plan reads one relation (ReadsOf), and
+// the scans of one relation no index condition keys (ScansWithoutIndexCondOf). It also
+// answers, from the catalog, the first key column of a named index and whether a scan's
+// condition names it, which is what tells a read served by an index from one that
+// reads the whole index and filters it, and it holds a whole plan to that (RequireIndexKeyed)
+// and builds the generic plan a prepared statement settles on, which is the
 // plan an index is lost in, explained (GenericPlan) or run and measured (AnalyzedGenericPlan),
 // runs a statement with sequential scans off and measures the plan it read its rows by
 // (AnalyzedPlan), measures the plan made for a statement's values under the caller's own settings
@@ -383,6 +384,29 @@ func ScanReads(t testing.TB, planJSON json.RawMessage) []ScanRead {
 		})
 	}
 	return reads
+}
+
+// ReadsOf is how planJSON — one "Plan" node of `EXPLAIN (FORMAT JSON)`'s top-level array — reads
+// relation, each way once and in byte order, from the reads ScanReads answers of it: the index
+// each index scan of it reads, a Bitmap Index Scan's among them, which ScanReads reads as a scan of
+// its bitmap heap scan's relation, and the node type of any other read of it, a Seq Scan among
+// them. A Bitmap Heap Scan of it is left out, since the Bitmap Index Scans its bitmap is built from
+// name the indexes it reads relation through. A whole read of an index is an index scan too, so a
+// check that one index serves a read names that index rather than asking for any index scan.
+func ReadsOf(t testing.TB, planJSON json.RawMessage, relation string) []string {
+	t.Helper()
+	var reads []string
+	for _, read := range ScanReads(t, planJSON) {
+		switch {
+		case read.Relation != relation || read.Node.Type == "Bitmap Heap Scan":
+		case slices.Contains(indexScanTypes, read.Node.Type):
+			reads = append(reads, read.Node.Index)
+		default:
+			reads = append(reads, read.Node.Type)
+		}
+	}
+	slices.Sort(reads)
+	return slices.Compact(reads)
 }
 
 // Node is one node of a plan, whatever that node reads: its type, the relation, index and CTE

@@ -274,18 +274,17 @@ func stagedWrites(k stagedKind, rows stagedRows) []stagedStatement {
 	}
 }
 
-// stagedLeft is the exists check that a batch's statements left a staged figure of kind k whose
-// stored row still stands untouched as it was staged against (stagedKind.stands) and whose span
-// holds a day a statement moved since the rebuild began building (moved.folds).
-func stagedLeft(k stagedKind, rows stagedRows, moved movedDays) string {
+// stagedLeft is the exists check that a batch's statements left a staged figure of kind k among
+// rows whose stored row still stands untouched as it was staged against (stagedKind.stands) and
+// whose span holds a day a statement moved since the rebuild began building, under rows' own
+// moved-day lookup (rows.moved, which must be set; movedDays.folds).
+func stagedLeft(k stagedKind, rows stagedRows) string {
 	return fmt.Sprintf(`exists (
 				select 1 from %s
 				where %s
 					and %s
-					and %s
 			)`,
 		fmt.Sprintf(rows.from, k.staged),
-		rows.where,
-		k.stands(),
-		moved.folds(k))
+		rows.whereAnd(k.stands()),
+		rows.moved.folds(k))
 }
