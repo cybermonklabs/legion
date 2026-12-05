@@ -47,7 +47,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -274,7 +274,17 @@ class Gate:
 
 
 def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=WORKFLOW):
-    return Gate(filter, job, tuple(runs), tuple(reads), step, tuple(exact), workflow)
+    made = Gate(filter, job, tuple(runs), tuple(reads), step, tuple(exact), workflow)
+    if EARLY is not None:
+        skipped = []
+        for r in gate_runs(made):
+            if listing_skipped(made, r):
+                skipped.append(r)
+            else:
+                EARLY.keep(r)
+        for r in skipped:
+            EARLY.withdraw(r)
+    return made
 
 
 def gate_runs(g: Gate) -> list:
@@ -483,6 +493,7 @@ class Session:
     # alone, which start() fills on the table's thread while listing() empties it on the walk's and
     # prefetch()'s threads.
     early: dict = field(default_factory=dict)
+    kept: set = field(default_factory=set)
     pool: ThreadPoolExecutor | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     early_ends: list = field(default_factory=list)
@@ -621,6 +632,26 @@ class Session:
             if key in self.cache or key in self.early:
                 return
             self.early[key] = self.pool.submit(self._run_early, run_, args)
+
+    def keep(self, run_: Run) -> None:
+        """Mark the run's early listing as needed by an unskipped gate so a later skipped gate
+        does not withdraw it."""
+        key, _ = self.listing_command(run_)
+        with self.lock:
+            self.kept.add(key)
+
+    def withdraw(self, run_: Run) -> bool:
+        """Cancel a queued early listing of `run_` and drop it from `early`, unless an unskipped
+        gate needs the same listing command; a future already running is left to finish."""
+        key, _ = self.listing_command(run_)
+        with self.lock:
+            if key in self.kept:
+                return False
+            future = self.early.get(key)
+            if future is None or not future.cancel():
+                return False
+            self.early.pop(key, None)
+            return True
 
     def _run_early(self, run_: Run, args: list) -> subprocess.CompletedProcess:
         """Run an early listing's go command and record when it ended, so the step's phase log can
@@ -1050,6 +1081,333 @@ def apply_rules(session: Session, rules: dict, source: str, seen: set) -> list:
         reads += closure(session, rules, action, seen) if isinstance(action, Run) else [action]
     return reads
 
+
+# Paths opened solely to decide listing_skipped (go.work and go.mod files): subtracted from OPENED
+# in engine_inputs() so skipping a redundant listing does not alter gen.yaml.inputs or make a
+# go.mod/go.work edit trigger base-tree filter generation.
+SKIP_OPENED: list = []
+_SKIP_STATE: tuple | None = None
+
+
+def _read_text_for_skip(path: Path) -> str | None:
+    """Read a go.work or go.mod for listing_skipped without counting the open in engine_inputs()."""
+    raw = str(path)
+    SKIP_OPENED.append(raw)
+    try:
+        with open(raw, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def _tokenize_go_mod_line(line: str) -> list | None:
+    """Tokenize one line of a go.work or go.mod file, stripping // comments and unquoting strings;
+    returns None on a malformed string."""
+    tokens: list = []
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if c in " \t\r\n":
+            i += 1
+        elif c == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        elif c in "()":
+            tokens.append(c)
+            i += 1
+        elif c == '"':
+            i += 1
+            chars = []
+            while i < n and line[i] != '"':
+                if line[i] == "\\":
+                    i += 1
+                    if i >= n:
+                        return None
+                    esc = line[i]
+                    if esc in ('"', "\\", "/"):
+                        chars.append(esc)
+                    elif esc == "n":
+                        chars.append("\n")
+                    elif esc == "t":
+                        chars.append("\t")
+                    elif esc == "r":
+                        chars.append("\r")
+                    else:
+                        return None
+                else:
+                    chars.append(line[i])
+                i += 1
+            if i >= n:
+                return None
+            i += 1
+            tokens.append("".join(chars))
+        elif c == "`":
+            end = line.find("`", i + 1)
+            if end < 0:
+                return None
+            tokens.append(line[i + 1:end])
+            i = end + 1
+        else:
+            start = i
+            while i < n and line[i] not in " \t\r\n()" and not (line[i] == "/" and i + 1 < n and line[i + 1] == "/"):
+                i += 1
+            tokens.append(line[start:i])
+    return tokens
+
+
+def _parse_go_directives(text: str) -> tuple | None:
+    """Parse `use` paths and local-path `replace` targets from a go.work or go.mod file.
+    Returns (uses, local_replaces), or None if a directive cannot be parsed cleanly."""
+    uses: list = []
+    replaces: list = []
+    block: str | None = None
+
+    def handle(kind: str, rest: list) -> bool:
+        if kind == "use":
+            if len(rest) != 1:
+                return False
+            uses.append(rest[0])
+            return True
+        if kind == "replace":
+            if "=>" not in rest:
+                return False
+            arrow = rest.index("=>")
+            left, right = rest[:arrow], rest[arrow + 1:]
+            if len(left) not in (1, 2) or len(right) not in (1, 2):
+                return False
+            if len(right) == 1:
+                replaces.append(right[0])
+            return True
+        return True
+
+    for line in text.splitlines():
+        tokens = _tokenize_go_mod_line(line)
+        if tokens is None:
+            return None
+        if not tokens:
+            continue
+        if block is None:
+            if len(tokens) == 2 and tokens[1] == "(":
+                block = tokens[0]
+            elif len(tokens) >= 3 and tokens[1] == "(" and tokens[-1] == ")":
+                if not handle(tokens[0], tokens[2:-1]):
+                    return None
+            elif "(" in tokens or ")" in tokens:
+                return None
+            else:
+                if not handle(tokens[0], tokens[1:]):
+                    return None
+        else:
+            if tokens == [")"]:
+                block = None
+            elif tokens[-1] == ")":
+                if len(tokens) > 1 and not handle(block, tokens[:-1]):
+                    return None
+                block = None
+            elif "(" in tokens or ")" in tokens:
+                return None
+            else:
+                if not handle(block, tokens):
+                    return None
+    if block is not None:
+        return None
+    return uses, replaces
+
+
+def _listing_scope(run_: Run) -> tuple | None:
+    """(sorted repository-relative directories, go.work relative path or None) bounding every
+    repository file `closure()` can yield for an eligible vet/build Run, or None if the Run is not
+    eligible or its scope cannot be bounded inside REPO without running go."""
+    if run_.mode not in ("vet", "build") or run_.overlay or not run_.pkgs:
+        return None
+    env_map = dict(run_.env)
+    if env_map.get("GO111MODULE") == "off":
+        return None
+    for var in ("GOFLAGS", "GOMODCACHE", "GOROOT", "GOPATH", "GOENV"):
+        if env_map.get(var):
+            return None
+    workdir_path = (REPO / run_.workdir).resolve()
+    if rel(str(workdir_path)) is None or not workdir_path.is_dir():
+        return None
+    gowork_env = env_map.get("GOWORK", "")
+    gowork: Path | None = None
+    if gowork_env == "off":
+        gowork = None
+    elif gowork_env and gowork_env != "auto":
+        if not os.path.isabs(gowork_env):
+            return None
+        candidate = Path(gowork_env).resolve()
+        if rel(str(candidate)) is None or not candidate.is_file():
+            return None
+        gowork = candidate
+    else:
+        current = workdir_path
+        while True:
+            candidate = current / "go.work"
+            if candidate.is_file():
+                gowork = candidate
+                break
+            if current == REPO or current.parent == current:
+                break
+            current = current.parent
+        if gowork is None:
+            # Go walks past REPO up to the filesystem root; an external go.work would apply.
+            ancestor = REPO.parent
+            while True:
+                if (ancestor / "go.work").is_file():
+                    return None
+                if ancestor.parent == ancestor:
+                    break
+                ancestor = ancestor.parent
+    if gowork is not None:
+        gowork_rel = rel(str(gowork))
+        if gowork_rel is None:
+            return None
+        work_text = _read_text_for_skip(gowork)
+        parsed = _parse_go_directives(work_text) if work_text is not None else None
+        if parsed is None or not parsed[0]:
+            return None
+        uses, work_replaces = parsed
+        main_modules = [(gowork.parent / u).resolve() for u in uses]
+        extra_dirs = [(gowork.parent / t).resolve() for t in work_replaces]
+        if (gowork.parent / "vendor").is_dir():
+            extra_dirs.append((gowork.parent / "vendor").resolve())
+    else:
+        gowork_rel = None
+        mod_dir: Path | None = None
+        current = workdir_path
+        while True:
+            if (current / "go.mod").is_file():
+                mod_dir = current
+                break
+            if current == REPO or current.parent == current:
+                break
+            current = current.parent
+        if mod_dir is None:
+            return None
+        main_modules = [mod_dir]
+        extra_dirs = []
+    for mod_dir in main_modules:
+        if rel(str(mod_dir)) is None or not (mod_dir / "go.mod").is_file():
+            return None
+        mod_text = _read_text_for_skip(mod_dir / "go.mod")
+        parsed = _parse_go_directives(mod_text) if mod_text is not None else None
+        if parsed is None:
+            return None
+        extra_dirs.extend((mod_dir / t).resolve() for t in parsed[1])
+    dir_rels_set: set = set()
+    for directory in main_modules + extra_dirs:
+        d_rel = rel(str(directory))
+        if d_rel is None or not directory.is_dir():
+            return None
+        dir_rels_set.add(d_rel)
+    dir_rels = tuple(sorted(dir_rels_set))
+    for pattern in run_.pkgs:
+        if not (pattern in (".", "..") or pattern.startswith(("./", "../"))):
+            return None
+        if "..." in pattern:
+            if pattern == "./...":
+                base = "."
+            elif pattern == "../...":
+                base = ".."
+            elif pattern.endswith("/...") and "..." not in pattern[:-4]:
+                base = pattern[:-4]
+            else:
+                return None
+        else:
+            base = pattern
+        target_rel = rel(str((workdir_path / base).resolve()))
+        if target_rel is None or not any(under(target_rel, d) for d in dir_rels):
+            return None
+    return dir_rels, gowork_rel
+
+
+def _skip_state(expander: Expander | None = None):
+    """Lazily built repository file list, Expander and caches shared across listing_skipped calls
+    (at table load and in the walk) and check(), keyed on REPO and TREE_FILES."""
+    global _SKIP_STATE
+    if TREE_FILES is not None:
+        key = (REPO, "tree", id(TREE_FILES))
+    elif expander is not None:
+        key = (REPO, "expander", id(expander))
+    else:
+        key = None
+    if key is not None and _SKIP_STATE is not None and _SKIP_STATE[0] == key:
+        return _SKIP_STATE[1:]
+    if TREE_FILES is not None:
+        raw_tree = TREE_FILES
+        files = sorted({f for f in raw_tree if f and (REPO / f).is_file()})
+        exp = expander if expander is not None else Expander(files)
+    elif expander is not None:
+        raw_tree = expander.files
+        files = expander.files
+        exp = expander
+    else:
+        raw_tree = git_files()
+        files = sorted({f for f in raw_tree if f and (REPO / f).is_file()})
+        exp = Expander(files)
+    state = (files, exp, raw_tree, {}, {}, {}, {}, {})
+    if key is not None:
+        _SKIP_STATE = (key, *state)
+    return state
+
+
+def listing_skipped(g: Gate, run_: Run, expander: Expander | None = None) -> bool:
+    """Whether `go list -deps` of `run_` for gate `g` can be skipped because every repository file
+    its closure could yield is already among `g.reads`. Only vet and build runs without an overlay
+    are eligible; test runs apply RULES and testdata and are never skipped. Cached so gate(),
+    gate_read_sets() and reads_inside_module() agree."""
+    if run_.mode not in ("vet", "build") or run_.overlay:
+        return False
+    files, default_exp, raw_tree, scope_cache, superset_cache, symlink_cache, declared_cache, skip_cache = _skip_state(expander)
+    exp = expander if expander is not None else default_exp
+    decision_key = (g.reads, run_.workdir, run_.pkgs, run_.mode, run_.env, run_.overlay)
+    cached = skip_cache.get(decision_key)
+    if cached is not None:
+        return cached
+    scope_key = (run_.workdir, run_.pkgs, run_.mode, run_.env, run_.overlay)
+    if scope_key not in scope_cache:
+        scope_cache[scope_key] = _listing_scope(run_)
+    scope = scope_cache[scope_key]
+    if scope is None:
+        skip_cache[decision_key] = False
+        return False
+    dir_rels, gowork_rel = scope
+    if scope not in superset_cache:
+        sup = {f for f in files if any(under(f, d) for d in dir_rels)}
+        if gowork_rel is not None:
+            if gowork_rel in exp.known:
+                sup.add(gowork_rel)
+            if f"{gowork_rel}.sum" in exp.known:
+                sup.add(f"{gowork_rel}.sum")
+        superset_cache[scope] = frozenset(sup)
+    sup = superset_cache[scope]
+    if g.reads not in declared_cache:
+        declared_cache[g.reads] = frozenset().union(*(read_files(read, exp) for read in g.reads))
+    if not sup <= declared_cache[g.reads]:
+        skip_cache[decision_key] = False
+        return False
+    if scope not in symlink_cache:
+        contained = True
+        for f in sup:
+            p = REPO / f
+            if p.is_symlink():
+                target = rel(str(p))
+                if target is None or target not in sup:
+                    contained = False
+                    break
+        if contained:
+            for f in raw_tree:
+                if f and f not in sup and any(under(f, d) for d in dir_rels):
+                    p = REPO / f
+                    if p.is_symlink():
+                        target = rel(str(p))
+                        if target is None or not any(under(target, d) for d in dir_rels):
+                            contained = False
+                            break
+        symlink_cache[scope] = contained
+    answer = symlink_cache[scope]
+    skip_cache[decision_key] = answer
+    return answer
 
 
 GO_FILE_NAMES = ("go.mod", "go.sum", "go.work", "go.work.sum")
@@ -5260,7 +5618,9 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
     file under a Go module's directory less the modules that command leaves out (modules_left_out),
     as gate_read_sets counts it. A line of another test's file is no answer for this one: taking it
     out would leave this read in no filter. Only a gate that compiles such a file walks its closure
-    again, and the problems that walk raises were reported when gate_read_sets walked it first."""
+    again, taking unskipped runs first and walking runs that listing_skipped skipped only if an
+    asked read is not yet covered, so its answer holds only to what go list yields and never to
+    declared reads; the problems that walk raises were reported when gate_read_sets walked it first."""
     if not inside:
         return []
     needed = {(path, read, source): held_files(read, expander)
@@ -5287,7 +5647,11 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
         if not asked:
             continue
         held = set()
+        skipped_runs = []
         for r in gate_runs(g):
+            if listing_skipped(g, r, expander):
+                skipped_runs.append(r)
+                continue
             if r not in walked:
                 walked[r] = set().union(*(read_files(read, expander) for read in closure(session, {}, r, set())))
             held |= walked[r]
@@ -5296,6 +5660,11 @@ def reads_inside_module(data, session: Session, expander: Expander, files: list,
             if left_out not in fallback:
                 fallback[left_out] = set(module_trees_and_go_files(files, left_out))
             held |= fallback[left_out]
+        if skipped_runs and any(not needed[key] <= held for key in asked):
+            for r in skipped_runs:
+                if r not in walked:
+                    walked[r] = set().union(*(read_files(read, expander) for read in closure(session, {}, r, set())))
+                held |= walked[r]
         for key in asked:
             if not needed[key] <= held:
                 missed[key].append(g.job + (f' step "{g.step}"' if g.step else ""))
@@ -5390,10 +5759,16 @@ def engine_inputs() -> list:
     that run the computation and every file this run's Python opened, the engine's own modules
     among them, but the Go files (whose //ci: lines and imports a filter of the jobs that compile
     them selects) and the files of .github/ci-gates (each selected by the filter it declares).
+    Opens made solely by listing_skipped to read go.work and go.mod (SKIP_OPENED) are excluded:
+    skipping a listing whose superset is already declared moves no filter.
     A change to one of these can change what many filters select without any of them selecting
     it, which the changes job holds against the filters of the base tree (ci-filters-generate.sh)."""
     found = {SCRIPT, GENERATE_SCRIPT}
+    skip_counts = Counter(SKIP_OPENED)
     for opened in OPENED:
+        if skip_counts.get(opened):
+            skip_counts[opened] -= 1
+            continue
         path = rel(opened)
         if path and not path.endswith(".go") and not path.startswith(".github/ci-gates/") \
                 and (REPO / path).is_file():
@@ -5571,19 +5946,21 @@ class Computed:
 def gate_read_sets(session: Session, data, files: list, expander: Expander, unreduced: dict) -> tuple:
     """(per filter, the GateFiles of the gates on it; the report lines). A gate reads the
     closure of each go command it runs, the RULES of the files those compile, and its declared
-    reads; a go command this check does not reduce counts as reading every Go file of the
-    repository and every file under a Go module's directory, but for a module with a workspace of
-    its own that it neither runs in nor names (module_trees_and_go_files), which the report names.
-    A gate on a job's own `if:` reads what each gate on one of that job's steps reads too: a step
-    runs only in a run its job's filter selected, so a change only the step reads must start the
-    job, which is why the test job's filter holds every harness its steps test."""
+    reads; a vet or build run whose sound file superset is already among the gate's declared reads
+    (listing_skipped) is skipped without running go list and reported. A go command this check does
+    not reduce counts as reading every Go file of the repository and every file under a Go module's
+    directory, but for a module with a workspace of its own that it neither runs in nor names
+    (module_trees_and_go_files), which the report names. A gate on a job's own `if:` reads what
+    each gate on one of that job's steps reads too: a step runs only in a run its job's filter
+    selected, so a change only the step reads must start the job, which is why the test job's
+    filter holds every harness its steps test."""
     gate_files: dict = defaultdict(GateFiles)
     own: dict = defaultdict(set)  # id of a gate -> the files it reads
     report = []
     # The go commands the walk below asks, run at once first: each gate's own and each one a
     # //ci:builds line starts, most of them begun already as the table declared their runs
     # (start_early). A command only a listing below reveals runs when the walk asks it.
-    runs = [r for g in data.GATES for r in gate_runs(g)]
+    runs = [r for g in data.GATES for r in gate_runs(g) if not listing_skipped(g, r, expander)]
     runs += [action for actions in data.RULES.values() for action in actions if isinstance(action, Run)]
     jobs = session.prefetch(runs)
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "
@@ -5593,7 +5970,12 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     for g in data.GATES:
         found: dict = {}  # (glob, but) -> one Read of it; whys are kept on the Reads themselves
         seen: set = set()
+        where = g.job + (f' step "{g.step}"' if g.step else "")
         for r in gate_runs(g):
+            if listing_skipped(g, r, expander):
+                report.append(f"{where}: skipped go list -deps for {r.why}: every file its listing can yield is "
+                              f"among the gate's declared reads")
+                continue
             for read in closure(session, data.RULES, r, seen):
                 found.setdefault((read.glob, read.but), read)
         for read in g.reads:
@@ -5612,7 +5994,6 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
                 less = f", reading nothing under {' and '.join(sorted(left_out))} ({kind} that the command neither runs in nor names)"
             widened.append(f"{command}, which this check does not reduce ({why_not}){less}")
         own[id(g)] = reads
-        where = g.job + (f' step "{g.step}"' if g.step else "")
         gate_files[g.filter].reads.update(reads)
         gate_files[g.filter].globs.update(verbatim_globs(g, own_modules))
         gate_files[g.filter].wheres.append(where)
@@ -6608,8 +6989,11 @@ def check() -> int:
     import ci_report_rule
 
     quantifier = changes_quantifier(document, problems)
-    files = repo_files()
-    expander = Expander(files)
+    if TREE_FILES is not None:
+        files, expander = _skip_state()[:2]
+    else:
+        files = repo_files()
+        expander = Expander(files)
     # Every rule that decides what a filter is computed from runs in each mode: a go command no
     # Run claims, or a pin its step no longer holds, leaves what its job reads unknown.
     unreduced = check_table(documents, data, set(files), problems)
