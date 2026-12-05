@@ -24,8 +24,8 @@
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
 // before it takes a project's starting point (EarlierLegionIntake), and whether it reads the
-// excerpts a document owes from the document's owed row (migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow).
+// excerpts a document owes from the document's owed row (ExcerptsOwedByDocument, migration
+// 20261205112557), which a version write that owes its document reads (ExcerptsOwedByRow).
 package processes
 
 import (
@@ -117,11 +117,6 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
-	// ExcerptsOwedByDocument is whether the process's build reads the excerpts a document owes
-	// from the document's owed row (reference_excerpt_owed) as well as from each of its refs rows,
-	// which every process of this build registers; a process of a build before it registers no
-	// such column (ExcerptsOwedByRow).
-	ExcerptsOwedByDocument bool
 	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
 	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
 	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
@@ -147,9 +142,9 @@ type Process struct {
 	SchemaCreatable  int
 	EmbedderIdentity string
 	FileStore        bool
-	// ExcerptsOwedByDocument is as the process registered it (Instance). A process of a build
-	// before migration 20261205112557 writes no such column, and its row holds null, which reads
-	// as false (ExcerptsOwedByRow).
+	// ExcerptsOwedByDocument is as the process registered it: ExcerptsOwedByDocument for a process
+	// of this build. A process of a build before migration 20261205112557 writes no such column,
+	// and its row holds null, which reads as false (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
 }
 
@@ -188,6 +183,15 @@ const selectLive = `
 // own clock. What the intake does while such a row is in the fleet (EarlierLegionIntake) is the
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
+
+// ExcerptsOwedByDocument is what this build registers in server_processes
+// (excerpts_owed_by_document, migration 20261205112557_reference_excerpt_owed; admit): true, a
+// build that reads the excerpts a document owes from the document's owed row
+// (reference_excerpt_owed) as well as from each of its refs rows. A row at null, the column's
+// default, is written by a build before this one, which reads them from each refs row alone; while
+// one is live, a version that owes its document also sets each of its mention rows null
+// (ExcerptsOwedByRow).
+const ExcerptsOwedByDocument = true
 
 // selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
 // (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
@@ -250,23 +254,30 @@ func Bucketless(ctx context.Context, db Querier) ([]Process, error) {
 	return bucketless, nil
 }
 
-// ExcerptsOwedByRow returns the live processes (Live) whose build reads the excerpts a document
-// owes from each of its refs rows alone (a null excerpt_version), not from the document's owed
-// row (reference_excerpt_owed): each one that registers no excerpts_owed_by_document, a build
-// before migration 20261205112557, whose row holds null and so reads as false. While one lives, a
-// version that owes its document also sets each of its mention rows null (docs' replaceVersionRefs,
-// refs.ClearExcerpts), so such a process serves no excerpt of an older version and its
-// reconciliation finds the document. The oldest comes first.
-func ExcerptsOwedByRow(ctx context.Context, db Querier) ([]Process, error) {
-	live, err := Live(ctx, db)
+// selectExcerptsOwedByRow is ExcerptsOwedByRow's read: whether a row whose heartbeat is within $1
+// seconds of the database's now(), the live window Live reads, holds excerpts_owed_by_document
+// other than true.
+const selectExcerptsOwedByRow = `
+	select exists (
+		select from server_processes
+		where excerpts_owed_by_document is not true
+			and heartbeat_at > now() - make_interval(secs => $1))`
+
+// ExcerptsOwedByRow reports whether a live process (one Live returns) is of a build that reads
+// the excerpts a document owes from each of its refs rows alone (a null excerpt_version), not from
+// the document's owed row (reference_excerpt_owed): one that registers no
+// excerpts_owed_by_document, a build before migration 20261205112557, whose row holds null. While
+// one lives, a version that owes its document also sets each of its mention rows null (docs'
+// replaceVersionRefs, refs.ClearExcerpts), so such a process serves no excerpt of an older version
+// and its reconciliation finds the document.
+func ExcerptsOwedByRow(ctx context.Context, db Querier) (bool, error) {
+	rows, err := db.Query(ctx, selectExcerptsOwedByRow, LiveWindow.Seconds())
 	if err != nil {
-		return nil, err
+		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
 	}
-	var byRow []Process
-	for _, process := range live {
-		if !process.ExcerptsOwedByDocument {
-			byRow = append(byRow, process)
-		}
+	byRow, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
+	if err != nil {
+		return false, fmt.Errorf("read whether a live server process owes excerpts by row: %w", err)
 	}
 	return byRow, nil
 }
@@ -424,7 +435,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake).
+// (EarlierLegionIntake). And it names ExcerptsOwedByDocument, which no Instance carries either:
+// the column's default, null, is an earlier build's, which a version that owes its document reads
+// (ExcerptsOwedByRow).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -447,7 +460,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, instance.ExcerptsOwedByDocument); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, ExcerptsOwedByDocument); err != nil {
 		return nil, err
 	}
 	return nil, nil

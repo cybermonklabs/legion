@@ -295,11 +295,7 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 // (refs.StoredExcerpts says why). Once no process of that build can serve, the gate reads false on
 // every write and the release after this one can delete it with ClearExcerpts' call.
 func fleetOwesExcerptsByRow(ctx context.Context, db processes.Querier) (bool, error) {
-	byRow, err := processes.ExcerptsOwedByRow(ctx, db)
-	if err != nil {
-		return false, err
-	}
-	return len(byRow) > 0, nil
+	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
 // planBlockIndex plans the block index of version, one version of a document with its block

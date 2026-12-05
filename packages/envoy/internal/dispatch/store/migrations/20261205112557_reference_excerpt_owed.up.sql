@@ -11,11 +11,12 @@
 -- row null (docs' replaceVersionRefs), raises it to the version and never lowers it; each recorder
 -- of this build (refs.QueueRecordExcerpts and refs.RecordExcerpts) deletes it where the version it
 -- records is at or above this row's. Its readers, each through its key: refs.StoredExcerpts, which
--- serves no excerpt of an owed document; the drift (refs.DriftedExcerptsAt), which lists an owed
--- document that holds a mention, and the retry reads (refs.NextExcerptRetry,
+-- serves no excerpt of an owed document; the retry reads (refs.NextExcerptRetry,
 -- refs.NextExcerptRetryAt), which count it as owing; refs.ExcerptsMoved, which answers an owed
 -- document's mentions as serving nothing before the record; and refs.MarkStaleExcerpts, which
--- leaves out a document whose row holds its latest version.
+-- leaves out a document whose row holds its latest version. The drift (refs.DriftedExcerptsAt),
+-- which lists an owed document that holds a mention, reads the table whole, since it holds a row
+-- only while a document waits for its pass, and the rows the release before's records leave.
 --
 -- It has no foreign key, as reference_excerpt_freshness (20261204150510) has none:
 -- refs.ForgetDocument deletes the row of the document it removes, and rebuild-refs' orphan sweep
@@ -26,8 +27,8 @@
 --
 -- server_processes (migration 0135) gains excerpts_owed_by_document: true for a process of this
 -- build, which reads the owed state from this table as well as from each refs row
--- (processes.Instance.ExcerptsOwedByDocument), and null, the default, for a row of a build before
--- it, which names its columns and not this one and reads the owed state from each refs row alone.
+-- (processes.ExcerptsOwedByDocument), and null, the default, for a row of a build before it,
+-- which names its columns and not this one and reads the owed state from each refs row alone.
 -- While a live row reads null, a version that owes its document also sets every mention row null
 -- (refs.ClearExcerpts), as that build's writers do (processes.ExcerptsOwedByRow). The column has
 -- no default to record, so the ALTER takes ACCESS EXCLUSIVE on server_processes only for the

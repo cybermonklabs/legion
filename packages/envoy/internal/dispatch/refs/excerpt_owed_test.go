@@ -23,10 +23,11 @@ import (
 // unrendered upload. It owes its document in one row (OweExcerpts, reference_excerpt_owed) and
 // writes no mention row, and the pass that records it writes each mention row once where its
 // excerpt changed (R1). It adds no trigger to refs, and the reconciliation finds each owed
-// document through an index (R2). Every read answers as the release before answers (R3): no read
-// serves an excerpt of an owed document until a record of either build ends the owed state, and
-// while a process of the release before lives the version sets each mention row null as well
-// (ClearExcerpts), as that release does.
+// document through an index of refs or in the owed table, read whole, which holds a row only for
+// a document owed whole or one a record of the release before left (R2). Every read answers as
+// the release before answers (R3): no read serves an excerpt of an owed document until a record
+// of either build ends the owed state, and while a process of the release before lives the version
+// sets each mention row null as well (ClearExcerpts), as that release does.
 
 // previousRecordStatement is the release before's QueueRecordExcerpts statement, as
 // dispatch://INFRA-7790 left it at 9329b4b176af421b11728f73b6f6e1097948e957: the record rule's
@@ -67,9 +68,9 @@ const previousRecordStatement = `
 	order by w.to_kind, w.to_id`
 
 // previousQueueRecordExcerpts is the release before's QueueRecordExcerpts, which runs
-// previousRecordStatement.
+// previousRecordStatement bound by main's columns (mainExcerptColumns).
 func previousQueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
-	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
+	kinds, ids, blockIDs, texts := mainExcerptColumns(excerpts)
 	b.Queue("record reference excerpts of "+fromID+" as the release before does", previousRecordStatement, fromID, version, kinds, ids, blockIDs, texts)
 }
 
@@ -133,18 +134,15 @@ func writeOwedRow(t *testing.T, q Execer, document string, version int) {
 	}
 }
 
-// servedBy is what read, this build's StoredExcerpts or the release before's, serves document for
-// each of targets for a reader who sees all: "block: text", or "" where it serves none.
-func servedBy(t *testing.T, q Queryer, read func(context.Context, Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error), document string, targets []string) map[string]string {
+// servedBy is what this build's StoredExcerpts, or the release before's where mains is set
+// (storedExcerptsOf), serves document for each of targets for a reader who sees all: "block:
+// text", or "" where it serves none.
+func servedBy(t *testing.T, q Queryer, mains bool, document string, targets []string) map[string]string {
 	t.Helper()
 	served := make(map[string]string, len(targets))
 	for _, target := range targets {
-		stored, err := read(context.Background(), q, model.Actor{}, "issue", target)
-		if err != nil {
-			t.Fatalf("read the stored excerpts of %s: %v", target, err)
-		}
 		served[target] = ""
-		if excerpt, ok := stored[document]; ok {
+		if excerpt, ok := storedExcerptsOf(t, q, mains, target)[document]; ok {
 			served[target] = excerpt.BlockID + ": " + excerpt.Text
 		}
 	}
@@ -169,7 +167,7 @@ func driftOf(t *testing.T, q Queryer, limit int, at *time.Time) []ExcerptDrift {
 	t.Helper()
 	drifted, err := DriftedExcerptsAt(context.Background(), q, limit, at)
 	if err != nil {
-		t.Fatalf("list the drift: %v", err)
+		t.Fatalf("list the drift at %v: %v", at, err)
 	}
 	return drifted
 }
@@ -223,7 +221,7 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 	})
 	answersAlike := func(step string) map[string]string {
 		t.Helper()
-		ours, roll := servedBy(t, database.Pool, StoredExcerpts, measured, targets), servedBy(t, database.Pool, StoredExcerpts, rolled, targets)
+		ours, roll := servedBy(t, database.Pool, false, measured, targets), servedBy(t, database.Pool, false, rolled, targets)
 		if !maps.Equal(ours, roll) {
 			t.Errorf("after %s the two documents are answered apart: measured %v, rolled %v", step, ours, roll)
 		}
@@ -236,22 +234,19 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 	unchanged := cutOf(largeParts(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), 2001), "")
 	rewritten := cutOf(largeParts(citingParts(mentions, map[int]string{7: "Paragraph 7, rewritten, cites dispatch://CORE-7."},
 		"A paragraph that cites nothing, edited."), 2001), "")
-	reconciliation := func(document string, number int, cut cutText) func(tx pgx.Tx) {
-		return func(tx pgx.Tx) {
+	// reconciliation and blockIndexPass record version number of document in tx with cut, as the
+	// reconciliation and the block-index pass do, and return how many rows of refs they updated.
+	reconciliation := func(tx pgx.Tx, document string, number int, cut cutText) int64 {
+		return refsUpdatesOf(t, tx, func() {
 			if _, err := RecordExcerpts(ctx, tx, document, number, cut.excerpts); err != nil {
 				t.Fatalf("record version %d of %s: %v", number, document, err)
 			}
-		}
+		})
 	}
-	blockIndexPass := func(document string, number int, cut cutText) func(tx pgx.Tx) {
-		return func(tx pgx.Tx) {
-			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				QueueRecordExcerpts(b, document, number, cut.excerpts)
-				return nil
-			}); err != nil {
-				t.Fatalf("record version %d of %s as the block-index pass does: %v", number, document, err)
-			}
-		}
+	blockIndexPass := func(tx pgx.Tx, document string, number int, cut cutText) int64 {
+		return writePhase(t, tx, fmt.Sprintf("record version %d of %s as the block-index pass does", number, document), func(b *store.WriteBatch) {
+			QueueRecordExcerpts(b, document, number, cut.excerpts)
+		})
 	}
 	for _, step := range []struct {
 		name           string
@@ -301,7 +296,7 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 
 		passes := []struct {
 			name string
-			step func(document string, number int, cut cutText) func(tx pgx.Tx)
+			step func(tx pgx.Tx, document string, number int, cut cutText) int64
 		}{{"the reconciliation's record", reconciliation}, {"the block-index pass", blockIndexPass}}
 		if step.blockPassFirst {
 			slices.Reverse(passes)
@@ -309,12 +304,8 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 		before = documentRows(t, database.Pool, measured)
 		var passUpdates, rolledPassUpdates int64
 		for _, pass := range passes {
-			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-				passUpdates += refsUpdatesOf(t, tx, func() { pass.step(measured, step.number, step.cut)(tx) })
-			})
-			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-				rolledPassUpdates += refsUpdatesOf(t, tx, func() { pass.step(rolled, step.number, step.cut)(tx) })
-			})
+			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { passUpdates += pass.step(tx, measured, step.number, step.cut) })
+			writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { rolledPassUpdates += pass.step(tx, rolled, step.number, step.cut) })
 		}
 		if passUpdates != int64(len(step.changed)) {
 			t.Errorf("the pass of %s updated %d rows of refs; want %d, each row whose excerpt changed once", step.name, passUpdates, len(step.changed))
@@ -362,26 +353,23 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 // statement) sets each row null, since the freshness is below the latest version, and from then
 // both builds answer the document's name and the drift lists it by its null rows.
 //
-// Negative control: with documentOwed reading the owed row alone, a record of the release before
-// does not end the owed state; with the drift's owed arm missing its probe of a mention, it lists
-// the documents that hold none.
+// Negative control: with documentOwedWhole reading the owed row alone, a record of the release
+// before does not end the owed state; with the drift's owed arm missing its probe of a mention, it
+// lists the documents that hold none.
 func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	cut := func(version int, target string) excerptRow {
-		return excerptRow{target, stampedExcerpt{version: version, block: "b-" + target, text: "the cut of " + target}}
-	}
 	owedRow := func(target string) excerptRow { return excerptRow{target, stampedExcerpt{}} }
 	var (
 		nullRow    = markedDocument{id: markedID(1), state: excerptState{latest: 2, freshness: 2, rows: []excerptRow{owedRow("CORE-1")}}}
-		ours       = markedDocument{id: markedID(2), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cut(1, "CORE-1")}}}
-		both       = markedDocument{id: markedID(3), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{owedRow("CORE-1"), cut(1, "CORE-2")}}}
-		previous   = markedDocument{id: markedID(4), issue: "CORE-50", state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cut(1, "CORE-1")}}}
+		ours       = markedDocument{id: markedID(2), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-1")}}}
+		both       = markedDocument{id: markedID(3), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{owedRow("CORE-1"), cutRow(1, "CORE-2")}}}
+		previous   = markedDocument{id: markedID(4), issue: "CORE-50", state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-1")}}}
 		noMention  = markedDocument{id: markedID(5), state: excerptState{latest: 2, freshness: 1}}
 		gone       = markedDocument{id: markedID(6), gone: true}
-		settledRow = markedDocument{id: markedID(7), state: excerptState{latest: 2, freshness: 2, rows: []excerptRow{cut(1, "CORE-1")}}}
-		rollback   = markedDocument{id: markedID(8), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cut(1, "CORE-3")}}}
+		settledRow = markedDocument{id: markedID(7), state: excerptState{latest: 2, freshness: 2, rows: []excerptRow{cutRow(1, "CORE-1")}}}
+		rollback   = markedDocument{id: markedID(8), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-3")}}}
 	)
 	createMarkingProject(t, database)
 	writeMarkedDocuments(t, database, nullRow, ours, both, previous, noMention, gone, settledRow, rollback)
@@ -389,21 +377,17 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		writeOwedRow(t, database.Pool, document.id, 2)
 	}
 
-	served := func(read func(context.Context, Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error), target string) []string {
+	served := func(mains bool, target string) []string {
 		t.Helper()
-		stored, err := read(ctx, database.Pool, model.Actor{}, "issue", target)
-		if err != nil {
-			t.Fatalf("read the stored excerpts of %s: %v", target, err)
-		}
-		return slices.Sorted(maps.Keys(stored))
+		return slices.Sorted(maps.Keys(storedExcerptsOf(t, database.Pool, mains, target)))
 	}
-	if got := served(StoredExcerpts, "CORE-1"); !slices.Equal(got, []string{settledRow.id}) {
+	if got := served(false, "CORE-1"); !slices.Equal(got, []string{settledRow.id}) {
 		t.Errorf("StoredExcerpts serves CORE-1 for %v, want only the document whose owed row is at its freshness (%s)", got, settledRow.id)
 	}
-	if got := served(StoredExcerpts, "CORE-2"); len(got) != 0 {
+	if got := served(false, "CORE-2"); len(got) != 0 {
 		t.Errorf("StoredExcerpts serves CORE-2 for %v, a stamped row of a document owed whole; want none", got)
 	}
-	if got := served(mainStoredExcerpts, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
+	if got := served(true, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
 		t.Errorf("the release before's read serves CORE-1 for %v, want each stamped row (%s, %s, %s): it reads no owed row, which is why a version owes the rows too while it lives",
 			got, ours.id, previous.id, settledRow.id)
 	}
@@ -473,7 +457,7 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 		t.Errorf("after the release before's record the owed row of %s holds %d, want 2: that release deletes no owed row", previous.id, owed)
 	}
 	requireFreshness(t, database.Pool, "the release before's record", previous.id, 2)
-	if got := served(StoredExcerpts, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
+	if got := served(false, "CORE-1"); !slices.Equal(got, []string{ours.id, previous.id, settledRow.id}) {
 		t.Errorf("after the records StoredExcerpts serves CORE-1 for %v, want %s and %s as well as %s", got, ours.id, previous.id, settledRow.id)
 	}
 	afterDue := due.Add(time.Second)
@@ -489,17 +473,15 @@ func TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt(t *testing.T)
 	}
 
 	// A rollback: the release before's first pass marks the document owed whole.
-	if got := servedBy(t, database.Pool, mainStoredExcerpts, rollback.id, []string{"CORE-3"}); got["CORE-3"] == "" {
+	if got := servedBy(t, database.Pool, true, rollback.id, []string{"CORE-3"}); got["CORE-3"] == "" {
 		t.Errorf("before its marking the release before serves %s nothing of CORE-3; want the stamped excerpt it serves until its first pass", rollback.id)
 	}
 	var marked int64
 	if err := database.Pool.QueryRow(ctx, previousMarkStaleDocumentStatement, rollback.id).Scan(&marked); err != nil || marked != 1 {
 		t.Fatalf("the release before's marking of %s owed %d rows, %v; want its one stamped row", rollback.id, marked, err)
 	}
-	for name, read := range map[string]func(context.Context, Queryer, model.Actor, string, string) (map[string]model.GraphExcerpt, error){
-		"this build": StoredExcerpts, "the release before": mainStoredExcerpts,
-	} {
-		if got := servedBy(t, database.Pool, read, rollback.id, []string{"CORE-3"}); got["CORE-3"] != "" {
+	for name, mains := range map[string]bool{"this build": false, "the release before": true} {
+		if got := servedBy(t, database.Pool, mains, rollback.id, []string{"CORE-3"}); got["CORE-3"] != "" {
 			t.Errorf("after the release before's marking %s serves %s's CORE-3 as %q; want the document's name", name, rollback.id, got["CORE-3"])
 		}
 	}
@@ -544,13 +526,10 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	cut := func(version int, target string) excerptRow {
-		return excerptRow{target, stampedExcerpt{version: version, block: "b-" + target, text: "the cut of " + target}}
-	}
 	var (
-		owedWhole = markedDocument{id: markedID(1), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cut(1, "CORE-1"), cut(1, "CORE-2")}}}
-		owedBelow = markedDocument{id: markedID(2), state: excerptState{latest: 3, freshness: 1, rows: []excerptRow{cut(1, "CORE-1")}}}
-		behind    = markedDocument{id: markedID(3), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cut(1, "CORE-1")}}}
+		owedWhole = markedDocument{id: markedID(1), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-1"), cutRow(1, "CORE-2")}}}
+		owedBelow = markedDocument{id: markedID(2), state: excerptState{latest: 3, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-1")}}}
+		behind    = markedDocument{id: markedID(3), state: excerptState{latest: 2, freshness: 1, rows: []excerptRow{cutRow(1, "CORE-1")}}}
 	)
 	createMarkingProject(t, database)
 	writeMarkedDocuments(t, database, owedWhole, owedBelow, behind)
@@ -588,7 +567,7 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 			}
 		}
 	}
-	if got := servedBy(t, database.Pool, StoredExcerpts, owedWhole.id, []string{"CORE-1", "CORE-2"}); got["CORE-1"] != "" || got["CORE-2"] != "" {
+	if got := servedBy(t, database.Pool, false, owedWhole.id, []string{"CORE-1", "CORE-2"}); got["CORE-1"] != "" || got["CORE-2"] != "" {
 		t.Errorf("after the marking the document owed whole is answered with %v; want the document's name", got)
 	}
 	want := []ExcerptDrift{{FromID: owedWhole.id, Version: 2}, {FromID: owedBelow.id, Version: 3}, {FromID: behind.id, Version: 2}}
@@ -630,28 +609,30 @@ func TestTheOwedRowAddsNoTriggerToRefs(t *testing.T) {
 }
 
 // requireDriftReadThroughKeys fails the test for each read of plan, the drift query's, of
-// reference_excerpt_owed that no index condition keys, a sequential scan among them, and for each
-// read of refs other than the walk of refs_excerpt_drift, the partial index whose predicate is the
-// drift's own condition and holds exactly the null rows, that is not a read of refs_pkey keyed by
-// from_id. A plan that reads neither the owed rows through their key nor refs_excerpt_drift proves
-// nothing, and fails too.
+// reference_excerpt_freshness that no index condition keys, and for each read of refs other than
+// the walk of refs_excerpt_drift, the partial index whose predicate is the drift's own condition
+// and holds exactly the null rows, that is not a read of refs_pkey keyed by from_id: a sequential
+// scan of either among them. It takes any read of reference_excerpt_owed, a whole one included,
+// since that table holds a row only while its document is owed whole, beside the rows the release
+// before's records leave behind. A plan that reads neither the owed rows nor refs_excerpt_drift
+// proves nothing, and fails too.
 func requireDriftReadThroughKeys(t testing.TB, subject string, plan json.RawMessage) {
 	t.Helper()
 	readOwed, readDrift := false, false
 	for _, node := range explaintest.Nodes(t, plan) {
-		owed := node.Relation == "reference_excerpt_owed" || node.Index == "reference_excerpt_owed_pkey"
-		_, refsIndex := refsIndexes[node.Index]
-		mentions := node.Relation == "refs" || refsIndex
-		if (!owed && !mentions) || node.Type == "Bitmap Heap Scan" {
+		if node.Type == "Bitmap Heap Scan" {
+			// Its bitmap index scan, a node of its own, names the index and its condition.
 			continue
 		}
+		_, refsIndex := refsIndexes[node.Index]
 		switch {
-		case node.Type == "Seq Scan":
-			t.Errorf("%s reads %s whole:\n%s", subject, node, explaintest.Outline(t, plan))
-		case owed && node.IndexCond == "":
-			t.Errorf("%s reads reference_excerpt_owed by %s, which no index condition keys:\n%s", subject, node, explaintest.Outline(t, plan))
-		case owed:
+		case node.Relation == "reference_excerpt_owed" || node.Index == "reference_excerpt_owed_pkey":
 			readOwed = true
+		case node.Relation == "reference_excerpt_freshness" || node.Index == "reference_excerpt_freshness_pkey":
+			if node.IndexCond == "" {
+				t.Errorf("%s reads reference_excerpt_freshness by %s, which no index condition keys:\n%s", subject, node, explaintest.Outline(t, plan))
+			}
+		case node.Relation != "refs" && !refsIndex:
 		case node.Index == "refs_excerpt_drift":
 			readDrift = true
 		case node.Index != "refs_pkey" || !strings.Contains(node.IndexCond, "from_id"):
@@ -660,21 +641,21 @@ func requireDriftReadThroughKeys(t testing.TB, subject string, plan json.RawMess
 		}
 	}
 	if !readOwed || !readDrift {
-		t.Errorf("%s reads the owed rows through their key %t and refs_excerpt_drift %t, so the check proves nothing:\n%s", subject, readOwed, readDrift, explaintest.Outline(t, plan))
+		t.Errorf("%s reads the owed rows %t and refs_excerpt_drift %t, so the check proves nothing:\n%s", subject, readOwed, readDrift, explaintest.Outline(t, plan))
 	}
 }
 
-// The drift query (driftedExcerptsAtQuery) reads its two arms through indexes, under its plan for
-// bound values and under the generic plan a prepared statement settles on: the documents owed
-// whole through a walk of reference_excerpt_owed's primary key, each one's freshness through its
-// key and its mention through a probe of refs_pkey keyed by from_id, and the null rows through the
-// partial index refs_excerpt_drift (R2). refs_excerpt_drift's walk carries no index condition: the
+// The drift query (driftedExcerptsAtQuery) reads refs and the freshness through indexes, under its
+// plan for bound values and under the generic plan a prepared statement settles on: the null rows
+// through the partial index refs_excerpt_drift, and for each row of reference_excerpt_owed, which
+// it reads whole, its document's freshness through its key and its mention through a probe of
+// refs_pkey keyed by from_id (R2). refs_excerpt_drift's walk carries no index condition: the
 // index's predicate is the arm's whole condition, so it holds the null rows alone and is read
 // whole, as the release before reads it. A fixture this small is read fastest whole, so sequential
 // scans are off and what is left is the read the statement is written for.
 //
-// Its control is the query with the owed arm's walk taken out, reading reference_excerpt_owed with
-// no key, which the check must fail.
+// Its control is the query with the owed arm's probe of a mention written so that no index keys
+// it, which reads refs with no index condition and which the check must fail.
 func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -698,13 +679,14 @@ func TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex(t *testing.T) {
 	requireDriftReadThroughKeys(t, "the drift query, its generic plan", explaintest.GenericPlan(t, ctx, connection,
 		"drifted_excerpts_at", driftedExcerptsAtQuery, []string{"bigint", "timestamptz"}, []string{"20", "null"}, seqScansOff))
 
-	walk := "o.artifact_id > '" + staleExcerptsWalkStart + "'::uuid\n\t\t\t  and "
-	if !strings.Contains(driftedExcerptsAtQuery, walk) {
-		t.Fatalf("the drift query holds no walk of reference_excerpt_owed's key as %q, so the control cannot take it out:\n%s", walk, driftedExcerptsAtQuery)
+	probe := documentHoldsMention("o.artifact_id")
+	if !strings.Contains(driftedExcerptsAtQuery, probe) {
+		t.Fatalf("the drift query holds no probe of a mention as %q, so the control cannot replace it:\n%s", probe, driftedExcerptsAtQuery)
 	}
-	control := explaintest.GenericPlan(t, ctx, connection, "drifted_excerpts_at_unkeyed", strings.Replace(driftedExcerptsAtQuery, walk, "", 1),
+	unkeyed := `(select 1 from refs m where m.from_kind || '/' || m.from_id = 'artifact/' || o.artifact_id::text limit 1) is not null`
+	control := explaintest.GenericPlan(t, ctx, connection, "drifted_excerpts_at_unkeyed", strings.Replace(driftedExcerptsAtQuery, probe, unkeyed, 1),
 		[]string{"bigint", "timestamptz"}, []string{"20", "null"}, seqScansOff)
-	explaintest.RequireControlFails(t, "the drift query with no walk of reference_excerpt_owed's key", "the control",
-		"a read of the owed rows through their key from one of every row", control,
+	explaintest.RequireControlFails(t, "the drift query whose owed arm probes a mention by no key", "the control",
+		"a probe of refs_pkey for each owed document's mention from a read of refs with no index condition", control,
 		func(tb testing.TB) { requireDriftReadThroughKeys(tb, "the control", control) })
 }

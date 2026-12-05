@@ -23,14 +23,10 @@ func init() {
 	readsWithoutAViewer["NextExcerptRetryAt"] = serverWork
 }
 
-// driftAt is what DriftedExcerptsAt lists at the moment at.
+// driftAt is what DriftedExcerptsAt lists at the moment at, at most 20 documents (driftOf).
 func driftAt(t *testing.T, database *store.Store, at time.Time) []ExcerptDrift {
 	t.Helper()
-	drifted, err := DriftedExcerptsAt(context.Background(), database.Pool, 20, &at)
-	if err != nil {
-		t.Fatalf("list the drift at %v: %v", at, err)
-	}
-	return drifted
+	return driftOf(t, database.Pool, 20, &at)
 }
 
 // A deferral stamped at a fake's moment (DeferExcerptsAt) counts its backoff from that moment,

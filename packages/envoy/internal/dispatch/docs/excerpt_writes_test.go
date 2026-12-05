@@ -261,7 +261,8 @@ func largeListSuffix(items int) string {
 // with zero writes on a forms replay. An unrendered identical upload writes no mention row, and
 // neither do its drains: every cut is the one each row holds. Each owed row is gone once the
 // drains record the version. TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes
-// holds the same versions beside a process of the release before, which also sets every row null.
+// holds large versions of its own beside a process of the release before, which also sets every
+// row null.
 func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

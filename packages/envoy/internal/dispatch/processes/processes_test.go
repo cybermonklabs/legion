@@ -243,7 +243,6 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	registration, err := Register(context.Background(), database.Pool, Instance{
 		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K0"),
 		SchemaVersion: 3, SchemaCreatable: 2, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true,
-		ExcerptsOwedByDocument: true,
 	})
 	if err != nil {
 		t.Fatalf("register: %v", err)
@@ -329,63 +328,52 @@ func TestARowAtTheDefaultsPredatesTheFleetColumns(t *testing.T) {
 	}
 }
 
-// ExcerptsOwedByRow names each live process whose build reads a document's owed excerpts from its
-// refs rows alone: one registered without ExcerptsOwedByDocument, and one whose row a build before
-// migration 20261205112557 wrote, which names no such column and so holds null. It names no
-// process that registered ExcerptsOwedByDocument, and no row whose heartbeat has lapsed, whatever
-// it holds.
+// ExcerptsOwedByRow answers whether a live process's build reads a document's owed excerpts from
+// its refs rows alone: one whose row a build before migration 20261205112557 wrote, which names no
+// excerpts_owed_by_document and so holds null. A process of this build, which registers
+// ExcerptsOwedByDocument, leaves it false, and so does a row of the release before whose heartbeat
+// has lapsed; a live row of the release before makes it true.
 //
-// Negative control: with selectLive reading excerpts_owed_by_document as null rather than through
-// coalesce, the scan of the earlier build's row fails; with ExcerptsOwedByRow keeping every live
-// process, the process of this build is named too.
-func TestExcerptsOwedByRowNamesEachLiveProcessOfABuildBeforeTheOwedRow(t *testing.T) {
+// Negative control: with selectExcerptsOwedByRow reading excerpts_owed_by_document = false rather
+// than is not true, the release before's live row, which holds null, is not counted and the answer
+// stays false; with it reading no heartbeat, the lapsed row makes it true.
+func TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	register := func(commit string, byDocument bool) string {
-		t.Helper()
-		registration, err := Register(ctx, database.Pool, Instance{
-			Commit: commit, SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
-			ExcerptsOwedByDocument: byDocument,
-		})
-		if err != nil {
-			t.Fatalf("register a process of %s: %v", commit, err)
-		}
-		t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
-		return registration.ID
+	registration, err := Register(ctx, database.Pool, Instance{
+		Commit: "this-build", SigningKeys: fingerprints(t, "K0"), SchemaVersion: 3, SchemaCreatable: 3,
+	})
+	if err != nil {
+		t.Fatalf("register a process of this build: %v", err)
 	}
-	register("this-build", true)
-	unset := register("this-build-unset", false)
-	var earlier, lapsed string
-	for _, row := range []struct {
-		id  *string
-		age time.Duration
-	}{{&earlier, 0}, {&lapsed, time.Hour}} {
-		if err := database.Pool.QueryRow(ctx, `
+	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	requireByRow := func(fleet string, want bool) {
+		t.Helper()
+		byRow, err := ExcerptsOwedByRow(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("read whether %s owes excerpts by row: %v", fleet, err)
+		}
+		if byRow != want {
+			t.Errorf("ExcerptsOwedByRow with %s = %t, want %t", fleet, byRow, want)
+		}
+	}
+	// insertReleaseBefore writes a row as the release before's registration writes it, with no
+	// excerpts_owed_by_document, its heartbeat age before the database's now().
+	insertReleaseBefore := func(age time.Duration) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
 			insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
-			values (gen_random_uuid(), 'the-release-before', $1, 3, 3, $2, now() - make_interval(secs => $3))
-			returning instance::text`, fingerprints(t, "K0"), store.OwnerLockProtocol, row.age.Seconds()).Scan(row.id); err != nil {
+			values (gen_random_uuid(), 'the-release-before', $1, 3, 3, $2, now() - make_interval(secs => $3))`,
+			fingerprints(t, "K0"), store.OwnerLockProtocol, age.Seconds()); err != nil {
 			t.Fatalf("insert a row as the release before writes it: %v", err)
 		}
 	}
-	byRow, err := ExcerptsOwedByRow(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("read the processes that owe excerpts by row: %v", err)
-	}
-	var ids []string
-	for _, process := range byRow {
-		if process.ExcerptsOwedByDocument {
-			t.Errorf("ExcerptsOwedByRow named %+v, which registered excerpts owed by document", process)
-		}
-		ids = append(ids, process.ID)
-	}
-	slices.Sort(ids)
-	want := []string{unset, earlier}
-	slices.Sort(want)
-	if !slices.Equal(ids, want) {
-		t.Errorf("ExcerptsOwedByRow = %v, want the process registered without excerpts owed by document (%s) and the release before's live row (%s), not this build's nor the lapsed row (%s)",
-			ids, unset, earlier, lapsed)
-	}
+	requireByRow("a process of this build alone", false)
+	insertReleaseBefore(time.Hour)
+	requireByRow("a process of this build and a lapsed row of the release before", false)
+	insertReleaseBefore(0)
+	requireByRow("a live row of the release before as well", true)
 }
 
 // Live is measured on the database's clock: a heartbeat 14 seconds before the database's now() is
