@@ -429,12 +429,30 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			}
 			queuedAt(t, comments, "comments", "insert into comments")
 		},
-		// The asks' nodes, which their batch writes before its rows, and the session nodes of
-		// their followers.
+		// The asks' nodes, which their batch writes before its rows, with what the server's create
+		// states of each - the documents it is anchored to, owned by and part of, and who asked it -
+		// and, for an ask the seed writes answered or resolved, its answer state, the answer or the
+		// resolution and the answerer, as asks.Settle states them; the node of the seed's one
+		// person, who asks and answers every seeded ask; and the session nodes of their followers,
+		// with each ask's followed_by to its follower.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindAsk, graphstore.AttributeVisibility}:     {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeState}:          {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeProject}:        {graphstore.KindAsk},
+			{graphstore.KindAsk, graphstore.TupleAuthoredBy}:         {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleAnchoredTo}:         {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleOwnedBy}:            {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TuplePartOf}:             {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer", "ask_resolved"},
+			{graphstore.KindAsk, graphstore.TupleAnswer}:             {"answer"},
+			{graphstore.KindAsk, graphstore.TupleSelected}:           {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
+			{graphstore.KindAsk, graphstore.TupleResolution}:         {"ask_resolved"},
+			{graphstore.KindAsk, graphstore.TupleFollowedBy}:         {"ask_follower"},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
 			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
@@ -452,8 +470,10 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				t.Fatalf("the seed exited %d; it wrote:\n%s", code, process.Output.String())
 			}
 		},
-		// The comments, as the comment path states one, in their project, their one author's
-		// node, and the messages' nodes, which the seed writes after its comments.
+		// The comments, as the comment path states one, in their project, and the messages' nodes,
+		// which the seed writes after its comments; the person who wrote them is the seed's one
+		// person, whose node the asks already made. Then the deliveries' answers and declines of
+		// asks, which the one writer of an answer state states on each ask's node (asks.Settle).
 		Counts: map[StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
@@ -464,8 +484,13 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
 			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
 			{graphstore.KindMessage, graphstore.AttributeProject}:    {graphstore.KindMessage},
-			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
-			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
+			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer", "ask_resolved"},
+			{graphstore.KindAsk, graphstore.TupleAnswer}:             {"answer"},
+			{graphstore.KindAsk, graphstore.TupleSelected}:           {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
+			{graphstore.KindAsk, graphstore.TupleResolution}:         {"ask_resolved"},
 		},
 	}}
 }
