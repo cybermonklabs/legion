@@ -165,6 +165,9 @@ Each item below names a script, then what it proves.
   Chromium presses Stop on a real Oh My Pi session, then sends another message to the same process.
   It also withdraws an actual queued Send and presses Stop after a different host has been killed.
   The proof checks the session file, complete model requests, Dispatch's stored receipts, the NATS control subject and the stop log.
+  Every complete provider POST remains in the evidence and the withdrawn-body absence checks.
+  The exact-one resend check counts main conversation requests, not tool-free SDK utility requests or ephemeral turns carrying the SDK's side-channel notice.
+  It also requires one tagged user message, one browser resend POST and a new Dispatch message id.
   It compares the base and released plugins, the released CLI and the production dashboard, with separately labelled faulty-plugin and pre-R5 page controls.
   It runs against a local stack and needs no model provider key.
 

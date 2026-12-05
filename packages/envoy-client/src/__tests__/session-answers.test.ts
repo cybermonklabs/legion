@@ -729,6 +729,58 @@ describe("readSessionAnswers", () => {
     });
   });
 
+  test("opt-in snapshots retain structured fresh and cached items without changing ordinary reads or stored history", async () => {
+    const root = stateDir();
+    const session = newSession();
+    const dispatch = dispatchAt();
+    let failing = false;
+    const { fetchImpl } = fakeDispatchFetch({
+      handler: () => (failing ? json({}) : listed([answer, comment, direct])),
+    });
+    const options = { session, dispatch, env: envAt(root), fetchImpl, now: () => NOW };
+    const fresh = await readSessionAnswers({ ...options, includeSnapshot: true });
+    expect(fresh.snapshot).toEqual({
+      items: [answer, comment, direct],
+      options: { now: NOW, total: 3, asOf: undefined },
+      shown: 3,
+    });
+    failing = true;
+    const cached = await readSessionAnswers({ ...options, includeSnapshot: true });
+    expect(cached.source).toBe("cache");
+    expect(cached.snapshot).toEqual({
+      items: [answer, comment, direct],
+      options: {
+        now: NOW,
+        total: 3,
+        cached: {
+          readAt: new Date(NOW).toISOString(),
+          reason: "Dispatch answered with something that is not an answers list",
+        },
+        withoutCommand: false,
+        asOf: undefined,
+      },
+      shown: 3,
+    });
+    const ordinary = await readSessionAnswers(options);
+    expect(ordinary.snapshot).toBeUndefined();
+    expect(ordinary.text).toBe(cached.text);
+    expect(JSON.parse(readFileSync(cacheFile(root, session), "utf8")).items).toEqual([
+      answer,
+      comment,
+      direct,
+    ]);
+    const reopened = newSession();
+    mkdirSync(join(root, "sessions", reopened), { recursive: true });
+    writeFileSync(cacheFile(root, reopened), readFileSync(cacheFile(root, session)));
+    const fromDisk = await readSessionAnswers({
+      ...options,
+      session: reopened,
+      includeSnapshot: true,
+    });
+    expect(fromDisk.source).toBe("cache");
+    expect(fromDisk.snapshot).toEqual(cached.snapshot);
+  });
+
   test("with no list ever read, a failed read carries the failure line naming why", async () => {
     const { fetchImpl } = fakeDispatchFetch({
       handler: () => json({ code: "INTERNAL", error: "database is down" }, 500),

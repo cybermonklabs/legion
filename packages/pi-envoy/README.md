@@ -315,6 +315,11 @@ Cards and inputs the host already wrote or sent to the model stay untouched.
 The plugin records the withdrawn frames as finished, so they do not return as cards, and writes
 one private `envoy-stop-withdrawn` transcript entry with the turn id, message ids and time.
 That entry reaches neither the model nor a card.
+Automatic reference context also excludes those message ids, including fresh reads, cached lists
+and lists rebuilt after a restart.
+A subagent's inherited list uses its parent's withdrawal records.
+Other messages, answers and comments remain available.
+The filter changes no Dispatch history or stored message, and a later tagged delivery can run.
 
 These hosts reserve at most 100 pending model inputs before accepting them from Dispatch.
 At the bound, a new input gets a delivery error asking the person to resend later, without being
@@ -409,15 +414,26 @@ blocks: the list, then the sentence "This list replaces every earlier list of pe
 in this conversation, and every earlier line saying the list could not be read: read only the
 newest one as current." The line saying the list could not be read is a message of one block,
 with no sentence. The session file records each answers message a request sends, with its exact
-text and the message it followed. Every later request of the session, in the same process or
-in one that resumed the session, carries each of them again right after that message, with the
-same bytes. So a request changes no byte that an earlier request sent, with two exceptions: a
-request made while a compaction runs (below), and a message the session file did not record,
-because the host moved to another session while the read waited or the write failed. The
-session's next request does not carry such a message again, and adds the list anew after its own
+text, structured items and the message it followed. Every later request of the session, in the
+same process or in one that resumed the session, carries each of them again right after that
+message, with the same bytes unless Stop withdrew an item it contains. Stop filters message
+items by Dispatch id, not by matching words in the rendered prompt. A request otherwise changes
+no byte that an earlier request sent, with two exceptions: a request made while a compaction
+runs (below), and a message the session file did not record, because the host moved to another
+session while the read waited or the write failed. The session's next request does not carry such
+a message again, and adds the list anew after its own
 last message when its read still shows it. A request whose read shows nothing new adds nothing
 and ends with its own last message, so the model does not take a list with nothing new in it
 for a new turn.
+
+After Stop, each affected historical list is rebuilt without the withdrawn message items.
+The stored snapshots and transcript remain unchanged.
+The current filtered list, or the list with no item, is still appended once when it shows a change.
+Unchanged historical lists keep their exact bytes.
+A withdrawn item that the character cap never showed does not rewrite the old list.
+An affected legacy list without structured items uses the current fresh or cached structured source.
+If neither source exists, the request omits only that unsafe list and still carries the current list or failure line.
+The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
 
 A request adds an answers message after its last message when its read gives a list or the
 failure line and the request holds no answers message. Otherwise it adds one only when the read

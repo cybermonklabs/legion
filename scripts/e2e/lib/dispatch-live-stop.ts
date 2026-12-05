@@ -558,6 +558,24 @@ function modelPosts(proof: Proof): ModelPost[] {
     .map((line) => JSON.parse(line) as ModelPost);
 }
 
+/** Main conversation requests offer tools. SDK utility requests, such as skill routing, do not.
+ *  Ephemeral turns still offer the tool catalog for caching, but carry the SDK's own notice.
+ *  OpenAI compatibility can convert that developer notice to a user message on the wire. */
+function mainModelPosts(posts: readonly ModelPost[]): ModelPost[] {
+  return posts.filter((post) => {
+    if (!Array.isArray(post.input.tools) || post.input.tools.length === 0) return false;
+    const messages = post.input.messages;
+    if (!Array.isArray(messages)) return false;
+    return !messages.some(
+      (message) =>
+        (message?.role === "user" || message?.role === "developer") &&
+        text(message.content).startsWith(
+          "<system-reminder>\nEphemeral side-channel turn; reuses current conversation context.\n"
+        )
+    );
+  });
+}
+
 function hostLogs(proof: Proof, host: Host): string[] {
   const directory = `${proof.rig.home}/.omp/logs`;
   return existsSync(directory)
@@ -805,13 +823,13 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   await send(page, unrelated);
   await finished(host, after, "stop", UI_MS);
   await idle(host);
-  const next = modelPosts(proof).slice(beforeNext);
+  const next = mainModelPosts(modelPosts(proof).slice(beforeNext));
   const beforeResend = await queueEvidence(proof, host, from);
   await saveQueueEvidence(proof, host, label, "before-resend", beforeResend);
   assertQueueAbsent(beforeResend, body, id);
   expect(
     next.length === 1 && JSON.stringify(next[0]?.input).includes(unrelated),
-    `the unrelated turn did not make one actual model request: ${JSON.stringify(next)}`
+    `the unrelated turn did not make one main model request: ${JSON.stringify(next)}`
   );
   assertPrivateEntriesExcluded(modelPosts(proof));
   const beforeAgain = entries(host.file).length;
@@ -834,7 +852,7 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   const users = userMessages(host.file).filter((entry) =>
     text(entry.message?.content).includes(body)
   );
-  const resentRequests = modelPosts(proof).slice(beforeResentRequest);
+  const resentRequests = mainModelPosts(modelPosts(proof).slice(beforeResentRequest));
   expect(
     resent !== id &&
       copies.length === 2 &&
@@ -848,9 +866,10 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   expect(
     resentRequests.length === 1 &&
       JSON.stringify(resentRequests[0]?.input).includes(body) &&
-      final.requests.filter((post) => JSON.stringify(post.input).includes(body)).length === 1 &&
+      mainModelPosts(final.requests).filter((post) => JSON.stringify(post.input).includes(body))
+        .length === 1 &&
       !JSON.stringify(final.state.queuedMessages ?? {}).includes(body),
-    "Send again did not make exactly one model request containing the unique body"
+    "Send again did not make exactly one main model request containing the unique body"
   );
   assertPrivateEntriesExcluded(modelPosts(proof));
   note(

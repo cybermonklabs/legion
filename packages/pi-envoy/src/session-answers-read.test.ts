@@ -13,16 +13,23 @@ import {
   readSessionAnswers,
   renderSessionAnswers,
   SESSION_ANSWERS_MARKER,
+  sessionAnswersFailureLine,
+  sessionAnswersWords,
 } from "@legion/envoy-client/session-answers";
+import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import {
+  answersSentEntry,
   ask,
+  branchOf,
   grepCall,
   grepResult,
   ITEM,
   noBranch,
   readCall,
   readResult,
+  recordedFor,
   requestOf,
   skill,
 } from "../test/session-answers-requests";
@@ -80,15 +87,17 @@ function readingDispatch(items: () => readonly SessionAnswer[], now: () => numbe
   const session = `ses_answers_dispatch_${dispatchCount}`;
   const url = `http://answers-dispatch-${dispatchCount}.test`;
   const env = { DISPATCH_STATE_DIR: stateDir() };
-  const fetchImpl = (async (_input: string | URL | Request) => {
-    const answered = items();
-    return Response.json({
-      session_id: session,
-      since: new Date(now() - 72 * 3_600_000).toISOString(),
-      total: answered.length,
-      items: answered,
-    });
-  }) as typeof fetch;
+  const { fetchImpl } = fakeDispatchFetch({
+    handler: () => {
+      const answered = items();
+      return Response.json({
+        session_id: session,
+        since: new Date(now() - 72 * 3_600_000).toISOString(),
+        total: answered.length,
+        items: answered,
+      });
+    },
+  });
   return async () =>
     carriedAnswers(
       await readSessionAnswers({
@@ -97,6 +106,7 @@ function readingDispatch(items: () => readonly SessionAnswer[], now: () => numbe
         env,
         fetchImpl,
         now,
+        includeSnapshot: true,
       })
     );
 }
@@ -346,10 +356,12 @@ test("an explicit omission at a cut ends the failure episode, so the next failed
     [DISPATCH_AS_OF_ABSENT_HEADER]: "/items,/total",
   };
   let omitting = false;
-  const fetchImpl = (async (_input: string | URL | Request) => {
-    if (omitting) return Response.json(missing, { headers: omission });
-    return Response.json({ code: "INTERNAL", error: "database is down" }, { status: 500 });
-  }) as typeof fetch;
+  const { fetchImpl } = fakeDispatchFetch({
+    handler: () => {
+      if (omitting) return Response.json(missing, { headers: omission });
+      return Response.json({ code: "INTERNAL", error: "database is down" }, { status: 500 });
+    },
+  });
   const read = async () =>
     carriedAnswers(
       await readSessionAnswers({
@@ -380,5 +392,395 @@ test("an explicit omission at a cut ends the failure episode, so the next failed
   expect(told).toStrictEqual([
     [down, true],
     [down, true],
+  ]);
+});
+
+const WITHDRAWN = writtenBefore(1, "withdrawn-send", "Do not execute this queued input.");
+const RETAINED = [
+  writtenBefore(2, "other-send", "Keep this unrelated message."),
+  writtenBefore(3, WITHDRAWN.id, "Keep this answer.", ANSWER),
+  writtenBefore(4, WITHDRAWN.id, "Keep this comment.", COMMENT),
+];
+
+/** The private Stop fact, as the host appends it, not a message in the conversation. */
+function withdrawal(...messageIds: string[]) {
+  return {
+    type: "custom",
+    customType: "envoy-stop-withdrawn",
+    data: { turnId: "stopped-turn", messageIds, at: NOW },
+  };
+}
+
+test.each([false, true])(
+  "Stop excludes a fresh queued message and preserves other messages, answers and comments (compacting: %s)",
+  async (compacting) => {
+    const session = {};
+    const read = readingDispatch(
+      () => [WITHDRAWN, ...RETAINED],
+      () => NOW
+    );
+    const messages = await withSessionAnswers(
+      [skill, ask],
+      requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id)), session, compacting)
+    );
+    expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+    expect(messages).toEqual([
+      skill,
+      ask,
+      listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
+    ]);
+    expect(JSON.stringify(messages)).not.toContain("envoy-stop-withdrawn");
+    if (compacting) expect(recordedFor(session)).toEqual([]);
+  }
+);
+
+test("Stop filters a failed read's cached items without changing the shared history cache", async () => {
+  dispatchCount += 1;
+  const session = `ses_answers_dispatch_${dispatchCount}`;
+  const url = `http://answers-dispatch-${dispatchCount}.test`;
+  const items = [WITHDRAWN, ...RETAINED];
+  let failing = false;
+  const { fetchImpl } = fakeDispatchFetch({
+    handler: () =>
+      Response.json(failing ? {} : { session_id: session, total: items.length, items }),
+  });
+  const options = {
+    session,
+    dispatch: { enabled: true as const, url, credential: bearerCredential("token") },
+    env: { DISPATCH_STATE_DIR: stateDir() },
+    now: () => NOW,
+    includeSnapshot: true,
+    fetchImpl,
+  };
+  await readSessionAnswers(options);
+  failing = true;
+  const cached = await readSessionAnswers(options);
+  expect(cached.source).toBe("cache");
+  expect(cached.text).toContain(WITHDRAWN.text);
+  const messages = await withSessionAnswers(
+    [skill, ask],
+    requestOf(async () => carriedAnswers(cached), branchOf(ask, withdrawal(WITHDRAWN.id)))
+  );
+  expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+  expect(messages).toEqual([
+    skill,
+    ask,
+    listMessage(
+      renderSessionAnswers(RETAINED, {
+        now: NOW,
+        cached: {
+          readAt: new Date(NOW).toISOString(),
+          reason: "Dispatch answered with something that is not an answers list",
+        },
+      })
+    ),
+  ]);
+  expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+  const ordinaryRead = await readSessionAnswers({ ...options, includeSnapshot: false });
+  expect(ordinaryRead.text).toContain(WITHDRAWN.text);
+  expect(ordinaryRead.snapshot).toBeUndefined();
+});
+
+test.each(["fresh", "failed", "off"] as const)(
+  "a resumed session filters recorded snapshots before a %s read can restore withdrawn input",
+  async (mode) => {
+    const session = {};
+    const read = readingDispatch(
+      () => [WITHDRAWN, ...RETAINED],
+      () => NOW
+    );
+    await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask), session));
+    const saved: unknown[] = JSON.parse(JSON.stringify(recordedFor(session)));
+    const branch = branchOf(
+      ask,
+      ...saved.map((data, index) => answersSentEntry(data, `saved-${index}`)),
+      withdrawal(WITHDRAWN.id),
+      readCall,
+      readResult
+    );
+    const failure = sessionAnswersFailureLine("no cache in this process");
+    const resumedRead =
+      mode === "fresh"
+        ? read
+        : async () =>
+            mode === "off" ? undefined : { text: failure, reason: "no cache in this process" };
+    const resumed = {};
+    const request = requestOf(resumedRead, branch, resumed);
+    const messages = await withSessionAnswers([skill, ask, readCall, readResult], request);
+    expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+    expect(messages).toEqual([
+      skill,
+      ask,
+      listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
+      readCall,
+      readResult,
+      ...(mode === "fresh"
+        ? [listMessage(renderSessionAnswers(RETAINED, { now: NOW }))]
+        : mode === "failed"
+          ? [{ role: "user", content: [{ type: "text", text: failure }], timestamp: 0 }]
+          : []),
+    ]);
+    expect(
+      await withSessionAnswers([skill, ask, readCall, readResult, grepCall, grepResult], request)
+    ).toEqual([...(messages ?? []), grepCall, grepResult]);
+    expect(JSON.stringify(saved)).toContain(WITHDRAWN.text);
+  }
+);
+
+test("a Stop recorded while the answers read waits filters the stale result before recording or sending it", async () => {
+  const session = {};
+  const read = readingDispatch(
+    () => [WITHDRAWN, ...RETAINED],
+    () => NOW
+  );
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const entries: unknown[] = [...branchOf(ask)()];
+  const pending = withSessionAnswers(
+    [skill, ask],
+    requestOf(
+      async () => {
+        const result = await read();
+        started.resolve();
+        await release.promise;
+        return result;
+      },
+      () => entries,
+      session
+    )
+  );
+  try {
+    await settled("the structured answers read", started.promise);
+    entries.push(withdrawal(WITHDRAWN.id));
+  } finally {
+    release.resolve();
+  }
+  const messages = await pending;
+  expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+  expect(messages).toEqual([skill, ask, listMessage(renderSessionAnswers(RETAINED, { now: NOW }))]);
+  expect(JSON.stringify(recordedFor(session))).not.toContain(WITHDRAWN.text);
+});
+
+test("a later tagged delivery of the same message is not banned by an earlier Stop", async () => {
+  const read = readingDispatch(
+    () => [WITHDRAWN, ...RETAINED],
+    () => NOW
+  );
+  const delivered = {
+    role: "user",
+    content: [{ type: "text", text: WITHDRAWN.text }],
+    tag: WITHDRAWN.id,
+    timestamp: NOW,
+  };
+  const messages = await withSessionAnswers(
+    [skill, ask, delivered],
+    requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id), delivered))
+  );
+  expect(messages).toEqual([
+    skill,
+    ask,
+    delivered,
+    listMessage(renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW })),
+  ]);
+});
+
+test("Stop does not remove identical words from a different message item", async () => {
+  const other = { ...WITHDRAWN, id: "a-different-message" };
+  const read = readingDispatch(
+    () => [WITHDRAWN, other, ...RETAINED],
+    () => NOW
+  );
+  expect(
+    await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id))))
+  ).toEqual([skill, ask, listMessage(renderSessionAnswers([other, ...RETAINED], { now: NOW }))]);
+});
+
+test("Stop leaves no reference message when the fresh list contains only the withdrawn Send", async () => {
+  const read = readingDispatch(
+    () => [WITHDRAWN],
+    () => NOW
+  );
+  const messages = await withSessionAnswers(
+    [skill, ask],
+    requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id)))
+  );
+  expect(JSON.stringify(messages) ?? "").not.toContain(WITHDRAWN.text);
+  expect(messages).toBeUndefined();
+});
+
+test("one session's Stop does not suppress the same Dispatch id in another session", async () => {
+  const read = readingDispatch(
+    () => [WITHDRAWN, ...RETAINED],
+    () => NOW
+  );
+  await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id))));
+  expect(await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask)))).toEqual([
+    skill,
+    ask,
+    listMessage(renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW })),
+  ]);
+});
+
+test.each([false, true])(
+  "another extension copy's rendered list cannot restore a withdrawn Send (unrelated items: %s)",
+  async (hasOtherItems) => {
+    const kept = hasOtherItems ? RETAINED : [];
+    const items = [WITHDRAWN, ...kept];
+    const read = readingDispatch(
+      () => items,
+      () => NOW
+    );
+    const messages = await withSessionAnswers(
+      [skill, ask, listMessage(renderSessionAnswers(items, { now: NOW }))],
+      requestOf(read, branchOf(ask, withdrawal(WITHDRAWN.id)))
+    );
+    expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+    expect(messages).toEqual([
+      skill,
+      ask,
+      ...(hasOtherItems ? [listMessage(renderSessionAnswers(kept, { now: NOW }))] : []),
+    ]);
+  }
+);
+
+test("a Stop that empties a historical snapshot appends one current no-item list and never replays its body", async () => {
+  const session = {};
+  const read = readingDispatch(
+    () => [WITHDRAWN],
+    () => NOW
+  );
+  await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask), session));
+  const saved: unknown[] = JSON.parse(JSON.stringify(recordedFor(session)));
+  const request = requestOf(
+    read,
+    branchOf(
+      ask,
+      ...saved.map((data, index) => answersSentEntry(data, `saved-${index}`)),
+      withdrawal(WITHDRAWN.id),
+      readCall,
+      readResult
+    )
+  );
+  const messages = await withSessionAnswers([skill, ask, readCall, readResult], request);
+  expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+  expect(messages).toEqual([
+    skill,
+    ask,
+    listMessage(SESSION_ANSWERS_NO_ITEM),
+    readCall,
+    readResult,
+    listMessage(SESSION_ANSWERS_NO_ITEM),
+  ]);
+  expect(
+    await withSessionAnswers([skill, ask, readCall, readResult, grepCall, grepResult], request)
+  ).toEqual([...(messages ?? []), grepCall, grepResult]);
+  expect(JSON.stringify(saved)).toContain(WITHDRAWN.text);
+});
+
+test.each(["fresh", "failed", "off"] as const)(
+  "legacy fallback replaces only the unsafe list, preserves a clean list and continues the request (%s)",
+  async (mode) => {
+    const clean = writtenBefore(5, "clean-legacy-message", "Keep this older unrelated message.");
+    const keptText = renderSessionAnswers([clean], { now: NOW });
+    const unsafeText = renderSessionAnswers([WITHDRAWN, ...RETAINED], { now: NOW });
+    const legacy = [
+      {
+        after: "user@1",
+        blocks: [keptText, SESSION_ANSWERS_REPLACES],
+        words: sessionAnswersWords([clean]),
+      },
+      {
+        after: "toolResult@3#call-1",
+        blocks: [unsafeText, SESSION_ANSWERS_REPLACES],
+        words: sessionAnswersWords([WITHDRAWN, ...RETAINED]),
+      },
+    ];
+    const branch = branchOf(
+      ask,
+      answersSentEntry(legacy[0], "clean-legacy"),
+      readCall,
+      readResult,
+      answersSentEntry(legacy[1], "unsafe-legacy"),
+      withdrawal(WITHDRAWN.id)
+    );
+    const failure = sessionAnswersFailureLine("no cache in this process");
+    const read =
+      mode === "fresh"
+        ? readingDispatch(
+            () => [WITHDRAWN, ...RETAINED],
+            () => NOW
+          )
+        : async () =>
+            mode === "off" ? undefined : { text: failure, reason: "no cache in this process" };
+    let notices = 0;
+    const request = {
+      ...requestOf(read, branch),
+      legacyOmitted: () => {
+        notices += 1;
+      },
+    };
+    const messages = await withSessionAnswers([skill, ask, readCall, readResult], request);
+    expect(JSON.stringify(messages)).not.toContain(WITHDRAWN.text);
+    expect(messages?.slice(0, 5)).toEqual([
+      skill,
+      ask,
+      listMessage(keptText),
+      readCall,
+      readResult,
+    ]);
+    if (mode === "fresh") {
+      expect(messages?.slice(5)).toEqual([
+        listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
+        listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
+      ]);
+      expect(notices).toBe(0);
+    } else {
+      expect(JSON.stringify(messages?.at(-1))).toContain("could not be read");
+      expect(notices).toBe(1);
+    }
+    const next = await withSessionAnswers(
+      [skill, ask, readCall, readResult, grepCall, grepResult],
+      request
+    );
+    expect(JSON.stringify(next)).not.toContain(WITHDRAWN.text);
+    expect(next).toEqual([...(messages ?? []), grepCall, grepResult]);
+    expect(notices).toBe(mode === "fresh" ? 0 : 1);
+    expect(JSON.stringify(legacy)).toContain(WITHDRAWN.text);
+  }
+);
+
+test("a Stop leaves an unaffected capped historical list byte-for-byte and appends the filtered current list", async () => {
+  const session = {};
+  const queued = { ...WITHDRAWN, text: `Queued text over the cap: ${"q".repeat(9_000)}` };
+  const items = [queued, ...RETAINED];
+  const read = readingDispatch(
+    () => items,
+    () => NOW
+  );
+  const original = renderSessionAnswers(items, { now: NOW });
+  expect(original).not.toContain(queued.text);
+  await withSessionAnswers([skill, ask], requestOf(read, branchOf(ask), session));
+  const saved: unknown[] = JSON.parse(JSON.stringify(recordedFor(session)));
+  const messages = await withSessionAnswers(
+    [skill, ask, readCall, readResult],
+    requestOf(
+      read,
+      branchOf(
+        ask,
+        ...saved.map((data, index) => answersSentEntry(data, `capped-${index}`)),
+        withdrawal(queued.id),
+        readCall,
+        readResult
+      )
+    )
+  );
+  expect(JSON.stringify(messages)).not.toContain(queued.text);
+  expect(messages).toEqual([
+    skill,
+    ask,
+    listMessage(original),
+    readCall,
+    readResult,
+    listMessage(renderSessionAnswers(RETAINED, { now: NOW })),
   ]);
 });

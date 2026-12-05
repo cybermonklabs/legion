@@ -178,6 +178,48 @@ test("the list goes after the request's last message, as a message of its own", 
   ]);
 });
 
+test.each([false, true])(
+  "an emptied cached list keeps failure handling correct after Stop (no answers route: %s)",
+  async (withoutCommand) => {
+    const now = Date.parse("2026-10-27T12:00:00.000Z");
+    const item = {
+      ...ITEM,
+      id: "queued-cache-only",
+      at: "2026-10-27T11:00:00.000Z",
+      text: "This cached queued message must not run.",
+    };
+    const reason = withoutCommand ? "this Dispatch build has no answers route" : "read timed out";
+    const options = {
+      now,
+      total: 1,
+      cached: { readAt: new Date(now).toISOString(), reason },
+      withoutCommand,
+    };
+    const read = async (): Promise<CarriedAnswers> => ({
+      text: renderSessionAnswers([item], options),
+      words: sessionAnswersWords([item]),
+      since: SINCE,
+      reason,
+      snapshot: { items: [item], options, shown: 1 },
+    });
+    const branch = branchOf(ask, {
+      type: "custom",
+      customType: "envoy-stop-withdrawn",
+      data: { turnId: "cache-stop", messageIds: [item.id], at: now },
+    });
+    const told: [string, boolean][] = [];
+    const result = await withSessionAnswers([skill, ask], {
+      ...requestOf(read, branch),
+      readFailed: (why, shown) => told.push([why, shown]),
+    });
+    expect(JSON.stringify(result) ?? "").not.toContain(item.text);
+    expect(result).toEqual(
+      withoutCommand ? undefined : [skill, ask, sent(sessionAnswersFailureLine(reason))]
+    );
+    expect(told).toEqual([[reason, !withoutCommand]]);
+  }
+);
+
 // The tool result quotes the marker: it is conversation, not a list another copy appended.
 test("after a tool round the list follows the tool result, which keeps its own content", async () => {
   const { read } = reading(LIST);

@@ -269,11 +269,14 @@ export interface RenderSessionAnswersOptions {
  * When any item is left out, the last line counts them and names `dispatch answers` (no command
  * with `withoutCommand`). Items are
  * filtered by the 72-hour window at `now` first. Undefined when the window holds nothing.
+ * When supplied, `rendered.shown` counts the in-window items actually printed, not capped items.
  */
 export function renderSessionAnswers(
   items: readonly SessionAnswer[],
-  options: RenderSessionAnswersOptions
+  options: RenderSessionAnswersOptions,
+  rendered?: { shown: number }
 ): string | undefined {
+  if (rendered !== undefined) rendered.shown = 0;
   const inWindow = withinWindow(items, Number(options.now));
   // A list the server cut short with max_chars left out only items older than every one it sent,
   // so once any item it sent has left the window, every one it left out has too.
@@ -299,6 +302,7 @@ export function renderSessionAnswers(
     blocks.push(block);
     length += 2 + block.length;
   }
+  if (rendered !== undefined) rendered.shown = blocks.length;
   const leftOut = count - blocks.length;
   const text = [
     header,
@@ -483,6 +487,18 @@ export interface ReadSessionAnswersOptions {
   readonly now?: (() => number) | undefined;
   /** How long this call waits on the read (`SESSION_ANSWERS_DEADLINE_MS` by default). */
   readonly deadlineMs?: number | undefined;
+  /** Include the structured source of a fresh or cached list for host-local context filtering.
+   *  The shared read and its durable cache stay unchanged. Omitted by ordinary history readers. */
+  readonly includeSnapshot?: boolean;
+}
+
+/** A list's structured source and render settings. Hosts can remove a withdrawn message by
+ *  identity and render the remaining items without editing people's text or changing the cache. */
+export interface SessionAnswersSnapshot {
+  readonly items: readonly SessionAnswer[];
+  readonly options: RenderSessionAnswersOptions & { readonly now: number };
+  /** The number of in-window items actually printed, as a prefix of the in-window source. */
+  readonly shown: number;
 }
 
 export interface SessionAnswersRead {
@@ -516,6 +532,9 @@ export interface SessionAnswersRead {
    *  and Dispatch URL that found the URL has no answers route, and again only after a read of it
    *  answered with a list. It names the URL. */
   readonly notice?: string;
+  /** The list's source, only when `includeSnapshot` was requested. This includes cached items
+   *  when none renders, so the host can distinguish an empty list from a missing cache. */
+  readonly snapshot?: SessionAnswersSnapshot;
 }
 
 /** Tests only: the file each wait below appends `{ armedMs, endedBy }` to, one JSON line each, so
@@ -618,23 +637,34 @@ export async function readSessionAnswers(
     noRoute = false
   ): SessionAnswersRead => {
     const at = windowEnd(cache?.as_of, now);
+    const renderOptions: RenderSessionAnswersOptions & { readonly now: number } = {
+      now: at,
+      total: cache?.total,
+      cached: cache === undefined ? undefined : { readAt: cache.read_at, reason },
+      withoutCommand: noRoute,
+      asOf: cache?.as_of,
+    };
+    const rendered = options.includeSnapshot ? { shown: 0 } : undefined;
     const text =
-      cache === undefined
-        ? undefined
-        : renderSessionAnswers(cache.items, {
-            now: at,
-            total: cache.total,
-            cached: { readAt: cache.read_at, reason },
-            withoutCommand: noRoute,
-            asOf: cache.as_of,
-          });
+      cache === undefined ? undefined : renderSessionAnswers(cache.items, renderOptions, rendered);
+    const snapshot =
+      rendered !== undefined && cache !== undefined
+        ? { snapshot: { items: cache.items, options: renderOptions, shown: rendered.shown } }
+        : {};
     if (cache === undefined || text === undefined) {
-      if (noRoute) return { text: undefined, source: "unavailable", reason };
+      if (noRoute) return { text: undefined, source: "unavailable", reason, ...snapshot };
       // A cache that renders nothing is no list to show: the failure line keeps a read that failed
       // from looking like no person wrote.
-      return { text: sessionAnswersFailureLine(reason), source: "failure", reason };
+      return { text: sessionAnswersFailureLine(reason), source: "failure", reason, ...snapshot };
     }
-    return { text, source: "cache", readAt: cache.read_at, ...windowOf(cache.items, at), reason };
+    return {
+      text,
+      source: "cache",
+      readAt: cache.read_at,
+      ...windowOf(cache.items, at),
+      reason,
+      ...snapshot,
+    };
   };
   if (!dispatch.enabled) {
     const url = options.dispatchUrl;
@@ -778,15 +808,23 @@ export async function readSessionAnswers(
     };
   }
   const at = windowEnd(outcome.cache.as_of, now);
+  const renderOptions = { now: at, total: outcome.cache.total, asOf: outcome.cache.as_of };
+  const rendered = options.includeSnapshot ? { shown: 0 } : undefined;
+  const text = renderSessionAnswers(outcome.cache.items, renderOptions, rendered);
   return {
-    text: renderSessionAnswers(outcome.cache.items, {
-      now: at,
-      total: outcome.cache.total,
-      asOf: outcome.cache.as_of,
-    }),
+    text,
     source: "fresh",
     readAt: outcome.cache.read_at,
     ...windowOf(outcome.cache.items, at),
+    ...(rendered === undefined
+      ? {}
+      : {
+          snapshot: {
+            items: outcome.cache.items,
+            options: renderOptions,
+            shown: rendered.shown,
+          },
+        }),
   };
 }
 

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Automatic-context hosts can request structured answer snapshots for selective local filtering, including cached reads. Snapshots record which items the capped list showed. Ordinary history reads and stored answer caches remain unchanged.
+time: 2026-12-05T11:03:24Z
+custom:
+    Issue: answers-context-snapshot

@@ -4,6 +4,9 @@ body: |-
     hosts with queued-input withdrawal. Withdrawn inputs do not run later, post stale output,
     or return as cards, including inputs waiting for pictures or host handoff. The stopped
     answer names each withdrawn message, and a private transcript entry records the stop.
+    Automatic reference lists also exclude withdrawn message ids on fresh reads, cached reads,
+    and session rebuilds. A subagent's inherited list applies its parent's withdrawal records.
+    Other messages, answers and comments remain available. Dispatch history stays unchanged.
     These hosts refuse a new model input before acceptance when 100 inputs are pending and
     ask the person to resend later. Hosts without withdrawal keep their existing behavior.
 time: 2026-12-05T09:14:01Z

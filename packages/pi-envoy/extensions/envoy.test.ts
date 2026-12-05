@@ -834,6 +834,58 @@ describe("the live view's stop", () => {
     expect(stopEntries(fixture)).toHaveLength(1);
   });
 
+  test("a real Stop's private record excludes the queued Send from fresh and cached automatic reference context", async () => {
+    const body = "Withdraw this queued reference-only input.";
+    const keep: SessionAnswer = {
+      kind: "message",
+      relation: "sent_you_a_message",
+      id: "unrelated-reference",
+      at: new Date().toISOString(),
+      author: { kind: "user", id: "bob" },
+      text: "Keep this unrelated person's message.",
+      owner: null,
+      ref: null,
+      href: "/agents/ses_delivery/live",
+    };
+    const queued = { ...keep, id: NEXT_MESSAGE_ID, text: body };
+    let failing = false;
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-reference-context", {
+      ...host,
+      idle: () => false,
+      accept: () => ({ accepted: true, body }),
+      dispatch: (url) =>
+        url.pathname === "/api/v1/agents/ses_delivery/answers"
+          ? Response.json(failing ? {} : { session_id: session, total: 2, items: [queued, keep] })
+          : undefined,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(
+      directDispatchEnvelope("steer", "stop-reference-send", {
+        body,
+        messageID: NEXT_MESSAGE_ID,
+      }),
+      "stop-reference-claim"
+    );
+    await settled("the queued reference Send", delivered(1));
+    await interrupt(running(), "stop-reference");
+    await emit("agent_end");
+    expect(stopEntries(fixture)).toHaveLength(1);
+    const prompt = {
+      role: "user",
+      content: [{ type: "text", text: "Answer an unrelated question." }],
+      timestamp: Date.now(),
+    };
+    for (const cached of [false, true]) {
+      failing = cached;
+      const result = await emit("context", { messages: [prompt] });
+      expect(JSON.stringify(result)).not.toContain(body);
+      expect(JSON.stringify(result)).not.toContain("envoy-stop-withdrawn");
+      expect(JSON.stringify(result)).toContain(keep.text);
+    }
+  });
+
   test("a withdrawal is included when abort emits agent_end synchronously", async () => {
     const host = createQueuedInputHost();
     let end: (() => void) | undefined;
@@ -1471,16 +1523,20 @@ describe("the live view's stop", () => {
     );
     expect(accepts).toHaveLength(100);
     expect(inputs).toHaveLength(100);
-    expect(replies).toEqual(
-      refused.map((messageID) => ({
-        path: `/api/v1/messages/${messageID}/reply`,
-        body: {
-          actor: { id: session, kind: "session" },
-          attempt: 1,
-          error: expect.stringMatching(/100.*resend later/i),
+    expect(replies).toHaveLength(refused.length);
+    for (const messageID of refused) {
+      const path = `/api/v1/messages/${messageID}/reply`;
+      expect(replies.filter((reply) => reply.path === path)).toEqual([
+        {
+          path,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error: expect.stringMatching(/100.*resend later/i),
+          },
         },
-      }))
-    );
+      ]);
+    }
 
     await interrupt(turnId, "slash-model-bound-stop");
     await emit("agent_end");
@@ -22687,7 +22743,7 @@ console.log(JSON.stringify(args));
   }
 
   /** The answers messages the extension recorded in the session (`ANSWERS_SENT`), in the order it
-   *  wrote them. */
+   *  wrote them. These are live fixture entries. Clone them before applying asymmetric matchers. */
   const answersSent = (entries: readonly BranchEntry[]) =>
     entries.filter((entry) => entry.customType === ANSWERS_SENT);
 
@@ -22752,7 +22808,8 @@ console.log(JSON.stringify(args));
     });
     // The session records the message as it was sent, after the message it followed, so every
     // later request rebuilds it there with these bytes.
-    expect(answersSent(fixture.entries)).toEqual([
+    expect(answersSent(fixture.entries)).toHaveLength(1);
+    expect(structuredClone(answersSent(fixture.entries))).toMatchObject([
       {
         type: "custom",
         customType: ANSWERS_SENT,
@@ -23089,7 +23146,8 @@ console.log(JSON.stringify(args));
       };
       expect(first).toEqual([skill, prompt, placed]);
       const recorded = answersSent(fixture.entries);
-      expect(recorded).toEqual([
+      expect(recorded).toHaveLength(1);
+      expect(structuredClone(recorded)).toMatchObject([
         {
           type: "custom",
           customType: ANSWERS_SENT,
@@ -23155,6 +23213,73 @@ console.log(JSON.stringify(args));
       expect(messages.slice(1, -1)).toEqual([prompt]);
       expect(JSON.stringify(messages.at(-1))).toContain("Go the parent's way.");
     } finally {
+      fixture.remove();
+    }
+  });
+
+  test("a subagent filters its parent's withdrawn ids, including a Stop while its inherited answers read waits", async () => {
+    const fixture = transcriptFixture();
+    const release = Promise.withResolvers<void>();
+    try {
+      const { item } = answeringDispatch("Keep the parent's unrelated answer.");
+      const queued: SessionAnswer = {
+        ...item,
+        kind: "message",
+        relation: "sent_you_a_message",
+        id: "parent-withdrawn-message",
+        text: "Never deliver this parent's queued Send.",
+        ask: undefined,
+      };
+      const reading = Promise.withResolvers<void>();
+      const answering = rowFetch();
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (
+          new URL(input.toString()).pathname !== "/api/v1/agents/ses_answers_parent_stop/answers"
+        ) {
+          return answering(input, init);
+        }
+        reading.resolve();
+        await release.promise;
+        return Response.json({
+          session_id: "ses_answers_parent_stop",
+          total: 2,
+          items: [queued, item],
+        });
+      });
+      const host = await subagentProcess(
+        "session-answers-parent-stop",
+        "ses_answers_parent_stop",
+        fixture.transcript
+      );
+      const manager = {
+        getSessionId: () => "ses_answers_parent_stop",
+        getBranch: () => host.parent.entries,
+      };
+      testAgentRoster().push({
+        id: "answers-parent",
+        kind: "main",
+        session: { sessionManager: manager },
+        sessionFile: host.parentFile,
+      });
+      const child = await host.boot(
+        "ses_answers_child_stop",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_stop/Scout.jsonl")
+      );
+      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+      const pending = child.handlers.get("context")?.({ messages: [prompt] }, child.context);
+      await settled("the child's inherited answers read", reading.promise);
+      host.parent.entries.push({
+        type: "custom",
+        customType: "envoy-stop-withdrawn",
+        data: { turnId: "parent-stop", messageIds: [queued.id], at: Date.now() },
+      });
+      release.resolve();
+      const messages = contextMessages(await pending);
+      expect(JSON.stringify(messages)).not.toContain(queued.text);
+      expect(JSON.stringify(messages)).toContain(item.text);
+      expect(JSON.stringify(messages)).not.toContain("envoy-stop-withdrawn");
+    } finally {
+      release.resolve();
       fixture.remove();
     }
   });

@@ -6602,10 +6602,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // cannot place carries no list rather than another session's. A Dispatch with no answers route
   // carries nothing to the model; the read's `notice`, which it gives once per session and
   // Dispatch URL, goes to the log instead.
-  const sessionAnswersText = async (
-    context: SessionContext
-  ): Promise<CarriedAnswers | undefined> => {
-    const session = await replyAddress(context, context.sessionManager.getSessionId());
+  const sessionAnswersText = async (session: string): Promise<CarriedAnswers | undefined> => {
     if (session === "") return undefined;
     try {
       const read = await readSessionAnswers({
@@ -6619,6 +6616,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ).dispatch,
         env: process.env,
         userAgent: PI_ENVOY_USER_AGENT,
+        includeSnapshot: true,
       });
       if (read.notice !== undefined) logger.warn(`envoy: ${read.notice}`);
       return carriedAnswers(read);
@@ -6664,6 +6662,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
+      const branchForAnswers = (session: string): (() => readonly unknown[]) | undefined => {
+        if (session === "" || session === id) return undefined;
+        const manager = liveAgentSession(session)?.sessionManager;
+        const initial = manager?.getBranch?.() ?? [];
+        return () =>
+          manager?.getSessionId() === session ? (manager.getBranch?.() ?? initial) : initial;
+      };
+      const knownAnswersSession =
+        sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
+      let answersBranch = branchForAnswers(knownAnswersSession);
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
         // is on another session than `id`, whose branch is not this request's, and the request
@@ -6690,7 +6698,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
           );
         },
-        read: () => sessionAnswersText(context),
+        read: async () => {
+          const session = await replyAddress(context, id);
+          if (session !== knownAnswersSession) answersBranch = branchForAnswers(session);
+          return sessionAnswersText(session);
+        },
+        withdrawals: () => answersBranch?.(),
+        legacyOmitted: () =>
+          logger.warn(
+            "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list or failure line.",
+            { sessionID: id }
+          ),
         // The answers message this request appends goes into the session file as it is sent, so
         // every later request, and the first of a process that resumes the session, rebuilds it
         // where it went. The write is guarded as `recordNotice` is: when the host moved to another
