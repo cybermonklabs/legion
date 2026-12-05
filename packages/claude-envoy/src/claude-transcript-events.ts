@@ -101,8 +101,8 @@ const HOOK_LABELS: Readonly<Record<string, string>> = {
   hook_success: "hook success",
 }
 const HOOK_EVENT_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/
-// A leading root: separators, `~`, a drive, or `file:`.
 const ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)/i
+const USER_OR_HOST = /^(?:file:)?(?:~[^\\/]|[\\/]{2}[^\\/])/i
 // With `.`, these are the path-name characters that join a value to a longer name or word.
 const NAME_CHAR = /[A-Za-z0-9_-]/
 
@@ -243,29 +243,33 @@ function replaceWholePath(text: string, value: string, replacement: string): str
   return sanitized + text.slice(kept)
 }
 
-/** How many names a path has after its root: none for `/` or `~`, one for `/app`. */
-function nameCount(value: string): number {
-  return value
+/**
+ * A root alone (`/`, `~`, `\`, `C:/`, `file:`, `file:///`, empty) is never hidden: it would match
+ * separators in unrelated words. A path of two or more names, or one whose first name is a user
+ * (`~bob`) or a host (`\\server`, `//server`, `file://server`), can name an account, so it is
+ * hidden wherever it appears, even inside `…-old` or `-I…/include`. A one-name path such as
+ * `/app` names no user, host or home, so it is hidden only where it stands whole.
+ */
+function pathReach(value: string): "none" | "whole" | "anywhere" {
+  if (USER_OR_HOST.test(value)) return "anywhere"
+  const names = value
     .replace(ROOT, "")
     .split(/[\\/]/)
     .filter((name) => name !== "").length
+  return names > 1 ? "anywhere" : names === 1 ? "whole" : "none"
 }
 
-function redactFields(
-  text: string,
-  values: readonly unknown[],
-  replacement = "[local path]",
-): string {
-  // A root alone is kept: it would match separators in unrelated words. A path of two or more
-  // names is replaced wherever it appears, longest first. A one-name path such as `/app` is
-  // replaced only as a whole path, so it never damages `src/app/main.ts`.
+function redactFields(text: string, values: readonly unknown[]): string {
+  // Longest first: a working directory can also start an extra directory, and replacing the
+  // shorter one first would leave the rest of the extra directory (`[local path]/private-extra`)
+  // on the wire.
   const strings = values.filter((value): value is string => typeof value === "string")
   strings.sort((left, right) => right.length - left.length)
   let sanitized = text
   for (const value of strings) {
-    const names = nameCount(value)
-    if (names > 1) sanitized = sanitized.replaceAll(value, replacement)
-    else if (names === 1) sanitized = replaceWholePath(sanitized, value, replacement)
+    const reach = pathReach(value)
+    if (reach === "anywhere") sanitized = sanitized.replaceAll(value, "[local path]")
+    else if (reach === "whole") sanitized = replaceWholePath(sanitized, value, "[local path]")
   }
   return sanitized
 }
@@ -314,12 +318,14 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
     case "plan_mode_exit":
     case "plan_mode_reentry":
       return redactFields(text, [attachment["planFilePath"]])
-    case "hook_blocking_error":
-      return redactFields(
-        stripHookPrefix(text, attachment["hookName"]),
-        [fields(attachment["blockingError"])?.["command"]],
-        "[hook metadata]",
-      )
+    case "hook_blocking_error": {
+      const stripped = stripHookPrefix(text, attachment["hookName"])
+      const command = fields(attachment["blockingError"])?.["command"]
+      // A command is not a path, and it can carry a token.
+      return typeof command === "string" && pathReach(command) !== "none"
+        ? stripped.replaceAll(command, "[hook metadata]")
+        : stripped
+    }
     case "hook_additional_context":
     case "hook_stopped_continuation":
     case "hook_success":

@@ -63,17 +63,18 @@ export function recordedAttachmentText(row: TranscriptRow): string | undefined {
 }
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-// A leading root: separators, `~`, a drive, or `file:`.
 const ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)/i;
+const USER_OR_HOST = /^(?:file:)?(?:~[^\\/]|[\\/]{2}[^\\/])/i;
 // With `.`, these are the path-name characters that join a value to a longer name or word.
 const NAME_CHAR = /[A-Za-z0-9_-]/;
 
-/** How many names a path has after its root: none for `/` or `~`, one for `/app`. */
-function nameCount(value: string): number {
-  return value
+function pathReach(value: string): "none" | "whole" | "anywhere" {
+  if (USER_OR_HOST.test(value)) return "anywhere";
+  const names = value
     .replace(ROOT, "")
     .split(/[\\/]/)
     .filter((name) => name !== "").length;
+  return names > 1 ? "anywhere" : names === 1 ? "whole" : "none";
 }
 
 /**
@@ -100,13 +101,18 @@ function nextWhole(text: string, value: string, from: number): number {
 }
 
 function nextPrivate(text: string, value: string, from: number): number {
-  const names = nameCount(value);
-  return names > 1 ? text.indexOf(value, from) : names === 1 ? nextWhole(text, value, from) : -1;
+  const reach = pathReach(value);
+  return reach === "anywhere"
+    ? text.indexOf(value, from)
+    : reach === "whole"
+      ? nextWhole(text, value, from)
+      : -1;
 }
 
 /**
- * A root never shows. A path of two or more names shows wherever it appears, and a one-name path
- * such as `/app` only as a whole path, not inside a name like `src/app/main.ts`.
+ * A root alone never shows. A path of two or more names, or one whose first name is a user (`~bob`)
+ * or a host (`\\server`), shows wherever it appears; a one-name path such as `/app` shows only as
+ * a whole path, not inside a name like `src/app/main.ts`.
  */
 export function containsPrivatePath(text: string, value: string): boolean {
   return nextPrivate(text, value, 0) !== -1;
@@ -154,8 +160,6 @@ function privateFields(attachment: Record<string, unknown>): unknown[] {
       return blocks(attachment.memories).map(({ path }) => path);
     case "instructions":
       return [...blocks(attachment.files).map(({ path }) => path), ...list(attachment.removed)];
-    case "hook_blocking_error":
-      return [fields(attachment.blockingError).command];
     default:
       return [];
   }
@@ -251,12 +255,18 @@ export function expectedClaudeAttachment(
   // A root alone would also match slashes, tildes, and drive or file: prefixes in unrelated words,
   // so it is never redacted or guarded.
   const privateValues = [...privateFields(attachment), ...(mention?.privateValues ?? [])]
-    .filter((value): value is string => typeof value === "string" && nameCount(value) > 0)
+    .filter((value): value is string => typeof value === "string" && pathReach(value) !== "none")
     .sort((a, b) => b.length - a.length);
-  const replacement = check.kind.startsWith("hook_") ? "[hook metadata]" : "[local path]";
+  const command =
+    check.kind === "hook_blocking_error" ? text(fields(attachment.blockingError).command) : "";
+  // A hook command is not a path and can carry a token, so it is hidden wherever it appears.
+  const hookCommand = pathReach(command) === "none" ? "" : command;
   if (!mention) {
-    for (const value of privateValues) uncapped = replacePrivatePath(uncapped, value, replacement);
+    for (const value of privateValues) {
+      uncapped = replacePrivatePath(uncapped, value, "[local path]");
+    }
   }
+  if (hookCommand !== "") uncapped = uncapped.replaceAll(hookCommand, "[hook metadata]");
   const guarded =
     check.kind === "async_hook_response"
       ? [attachment.hookName, attachment.processId]
@@ -309,7 +319,9 @@ export function expectedClaudeAttachment(
   if (
     check.withholdsMetadata &&
     !removedHookPrefix &&
-    (recorded === undefined || !privateValues.some((value) => containsPrivatePath(recorded, value)))
+    (recorded === undefined ||
+      (!privateValues.some((value) => containsPrivatePath(recorded, value)) &&
+        (hookCommand === "" || !recorded.includes(hookCommand))))
   ) {
     failures.push("native attachment did not exercise metadata withholding");
   }
@@ -320,6 +332,7 @@ export function expectedClaudeAttachment(
     privateValues,
     guardValues: [
       hookName !== attachment.hookEvent ? hookName : "",
+      hookCommand,
       ...guarded,
       mention?.base64,
     ].filter((value): value is string => typeof value === "string" && value !== ""),

@@ -828,9 +828,12 @@ test("Claude projects public attachment text once in live and replay order", asy
   const oldDir = "/private/previous-workdir"
   const rootExtra = "/private/root-extra"
   const dataDir = "/data/"
-  const longDir = "/home/agent/proj"
+  const longDir = "/home/agent"
+  const user = "~bob"
+  const host = "\\\\server"
   const hookName = "PostToolUse:Bash"
   const hookCommand = "/private/blocking-hook-command --quiet"
+  const bareCommand = "npm test"
   const local = "[local path]"
   const hook = "[hook metadata]"
   const rootMentions = ["/", "~", "\\", "C:/", "file:", "~/", "file:///"]
@@ -903,7 +906,7 @@ test("Claude projects public attachment text once in live and replay order", asy
           "env-sep",
           "environment",
           { snapshot: { workingDirectory: dataDir } },
-          rendered(`Working directory: ${dataDir}\nRead ${dataDir}x and /database.`),
+          rendered(`Working directory: ${dataDir}\nRead ${dataDir}x and src/data/x.`),
         ),
         native(
           "env-long",
@@ -911,6 +914,20 @@ test("Claude projects public attachment text once in live and replay order", asy
           { snapshot: { workingDirectory: longDir } },
           rendered(
             `Working directory: ${longDir}\nOld copy ${longDir}-old, build with -I${longDir}/include, clone ${longDir}.git.`,
+          ),
+        ),
+        native(
+          "env-home",
+          "environment",
+          { snapshot: { workingDirectory: "~/app" } },
+          rendered('Working directory: ~/app\nOpen "~/app", keep ~/app-old.'),
+        ),
+        native(
+          "env-account",
+          "environment",
+          { snapshot: { additionalWorkingDirectories: [host], workingDirectory: user } },
+          rendered(
+            `Working directory: ${user}\nAdditional: ${host}\nOld ${user}-old, share x${host}2.`,
           ),
         ),
         native(
@@ -938,6 +955,21 @@ test("Claude projects public attachment text once in live and replay order", asy
           },
           rendered(
             `<system-reminder>\n${hookName} hook blocking error from command: "${hookCommand}": [${hookCommand}]: The hook declined.\n\n</system-reminder>`,
+          ),
+        ),
+        native(
+          "blocked-bare",
+          "hook_blocking_error",
+          {
+            blockingError: {
+              blockingError: `[${bareCommand}]: Fix the ${bareCommand}s.\n`,
+              command: bareCommand,
+            },
+            hookEvent: "PostToolUse",
+            hookName,
+          },
+          rendered(
+            `<system-reminder>\n${hookName} hook blocking error from command: "${bareCommand}": [${bareCommand}]: Fix the ${bareCommand}s.\n\n</system-reminder>`,
           ),
         ),
         native(
@@ -1090,13 +1122,25 @@ test("Claude projects public attachment text once in live and replay order", asy
         1_000,
         "e:env-sep",
         "Claude Code environment context:",
-        `Working directory: ${local}\nRead ${local}x and /database.`,
+        `Working directory: ${local}\nRead ${local}x and src/data/x.`,
       ],
       [
         1_000,
         "e:env-long",
         "Claude Code environment context:",
         `Working directory: ${local}\nOld copy ${local}-old, build with -I${local}/include, clone ${local}.git.`,
+      ],
+      [
+        1_000,
+        "e:env-home",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nOpen "${local}", keep ~/app-old.`,
+      ],
+      [
+        1_000,
+        "e:env-account",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nAdditional: ${local}\nOld ${local}-old, share x${local}2.`,
       ],
       [
         1_000,
@@ -1115,6 +1159,12 @@ test("Claude projects public attachment text once in live and replay order", asy
         "e:blocked",
         "Claude Code PostToolUse hook blocking error:",
         `<system-reminder>\nblocking error from command: "${hook}": [${hook}]: The hook declined.\n\n</system-reminder>`,
+      ],
+      [
+        1_000,
+        "e:blocked-bare",
+        "Claude Code PostToolUse hook blocking error:",
+        `<system-reminder>\nblocking error from command: "${hook}": [${hook}]: Fix the ${hook}s.\n\n</system-reminder>`,
       ],
       [
         1_000,
@@ -1175,9 +1225,12 @@ test("Claude projects public attachment text once in live and replay order", asy
       oldDir,
       rootExtra,
       longDir,
+      user,
+      host,
       ...localMentions,
       hookName,
       hookCommand,
+      bareCommand,
     ]) {
       expect(wire).not.toContain(JSON.stringify(secret).slice(1, -1))
     }

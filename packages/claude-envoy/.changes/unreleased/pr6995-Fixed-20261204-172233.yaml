@@ -8,9 +8,10 @@ body: |-
     Hook headings name the public hook event. The view removes the renderer's hook-name prefix
     and keeps the hook's own words. Redaction skips a path that is only a root, such as `/` or
     `~`, so a working directory of `/` keeps the slashes and tildes in the row's links and
-    other words. A private path of two or more names is hidden wherever it appears, and a one-name
-    path such as `/app` only where it stands as a whole path, so it never changes words such as
-    `src/app/main.ts`.
+    other words. A private path of two or more names, or one whose first name is a user (`~bob`)
+    or a host (`\\server`), is hidden wherever it appears, and so is a hook command. A one-name
+    path such as `/app` is hidden only where it stands as a whole path, so it never changes words
+    such as `src/app/main.ts`.
     File and directory context rows show relative mention names and safe file contents or listings.
     Pictures use placeholders. A request-prefix or system-prompt change shows a notice without its text.
     Claude Code poll events that enter the conversation appear in order with a notice that

@@ -607,7 +607,6 @@ export async function checkPhase({
         : []
     )
   );
-  // A private path shows as `containsPrivatePath` reads it. Any other guarded value shows anywhere.
   const reveals = (found: ExpectedClaudeAttachment | undefined, value: string) =>
     found !== undefined &&
     (found.privateValues.some((path) => containsPrivatePath(value, path)) ||
