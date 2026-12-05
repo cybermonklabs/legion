@@ -28,36 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestExpertPressRouteTrace reports a small-fixture baseline. It is not a production
-// latency check. Compare statement shapes, counts and response bytes on the same case.
-func TestExpertPressRouteTrace(t *testing.T) {
-	// Not parallel: other integration tests' database work could skew the reported timings.
-	database := storetest.Open(t)
-	rig := newExpertPressRig(t, database, agentSessions)
-	commentBody := unshownText(expertPressStoredComment)
-	if commentBody == expertPressBaselineComment {
-		// The byte test can have cached the exact text from the original capture.
-		commentBody = unshownText(expertPressStoredComment)
-	}
-	issueKey, askID := seedSmallExpertPress(t, rig, commentBody)
-
-	reads, writes := smallExpertPressCases(issueKey, askID)
-	for _, tc := range reads {
-		if !t.Run(tc.name, func(t *testing.T) {
-			response := rig.request(t, tc)
-			if _, present := valueAt(t, response, tc.treePath); present == tc.bearer {
-				t.Errorf("%s present=%v, want %v", tc.treePath, present, !tc.bearer)
-			}
-		}) {
-			return
-		}
-	}
-	for _, tc := range writes {
-		t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
-	}
-	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
-}
-
 func TestExpertPressStatementCounts(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)

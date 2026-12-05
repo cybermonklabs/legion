@@ -40,9 +40,12 @@ const askQuestionBlock = "b1"
 //
 // The opening event is written in the ask's own transaction, as the create route writes it
 // (api/asks.go), because its payload carries the question the row was written with. Every read
-// of an ask resolves that event (events.OpenedEventIDs, through api.attachOpenedEventIDs) and
-// fails the whole request when the ask has none, so an ask written without one answers 500 on
-// every route that lists or reads it.
+// of an ask resolves that event and fails the whole request when the ask has none: a read of one
+// ask in the ask's own row statement (events.AskOpenedEventIDSQL, through api's loadAsk), and a
+// list of asks in one statement for all of them, queued in the list's batch
+// (events.QueueOpenedEventIDs, the statement of events.OpenedEventIDs, through api's
+// queueAskDetails). So an ask written without one answers 500 on every route that lists or
+// reads it.
 func (r *seedRun) writeAsks(ctx context.Context) error {
 	seqs := r.askEventSeqs()
 	// An ask costs a part index as a comment costs a block index, so the asks go in the smaller
