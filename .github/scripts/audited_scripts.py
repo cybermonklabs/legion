@@ -128,7 +128,7 @@ AUDITED_SCRIPTS = {
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
                 "go test -json -count=1 -race -timeout 70m",
         },
-        sha256="37505953190448c6cf43b5784bb746447906eedbc63b68dd780ee27f2f570b4b",
+        sha256="e51d258cc8b90f30b0879839a823a469f840f660189afd1d0deaed4000b0ab21",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -json
     # -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` over the packages before its
@@ -144,7 +144,7 @@ AUDITED_SCRIPTS = {
                 f"go test -json -count=1 -timeout 5m -run '^({'|'.join(BACKEND_COUNT_TESTS)})$' "
                 "./cmd/cipher/ ./internal/cipher/api/",
         },
-        sha256="5d32f894f30f869de8bf2c86a4baa0e5d5d5f99bbb9e533f45a1b084ad14cdb5",
+        sha256="bbee0d855fb27513a16627f8fedeea050f964e96e238226e1c016e2a63a8782b",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`) and, given `run`, runs one
     # `go test -json -count=1 -race` through gotestsum, which writes a separate test2json file.

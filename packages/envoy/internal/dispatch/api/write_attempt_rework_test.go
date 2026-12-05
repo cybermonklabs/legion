@@ -41,7 +41,9 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.lookupMachineLoginV2"}:          "Looks up a machine login by code without deciding it or granting credentials.",
 	{"api", "server.revokeMachineLoginV2"}:          "The broker alone ends the identified machine login, and the handler runs no transaction after the answer.",
 	{"api", "server.revokeSignInV2"}:                "The broker alone ends the identified sign-in, and the handler runs no transaction after the answer.",
-	{"api", "server.queueForUnknownSession"}:        "Publishes the already committed message using its stable event deduplication key.",
+	{"api", "server.publishQueuedMessage"}:          "Publishes the already committed message using its stable event deduplication key.",
+	{"api", "server.logAgentStop"}:                  "Reads the session's plugin and version for the stop's log line; the read changes nothing at the listener, and the stop request's launch is recorded before it.",
+	{"agentstream", "NATS.requestControl"}:          "Sends a session's stop request only after waitForAgentStop recorded it as a launch on the attempt, so no later attempt sends it again.",
 	{"architecture", "Importer.syncOnce"}:           "Reads the configured GitHub ref, tree and file bytes; it starts only in the recorded sync flight.",
 	{"architecture", "Importer.resolve"}:            "Reads the repository installation and gets its short-lived read token for the recorded sync flight.",
 	{"delivery", "repositoryRead"}:                  "Gets a read token for the repository whose commit will be checked; it does not mutate the repository.",
@@ -74,8 +76,9 @@ var attemptReadBoundaries = map[guardSite]string{
 
 const goHandoff = "go statement"
 
-// A hand-off needs a launch record or a join unless it belongs to the document service, not
-// the attempt. A room-owned exception names the kind of hand-off, not every launch in its function.
+// A hand-off needs a launch record or a join unless it belongs to the document service or to the
+// bus's bounded waits, not the attempt. Such an exception names the kind of hand-off, not every
+// launch in its function.
 var attemptHandoffs = map[guardSite]struct{ reason, roomWork string }{
 	{"api", "backgroundWork.goDetached"}:          {reason: "Records the launch on the request attempt before starting counted work, even if the request never waits for it."},
 	{"api", "server.goReadWorker"}:                {reason: "Records the launch because the request can stop waiting at its deadline while the read worker is still running."},
@@ -86,6 +89,8 @@ var attemptHandoffs = map[guardSite]struct{ reason, roomWork string }{
 	{"docs", "Service.coldRead"}:                  {"Readers share a fold keyed by the stored document stamp; it reads committed history and caches the rendering under the stamp it loaded.", "DoChan"},
 	{"docs", "waitGroup"}:                         {"The goroutine only waits for existing document workers and signals their completion; another wait starts no worker or write.", goHandoff},
 	{"docs", "Service.refuseClosedIssueAppend"}:   {"Closes the room for an already closed issue, not for a change made by the attempt; the instance's close mark lets only one close start.", goHandoff},
+	{guardModule + "internal/bus", "Bounded"}:     {"Runs one NATS call so that its caller can stop waiting at its deadline; it starts no Dispatch transaction, and each caller says why a call that still lands is safe (publishQueuedMessage publishes a committed message under its stable deduplication key).", goHandoff},
+	{guardModule + "internal/bus", "readWithin"}:  {"Reads the connection's state so that its caller can stop waiting at its deadline; the read writes nothing, and an answer that comes late is dropped.", goHandoff},
 }
 
 func roomWorkHandoff(fn *lockFunction, kind string) bool {

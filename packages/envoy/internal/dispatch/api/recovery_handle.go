@@ -241,6 +241,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
 	}
 	held.linkValues = takeSuccessorValues(held.headers)
+	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	return held, true, nil
 }
 

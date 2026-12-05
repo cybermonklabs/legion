@@ -4,7 +4,6 @@ export interface ClaudeSessionEnvironment {
   readonly CLAUDE_PROJECT_DIR?: string | undefined
 }
 
-/** An environment value that is set and not blank, untrimmed; undefined otherwise. */
 export function configuredValue(value: string | undefined): string | undefined {
   return value !== undefined && value.trim().length > 0 ? value : undefined
 }
@@ -20,7 +19,6 @@ export function configuredSessionId(environment: ClaudeSessionEnvironment): stri
   )
 }
 
-/** Resolve the session route that Claude Code supplies, allowing a QA override. */
 export function claudeSessionId(environment: ClaudeSessionEnvironment): string {
   const id = configuredSessionId(environment)
   if (id !== undefined) return id
