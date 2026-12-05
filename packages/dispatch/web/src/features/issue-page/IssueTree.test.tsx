@@ -4092,9 +4092,10 @@ function listItem(blockId: string, block: LiveBlock): LiveBlock {
   return { attrs: { blockId }, content: [block], type: "list_item" };
 }
 
-// Milkdown sinks the list item the caret is in into the one before it for Tab and Ctrl+], and
-// lifts it out of its list for Shift+Tab and Ctrl+[. Each moves the node's block into another
-// item, which the editor refuses (`holdEditsToBlock`) for a block in a list item.
+// Tab and Milkdown's Ctrl+] try to indent the item. Ctrl+[ tries to lift it out of the list.
+// The row's hold refuses each move because the node's paragraph is the only block being edited.
+// On a top-level item, `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) leaves
+// Shift+Tab to the row's focus handler, which ends the edit.
 test("Tab and Shift+Tab in a list item leave the node's block in its list item", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4112,28 +4113,30 @@ test("Tab and Shift+Tab in a list item leave the node's block in its list item",
   const before = blocksOf(view);
   for (const [key, modifiers] of [
     ["Tab", {}],
-    ["Tab", { shiftKey: true }],
     ["]", { ctrlKey: true }],
     ["[", { ctrlKey: true }],
+    ["Tab", { shiftKey: true }],
   ] as const) {
-    await select(wordsOf(editable, "r1"), 5);
-    pressIn(editable, key, modifiers);
     const name = `${Object.keys(modifiers).join("+")} ${key}`;
+    await select(wordsOf(editable, "r1"), 5);
+    expect(view.hasFocus(), `the editor was not focused for ${name}`).toBe(true);
+    await act(async () => {
+      pressIn(editable, key, modifiers);
+    });
     expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
   }
 });
 
-// Milkdown sinks the list item its own selection is in for Tab (SinkListItem), and the editor
-// reads that selection from the page only once the browser reports a move of the caret, a task
-// later: a Tab right after ArrowDown to the next item, before that report, would sink the item the
-// caret had left. The row has the editor read the caret first (`confineKey`), so Tab sinks the item
-// the caret is in. The node's block is the list itself, so a sink of one of its items into the one
-// before it stays inside the block, and the editor lets it in (`holdEditsToBlock`). The items and
-// their paragraphs carry no id, so the caret in any of them is in the node's block (`caretBlock`);
-// the editor mints one for each block a sink makes or moves, so the case reads each paragraph by
-// its depth and its words alone. happy-dom moves no caret for an arrow, so the case makes the move
-// the browser would, in one task with the Tab, and drops happy-dom's report of it, as the
-// Backspace case above does.
+// `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) reads the caret from the page before
+// moving anything. A Tab right after ArrowDown indents the item the caret moved to, even before
+// the browser reports the move.
+// The row also checks that the caret stays in the node's block (`confineKey`). Here that block
+// is the list itself. Indenting one of its items stays in that list, so the editor allows it
+// (`holdEditsToBlock`). The items and paragraphs have no ids, so their carets belong to the
+// node's block (`caretBlock`). The editor mints ids for the blocks it makes or moves, so the
+// case reads each paragraph by its depth and words alone. happy-dom moves no caret for an arrow,
+// so this case moves the caret and presses Tab in the same task. It drops the selection report,
+// as the Backspace case above does.
 test("Tab right after the caret moved to the next item of the node's list sinks that item", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4212,9 +4215,9 @@ function rowLetGo(row: HTMLElement): boolean {
   );
 }
 
-// Milkdown answers Tab in a list item alone, and the browser moved the focus on from the row's
-// editor to the next control the editor draws: driving a preview, another block's, and the
-// editor's box scrolled to it, away from the node's block. Tab from the row's editor goes past
+// On a plain paragraph, `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) leaves Tab unhandled.
+// The browser would stop at the next control the editor draws, even in another block, and
+// scroll the box away from the node's block. Tab from the row's editor goes past
 // every control the editor draws outside the node's block, to the first tab stop after its box,
 // here a control of the page below the outline, and the editing ends as a Tab out of the outline
 // does: the row lets go of the editor, its body and its focused look. The document stays as it
@@ -4903,12 +4906,11 @@ test("a hold let go changes none of its editor's plugins, and refuses no edit fr
   }
 });
 
-// Until the editor's hold is on, no caret goes in, and a Tab from the row stops in the editable,
-// where the editor's own selection is wherever it was - here in the second item of a list above
-// the node's block. Milkdown sinks that item into the one before it for Tab and lifts it out of
-// its list for Shift+Tab (SinkListItem, LiftListItem), an edit no hold refuses yet, and prevents
-// the key's default, which holds the focus in the editor. The row keeps Tab from the editor and
-// leaves it to the browser (`confineKey`), which moves the focus on with it.
+// Before the hold is on, Tab from the row can focus the editable without placing the caret in
+// the row's block. This case puts the caret in the second item of a sublist above that block.
+// `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could sink it under the preceding
+// item on Tab or lift it to the outer list on Shift+Tab. The row stops both keys before the
+// plugin (`confineKey`) and leaves the browser free to move focus.
 for (const [name, modifiers] of [
   ["Tab", {}],
   ["Shift+Tab", { shiftKey: true }],
@@ -4924,8 +4926,21 @@ for (const [name, modifiers] of [
         {
           attrs: { blockId: "l" },
           content: [
-            listItem("i0", paragraph("q0", "The first item above the statement.")),
-            listItem("i1", paragraph("q1", "The second item above the statement.")),
+            {
+              attrs: { blockId: "owner" },
+              content: [
+                paragraph("q-parent", "The parent item above the statement."),
+                {
+                  attrs: { blockId: "sublist" },
+                  content: [
+                    listItem("i0", paragraph("q0", "The first item above the statement.")),
+                    listItem("i1", paragraph("q1", "The second item above the statement.")),
+                  ],
+                  type: "bullet_list",
+                },
+              ],
+              type: "list_item",
+            },
           ],
           type: "bullet_list",
         },
@@ -4942,12 +4957,12 @@ for (const [name, modifiers] of [
       await select(wordsOf(editable, "q1"), 3);
       expect(
         view.state.selection.$head.parent.textContent,
-        "the editor's own caret is not in the list's second item"
+        "the editor's own caret is not in the sublist's second item"
       ).toBe("The second item above the statement.");
       const before = blocksOf(view);
-      const left = pressIn(editable, "Tab", modifiers);
+      const leftToBrowser = pressIn(editable, "Tab", modifiers);
       expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
-      expect(left, `${name} was refused, which holds the focus in the editor`).toBe(true);
+      expect(leftToBrowser, `${name} was not left to the browser`).toBe(true);
     } finally {
       load.mockRestore();
     }
