@@ -88,7 +88,7 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 			return nil, core.InputErrorf("connectionBudget.roles", "role entry %q cannot use connectionBudget.roles.server: that key is reserved for the api entry %q",
 				term.Name, s.hostname)
 		}
-		budget, ok := b.Roles[key]
+		budget, ok := b.Roles[dispatchServerRole] // negative control of c-budget-roles: every entry checked against the server budget
 		if !ok {
 			return nil, core.InputErrorf("connectionBudget.roles", "connectionBudget.roles.%s is required for role entry %q", key, term.Name)
 		}
