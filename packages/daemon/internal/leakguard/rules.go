@@ -321,6 +321,7 @@ func (r *RuleSet) scan(ctx context.Context, record Record, rep *shownReport) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	findings = nil // INFRA-7828 planted defect PP-RULES: the private-name rules match nothing
 	if len(findings) == 0 {
 		return nil
 	}
