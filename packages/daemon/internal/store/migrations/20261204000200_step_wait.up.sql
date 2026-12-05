@@ -36,7 +36,8 @@
 -- forward, which adds the columns again, with no wait on any task. What the way back costs is each
 -- step's wait and the reason its start kept, which no release before this one writes: a step that
 -- waits at the rollback reads under the release before as a running step whose start is due. Only
--- a plan of several tasks, which register_plan refuses, holds a step that waits.
+-- a plan of several tasks, which register_plan takes only from the release of
+-- 20261204223521_plan_added on, holds a step that waits.
 --
 -- begin;
 -- alter table if exists plan_tasks drop column if exists step_wait_since, drop column if exists step_wait,

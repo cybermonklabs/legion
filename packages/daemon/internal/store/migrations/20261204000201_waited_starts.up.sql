@@ -13,11 +13,12 @@
 --     (phases.entry_from, record.PhaseRow.EntryFrom): so an entry a move back out of retro or
 --     merging raised names that phase whether or not its step waited, and the admission pass leaves
 --     its start alone (workflow's acceptedEntry);
---   - plan_tasks.start_report, what the start tells between where the work stands and its reason:
---     the report of the step before it (its handoff, its commit, its verdict) and the task's pull
---     request, as the move read them (workflow's startReport), so the tester after a wait still reads
---     which handoff and which head to test, and a move back's step reads the report that sent the
---     work back;
+--   - plan_tasks.start_report, what the start tells between where the work stands and the task's
+--     pull request: the report of the step before it (its handoff, its commit, its verdict), as the
+--     move read it (workflow's startReport), so the tester after a wait still reads which handoff
+--     and which head to test, and a move back's step reads the report that sent the work back; the
+--     start after the wait names the task's pull request as its own standing reads it then
+--     (workflow's startTaskOf);
 --   - plan_tasks.start_task, a task the start tells as written in place of one composed: the task
 --     the return out of awaiting_children hands its start, the task the wait held with the children
 --     that merged during it (workflow's ReturnFromChildren);
@@ -29,7 +30,8 @@
 -- no release before this one kept a start. Every move and every stop of the task clears them
 -- (record's MoveTask and StopTask), with plan_tasks.start_reason, and a carry that carries its run
 -- copies them with the wait (record's CarryPlan). Only a plan of several tasks, which register_plan
--- refuses, holds a step that waits, so only such a plan keeps a start. It changes no outbox kind.
+-- takes only from the release of 20261204223521_plan_added on, holds a step that waits, so only
+-- such a plan keeps a start. It changes no outbox kind.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run

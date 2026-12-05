@@ -48,7 +48,8 @@
 -- join waited for and no attempt counted. What the way back costs: a step that waits for its join
 -- at the rollback reads under the release before as a running step whose start is due, and its
 -- join, which that release never queues, is the owner's to make. Only a plan of several tasks,
--- which register_plan refuses, holds a step that waits for a join.
+-- which register_plan takes only from the release of 20261204223521_plan_added on, holds a step
+-- that waits for a join.
 --
 -- begin;
 -- update outbox set payload = payload - 'attempt' where kind = 'task_branch' and payload ? 'attempt';

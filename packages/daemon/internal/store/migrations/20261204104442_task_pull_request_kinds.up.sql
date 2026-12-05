@@ -22,9 +22,9 @@
 -- outbox_kinds and this migration's version row, so the roll forward inserts the two kinds again.
 -- What the way back costs: a pull request a version meant to close stays open, and the working copy
 -- of a task a version removed stays in its issue's clone, as they did before this release. Only a
--- plan of several tasks, which register_plan refuses, queues either row. Each statement runs
--- again with no error, where the table outbox_kinds is gone, as the way back of 20261203030347
--- leaves it.
+-- plan of several tasks, which register_plan takes only from the release of
+-- 20261204223521_plan_added on, queues either row. Each statement runs again with no error, where
+-- the table outbox_kinds is gone, as the way back of 20261203030347 leaves it.
 --
 -- begin;
 -- delete from outbox where kind in ('task_pull_requests_close', 'task_copy_remove');

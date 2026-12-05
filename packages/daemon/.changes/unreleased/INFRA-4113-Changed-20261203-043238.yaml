@@ -8,7 +8,7 @@ body: |-
   Each pull request fact moves the task whose branch it is on; each pull request read after a completion, at daemon start and per issue reads its own task's pull request, and a held task is not told that its pull request is missing.
   A retry of a phase worker's claim (`POST /legion/v1/agents/retry`, `POST /legion/v1/operator/claims/{token}/retry` and `POST /legion/v1/claims/fresh-session`) on an issue whose plan holds several tasks retries the one held task whose held step is of the claim's role, whether the issue itself stands held or another of its tasks runs; where none or two or more are, it names no task, as before.
   Migrations `20261204000200_step_wait` (adds `plan_tasks.step_wait`, `plan_tasks.step_wait_since` and `plan_tasks.start_reason`) and `20261204000201_waited_starts` (adds `plan_tasks.step_wait_from`, `plan_tasks.start_report`, `plan_tasks.start_task` and `plan_tasks.start_moved_back`) extend `plan_tasks`; their ways back are in `docs/kubernetes.md` ("Rolling back the release whose owner's plan picks the steps") and their entries in `docs/rollbacks/`.
-  `register_plan` still refuses a plan of several tasks. While a plan has one task, an issue sees only the words of `HANDOFF_ALREADY_RECORDED`, which now name its task.
+  Of all this, an issue whose plan has one task sees only the words of `HANDOFF_ALREADY_RECORDED`, which now name its task.
 time: 2026-12-03T04:32:38Z
 custom:
     Issue: INFRA-4113

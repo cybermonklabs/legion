@@ -227,10 +227,10 @@ own required checks.
 
 The table is the line of the **default steps**. Each architect of a tree, the root's or a
 sub-architect's, is an owner of each issue that stands in that tree now, and can give an issue a
-**plan** that picks which of these steps it runs and in what order: one task whose steps are
-some of `planner implementer tester reviewer acceptance:owner`, in the order the owner names them,
-with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
-since each of those reads the pull request the implementer opens,
+**plan** that picks which of these steps it runs and in what order: one task or several, each
+with steps that are some of `planner implementer tester reviewer acceptance:owner`, in the order
+the owner names them, with `implementer` among them and before each `tester`, `reviewer` and
+`acceptance:owner` step, since each of those reads the pull request the implementer opens,
 where `acceptance:owner` is the architect's own acceptance in `accepting`.
 Any other step may carry a key after its role, as in `implementer:a tester reviewer`, which in this
 release names the agent of its step. This release refuses a key whose steps in one task are of two
@@ -246,14 +246,18 @@ A key keeps the name it held in an earlier version, any other agent takes the na
 step's role, and a second agent with no key of a role whose name another agent with no key holds
 takes that name with a number, as `implementer-2`. A later version in which an agent would take a
 name a key holds, or an agent of a key a name another agent holds, is refused. The owner writes
-the plan as the issue's `plan.md` document, with one `plan_task` block such as
-`:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
+the plan as the issue's `plan.md` document, with a `plan_task` block for each task, such as
+`:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
 starts: for a child, before `release_children` releases it, since a released child can start its
 first step in the same admission pass. Legion holds a plan given for a child it has not recorded
-yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
-in the order the plan names them, then the retro and the merge, so an issue with that plan runs no
-planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
+yet, and the child's first step takes the newest plan its owner gave. A task's `needs` names the
+tasks whose work it starts from: Legion starts each task with no `needs` when the issue's work
+starts and each other task once every task it needs is done, so tasks that need nothing of each
+other run at one time. Legion runs only the steps each task names, in the order the plan names
+them, then the retro and the merge in the task that merges alone, the one task that no task needs,
+so an issue whose plan is that one block runs no planner and no tester. Legion refuses with
+`PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
 take, a key's 32 bytes and a name it cannot give, as above. The answer holds the
 first reasons of each kind of cause, and one more reason for each kind with more that counts the
@@ -264,7 +268,7 @@ whatever the plan holds. An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
 so does an issue whose work started before its owner gave it a plan, until the owner stops that
-task with `stop_task` and gives a plan whose one task replaces it.
+task with `stop_task` and gives a plan whose tasks replace it.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
