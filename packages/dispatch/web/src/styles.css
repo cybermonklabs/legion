@@ -568,6 +568,71 @@ html:has([data-issue-page]) {
   }
 }
 
+/* The primary pointer sets the bar's painted height. A coarse pointer, even a secondary
+   one, needs a 44 px hit target. Portaled panels and the Inbox reading strip are outside
+   the line. */
+:is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+  --bar-control-height: 28px;
+  --bar-control-target: var(--bar-control-height);
+  height: var(--bar-control-height);
+  min-height: 0;
+  min-width: 0;
+  padding-block: 0;
+  position: relative;
+}
+
+/* The native input is the target, but its wrapper paints the field. Inputs cannot
+   extend their own hit areas with a pseudo-element. */
+.bar-control > input.bar-search-input {
+  position: absolute;
+  inset-inline: -1px;
+  top: 50%;
+  translate: 0 -50%;
+  width: calc(100% + 2px);
+  height: var(--bar-control-target);
+  min-height: 0;
+  min-width: 0;
+  padding-block: 0;
+}
+
+@media (pointer: coarse) {
+  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+    --bar-control-height: 36px;
+  }
+}
+
+@media (any-pointer: coarse) {
+  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+    --bar-control-target: 44px;
+    /* Reserve the width so adjacent targets never cover each other. */
+    min-width: var(--bar-control-target);
+  }
+
+  [data-control="control-row"] :is(button, a[href])::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    translate: -50% -50%;
+    width: max(100%, var(--bar-control-target));
+    height: var(--bar-control-target);
+  }
+
+  /* Leave room at the shared edges for hit-test rounding on a fractional-pixel row. */
+  [data-control="control-row"] [data-control="segmented-control"] {
+    column-gap: 2px;
+  }
+  [data-control="control-row"] [data-control="segmented-control"] button:not([hidden]) {
+    min-width: calc(var(--bar-control-target) + 2px);
+  }
+
+  /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
+  [data-inbox-phone-bar] {
+    position: relative;
+    z-index: 1;
+  }
+}
+
 /* Below `xl` (1280 px at a 16 px default font) with a coarse pointer, the new issue page's fold
    and inline controls in each row are exempt from the floor. A node's bullet is its fold
    control, the prototype's 18 by 24 px `.bul`, and 24 by 24 px at 760 px and below

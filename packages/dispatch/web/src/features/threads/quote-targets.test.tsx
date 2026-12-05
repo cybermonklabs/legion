@@ -11,6 +11,7 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent } from "../../api/types";
+import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { MountedLiveViews } from "../agent-view/MountedLiveViews";
 // The host loads the view's own module lazily; loading it with this file keeps that module graph
 // out of the live view row's `findBy` wait (`MountedLiveViews.test.tsx` says the same).
@@ -257,6 +258,24 @@ const streamedTurn: AgentStreamFrame = {
 // thread a reply quotes into: none of its turns registers a quote target, so words selected in
 // it offer no Quote reply, and `q` puts nothing in any box - the view's own, or a reply box of a
 // text elsewhere on the page that does take a quote.
+/** The live views as the shell mounts them (`app.tsx`): the address the router holds opens the
+ *  session it names. */
+function LiveViews(): ReactNode {
+  const workspace = useAgentWorkspace("sami", false);
+  return (
+    <MountedLiveViews
+      collapsed={false}
+      compact={false}
+      onCollapsedChange={() => {}}
+      onSheetClose={() => {}}
+      onWidthChange={() => {}}
+      sheetOpen={false}
+      width={240}
+      workspace={workspace}
+    />
+  );
+}
+
 test("a session's live view offers no Quote reply", async () => {
   const user = userEvent.setup();
   const sockets = installFakeLiveSockets();
@@ -285,7 +304,7 @@ test("a session's live view offers no Quote reply", async () => {
                 <p>A comment.</p>
               </Text>
               <textarea aria-label="The comment's reply" data-testid="reply" />
-              <MountedLiveViews front={SESSION} />
+              <LiveViews />
             </Page>
           </KeymapProvider>
         </QueryClientProvider>

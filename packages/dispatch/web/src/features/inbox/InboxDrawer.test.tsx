@@ -392,3 +392,55 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
     getInbox.mockRestore();
   }
 });
+
+// `n` is the key of two actions (dispatch://INFRA-4741/comment/a907cbea-2de9-49df-aa77-d27f033fcc0f): the
+// ask card's Decline to answer and the Inbox's New message. The card in hand keeps it, as the
+// page's scope order gives it the card there, and with no question in hand it writes a message.
+test("in the drawer, n declines the question in hand, and with none in hand writes a new message", async () => {
+  const user = userEvent.setup();
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const was = window_.innerWidth;
+  window_.happyDOM.setViewport({ width: 390 });
+  const ask = issueAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const getAsk = mockAskReads([ask]);
+  let view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(drawer).findByTestId("ask-ask-a");
+    const row = card.closest<HTMLElement>("[data-inbox-row]");
+    if (row === null) throw new Error("the card is drawn in no row");
+
+    // With the question in hand, from its row: `n` is the card's, and opens its Decline dialog.
+    act(() => row.focus());
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "decline")).toBe(true);
+    expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(false);
+    await user.keyboard("n");
+    expect(await screen.findByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+    expect(screen.queryByTestId("compose-dialog")).not.toBeInTheDocument();
+    view.unmount();
+
+    // With no question in the drawer: `n` writes a new message.
+    getInbox.mockResolvedValue([]);
+    view = renderDrawer();
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    await screen.findByRole("dialog", { name: "Inbox" });
+    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("ask-ask-a")).not.toBeInTheDocument();
+    expect(appKeymap.conflicts()).toEqual([]);
+    expect(bindingApplies(DIALOG_SCOPE, "compose")).toBe(true);
+    await user.keyboard("n");
+    expect(await screen.findByTestId("compose-dialog")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Decline to answer" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    window_.happyDOM.setViewport({ width: was });
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});

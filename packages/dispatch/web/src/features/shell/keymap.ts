@@ -27,6 +27,7 @@ export type KeymapScope =
   | "issue"
   | "document"
   | "agents"
+  | "agent-live"
   | "answers"
   /** The ask card's own keys: pushed above the page's scope while a card, or the Inbox row
    *  whose card the reading pane shows, is in hand, so `1`–`9`, Enter and the card's letters

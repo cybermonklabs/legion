@@ -228,6 +228,8 @@ export interface UseDialogOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
+  /** Overrides the saved return target on close. Return null to leave focus alone. */
+  restoreFocusTo?: () => HTMLElement | null;
 }
 
 export interface DialogHandle<T extends HTMLElement> {
@@ -253,9 +255,11 @@ export interface DialogHandle<T extends HTMLElement> {
  * in its own scope for the words selected inside it, as fallbacks under any binding of the scope
  * that takes the key first (the Inbox drawer's own, an ask card's).
  *
- * At close the focus goes back to the element that held it at open, or to the target another
- * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
- * nearest around it as a dialog opened from it, while that one is on the page; else to the body.
+ * At close, an open dialog holding focus keeps it and can take over the saved target.
+ * Otherwise focus goes to the caller's override, if given, or back to the element that held
+ * it at open (or the target another dialog handed it). Where that element has gone, focus
+ * goes to its nearest marked `DIALOG_RETURN_ATTRIBUTE` ancestor while it is on the page,
+ * else to the body.
  * Before a dialog with an element reads where the focus is as it opens, every listener of
  * `hearDialogsOpen` hears it: a shared panel or a popover the dialog would open under closes
  * then, and hands the focus it holds to its anchor (`closeUnderDialogs`).
@@ -264,17 +268,19 @@ export function useDialog<T extends HTMLElement>({
   initialFocusRef,
   onClose,
   open,
+  restoreFocusTo,
 }: UseDialogOptions): DialogHandle<T> {
   const containerRef = useRef<T>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const restoreFocusToRef = useRef(restoreFocusTo);
+  restoreFocusToRef.current = restoreFocusTo;
   useKeymapScope(open ? DIALOG_SCOPE : null);
   useKeymap(
     DIALOG_SCOPE,
     open
       ? [
           {
-            // The focus goes back to whatever opened the dialog.
             effect: "moves the reader",
             id: "dialog.close",
             // The last step of the scope's Escape: what the dialog holds takes the key first.
@@ -454,7 +460,10 @@ export function useDialog<T extends HTMLElement>({
       stopBeingFocusable();
       scrollLock.release();
       const giveBackTo = record?.giveBackTo ?? null;
-      if (handOverFocus(container, giveBackTo)) {
+      if (handOverFocus(container, giveBackTo)) return;
+      const restoreTo = restoreFocusToRef.current;
+      if (restoreTo !== undefined) {
+        restoreTo()?.focus({ preventScroll: true });
         return;
       }
       const returnTo = giveBackTo === null ? undefined : markedAncestors.get(giveBackTo);

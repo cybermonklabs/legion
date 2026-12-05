@@ -2550,12 +2550,31 @@ function attributeExpression(attribute: ts.JsxAttribute): ts.Expression | undefi
         : undefined;
 }
 
+/** The class an attribute draws an element with: a class attribute's value (`CLASS_ATTRIBUTE`),
+ *  or the `className` of a shared trigger's `appearance` of its own (`PanelTriggerAppearance`'s
+ *  `class`), which the trigger draws its button with where the component is drawn. */
+function classExpression(attribute: ts.JsxAttributeLike): ts.Expression | undefined {
+  if (!ts.isJsxAttribute(attribute)) return undefined;
+  const name = attribute.name.getText();
+  const value = attributeExpression(attribute);
+  if (CLASS_ATTRIBUTE.test(name)) return value;
+  if (name !== "appearance" || value === undefined) return undefined;
+  const look = bare(value);
+  if (!ts.isObjectLiteralExpression(look)) return undefined;
+  const className = look.properties.find(
+    (property) => ts.isPropertyAssignment(property) && property.name.getText() === "className"
+  );
+  return className !== undefined && ts.isPropertyAssignment(className)
+    ? className.initializer
+    : undefined;
+}
+
 /** Each page colour pair the elements of `file` that read an `ON_PAGE` entry draw, in each state
  *  of theirs and of the elements around them: the text an element's class gives it, else the
  *  nearest around it; on the ground its class gives it, else each ground of the nearest element
  *  around it that draws one in every look it can take, with the grounds of the looks on the way
  *  that draw one; else the page's grounds. A component's class of one of its parts
- *  (`CLASS_ATTRIBUTE`) is read as an element of its own where the component is drawn; only its
+ *  (`classExpression`) is read as an element of its own where the component is drawn; only its
  *  `className` is around what the component holds. */
 function onPagePairs(file: ParsedSource): DrawnPair[] {
   const pairs: DrawnPair[] = [];
@@ -2567,16 +2586,13 @@ function onPagePairs(file: ParsedSource): DrawnPair[] {
         : [];
     let held: readonly PageLook[] | undefined;
     for (const attribute of attributes) {
-      if (!ts.isJsxAttribute(attribute) || !CLASS_ATTRIBUTE.test(attribute.name.getText())) {
-        continue;
-      }
-      const expression = attributeExpression(attribute);
+      const expression = classExpression(attribute);
       if (expression === undefined) continue;
       const looks = classStrings(expression, file).flatMap((className) => {
         const look = pageLook(className);
         return look === undefined ? [] : [look];
       });
-      if (attribute.name.getText() === "className") held = looks;
+      if (ts.isJsxAttribute(attribute) && attribute.name.getText() === "className") held = looks;
       const entries = onPageEntries(expression, file);
       if (entries.length === 0) continue;
       const line = file.source.getLineAndCharacterOfPosition(node.getStart()).line + 1;

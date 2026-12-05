@@ -14,6 +14,7 @@ import { useCloseOnNavigation, useDialog } from "./useDialog";
 
 /** Every scope's heading in `?`; the compiler checks this record covers `KeymapScope`. */
 export const SCOPE_LABELS: Record<KeymapScope, string> = {
+  "agent-live": "Agent workspace",
   agents: "Agents",
   answers: "Answered by you",
   architecture: "Architecture",
@@ -48,6 +49,7 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "document",
   "inbox",
   "agents",
+  "agent-live",
   "answers",
   "delivery",
   "dialog",

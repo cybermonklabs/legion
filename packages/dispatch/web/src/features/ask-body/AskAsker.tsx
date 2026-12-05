@@ -110,6 +110,10 @@ export function AskAsker({
   );
   return (
     <PanelTrigger
+      appearance={{
+        className: `flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`,
+        kind: "class",
+      }}
       label={
         <>
           {label}
@@ -122,7 +126,6 @@ export function AskAsker({
       // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
       // session nothing names is An agent there too; its id is the copy's own name.
       panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}
-      triggerClassName={`flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`}
     >
       {() => askerPanel}
     </PanelTrigger>
