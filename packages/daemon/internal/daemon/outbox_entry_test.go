@@ -123,7 +123,7 @@ func entryEngine(t *testing.T) *workflow.Engine {
 func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
 	ctx = engine.OpenFact(ctx)
 	return store.Transact(ctx, db, func(ctx context.Context, tx pgx.Tx) error {
-		s, err := engine.PromotedScope(ctx, tx, issue, role)
+		s, _, err := engine.PromotedScope(ctx, tx, issue, role)
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *tes
 	issue := readIssue(t, rig.pool, rig.issue.Key)
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		engine := entryEngine(t)
-		s, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleImplementer)
+		s, _, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleImplementer)
 		if err != nil {
 			return err
 		}

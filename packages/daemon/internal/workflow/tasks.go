@@ -23,6 +23,38 @@ func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 	return true
 }
 
+// lastToFinish says whether the end of s's task ends the issue. Every other task in the
+// current plan must be done or left. A run with no plan rows has only the issue's own walk.
+func (e *Engine) lastToFinish(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {
+	if s.plan == nil {
+		return true, nil
+	}
+	stored, err := e.store.Plan(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	return otherTasksFinished(stored, s.walk.Task), nil
+}
+
+func otherTasksFinished(stored *record.StoredPlan, task string) bool {
+	return stored == nil || !slices.ContainsFunc(stored.Tasks, func(row record.PlanTask) bool {
+		return row.Task != task && !row.State.Over()
+	})
+}
+
+// acceptsIssue says whether s's retro follows every task's working steps. Each other task
+// must be done, left, or at its retro or merge. A held or stopped task at a step still has
+// work to do. With no plan rows there is only the issue's own retro.
+func acceptsIssue(s TaskScope) bool {
+	return s.plan == nil || !slices.ContainsFunc(s.plan.Tasks, func(row record.PlanTask) bool {
+		return row.Task != s.walk.Task && !pastWorkingSteps(row.State, row.Place)
+	})
+}
+
+func pastWorkingSteps(state record.TaskState, place record.TaskPlace) bool {
+	return state.Over() || place.AfterSteps()
+}
+
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
 // other tasks, and is neither done nor left, in task id order: the tasks a stop of task holds,
 // while each other task goes on (taskStopped). None for no plan.
@@ -41,7 +73,7 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 	}
 	var waiting []string
 	for _, row := range stored.Tasks {
-		if row.Task != task && needing[row.Task] && row.State != record.TaskDone && row.State != record.TaskLeft {
+		if row.Task != task && needing[row.Task] && !row.State.Over() {
 			waiting = append(waiting, row.Task)
 		}
 	}
@@ -83,6 +115,11 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // starts no task writes neither. Each task's scope is read on stored as the writes before it left
 // it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the task its
 // branch (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
+//
+// At the gate's opening of a next change, each task's first start names each reason the change
+// carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
+// them on a run with no plan rows: each task the change starts works on what the change is for.
+// Every other start names no reason, and reads none.
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -96,6 +133,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// opening holds until the first task the gate's opening starts has written the plan node and
 	// the notice, each once.
 	opening := trigger == TriggerGateOpened
+	changing, err := e.carriedByChange(ctx, tx, issue, opening && len(ready) != 0)
+	if err != nil {
+		return err
+	}
+	startReason := withChangeReasons("", changing)
 	written := issue
 	// readAgain reads the issue and the plan again after a write of a task that wrote the issue
 	// too, the hold of a start, so the next task reads both as written.
@@ -172,8 +214,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report or reason.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from}); err != nil {
+		// one, and no report; at the gate of a next change its reason names what the change carries
+		// (startReason, changing), even where the start waits for its agent, and it is empty for
+		// every other start.
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason}); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

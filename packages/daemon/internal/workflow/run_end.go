@@ -181,29 +181,15 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 	return nil
 }
 
-// handOn starts the step of task id of the issue keyed key that waits for its agent, where no
-// running step of the issue holds that agent: the issue, the task's scope and the running steps
-// are read again, since each start before it in the same settle changed the issue's running steps.
-// The running steps are read on s.issue, the copy of the issue standing at the task's own place
-// (record.Store.RunningSteps, as waitForAgent reads them), not on the stored issue: while the
-// stored issue stands in awaiting_children holding another task's start, record.RunningOf answers
-// no steps for it, whereas s.issue stands at its task's step and reads every running step of the
-// issue. A running step of another task whose own start the children wait holds
-// (record.StartHeldByChildren, on the stored issue and s.plan) has no start under way, so it does
-// not hold its agent busy (agentBusyIn). A waiting step whose own start the children wait holds, by
-// that same rule at the phase of its place (Walk.placePhase), as waitForAgent's scan of the waiters
-// skips it, is skipped here, so its wait settles at the return. The step
-// starts through Engine.start, the start of every step, which ends its wait where it waited longest
-// for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
-// telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
-// a move back's report, reason and mark, a move forward's report of the step before, a return's
-// task as written, with the phase the move left. Only a step waits for its agent, so the role it
-// reads is the role of a step place, never the architect's at admitted. It clears no handoff: the
-// caller whose start left the step waiting cleared the role's row where the task stands
-// (clearHandoff) just before that start, which this start makes again. The row this start raises
-// holds what was written on it during the wait: a person's decision of the round, which stands,
-// and no review-App review, which decides nothing for a step that waits for its agent
-// (earlierRound).
+// handOn starts the act of task id that waits for its agent, if another act does not occupy
+// the agent. It reads the issue, scope and running steps again because each start in the same
+// settle can change them. It reads running steps against the task's own phase: the stored issue
+// can be in awaiting_children for another task and list none. An act whose start waits for
+// children neither occupies the agent (agentBusyIn) nor starts here.
+// Engine.start ends the wait and starts the act under its agent's claim, using the report, reason,
+// mark or return task saved in record.PlanTask.WaitedStart. No handoff is cleared: the start
+// that left the act waiting cleared its row already. A person's decision during the wait
+// stands; a review-App review during the wait decides nothing (earlierRound).
 func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -213,10 +199,9 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	if err != nil {
 		return err
 	}
-	w := s.walk
-	step, ok := w.stepAt(w.Place)
-	agent := step.AgentName()
-	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok || agent == "" ||
+	w := &s.walk
+	agent := waitAgentOf(w, w.Place)
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || agent == "" ||
 		record.StartHeldByChildren(*issue, s.plan, id, w.placePhase()) {
 		return nil
 	}
@@ -378,6 +363,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		generation uint64
 	}
 	plans := map[runOf]*record.StoredPlan{}
+	mergeSlots := map[runOf][]string{}
 	for _, row := range stored {
 		if row.Run != record.RunOpen {
 			continue
@@ -387,12 +373,13 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if err != nil {
 			return err
 		}
-		ranPlan, ok := plans[runOf{row.Issue, row.Generation}]
+		key := runOf{row.Issue, row.Generation}
+		ranPlan, ok := plans[key]
 		if !ok {
 			if ranPlan, err = e.store.Plan(ctx, tx, row.Issue, row.Generation); err != nil {
 				return err
 			}
-			plans[runOf{row.Issue, row.Generation}] = ranPlan
+			plans[key] = ranPlan
 		}
 		restarted := starting != nil && starting.issue == row.Issue && starting.place == row.Place
 		ended, err := e.runOver(ctx, tx, runs, run, now, ranPlan, restarted, read)
@@ -406,12 +393,21 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		if now != nil {
 			stood = *now
 		}
-		// The run's own walk, at its generation, names the phase its place is the step of, so the
-		// end is written for the step of that run's plan, whichever run the issue stands in now:
-		// the walk of the run's task, read on its scope (scopeOrNoPlan).
+		// The end uses the walk of the run's task at its own generation. A retro or
+		// merge keeps its place on that walk after the task leaves the workflow.
+		var merging []string
+		if ranPlan != nil && (row.Place.Kind == record.PlaceRetro || row.Place.Kind == record.PlaceMerge) {
+			var ok bool
+			if merging, ok = mergeSlots[key]; !ok {
+				merging, err = e.mergeSlotsAsStood(ctx, tx, stood, ranPlan)
+				if err != nil {
+					return err
+				}
+				mergeSlots[key] = merging
+			}
+		}
 		stood.Generation = row.Generation
-		ran, onPlan := scopeOrNoPlan(stood, ranPlan, row.Place.Task)
-		stood, w := ran.issue, ran.walk
+		w, onPlan := walkOfRunEnd(stood.Key, ranPlan, row.Place.Task, merging)
 		stood.Hold = nil
 		var onWalk bool
 		if onPlan {
@@ -431,6 +427,21 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 	return nil
 }
 
+// walkOfRunEnd reads the walk of the run that ends. A planned step needs no
+// merge slots; a retro or merge uses the slots the run holds.
+func walkOfRunEnd(key string, stored *record.StoredPlan, task string, merging []string) (Walk, bool) {
+	if stored == nil {
+		return todaysWalk(), true
+	}
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		return Walk{}, false
+	}
+	return walkOfTask(key, stored, row, merging), true
+}
+
+const offWalkEndLine = "workflow: a run on no step of the walk of its run is ended"
+
 // endOffWalk ends row, an open run that is over and whose place no step of the walk of its own
 // generation holds: the plan rows that named its step are gone, as the way back of a rollback
 // drops them while a task's step runs, so no standing names its step, and endStep, which writes
@@ -448,7 +459,7 @@ func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.IssueStep
 	if err != nil || !ended {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a run on no step of the walk of its run is ended", "issue", row.Issue, "generation", row.Generation,
+	e.logOnCommit(ctx, offWalkEndLine, "issue", row.Issue, "generation", row.Generation,
 		"task", row.Place.Task, "kind", row.Place.Kind, "place", row.Place.Place, "result", end.Result,
 		"reason", "no step of the walk of its run holds its place: the plan rows that named its step are gone")
 	return nil
@@ -497,10 +508,16 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 		return true, nil
 	}
 	s, onPlan := scopeOrNoPlan(now, stored, run.place.Task)
-	view, w := s.issue, s.walk
 	if !onPlan {
 		return true, nil
 	}
+	if run.place.Kind == record.PlaceMerge {
+		var err error
+		if s, err = e.scopeAtRecordedMerge(ctx, tx, s); err != nil {
+			return false, err
+		}
+	}
+	view, w := s.issue, s.walk
 	if step, ok := standingStep(w, view); !ok || step.place != run.place {
 		return true, nil
 	}

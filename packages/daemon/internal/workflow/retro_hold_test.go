@@ -2,10 +2,13 @@ package workflow
 
 import (
 	"bytes"
+	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,7 +25,7 @@ const heldParentChild = "LEGION-209"
 // rules for ending a child, as the pr-merged notice does. retroHeldStarts is the sentence every
 // retro-held notice ends its own words with.
 const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
-	"A parent is accepted only once no issue beneath it is still in the workflow. Run each one to done, or end it. " + retroHeldStarts + " " +
+	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 	record.StatusNotTakenYet + " " + record.EndChildRule
 
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).
@@ -77,16 +80,16 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 }
 
 // A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
-// the workflow. A parent is accepted only once no issue beneath it is still in the workflow, so
-// Legion holds it before its retro: issues.phase held, from retro for its children, its task held
-// at the retro's place for its children, with no slot
-// and no retro started, its owner told once in a retro-held notice naming the child. The child's
-// leave is the last one, so the hold ends, the parent stands in retro, its Dispatch status is
-// written retro, and the implementer starts the retro once, at a raised entry, with the task the
-// approval would have started it with; a task held with the parent, as the upgrade to the release
-// that holds a task leaves it, runs again at its retro. The control is the same parent with no
-// child, which moves into its retro at the approval with no hold. The twin is an issue with no plan
-// rows, which walks today's line: its approval takes it to accepting, and the child's leave
+// the workflow. A parent is accepted only once no issue beneath it has work still to happen
+// (record.WorkBeneath), so Legion holds it before its retro: issues.phase held, from retro for
+// its children, its task held at the retro's place for its children, with no slot and no retro
+// started, its owner told once in a retro-held notice naming the child. The child's leave is the
+// last one, so the hold ends, the parent stands in retro, its Dispatch status is written retro,
+// and the implementer starts the retro once, at a raised entry, with the task the approval would
+// have started it with; a task held with the parent, as the upgrade to the release that holds a
+// task leaves it, runs again at its retro with no held step. The control is the same parent with
+// no child, which moves into its retro at the approval with no hold. The twin is an issue with no
+// plan rows, which walks today's line: its approval takes it to accepting, and the child's leave
 // changes nothing of it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
@@ -293,7 +296,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	const movedBack = "LEGION-208 moved back from merging, and Legion holds it before its retro while "
 	beneath := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
 		"these issues beneath it are still in the workflow: LEGION-209. " +
-		"A parent is accepted only once no issue beneath it is still in the workflow. Run each one to done, or end it. " + retroHeldStarts + " " +
+		"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath}) {
 		t.Fatalf("the retro-held notices after the move back = %+v, want %+v", got, []record.Notice{beneath})
@@ -535,5 +538,56 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	}
 	if starts[0].Task != control[0].Task {
 		t.Fatalf("the held retro's task = %q, want the task the pass into the retro starts it with: %q", starts[0].Task, control[0].Task)
+	}
+}
+
+// A version taken while a plan's one task is held at its retro for the issue's children
+// (record.HoldForChildren), the issue held from retro with it, writes no issue row: nothing of the
+// issue's standing changes (acceptWherePastSteps). The hold its task derives and the hold the store
+// reads are one hold by what the derivation sets, the phase it is from and its reason, though the
+// store reads the moment the hold began with it (record.Hold.Since) and the derivation names none.
+// The fault it catches is the two holds compared whole, the moment's pointer among them, which
+// writes the issue again, as one the transaction wrote, at each version taken (its control).
+func TestATakenVersionOfAnIssueHeldAtItsRetroWritesNoIssue(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Retro)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atRetro})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		if err := store.HoldTask(t.Context(), tx, root.Key, root.Generation, "a", record.HoldForChildren); err != nil {
+			return err
+		}
+		held := root
+		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+		if err := store.PutIssue(t.Context(), tx, held); err != nil {
+			return err
+		}
+		return store.MarkHoldBegan(t.Context(), tx, root.Key, stepClock)
+	})
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held || got.Hold == nil || got.Hold.Since == nil {
+		t.Fatalf("premise: %s stands in %s with the hold %+v, want held, its hold read with when it began", root.Key, got.Phase, got.Hold)
+	}
+	version := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "a", " Say more.", []string{"implementer:a"}))
+	var written []string
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = record.WithIssueWrites(ctx)
+		result, err := engine.planGiven(ctx, tx, version)
+		if err == nil {
+			mustTake(t, "version 2", result)
+		}
+		written = record.IssuesWritten(ctx)
+		return err
+	})
+	if got := planStandingOf(t, pool, engine, root.Key, root.Generation).plan.Version.Version; got != 2 {
+		t.Fatalf("premise: the stored version = %d, want 2, the version taken", got)
+	}
+	if slices.Contains(written, root.Key) {
+		t.Fatalf("the issues the taken version wrote = %v, want none: %s stands held from its retro as before", written, root.Key)
+	}
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Retro || got.Hold.Reason != record.HoldForChildren {
+		t.Fatalf("%s after the version stands in %s with the hold %+v, want held from retro for its children", root.Key, got.Phase, got.Hold)
 	}
 }

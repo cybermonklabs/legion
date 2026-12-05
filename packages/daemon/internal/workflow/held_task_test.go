@@ -149,11 +149,15 @@ func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 // waits (heldReview). The ready of the reviewer's claim, up between turns with nothing pending, is
 // given no task, since no open step is the reviewer's (readyStep); and a CI settlement of the
 // issue's pull request wakes a's released implementer and not b's released reviewer
-// (settlementWakeRoles).
+// (settlementWakeRoles). A step the issue's hold does not hold takes work beside it: with a held
+// at its implementer's step, the issue held from implementing, and b at its retro, both merging,
+// b's retro is the one open step, and a promotion of the implementer starts on b (PromotedScope).
 //
 // The fault it catches is a held step read as one that takes work (its control: OpenStepsOf keeping
 // held steps, under which the ready queues the reviewer's start and the settlement wakes the
-// reviewer).
+// reviewer), and a step beside the issue's hold read as held by it (its control: TakesWork
+// answering no step while the issue holds a hold, under which no step is open and the promotion
+// reaches no task while both tasks merge).
 func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of its worker is given no task", func(t *testing.T) {
@@ -194,6 +198,28 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 		if want := []claim.Token{wakeToken(t, claim.RoleImplementer)}; !slices.Equal(woke, want) {
 			t.Fatalf("the settlement woke %v, want %v: a's implementer, and not b's reviewer, whose step is held", woke, want)
 		}
+	})
+
+	t.Run("a retro beside its issue's hold takes work", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedMergingPair(t, pool, root, stepPlace(1), atRetro, false)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().HoldTask(t.Context(), tx, root.Key, root.Generation, "a", "")
+		})
+		holdFrom(t, pool, root.Key, phase.Implementing)
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			if open := OpenStepsOf(issue); len(open) != 1 || open[0].Task != "b" || open[0].Phase != phase.Retro || open[0].Role != claim.RoleImplementer {
+				t.Errorf("the steps of %s that take work = %+v, want b's retro alone: the hold from implementing holds a's step and not b's retro (running steps %+v)",
+					issue.Key, open, issue.Running)
+			}
+			s, ok, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+			if err == nil && (!ok || s.Task() != "b") {
+				t.Errorf("a promotion of the implementer names task %q (found %t), want b, whose retro takes work", s.Task(), ok)
+			}
+			return err
+		})
 	})
 }
 

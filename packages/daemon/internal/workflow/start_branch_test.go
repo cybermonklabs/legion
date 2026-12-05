@@ -209,3 +209,64 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 		})
 	}
 }
+
+// Retry, promotion and ready can compose a new task for the first step of a next change.
+// The fault is composing that task without the failed check. The same ready at step two
+// is the control: a later step takes its own task, not the reason that opened the change.
+func TestRecomposedStartsOfANextChangesFirstStepNameItsReason(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"retry", "retry held for children", "promotion", "ready", "ready at step two"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			position, at, role := 1, phase.Implementing, claim.RoleImplementer
+			if path == "ready at step two" {
+				position, at, role = 2, phase.Testing, claim.RoleTester
+			}
+			key := "LEGION-208"
+			issue := record.Issue{Key: key, Tree: key, Repo: "acme/widgets", DefaultBranch: "main",
+				GitHubRepo: "acme/widgets", Project: "LEGION", Phase: at, Generation: 2,
+				NextChange: 2, Status: "in_progress", Rank: "U"}
+			seedIssue(t, pool, issue)
+			seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
+			seedStepsPlan(t, pool, key, issue.Generation, "implementer", "tester")
+			seedCarriedStartReason(t, pool, issue)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().MoveTask(t.Context(), tx, key, issue.Generation, "a", stepPlace(position), record.TaskRunning)
+			})
+			switch path {
+			case "retry", "retry held for children":
+				if path == "retry held for children" {
+					mirrorChild(t, pool, cwChild, key, "todo", 1)
+				}
+				onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					_, err := engine.retryPhase(ctx, tx, s, "An operator requested a retry.", true)
+					return err
+				})
+				if path == "retry held for children" {
+					returnsFromChildren(t, pool, engine, key)
+				}
+			case "promotion":
+				onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					_, err := engine.StartPromotedWorker(ctx, tx, s, role, false)
+					return err
+				})
+			default:
+				seedPhaseWorker(t, pool, key, role, "")
+				applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: key, Role: role, Launch: 2})
+			}
+			starts := roleStartsOf(t, pool, key, role)
+			if len(starts) != 1 {
+				t.Fatalf("%s queued %d starts of %s, want one", path, len(starts), role)
+			}
+			want := 1
+			if position == 2 {
+				want = 0
+			}
+			if got := strings.Count(starts[0].Task, startReasonCheck); got != want {
+				t.Errorf("%s task names %s %d times, want %d: %q", path, startReasonCheck, got, want, starts[0].Task)
+			}
+		})
+	}
+}

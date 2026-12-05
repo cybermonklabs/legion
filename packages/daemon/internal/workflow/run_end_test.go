@@ -174,3 +174,21 @@ func TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers(t *testing.T) {
 	}
 	assertEnd(t, end, "merge", 0, 3, "stopped", nil)
 }
+
+// Parking ends a running retro on its original walk. Reading the current merge set
+// after the task leaves wrongly sends the end through the fallback for missing plan rows.
+func TestParkingEndsTheRetroOnTheWalkOfTheTaskThatLeft(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-209"
+	r := newRetroRig(t)
+	assertNoOffWalkEnd := r.watchOffWalkEnds(t)
+	r.root(t, phase.Implementing)
+	r.member(t, key, "LEGION-208", phase.Admitted, 43)
+	r.runTo(t, key, phase.Retro)
+	r.person(t, key, "backlog")
+	assertNoOffWalkEnd("the park")
+	start, end := runOf(stepWrites(t, r.pool, key), "retro", 0)
+	if !isEnd(end) || end.ID != start.ID || resultOf(end) != string(ResultStopped) {
+		t.Fatalf("the retro after parking: start %+v, end %+v; want one stopped end on its start's record", start, end)
+	}
+}

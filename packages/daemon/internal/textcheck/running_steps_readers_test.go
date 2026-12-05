@@ -68,8 +68,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
+	{file: "internal/record/project.go", fn: "acceptedAncestorHolding"}: {calls: 1, tests: []string{
+		"TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
-	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:    {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
+	{file: "internal/record/record.go", fn: "PhaseHolds"}: {calls: 1, tests: []string{
+		"TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted", "TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom"}},
+	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}: {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
 		"TestAnIssueReadsEachOfItsRunningSteps", "TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},
 	{file: "internal/record/store.go", fn: "WorkingRoles"}: {calls: 1, tests: []string{
@@ -93,9 +97,11 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent"}},
 	{file: "internal/workflow/idle.go", fn: "IdleOpenSteps"}:   {calls: 1, tests: []string{"TestTheIdleReleaseTakesNoClaimOfARunningStep"}},
 	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}: {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
-	// The running steps of the issue a leave writes: those the move of its last task left, read
-	// fresh by that move (moveTask), none for a task moved to done or left.
-	{file: "internal/workflow/linger.go", fn: "Engine.endTaskWithLeave"}: {calls: 2, tests: []string{"TestTheTaskPlaceAndThePhaseMoveInOneWrite"}},
+	// The running steps of the issue a leave writes, and those the end of a next change with no pull
+	// request writes: the ones the move of its last task left (to done at a leave, to verifying at the
+	// change's end), read fresh by that move (moveTask), none for a task moved to done or left.
+	{file: "internal/workflow/linger.go", fn: "Engine.endTasks"}: {calls: 2, tests: []string{
+		"TestTheTaskPlaceAndThePhaseMoveInOneWrite", "TestAChangeWithNoPullRequestEndsWhenItsCheckPasses"}},
 	// The task whose running step a role's agent holds, whose pull request a merge forward or a
 	// conflict notice owed to that agent, or holding it, is read on (agentTask: holdSentWorker,
 	// askAgain, owedAskClause, conflictNoticesAtLaunch).
@@ -105,6 +111,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// and a retry of its hold starts again, whatever other task works a step of the same phase.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
 		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
+	// The running step at its merge of the task whose pull request a queue removal or a merge
+	// state's read names, which a hold of its issue from merging holds (MergingAt, Issue.HoldsStep).
+	{file: "internal/workflow/pullrequest.go", fn: "taskMergingAt"}: {calls: 1, tests: []string{
+		"TestAMergeHeldWithItsIssueIsNoMergeTheWorkflowWorks", "TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
 	// The running steps of the task whose branch the settled pull request is on, where its copy
@@ -114,12 +124,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask"}},
 	// The readers that turn a fact into a task's scope: the step of a completion's agent
 	// (completionScope), the step of a worker's move back (backwardScope), the first running step
-	// of the role for a fact that names no agent (scopeOfRole), and the open step of the role a
+	// of the role for a fact that names no agent (scopeOfRoleOn), and the open step of the role a
 	// promotion starts (PromotedScope, OpenStepsOf).
 	{file: "internal/workflow/scope.go", fn: "Engine.completionScope"}: {calls: 1, tests: []string{
 		"TestACompletionOfAPhaseTheWaitStoppedIsRefused", "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}: {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
-	{file: "internal/workflow/scope.go", fn: "Engine.scopeOfRole"}: {calls: 1, tests: []string{
+	{file: "internal/workflow/scope.go", fn: "scopeOfRoleOn"}: {calls: 1, tests: []string{
 		"TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest", "TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn",
 		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.PromotedScope"}: {calls: 1, tests: []string{"TestAPromotionStartsEachRunningStepOfAMember"}},

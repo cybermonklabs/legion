@@ -241,15 +241,16 @@ func (r issueRecords) pullRequest() *record.PullRequest {
 
 // implementing is the running step at implementing of the task the per-issue read judges, and
 // whether that task stands there: for an issue whose plan holds any count of tasks, one among them,
-// that task's running step there, unheld (record.Issue.RunningAt), and a held task, which waits on
-// its owner, has none; for an issue with no plan rows, the zero step, where the issue stands in
+// that task's running step there that no hold holds (record.Issue.RunningAt, HoldsStep), and a held
+// task, which waits on its owner, has none, nor has a task whose step a hold of the issue from
+// implementing holds; for an issue with no plan rows, the zero step, where the issue stands in
 // implementing.
 func (r issueRecords) implementing() (record.RunningStep, bool) {
 	if !r.planned {
 		return record.RunningStep{}, r.issue.Phase == phase.Implementing
 	}
 	steps := r.issue.RunningAt(phase.Implementing)
-	at := slices.IndexFunc(steps, func(step record.RunningStep) bool { return step.Task == r.task && !step.Held })
+	at := slices.IndexFunc(steps, func(step record.RunningStep) bool { return step.Task == r.task && !r.issue.HoldsStep(step) })
 	if at < 0 {
 		return record.RunningStep{}, false
 	}

@@ -1,8 +1,7 @@
 package workflow
 
 import (
-	"reflect"
-	"slices"
+	"context"
 	"strings"
 	"testing"
 
@@ -10,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -53,64 +51,84 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 	return words
 }
 
-// A version that moves the merge away from a running task is refused: of tasks a, done, and c,
-// which needs a and so is the task that merges, running at its implementer's step, a version that
-// adds d, which needs c, would make d the task that merges and end c's line at its last step. It is
-// refused with the one reason of c, which names d, and writes nothing: the plan holds no d, and a
-// and c stand as they stood. The same holds while c is held at its step, which is read as a running
-// task. The twin: while a runs and c waits, the same version is taken, and d waits for c.
+// A later plan can add a need on a task at a working step. The task ends at its last step
+// without a retro, and the dependent task starts. The first task keeps its branch and pull
+// request; the issue's merge pull request is the dependent task's once it has one.
 //
-// The fault it catches is a version that gives the merge of a running task to another task (its
-// control: compareVersion comparing only the blocks of the running tasks, under which the version
-// is taken), and a refusal of the version whatever the state of the task that merges (the twin).
-func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
+// The control refuses any new need on a running task that merges, including c at its step.
+func TestAVersionThatAddsANeedOnATaskAtAStepIsTaken(t *testing.T) {
 	t.Parallel()
-	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
-		keyed(t, "d", "", []string{"tester:d"}, "c")}
-	for _, held := range []bool{false, true} {
-		t.Run(map[bool]string{false: "c runs", true: "c is held"}[held], func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Implementing)
-			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-			if held {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().HoldTask(t.Context(), tx, root.Key, root.Generation, "c", "")
-				})
-			}
-			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "c")
+		return err
+	})
+	branch := tasksOf(t, pool, engine, root.Key)["c"].Branch
+	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 41, Branch: branch, Base: "main", State: record.PullRequestOpen})
 
-			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
+	mustTake(t, "the version that adds d, needing the running c", applyFacts(t, pool, engine)("version-2",
+		laterVersion(t, root.Key, root.Generation, 2,
+			keyed(t, "c", "", []string{"implementer:c"}), keyed(t, "d", "", []string{"tester:d"}, "c"))))
 
-			want := intake.PlanRefused([]plan.Refusal{{Task: "c", Reason: "task c is running and is the task that merges, and this version makes task d need it, " +
-				"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it."}})
-			if !reflect.DeepEqual(result.Refusal, want) {
-				t.Fatalf("the version that adds d, needing the running c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "d", record.TaskWaiting, record.TaskPlace{})
+	checkPRs := func(wantMerge int) {
+		t.Helper()
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			pr, err := engine.store.PullRequestOfTask(ctx, tx, issue.Key, "c")
+			if err != nil {
+				return err
 			}
-			if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
-				!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
-				t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
-					after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
+			if pr == nil || pr.Number != 41 || pr.Branch != branch {
+				t.Fatalf("task c's pull request = %+v, want #41 on %s", pr, branch)
 			}
+			merge, err := engine.store.MergePullRequestRow(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if wantMerge == 0 && merge != nil || wantMerge != 0 && (merge == nil || merge.Number != wantMerge || merge.Task != "d") {
+				t.Fatalf("merge pull request = %+v, want number %d (0 means none)", merge, wantMerge)
+			}
+			return nil
 		})
 	}
-	t.Run("the twin: c waits", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
-		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskWaiting})
+	checkPRs(0)
 
-		mustTake(t, "the version that adds d while c waits", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...)))
+	taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+	stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+	tasks := tasksIn(stored)
+	assertTask(t, tasks, "c", record.TaskDone, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
+	if id, ok := stored.TaskOfBranch(root.Key, branch); !ok || id != "c" || tasks["c"].Branch != branch {
+		t.Fatalf("branch %q maps to task %q (%t), want c with its branch unchanged", branch, id, ok)
+	}
+	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Number: 42, Branch: tasks["d"].Branch, Base: "main", State: record.PullRequestOpen})
+	checkPRs(42)
+}
 
-		tasks := tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
-		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
-		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-	})
+// A later plan can add a need on a task that has not started, without starting either task
+// before its needs are done.
+func TestAVersionThatAddsANeedOnAWaitingTaskIsTaken(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskWaiting})
+	blocks := []plan.Task{
+		keyed(t, "a", "", []string{"implementer:a"}),
+		keyed(t, "c", "", []string{"implementer:c"}, "a"),
+		keyed(t, "d", "", []string{"tester:d"}, "c"),
+	}
+	mustTake(t, "the version that adds d while c waits", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...)))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
+	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 }
 
 func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
@@ -167,23 +185,5 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
 	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
 		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
-	}
-}
-
-func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Retro)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
-	result := applyFacts(t, pool, engine)("new-dependent", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "c", "Do c.", []string{"implementer:c"}),
-		keyed(t, "d", "", []string{"tester:d"}, "c")))
-	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, "task c") || !strings.Contains(result.Refusal.Message, "task d") {
-		t.Fatalf("the version returned %+v, want a refusal naming c and d", result.Refusal)
-	}
-	if _, ok := tasksOf(t, pool, engine, root.Key)["d"]; ok {
-		t.Fatal("refused plan added task d")
 	}
 }

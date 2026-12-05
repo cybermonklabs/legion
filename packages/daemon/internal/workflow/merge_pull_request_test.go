@@ -4,11 +4,13 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -54,7 +56,7 @@ func mergingTasks(t *testing.T) mergingIssue {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: child.Key, Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209",
 		HeadSHA: "head-a", MergeSHA: "merge-43", Failing: []string{}})
 	b := record.PullRequest{State: record.PullRequestOpen, Issue: child.Key, Repo: "sjawhar/legion", Number: 45, Branch: "legion/LEGION-209.b",
-		HeadSHA: "head-b", Failing: []string{}}
+		Base: child.DefaultBranch, HeadSHA: "head-b", Failing: []string{}}
 	seedPR(t, pool, b)
 	return mergingIssue{pool: pool, engine: returnEngine(), b: b}
 }
@@ -96,16 +98,39 @@ func (m mergingIssue) assertMerging(t *testing.T) {
 	}
 }
 
-// assertClosedOnB fails unless LEGION-209 closed as merged on b's merge: it is done, b is done at
-// its merge, and its production check is on #45 at merge-45.
+// assertClosedOnB fails unless LEGION-209 took b's merge as its own and closes only on its checks:
+// it stands in verifying, b is done at its merge, its merge snapshot names #45 at merge-45, and no
+// production check is open yet, since the check opens at a read of the checks after the entry
+// (openCheckAtRead); a read of the checks opens it on #45 at merge-45, and once it passes, the next
+// read closes the issue.
 func (m mergingIssue) assertClosedOnB(t *testing.T) {
 	t.Helper()
-	if got := issueAt(t, m.pool, "LEGION-209"); got != phase.Done {
-		t.Fatalf("LEGION-209 stands in %s once #45 merged, want done", got)
+	const key = "LEGION-209"
+	if got := issueAt(t, m.pool, key); got != phase.Verifying {
+		t.Fatalf("%s stands in %s once #45 merged, want verifying", key, got)
+	}
+	issue := issueOf(t, m.pool, m.engine, key)
+	if issue.Merge.Number != 45 || issue.Merge.SHA != "merge-45" {
+		t.Fatalf("merge snapshot = %+v, want #45 at merge-45", issue.Merge)
 	}
 	assertTask(t, tasksOf(t, m.pool, m.engine, "LEGION-209"), "b", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
-	if check := productionCheck(t, m.pool, "LEGION-209"); check == nil || check.Number != 45 || check.MergeSHA != "merge-45" {
+	if check := productionCheck(t, m.pool, key); check != nil {
+		t.Fatalf("%s has the production check %+v at its entry into verifying, want none before a read", key, check)
+	}
+	apply := applyFacts(t, m.pool, m.engine)
+	answer := answerOf(key, nil, passing("c-after", "merge-45"))
+	mustTake(t, "read checks of b's merge", apply("checks-of-b", intake.CloseChecksRead{Issue: key,
+		Generation: issue.Generation, ReadAt: stepClock.Add(time.Minute), Answer: &answer}))
+	check := productionCheck(t, m.pool, key)
+	if check == nil || check.Number != 45 || check.MergeSHA != "merge-45" {
 		t.Fatalf("the production check of LEGION-209 = %+v, want one on #45 at merge-45, the merging task's pull request", check)
+	}
+	mustTake(t, "pass b's production check", apply("b-check-passed",
+		intake.CheckReport{Issue: key, Look: check.Looks, OpenedAt: check.OpenedAt, Verdict: "pass"}))
+	mustTake(t, "read after b's production check passes", apply("read-after-b", intake.CloseChecksRead{Issue: key,
+		Generation: issue.Generation, ReadAt: stepClock.Add(2 * time.Minute), Answer: &answer}))
+	if got := issueAt(t, m.pool, key); got != phase.Done {
+		t.Fatalf("%s stands in %s once #45's checks pass, want done", key, got)
 	}
 }
 
@@ -116,18 +141,17 @@ func (m mergingIssue) assertClosedOnB(t *testing.T) {
 // reads the issue's merge through one reader, while #45 is open and, where the first read leaves
 // the record as it was, again once #45 merges:
 //   - PhaseFinished: the phase is not finished, and is once #45 merges.
-//   - sweepMerged, the boot's sweep of merged issues: it closes nothing, and the issue stands in
-//     merging, b at its merge, with no production check; once #45 merges it closes the issue as
-//     merged on b's merge: the issue is done, b is done at its merge, its leave closes its claims
-//     but the checking role's, and the production check it opens is on #45 and its merge commit.
+//   - sweepMerged, the boot's sweep of merged issues: it takes no merge, and the issue stands in
+//     merging, b at its merge, with no production check; once #45 merges it takes b's merge as the
+//     issue's: the issue waits in verifying, b is done at its merge, and the merge snapshot names
+//     #45 and its merge commit; a read of the checks opens the production check on #45 and its
+//     merge commit, and once that check passes the issue closes and its leave retires its claims.
 //   - cutoverStoppedMerger: the released merger of the issue, whose row holds a READY head, is one
 //     the cutover left stopped on its open pull request, and is not once #45 merges.
 //   - leave: a person's done closes the issue with no production check, and the architect is told
 //     its pull request #45 is open.
 //   - openCheckIfMerged, on the pull request a leave reads for it (openCheckOfMerge): no
 //     production check opens, and once #45 merges one opens on #45.
-//   - closeAwaitingMerge: the departure of an issue beneath it closes nothing, and once #45 merges
-//     it closes the issue as merged on b's merge.
 //   - unfinishedHandOvers: under a root a person parked, the issue is handed over as one holding an
 //     open pull request, and is not once #45 merges.
 //   - mergeCanLand: after its tree's linger closed, the merge can still land, and cannot once #45
@@ -171,8 +195,8 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			merged: func(t *testing.T, m mergingIssue) {
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) error { return m.engine.sweepMerged(ctx, tx) })
 				m.assertClosedOnB(t)
-				if closed := superviseRequests(t, m.pool, "issue_close"); closed["LEGION-209/implementer"] != 1 || closed["LEGION-209/tester"] != 0 {
-					t.Fatalf("issue_close rows %v, want the implementer's and none for the tester, which works the production check of a merged close", closed)
+				if closed := superviseRequests(t, m.pool, "issue_close"); closed["LEGION-209/implementer"] != 1 || closed["LEGION-209/tester"] != 1 {
+					t.Fatalf("issue_close rows %v, want implementer and tester retired after the checks pass", closed)
 				}
 			},
 		},
@@ -223,21 +247,6 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 				if check := productionCheck(t, m.pool, "LEGION-209"); check == nil || check.Number != 45 || check.MergeSHA != "merge-45" {
 					t.Fatalf("the production check of LEGION-209 = %+v, want one on #45 at merge-45", check)
 				}
-			},
-		},
-		{
-			reader: "closeAwaitingMerge",
-			open: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return m.engine.closeAwaitingMerge(ctx, tx, child)
-				})
-				m.assertMerging(t)
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return m.engine.closeAwaitingMerge(ctx, tx, child)
-				})
-				m.assertClosedOnB(t)
 			},
 		},
 		{

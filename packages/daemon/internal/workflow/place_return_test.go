@@ -159,7 +159,11 @@ func TestAReturnToTheSecondOfTwoStepsOfStepStartsItsRole(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
+		moved, err := engine.ReturnFromChildren(ctx, tx, *issue)
+		if err == nil && !moved {
+			t.Errorf("the pass left %s waiting, want it taken back", waiting.Key)
+		}
+		return err
 	})
 
 	assertWalksAt(t, pool, engine, waiting.Key, phase.Step, stepPlace(3))

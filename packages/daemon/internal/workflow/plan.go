@@ -134,7 +134,11 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		return e.tellNotTaken(ctx, tx, issue, group, append(earlier, owners...))
 	}
-	if stored == nil {
+	// A next change runs the steps of the plan its owner gives for it, and never the last plan
+	// again by itself (D7, B09): the owner's newest plan of another generation is the plan of the
+	// work that merged, so a generation that is a next change (record.OnNextChange) takes it not,
+	// and with no plan of its own it runs the project's default steps.
+	if stored == nil && !record.OnNextChange(issue) {
 		if stored, err = record.OwnersNewestPlan(ctx, e.store, tx, issue); err != nil {
 			return err
 		}
@@ -350,13 +354,18 @@ func listed(words []string, conjunction string) string {
 // (admit's readmit), so that run never leaves admitted, after the carry has written its plan rows
 // (record.Store.CarryPlan). A record key that is no issue key writes nothing (recordsSteps), and
 // reads no walk.
+// A carry with several merging tasks writes no plan node from a single task's walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	s, err := e.mergingScope(ctx, tx, issue)
+	s, ok, err := e.mergingScope(ctx, tx, issue)
 	if err != nil {
 		return err
+	}
+	if !ok {
+		e.logNoTask(ctx, issue, "no task to write the carried plan from")
+		return nil
 	}
 	return e.writePlanOn(ctx, tx, issue, s.walk)
 }

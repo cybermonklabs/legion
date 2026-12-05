@@ -9,15 +9,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // planGiven is the plan an owner gave with register_plan, stored at the generation the route gave
 // it at: the issue's own, or 0 for an issue the daemon had not recorded, whose plan waits there for
-// the issue's first step. It has three parts, each its own function: the judgement of the version
-// (versionRefusal), its write (writeVersion), and what the write starts on a recorded issue
-// (afterVersion). Each refusal writes nothing. intake.ApplyFact runs this for every give, whatever
+// the issue's first step. It judges the version (versionRefusal), writes it (writeVersion),
+// starts any ready work (afterVersion), ends waits on its approval if the version makes a retro
+// or merge the acceptance (acceptWherePastSteps), and closes if no unfinished task is left
+// (leaveWhereDone). A refusal writes nothing. intake.ApplyFact runs this for every give, whatever
 // its id's mark, so a give is judged against the store as this transaction reads it: a version
 // refused while its task ran is taken when given again after stop_task, the owner's plan given
 // again at the generation the record holds meets the rules of a later version there, and a version
@@ -49,7 +51,109 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if err != nil || !given.recorded {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.afterVersion(ctx, tx, fact, given, written)
+	if err := e.afterVersion(ctx, tx, fact, given, written); err != nil {
+		return intake.Result{}, err
+	}
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil || issue.Phase == phase.Done {
+		return intake.Result{}, err
+	}
+	stored, err := e.store.Plan(ctx, tx, fact.Issue, issue.Generation)
+	if err != nil || stored == nil || len(stored.Tasks) == 0 {
+		return intake.Result{}, err
+	}
+	if err := e.acceptWherePastSteps(ctx, tx, *issue, stored); err != nil {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.leaveWhereDone(ctx, tx, *issue, stored)
+}
+
+// acceptWherePastSteps records the standing a version can change without moving a running task
+// or releasing a hold. If a retro or merge is now the acceptance, no later entry is needed to
+// end the waits on the issue's approval.
+func (e *Engine) acceptWherePastSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
+	i := slices.IndexFunc(stored.Tasks, func(row record.PlanTask) bool {
+		return row.State.RunningOrHeld() && row.Place.AfterSteps()
+	})
+	if i < 0 {
+		return nil
+	}
+	row := stored.Tasks[i]
+	s := scopeOfRow(issue, stored, row, stored.Merging())
+	if !acceptsIssue(s) {
+		return nil
+	}
+	walks := walksOf(issue.Key, stored)
+	at, hold := derivedStanding(issue, walks, heldBeforeOver(walks))
+	if issue.Phase != at || !sameHold(issue.Hold, hold) {
+		// Use the aggregate as the old standing, so putStanding writes the new status too.
+		s.issue = issue
+		if _, err := e.putStanding(ctx, tx, &s, at, hold, stored); err != nil {
+			return err
+		}
+	}
+	acceptedAt := record.PhaseAt(s.walk.Line, row.Place, row.State)
+	return e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, acceptedAt))
+}
+
+// sameHold says whether a and b, each nil for none, are one hold by what the derivation of an
+// issue's standing sets (derivedStanding, record.TaskStanding): the phase it is from and its
+// reason. The moment it began (record.Hold.Since) is the store's, which the derivation names none of.
+func sameHold(a, b *record.Hold) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.From == b.From && a.Reason == b.Reason
+}
+
+// leaveWhereDone runs when a plan version leaves only finished tasks. It takes the issue into
+// verifying if a done task holds its own merge, and closes the issue as done otherwise.
+// It ends waits on the issue's approval request, since no later retro can end them.
+func (e *Engine) leaveWhereDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
+	if issue.Phase == phase.Verifying || !otherTasksFinished(stored, "") {
+		return nil
+	}
+	merged, pr, ok, err := e.doneTaskOfMerge(ctx, tx, issue, stored)
+	if err != nil {
+		return err
+	}
+	if ok {
+		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, phase.Verifying)); err != nil {
+			return err
+		}
+		return e.enterVerifying(ctx, tx, merged, TriggerPullRequestMerged, record.PhaseRow{}, pr)
+	}
+	s := scopeOfRow(issue, stored, stored.Tasks[0], stored.Merging())
+	status := PhaseStatus(phase.Done)
+	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+		return err
+	}
+	s.issue.Status = status
+	at, hold := tasksStandingOn(s, stored)
+	closed, err := e.putStanding(ctx, tx, &s, at, hold, stored)
+	if err != nil {
+		return err
+	}
+	if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, phase.Done)); err != nil {
+		return err
+	}
+	return e.leave(ctx, tx, closed, "done")
+}
+
+// doneTaskOfMerge returns the done task at the issue's recorded merge and that pull request.
+func (e *Engine) doneTaskOfMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (TaskScope, *record.PullRequest, bool, error) {
+	if !issue.Merge.Merged() {
+		return TaskScope{}, nil, false, nil
+	}
+	pr, err := e.pullRequestRow(ctx, tx, issue.Merge.Repo, issue.Merge.Number)
+	if err != nil || !record.IssueMerged(pr) || pr.Issue != issue.Key {
+		return TaskScope{}, nil, false, err
+	}
+	task, ok := stored.TaskOf(pr.Task)
+	if !ok || task.State != record.TaskDone || task.Place.Kind != record.PlaceMerge {
+		return TaskScope{}, nil, false, nil
+	}
+	return scopeOfRow(issue, stored, task, []string{task.Task}), pr, true, nil
 }
 
 // addGiver adds fact's giver to the givers of held, the version in force that fact gives again
@@ -132,11 +236,12 @@ func (g givenVersion) retakesDefault() bool {
 // so is a version below it (laterVersionRefusal). Whatever the plan's count of tasks, a task the
 // version adds waits, and each task it changes or removes must wait or be stopped, but for a
 // running task whose text alone it changes, which it takes (plan.RunningChange): every other change
-// of a running task, a held one among them, is refused, one reason for each, and so is a version
-// that moves the merge away from a running task (mergeMovedFromRunning) and any change of a task
-// that is done or left the workflow. A refusal of one task refuses the version whole, so a version
-// that changes the text of one running task and the steps of another writes nothing. A plan given
-// in a lingering tree is refused too, the version in force among them.
+// of a running task, a held one among them, is refused, as is any change of a task that is done
+// or left the workflow. A change elsewhere in the plan may change whether a task's work merges,
+// but not once its retro or merge starts or is held, nor if it would leave a done task to merge
+// work it did not merge (mergeChangeRefusals). A refusal of one task refuses the version whole,
+// so a version that changes the text of one running task and the steps of another writes nothing.
+// A plan given in a lingering tree is refused too, the version in force among them.
 //
 // A recorded issue whose group runs the project's default steps (groupOf, takesNoPlan) takes one
 // kind of version from its owner: a later version that changes nothing but the text of a running
@@ -249,7 +354,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
+	running, err = e.mergeChangeRefusals(ctx, tx, fact, given.stored, running)
+	if err != nil {
+		return nil, err
+	}
 	if given.issue != nil {
 		moved, err := e.startedBasesMoved(*given.issue, fact, *given, running)
 		if err != nil {
@@ -263,37 +371,36 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return nil, nil
 }
 
-// mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
-// stored that merges (record.StoredPlan.MergingTask, the one task no task needs) while that task
-// runs or is held, read as a running task as compareVersion reads it: next keeps that task and
-// makes another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That
-// task started as the task that merges: its line ends at its retro and its merge (plan.Line,
-// Walk.Merges), and it took the issue's own branch at its first start, whose pull request is the
-// issue's merge (record.StoredPlan.TaskOfBranch); the version would end its line at its last step
-// and give the merge to a task that started on none of that. A task that waits, and a stopped
-// task that starts again, start on whatever the plan in force gives them then (startReady,
-// startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
-// refused, the reasons compareVersion gives already, names that task (a change of it beyond its
-// text, plan.RunningChange), so no task is named twice.
-func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	merging, ok := stored.MergingTask()
-	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
-		return nil
-	}
-	if task, _ := stored.TaskOf(merging); !task.State.RunningOrHeld() {
-		return nil
-	}
-	var needers []string
-	for _, task := range next.Tasks {
-		if slices.Contains(task.Needs, merging) {
-			needers = append(needers, task.ID)
+// mergeChangeRefusals adds refusals where a version changes whether a task merges by itself.
+// A step can end on the new line; a retro or merge that runs, waits for its agent, or is held
+// cannot. A done task cannot start a merge it never made. Tasks already refused for a block
+// change keep that reason alone.
+func (e *Engine) mergeChangeRefusals(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, refused []plan.Refusal) ([]plan.Refusal, error) {
+	was, will := stored.Merging(), plan.Merging(fact.Plan.Tasks)
+	var prs []record.PullRequest
+	var readPRs bool
+	for _, task := range stored.Tasks {
+		mergedByOldPlan, mergesByNewPlan := slices.Contains(was, task.Task), slices.Contains(will, task.Task)
+		if mergedByOldPlan == mergesByNewPlan || slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
+			continue
+		}
+		switch {
+		case task.State.RunningOrHeld() && task.Place.AfterSteps():
+			refused = append(refused, intake.MergeOfStartedActChanged(task.Task, task.Place.Kind))
+		case task.State == record.TaskDone && mergesByNewPlan:
+			if !readPRs {
+				var err error
+				if prs, err = e.store.TaskPullRequestRows(ctx, tx, fact.Issue); err != nil {
+					return nil, err
+				}
+				readPRs = true
+			}
+			if !record.WorkMerged(task.Task, prs) {
+				refused = append(refused, intake.DoneTaskWouldMerge(task.Task))
+			}
 		}
 	}
-	if len(needers) == 0 {
-		return nil
-	}
-	slices.Sort(needers)
-	return []plan.Refusal{intake.MergeMovedFromRunningTask(merging, needers)}
+	return refused, nil
 }
 
 // startedBasesMoved compares the version's pull request bases without writing it.

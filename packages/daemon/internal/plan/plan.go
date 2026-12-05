@@ -313,11 +313,9 @@ func (p Plan) WriterOf(task string) Giver {
 	return ""
 }
 
-// Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, so
-// step for a role the deployment defines, then Legion's own retro and merge where the task
-// merges, which no plan names. The work of an issue merges once, at the end of the one task no
-// task needs (Sinks), so that task alone has a retro and a merge, and a task another task needs is
-// done at its last step.
+// Line is the phases a task walks: the phase each step runs as (RunsAs), in order, including
+// step for a role the deployment defines. Where the task merges (Merging), the line ends with
+// Legion's own retro and merge, which no plan names. Other tasks end at their last step.
 func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {

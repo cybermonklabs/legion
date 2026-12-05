@@ -235,7 +235,7 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+		s, _, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
 		if err != nil {
 			return err
 		}
@@ -339,7 +339,7 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 			seedPhase(t, pool, merger)
 
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				s, err := engine.PromotedScope(t.Context(), tx, issue, claim.RoleMerger)
+				s, _, err := engine.PromotedScope(t.Context(), tx, issue, claim.RoleMerger)
 				if err != nil {
 					return err
 				}
@@ -434,7 +434,7 @@ func phaseResumeTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 	if err != nil || issue == nil {
 		t.Fatalf("read %s for its resume task: the record holds it %t, error %v", key, issue != nil, err)
 	}
-	s, err := engine.PromotedScope(ctx, tx, *issue, RoleFor(issue.Phase))
+	s, _, err := engine.PromotedScope(ctx, tx, *issue, RoleFor(issue.Phase))
 	if err != nil {
 		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
 	}

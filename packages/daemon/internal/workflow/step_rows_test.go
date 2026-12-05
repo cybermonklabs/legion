@@ -157,7 +157,7 @@ func raisedRow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, ac
 func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) (engineRow, routeRow record.PhaseRow) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		s, err := engine.standingScope(ctx, tx, issue)
+		s, _, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
@@ -244,7 +244,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		})
 		entered(t, pool, engine, root.Key, claim.RoleTester, stepPlace(2), "the tester's promotion", func() {
 			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleTester)
+				s, _, err := engine.PromotedScope(ctx, tx, issue, claim.RoleTester)
 				if err != nil {
 					return err
 				}
@@ -320,7 +320,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 			var before record.PhaseRow
 			raised := raisedRow(t, pool, root.Key, claim.RoleTester, func() {
 				onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					s, err := engine.standingScope(ctx, tx, issue)
+					s, _, err := engine.standingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
@@ -374,7 +374,7 @@ func TestTheClearOfAHandoffAnswersTheRowItLeaves(t *testing.T) {
 	} {
 		var left record.PhaseRow
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
+			s, _, err := engine.standingScope(ctx, tx, issue)
 			if err != nil {
 				return err
 			}

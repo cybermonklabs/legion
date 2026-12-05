@@ -15,11 +15,10 @@ import (
 // booted is the daemon's boot (intake.DaemonBooted). It does three things, in this order.
 //
 // First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
-// pull request already merged is one the migration moved out of production_check, and the merge
-// that would have closed it will never come again, so the boot closes it as the merge would have
-// (closeMerged) — unless an issue beneath it is still in the workflow, which leaves it where it
-// is to close when the last of them leaves (leave's closeAwaitingMerge), so the deploy suspends no
-// running child under a mass of lingers.
+// pull request already merged is one a release before left there, and the merge will never come
+// again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
+// where its close waits for the issues beneath it and its checks, and no running child is
+// suspended under a mass of lingers. Each issue in verifying is then read again and judged.
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
@@ -154,8 +153,9 @@ type phaseOwners struct {
 // tree: a root that arrived from another tree carries one while the tree of its own has still to
 // be opened (record.KeepsSlot).
 // A phase its own terminating fact has already met is given no owner either (PhaseFinished): a
-// merged root stands in merging for as long as the rest of its tree runs, and resuming its merger
-// there would hand it the same phase again at every boot, for days.
+// root whose pull request merged into another issue's branch stands in merging, since that merge
+// moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and resuming
+// its merger there would hand it the same phase again at every boot, for days.
 // The owner of admitted and of accepting is an architect and no phase worker, so no issue in
 // either is given one. On a root it is the root's own architect, which admission starts with the
 // tree. On a child it is the architect that owns it: its own while that claim holds its role,
@@ -226,7 +226,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 				continue
 			}
 			answered = append(answered, token)
-			run, err := e.store.RoleRun(ctx, tx, token, issue.Key, step.Role, issue.Generation)
+			run, err := e.store.RoleRun(ctx, tx, token, issue, step.Role)
 			if err != nil {
 				return phaseOwners{}, err
 			}
@@ -281,15 +281,17 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 	return false, e.started(ctx, tx, owner.scope, owner.role, resume, 0, startMarks{resumeTask: true, ruleResume: true, reasserts: true})
 }
 
-// sweepMerged closes every issue of the project that awaits a merge GitHub already reported
-// (booted): the merge of the pull request of its task that merges
-// (record.Store.MergePullRequestRow), whose close is that task's (pullRequestScope), so a merged
-// pull request of another task of its plan closes nothing. Each is re-read before its close: a
-// child's close may have closed the merged issues above it (closeAwaitingMerge), and a root's close
-// lingers the tree its children then close under. A root whose tree still runs is left where it
-// stands by closeMerged, which owns that rule, and the sweep tells nobody of the wait: a restart
-// must not repeat the architect's notice, and a root can now wait for days across many boots.
-// The sweep skips merges into the branches of other issues' pull requests.
+// sweepMerged takes at most one recorded own merge per issue that stands in or is held from
+// merging (mergedPullRequestForClose), which that merge's task takes as the merge's apply does
+// (closeMerged): a release before left such an issue in merging, waiting for the issues beneath
+// it, and the boot moves it on, the last merge into verifying, whose close waits for those issues
+// as a term (closeMerged; D16, door 4). An issue it moves into verifying is told close-waits once,
+// at that move. With the boot fact lock held, it rereads each listed issue and checks that it
+// still awaits its merge. Earlier closes can change an issue or whether its tree lingers. It skips
+// merges into another issue's branch and tasks no longer at their merge. Then it rereads the
+// project and judges issues in verifying (judgeEachVerifying), without repeating notices for waits
+// they already entered: a read whose row a restart stopped runs again as the durable row it is,
+// and one queued where none stands answers a read the release before never made.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -299,13 +301,6 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if !awaitsMerge(listed) {
 			continue
 		}
-		pr, err := e.store.MergePullRequestRow(ctx, tx, listed.Key)
-		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-			if err != nil {
-				return err
-			}
-			continue
-		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
 		if err != nil || issue == nil || !awaitsMerge(*issue) {
 			if err != nil {
@@ -313,22 +308,22 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		if pr.MergedIntoIssueBase {
-			continue
-		}
-		s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
+		s, pr, err := e.mergedPullRequestForClose(ctx, tx, *issue)
 		if err != nil {
 			return err
 		}
-		waiting, err := e.closeMerged(ctx, tx, s, pr)
-		if err != nil {
-			return err
-		}
-		if len(waiting) > 0 {
+		if pr == nil {
 			continue
 		}
-		e.logOnCommit(ctx, "workflow: the boot closes an issue whose pull request merged before the upgrade", "issue", issue.Key,
+		if err := e.closeMerged(ctx, tx, s, pr); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,
 			"tree", issue.Tree, "pullRequest", pr.Number, "phase", issue.Phase)
 	}
-	return nil
+	issues, err = e.store.Issues(ctx, tx)
+	if err != nil {
+		return err
+	}
+	return e.judgeEachVerifying(ctx, tx, issues)
 }

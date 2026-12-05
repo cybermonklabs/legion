@@ -65,15 +65,109 @@ func putProductionCheck(t *testing.T, pool *store.Pool, records record.Store, ch
 
 func readProductionCheck(t *testing.T, pool *store.Pool, records record.Store, issue string) record.ProductionCheck {
 	t.Helper()
+	return readCheckOpenedAt(t, pool, records, record.ProductionCheck{Issue: issue})
+}
+
+// readCheckOpenedAt reads the named check, or the newest row for a fixture that supplies no opening.
+func readCheckOpenedAt(t *testing.T, pool *store.Pool, records record.Store, want record.ProductionCheck) record.ProductionCheck {
+	t.Helper()
 	var check *record.ProductionCheck
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		check, err = records.ProductionCheck(context.Background(), tx, issue)
+		if want.OpenedAt.IsZero() {
+			check, err = records.NewestProductionCheck(ctx, tx, want.Issue)
+		} else {
+			check, err = records.ProductionCheckAt(ctx, tx, want.Issue, want.OpenedAt)
+		}
 		return err
 	}); err != nil || check == nil {
-		t.Fatalf("read production check of %s = %v, %v", issue, check, err)
+		t.Fatalf("read check of %s at %s = %+v, %v", want.Issue, want.OpenedAt, check, err)
 	}
 	return *check
+}
+
+func twoOpenChecks(t *testing.T, pool *store.Pool, records record.Store, root record.Issue, first record.ProductionCheck) record.ProductionCheck {
+	t.Helper()
+	second := openCheck(root, "f00dfeed")
+	second.OpenedAt = first.OpenedAt.Add(time.Minute)
+	second.Number++
+	second.Generation = root.Generation
+	putProductionCheck(t, pool, records, first)
+	putProductionCheck(t, pool, records, second)
+	return second
+}
+
+func TestTheBoundRowOfTheFirstOfTwoChecksStartsItsLastLook(t *testing.T) {
+	t.Parallel()
+	pool, records, root := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	first := openCheck(root, "first")
+	first.Generation, first.LookOpen, first.BoundAt = root.Generation, false, time.Now().Add(-time.Minute)
+	second := twoOpenChecks(t, pool, records, root, first)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	row := mustOutboxRow(t, root.Key, record.CheckBound{OpenedAt: first.OpenedAt}, time.Now())
+	row.ID = 62
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCheckOpenedAt(t, pool, records, first); !got.Last || !got.LookOpen || got.Looks != 2 {
+		t.Fatalf("first check = %+v, want its second and last look open", got)
+	}
+	if got := readCheckOpenedAt(t, pool, records, second); got.Last || !got.LookOpen || got.Looks != 1 {
+		t.Fatalf("second check = %+v, want its first look unchanged", got)
+	}
+}
+
+func TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen(t *testing.T) {
+	t.Parallel()
+	pool, records, root := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	first := openCheck(root, "first")
+	first.Generation = root.Generation
+	second := twoOpenChecks(t, pool, records, root, first)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now}
+	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: first.Role, Generation: root.Generation,
+		CheckLook: 1, CheckOpenedAt: first.OpenedAt, LookID: first.CurrentLookID(), Task: "Production check of " + root.Key}, time.Now())
+	start.ID = 58
+	if err := runner.execute(t.Context(), start); err != nil {
+		t.Fatal(err)
+	}
+	if got := machine.Claim(); got.LastStartRow != 58 || len(rt.CallsOf("Resume")) != 1 {
+		t.Fatalf("implementer after start = %s with last start %d and %d resumes, want one resume from row 58", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+	}
+	if got := readCheckOpenedAt(t, pool, records, second); !got.LookOpen || got.Looks != 1 {
+		t.Fatalf("second check = %+v, want its first look unchanged", got)
+	}
+}
+
+func TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook(t *testing.T) {
+	t.Parallel()
+	pool, records, root := isolatedOutboxPool(t), record.NewStore(), checkRoot()
+	putOutboxIssue(t, pool, records, root)
+	first := openCheck(root, "first")
+	first.Generation = root.Generation
+	second := twoOpenChecks(t, pool, records, root, first)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, handlers: []intake.Handler{engine}, log: quietLogger(), now: time.Now}
+	for i, check := range []record.ProductionCheck{first, second} {
+		row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, time.Now())
+		row.ID = int64(61 + i)
+		if err := runner.execute(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+		if got := readCheckOpenedAt(t, pool, records, check); got.LookOpen || !got.Open() {
+			t.Fatalf("after look bound: %+v, want only the look ended", got)
+		}
+		if i == 0 {
+			if got := readCheckOpenedAt(t, pool, records, second); !got.LookOpen {
+				t.Fatalf("first bound ended the second look: %+v", got)
+			}
+		}
+	}
 }
 
 // suspendedImplementer is issue's implementer as the close or the linger left it: suspended by the
@@ -289,6 +383,38 @@ func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 	}
 	if check := readProductionCheck(t, pool, records, root.Key); !check.Open() || !check.LookOpen {
 		t.Fatalf("the check after the refused start = %+v, want untouched, its look ending at its own bound", check)
+	}
+}
+
+// A check start of an issue waiting in verifying runs its look: the issue is in the workflow, so
+// RunsAgain is what decides it, and RunsAgain is false in verifying (record.RunsAgain). This is the
+// row checkLookHolds gates, and the one place the difference between RunsAgain and InWorkflow is
+// visible: under InWorkflow alone the issue would read as running again and the row would finish
+// without acting, so the looks of every waiting issue would stop. The workflow package cannot see
+// it, since its tests read the check and the start row inside the fact and never run this row.
+func TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	root := checkRoot()
+	root.Phase, root.Status, root.LingerUntil = phase.Verifying, workflow.PhaseStatus(phase.Verifying), nil
+	putOutboxIssue(t, pool, records, root)
+	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+
+	row := checkStart(t, root, 1)
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("check start of an issue in verifying = %v, want the implementer started", err)
+	}
+	if got := machine.Claim(); got.LastStartRow != row.ID || len(rt.CallsOf("Resume")) != 1 {
+		t.Fatalf("implementer after the look's start = %s with last start %d and %d resumes, want it resumed by row %d: a look runs while its issue waits for its checks",
+			got.State, got.LastStartRow, len(rt.CallsOf("Resume")), row.ID)
+	}
+	after := readIssue(t, pool, root.Key)
+	if after == nil || after.Phase != phase.Verifying {
+		t.Fatalf("%s after the look's start = %+v, want it left waiting in verifying", root.Key, after)
 	}
 }
 

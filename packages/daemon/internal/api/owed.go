@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -115,7 +116,11 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Token)
+	var openedAt *time.Time
+	if look := c.ServingCheck(); look.Look > 0 {
+		openedAt = &look.OpenedAt
+	}
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Token, openedAt)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -214,7 +219,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     record.Issue.RunningAt), the tree does not linger,
 //     where a completion moves nothing, and the phase is not merging with its pull request
 //     merged (record.MergedInMerging), which is what finishes merging (workflow.PhaseFinished)
-//     while a merged root stands in merging until the rest of its tree leaves. So a role whose
+//     until the merge moves the issue on to verifying (closeMerged), or for good where the merge
+//     went into another issue's branch, which moves nothing (record.PullRequest.MergedIntoIssueBase). So a role whose
 //     phase has ended owes nothing, whatever it was handed: the issue moved to another role's
 //     phase, to one no role works (awaiting_person, awaiting_children, done, held), or its tree
 //     closed. A merger in merging whose pull request is not merged owes the merge, since the
