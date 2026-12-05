@@ -6,7 +6,7 @@ Where it says to ask a person, a child's own architect sends the question to the
 ## Retro's result
 
 Retro's output is in `skill://legion-retro`, steps 3 to 5.
-When it reports that it cannot compute, read or write the pull request body, it is still in its phase:
+When it reports it cannot compute, read or write the pull request body, it is still in its phase:
 answer it on its role topic from the deployment instructions, or open a `dispatch ask` naming the missing instruction.
 
 ## Accepting
@@ -14,11 +14,11 @@ answer it on its role topic from the deployment instructions, or open a `dispatc
 Only a task whose steps name `acceptance:owner` enters `accepting`.
 Read, against the goal, every check and every requirement:
 
-1. where a tester step comes before your acceptance, the tester's handoff: `dispatch handoff-read --issue <issue> --phase test`;
+1. where a tester step comes before yours, the tester's handoff: `dispatch handoff-read --issue <issue> --phase test`;
 
-2. `dispatch results --issue <issue>`, the results recorded against the issue's checks: whether a pass stands for each `before_merge` check at the head the step before your acceptance passed;
+2. `dispatch results --issue <issue>`, the results recorded against the issue's checks: whether a pass stands for each `before_merge` check at the head the step before yours passed;
 
-3. where a reviewer step comes before your acceptance, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
+3. where a reviewer step comes before yours, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
 
 4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
@@ -32,14 +32,14 @@ If no tester step and no reviewer step comes before acceptance, decide each `bef
 
 - A `catch-up` naming an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
 
-- `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath still in the workflow: run each to done, and sign off again.
+- `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath in the workflow, `verifying` aside: run each to done, then sign off.
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
   Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.
   Accept only once it is resolved, or carries the controller's reply (`Filed dispatch://` or `Not filed:`):
   a closed issue hides its open questions from the controller.
 
-- No `after_merge` result is asked here; the production check records it after the close.
+- No `after_merge` result is asked here; the production check records it after the merge.
 
 ## The last round
 
@@ -50,8 +50,8 @@ a `default_branch` check needs the default branch.
 A criterion proven on a deployed system is proven after that child's deploy, as the repository's deploy skill says.
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
-Until those children close, leave the issue in `accepting`.
-Then start the last round: `request_backward_move` to `testing` where a tester step precedes your acceptance, else to `reviewing` where a reviewer step does, its reason naming the closed children and the parent's checks that need their code.
+Until those children close, leave it in `accepting`.
+Then start the last round: `request_backward_move` to `testing` where a tester step precedes yours, else to `reviewing` where a reviewer step does, its reason naming the closed children and the parent's checks that need their code.
 The tester sizes that round like any other; a reviewer's reason has it run those checks on the head merged with the base tip in its own checkout, push that merge nowhere and record each result at the head with that base commit.
 If no tester step and no reviewer step comes before acceptance, send the parent to `implementing` only for the merge with the base tip, and decide those checks at the merged head.
 Except on that route, the last round merges the base only on a trigger every pull request has: GitHub reads it `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it; the implementer then merges the base.
@@ -84,7 +84,7 @@ When the merger reports:
 
 ## A conflicting head
 
-A head that conflicts with its base keeps the issue in its phase.
+A head that conflicts with its base keeps its issue's phase.
 Until the task's last step has run, the daemon asks the implementer to merge the base forward only when the next step needs a mergeable head (*The daemon's ask* in `skill://legion-worker/references/conflicts-and-rewrites.md`).
 A conflict it does not act on yet is recorded: the task's steps go on at that head, and a reviewer step's approval of it ends its review round.
 Once every step has run, in `retro` or in `accepting` with no step after yours, the conflict waits, so accept the head as any other; once the issue enters `merging` the daemon asks the merger to merge the base forward,
@@ -101,7 +101,7 @@ The implementer resolves every thread; when GitHub refuses one, act as acceptanc
 
 ## The close
 
-The merge closes the issue (`done`).
+The merge puts the issue in `verifying`, and the daemon closes it (`done`) once each check passes.
 A root's close lingers the tree for `linger_hours`.
 
 ## Hand-over at a root's linger
