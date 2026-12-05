@@ -100,7 +100,7 @@ export function VersionView({
   // Where a `#id` in this version's text resolves: the document it is a version of, whose
   // latest version's question blocks declare the asks it names, as the server reads them.
   const textSource = useMemo(
-    () => textSourceOf("artifact", artifactId, issueKey),
+    () => textSourceOf("artifact", artifactId, issueKey, artifactId),
     [artifactId, issueKey]
   );
   const followReference = useReferenceClick();

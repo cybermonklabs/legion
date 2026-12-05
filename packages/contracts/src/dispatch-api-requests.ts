@@ -101,6 +101,10 @@ export type ArtifactVersionContent = ArtifactVersionText | ArtifactVersionBlob;
  * comment's or a message's author last edited it, and `deleted_at` with `deleted_by` the mark of
  * one its author deleted, whose `first_line` the cleared body leaves absent; each is absent on a
  * post that stands unedited, on every other kind, and from a Dispatch older than the fields.
+ * `question_document` is the document a `#id` in an ask's, a comment's or a message's
+ * `first_line` resolves against for the caller (`refs.ScopeOf`): its id, or null where that text
+ * belongs to no document for them. It is absent on a document or a block candidate, whose text is
+ * no such record's, and from a Dispatch older than the field.
  */
 export interface IDCandidate {
   readonly kind: "ask" | "comment" | "message" | "artifact" | "block";
@@ -113,6 +117,7 @@ export interface IDCandidate {
   readonly edited_at?: string;
   readonly deleted_at?: string;
   readonly deleted_by?: Actor;
+  readonly question_document?: string | null;
 }
 
 export interface DispatchServiceErrorShape {

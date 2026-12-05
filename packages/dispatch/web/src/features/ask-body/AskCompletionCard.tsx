@@ -127,7 +127,7 @@ export function AskEditHistory({
                 <div className={`font-medium ${tones.ink}`}>
                   {renderText({
                     markdown: edit.previous.question,
-                    source: textSourceOf("ask", ask.id, ask.issue_key),
+                    source: textSourceOf("ask", ask.id, ask.issue_key, ask.question_document),
                     surface: "ask-edit-history",
                     tree: edit.previous.question_tree,
                   })}
@@ -137,7 +137,7 @@ export function AskEditHistory({
                   palette={palette}
                   renderText={renderText}
                   selected={[]}
-                  source={textSourceOf("ask", ask.id, ask.issue_key)}
+                  source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
                 />
                 <p className="mt-1">
                   {`${ASK_RECORD_WORDS.reworded_by} `}
@@ -155,14 +155,16 @@ export function AskEditHistory({
 
 /** Earlier answers to an ask whose answer was changed, oldest first. Every text here is the
  *  ask's own (`refs.ScopeOf`), answer and question alike, so each is drawn as a record of that
- *  ask. A chosen option's label is drawn from the tree the answer carries beside it
- *  (`selected_trees`), which is the label's own whether or not the ask still holds that option.
- *  It draws in the answered record's palette (`palette`). */
+ *  ask, against the document the ask's read named (`questionDocument`). A chosen option's label
+ *  is drawn from the tree the answer carries beside it (`selected_trees`), which is the label's
+ *  own whether or not the ask still holds that option. It draws in the answered record's palette
+ *  (`palette`). */
 export function AskAnswerHistory({
   answers,
   askId,
   issue,
   palette = "main",
+  questionDocument,
   renderText,
 }: {
   answers: AskAnswerWithTrees[];
@@ -170,6 +172,8 @@ export function AskAnswerHistory({
   /** The issue the ask is on, none for a project document's ask. */
   issue: string | null;
   palette?: AskPalette;
+  /** The ask's `TextSource.document`, as its read named it (`question_document`). */
+  questionDocument: string | null | undefined;
   renderText: AskTextRenderer;
 }): ReactNode {
   const earlier = answers.slice(0, -1);
@@ -203,7 +207,7 @@ export function AskAnswerHistory({
                             text of that server's answers. */}
                         {renderText({
                           markdown: label,
-                          source: textSourceOf("ask", askId, issue),
+                          source: textSourceOf("ask", askId, issue, questionDocument),
                           surface: "earlier-chosen-option",
                           tree: previous.selected_trees?.[index],
                           variant: "inline",
@@ -216,7 +220,7 @@ export function AskAnswerHistory({
                   ? null
                   : renderText({
                       markdown: previous.text,
-                      source: textSourceOf("ask", askId, issue),
+                      source: textSourceOf("ask", askId, issue, questionDocument),
                       surface: "ask-answer-history",
                       tree: previous.text_tree,
                     })}
@@ -344,7 +348,7 @@ function AnsweredAsk({
             <div className={`font-medium ${tones.answeredInk}`}>
               {renderText({
                 markdown: ask.question,
-                source: textSourceOf("ask", ask.id, ask.issue_key),
+                source: textSourceOf("ask", ask.id, ask.issue_key, ask.question_document),
                 surface: "answered-ask",
                 tree: ask.question_tree,
               })}
@@ -367,7 +371,7 @@ function AnsweredAsk({
             palette={palette}
             renderText={renderText}
             selected={chosen}
-            source={textSourceOf("ask", ask.id, ask.issue_key)}
+            source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
           />
           {otherText !== null && otherText !== "" ? (
             <div className="mt-2">
@@ -375,7 +379,7 @@ function AnsweredAsk({
               <div className="mt-1">
                 {renderText({
                   markdown: otherText,
-                  source: textSourceOf("ask", ask.id, ask.issue_key),
+                  source: textSourceOf("ask", ask.id, ask.issue_key, ask.question_document),
                   surface: "answered-ask",
                   tree: answer?.text_tree,
                 })}
@@ -385,7 +389,7 @@ function AnsweredAsk({
             <div className="mt-1">
               {renderText({
                 markdown: answer.text,
-                source: textSourceOf("ask", ask.id, ask.issue_key),
+                source: textSourceOf("ask", ask.id, ask.issue_key, ask.question_document),
                 surface: "answered-ask",
                 tree: answer.text_tree,
               })}
@@ -397,6 +401,7 @@ function AnsweredAsk({
           askId={ask.id}
           issue={ask.issue_key}
           palette={palette}
+          questionDocument={ask.question_document}
           renderText={renderText}
         />
         {onChangeAnswer === undefined ? null : (
@@ -465,7 +470,7 @@ function ResolvedAsk({
                   -{" "}
                   {renderText({
                     markdown: reason,
-                    source: textSourceOf("ask", ask.id, ask.issue_key),
+                    source: textSourceOf("ask", ask.id, ask.issue_key, ask.question_document),
                     surface: "resolved-ask",
                     tree: ask.resolution.reason_tree,
                     variant: "inline",
@@ -479,7 +484,7 @@ function ResolvedAsk({
             <div className={`font-medium ${tones.ink}`}>
               {renderText({
                 markdown: ask.question,
-                source: textSourceOf("ask", ask.id, ask.issue_key),
+                source: textSourceOf("ask", ask.id, ask.issue_key, ask.question_document),
                 surface: "resolved-ask",
                 tree: ask.question_tree,
               })}
@@ -495,7 +500,7 @@ function ResolvedAsk({
             palette={palette}
             renderText={renderText}
             selected={[]}
-            source={textSourceOf("ask", ask.id, ask.issue_key)}
+            source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
           />
           <AskEditHistory
             agentNames={agentNames}

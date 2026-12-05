@@ -203,13 +203,14 @@ function ResultOption({
   // for keeps its own word and draws no icon, rather than borrowing another kind's.
   const kind = searchResultKind(result.kind);
   // The hit's snippet is the record's own text, cut: the row names the record (`result.id`), the
-  // kind it was indexed under, which is what a `#id` in it resolves against, and the issue it is
-  // on, its owner. A kind that names no reference source - a project, an agent - answers none
-  // (`textSourceKind`).
+  // kind it was indexed under, the issue it is on, its owner, and the document a `#id` in it
+  // resolves against for this reader, which the hit names (`question_document`). A kind that
+  // names no reference source - a project, an agent - answers none (`textSourceKind`).
   const record = textSourceOf(
     textSourceKind(result.kind),
     result.id,
-    result.owner.kind === "issue" ? result.owner.key : undefined
+    result.owner.kind === "issue" ? result.owner.key : undefined,
+    result.question_document
   );
   // A delete takes the post's windows with its body, so a deleted post is no hit once the
   // delete commits. The mark is the backstop for a hit of one all the same, whose snippet is

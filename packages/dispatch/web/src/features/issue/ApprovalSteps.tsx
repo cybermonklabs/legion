@@ -194,7 +194,12 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
     reason === null ? null : (
       <MarkdownBody
         markdown={reason}
-        source={textSourceOf("artifact", entry.document?.id, entry.document?.issue_key)}
+        source={textSourceOf(
+          "artifact",
+          entry.document?.id,
+          entry.document?.issue_key,
+          entry.document?.id
+        )}
         surface="approval-review-reason"
         tree={approval.reason_tree}
         variant="inline"

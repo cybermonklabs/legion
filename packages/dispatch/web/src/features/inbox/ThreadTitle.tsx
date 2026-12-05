@@ -33,7 +33,12 @@ export function ThreadLine({
   return deleted === null ? (
     <PlainText
       markdown={thread.subject}
-      source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
+      source={textSourceOf(
+        textSourceKind(thread.kind),
+        thread.thread_id,
+        thread.issue?.key,
+        thread.question_document
+      )}
       surface="inbox-thread-title"
       tree={thread.subject_tree}
     >
@@ -117,7 +122,12 @@ export function ThreadTitle({
         fullTitle
         lines={1}
         markdown={thread.subject}
-        source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
+        source={textSourceOf(
+          textSourceKind(thread.kind),
+          thread.thread_id,
+          thread.issue?.key,
+          thread.question_document
+        )}
         surface="inbox-thread-title"
         tree={thread.subject_tree}
       />

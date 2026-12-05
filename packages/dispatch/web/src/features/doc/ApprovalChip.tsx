@@ -217,7 +217,7 @@ function ReviewsDialog({
                     >
                       <MarkdownBody
                         markdown={review.reason}
-                        source={textSourceOf("artifact", artifactId, issueKey)}
+                        source={textSourceOf("artifact", artifactId, issueKey, artifactId)}
                         surface="approval-review-reason"
                         tree={review.reason_tree}
                       />

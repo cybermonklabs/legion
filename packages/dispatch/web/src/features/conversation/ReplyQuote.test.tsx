@@ -4,8 +4,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
+import {
+  answerQuestionOf,
+  NAMED_ASK,
+  NAMED_DOCUMENT,
+  NAMED_QUESTION,
+} from "../../__tests__/question-answers";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { TextSource } from "../refs/text-references";
 import { passageItem, ReplyQuote } from "./ReplyQuote";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -142,5 +149,83 @@ test("a quote of a session's post names its author from the cache and reads no r
     live.unmount();
   } finally {
     listAgents.mockRestore();
+  }
+});
+
+/** The comment a passage below is quoted from, as the host's read of it holds it: `document`
+ *  is what that read named for it. */
+function parentSource(document: string | null | undefined): TextSource {
+  return { document, id: "c-parent", issue: "CORE-1", kind: "comment" };
+}
+
+/** A passage of that comment holding `#q2`, with the document the reply's read named for it. */
+function quoted(questionDocument: string | null): ComponentProps<typeof ReplyQuote>["block"] {
+  return { ...passage, question_document: questionDocument, text: "Settle #q2 first." };
+}
+
+// The reply's read names the document the passage resolves against for its reader
+// (`reply_block.question_document`), so the quote reads that document's map alone, never the
+// quoted comment's own binding, which a host that holds the comment from a live frame would
+// otherwise read.
+test("a passage the reply's read names a document for draws its #id from that map alone", async () => {
+  const answers = answerQuestionOf("comment", "c-parent");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReplyQuote
+          author={planner}
+          block={quoted(NAMED_DOCUMENT)}
+          excerpt=""
+          source={parentSource(undefined)}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector(`a[data-dispatch-ref="${NAMED_ASK}"]`)?.textContent).toBe(
+        NAMED_QUESTION
+      )
+    );
+    expect(answers.questions.mock.calls).toEqual([["artifact", NAMED_DOCUMENT]]);
+  } finally {
+    view.unmount();
+    answers.restore();
+  }
+});
+
+// A reply's read that names no document for the passage - one reserved away from the reader -
+// wins over the binding the host holds for the quoted comment, though that binding names a
+// document whose map the page already holds: the passage's `#q2` stays the words written, and
+// no map is read for it.
+test("a passage the reply's read names no document for keeps its #id over the parent's named map", async () => {
+  const answers = answerQuestionOf("comment", "c-parent");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["references", "questions", "artifact", NAMED_DOCUMENT], {
+    document: NAMED_DOCUMENT,
+    questions: [{ ask: "ask-held", block_id: "q2", reference: NAMED_ASK }],
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ReplyQuote
+          author={planner}
+          block={quoted(null)}
+          excerpt=""
+          source={parentSource(NAMED_DOCUMENT)}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.textContent).toBe("Replying to Planner's passage — Settle #q2 first.")
+    );
+    expect(view.container.querySelector("a[data-dispatch-ref]")).toBeNull();
+    expect(answers.questions).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    answers.restore();
   }
 });

@@ -258,7 +258,7 @@ function TabDecision({
   /** Whether the card takes the decision's Keep and Change: in its section, on an open issue. */
   writes: boolean;
 }): ReactNode {
-  const source = textSourceOf("artifact", documentId, issueKey);
+  const source = textSourceOf("artifact", documentId, issueKey, documentId);
   // Read once per answer of the decisions read, which is when the decision is a new object.
   const headingTree = useMemo(() => decisionHeadingTree(decision), [decision]);
   const props: DecisionCardProps = {
@@ -318,7 +318,7 @@ function OpenQuestion({
       <Link className={`text-sm ${linkText} ${linkHoverText}`} to={path}>
         <PlainText
           markdown={ask.question}
-          source={textSourceOf("ask", ask.id, issueKey)}
+          source={textSourceOf("ask", ask.id, issueKey, ask.question_document)}
           surface="issue-open-question"
           tree={ask.question_tree}
         >

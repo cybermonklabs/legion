@@ -43,7 +43,8 @@ function AskEventBody({
   event: AskEvent;
   onRendered?: () => void;
 }): ReactNode {
-  const source = textSourceOf("ask", event.payload.id, event.issue_key);
+  // The events read names the ask's document for its reader; a live frame leaves it unnamed.
+  const source = textSourceOf("ask", event.payload.id, event.issue_key, event.question_document);
   const { answer, question, options, resolution, created_at } = event.payload;
   const resolutionReason = resolution === undefined ? undefined : askResolutionReason(resolution);
   // A changed answer names the one it replaced; the first answer's event carries none. An event
@@ -226,7 +227,12 @@ export function EventBody({
           deleted={deleted}
           markdown={event.payload.body ?? ""}
           onRendered={onRendered}
-          source={textSourceOf(message ? "message" : "comment", event.payload.id, event.issue_key)}
+          source={textSourceOf(
+            message ? "message" : "comment",
+            event.payload.id,
+            event.issue_key,
+            event.question_document
+          )}
           surface="activity-event-body"
           tree={payloadTree(event, "payload.body")}
         />

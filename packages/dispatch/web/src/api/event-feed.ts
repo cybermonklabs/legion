@@ -70,10 +70,11 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 // burst - later events join the pending batch but do not extend the window.
 export const BATCH_WINDOW_MS = 100;
 
-// Only an incomplete replay refreshes the whole cache, including backlink reads but not GitHub's
-// own answers (`query-refresh.ts`). Repeated gaps share one leading/trailing throttle so a rolling
-// restart cannot refetch everything at each reconnect. Unknown event types use the scope ids in
-// their JSON instead.
+// Only an incomplete replay refreshes the whole cache, including backlink reads but neither
+// GitHub's own answers nor a source's question-map binding (`query-refresh.ts`): every
+// document's map and the reads that name each text's document are refreshed instead. Repeated
+// gaps share one leading/trailing throttle so a rolling restart cannot refetch everything at each
+// reconnect. Unknown event types use the scope ids in their JSON instead.
 // Exported for the one test that deliberately runs at the production window rather than an
 // injected one, so it reads the real number instead of keeping a copy that drifts.
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
@@ -234,7 +235,12 @@ export function useEventFeed({
         // every event after the resume it was sent (`replay_complete`: a resume the log still
         // holds): those events refresh what they changed, as any other does. A resume above a
         // reset log's head says no such thing. The scheduler excludes live-owned and GitHub
-        // queries: Dispatch events change neither. The refresh runs at the start itself, which
+        // queries, which Dispatch events change neither of, and the question-map read of
+        // each source's binding (`isSourceBindingQuery`): the reads that answered the page's
+        // texts are refreshed and name each text's document again, every document's map is
+        // refreshed with them, and a text held from a live frame or an older Dispatch's answer
+        // keeps the binding it has, so a page of many `#id` texts reads each shown document's
+        // map once rather than one binding per text. The refresh runs at the start itself, which
         // follows a reopen `reconnectDelayMs` (`api/live-socket.ts`) already spreads after a
         // dropped socket, so it waits no further: tabs a restart dropped together and Dispatch
         // does not replay in full refresh spread as well.

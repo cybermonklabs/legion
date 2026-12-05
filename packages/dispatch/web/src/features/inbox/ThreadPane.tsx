@@ -45,7 +45,12 @@ function ThreadSubject({ thread }: { thread: MyReplyRow }): ReactNode {
         deleted={deleted}
         lines={1}
         markdown={thread.subject}
-        source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
+        source={textSourceOf(
+          textSourceKind(thread.kind),
+          thread.thread_id,
+          thread.issue?.key,
+          thread.question_document
+        )}
         surface="my-reply-subject"
         tree={thread.subject_tree}
       />

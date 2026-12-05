@@ -450,7 +450,7 @@ function ApprovalBody({
       <div className={`mb-3 border-b pb-3 ${borderDefault}`} data-testid="pane-approval-question">
         <MarkdownBody
           markdown={ask.question}
-          source={textSourceOf("ask", ask.id, ask.issue_key)}
+          source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
           surface="approval-ask-question"
           tree={ask.question_tree}
         />

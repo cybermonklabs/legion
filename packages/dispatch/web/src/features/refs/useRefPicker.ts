@@ -139,7 +139,8 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
     !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
-  const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue);
+  // A hit of an ask, a comment or a message names its text's document for this reader.
+  const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue, hit.question_document);
   return tree === undefined ? { label } : { label, prose: { markdown, source, tree } };
 }
 
@@ -306,7 +307,8 @@ function blockDetail(
  *  edge's excerpt carries the block's own first words, with the tree the server read them into
  *  (`RefPickerRow.prose`). A block's record is the one its node names as its parent - its
  *  document, or the ask, comment or message it is a part of - whose document names a `#id` in
- *  it. */
+ *  it: the document itself, or the one the read names for the holder on that `parent`
+ *  (`question_document`). */
 function blockRows(
   holder: Pick<RefPickerRow, "kind" | "label">,
   address: string,
@@ -323,10 +325,12 @@ function blockRows(
     const markdown = edge.excerpt?.text ?? "";
     const tree = edge.excerpt?.text_tree;
     const parent = edge.node.parent;
+    const kind = textSourceKind(parent?.kind ?? "");
     const source = textSourceOf(
-      textSourceKind(parent?.kind ?? ""),
+      kind,
       parent?.id,
-      edge.node.issue_key
+      edge.node.issue_key,
+      kind === "artifact" ? parent?.id : parent?.question_document
     );
     return [
       {

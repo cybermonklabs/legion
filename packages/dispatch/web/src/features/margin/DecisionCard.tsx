@@ -105,7 +105,8 @@ export function DecisionCard({
   const source = textSourceOf(
     "artifact",
     item.documentId,
-    route !== undefined && "key" in route ? route.key : undefined
+    route !== undefined && "key" in route ? route.key : undefined,
+    item.documentId
   );
   // The heading's plain words name the card and word its link (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.

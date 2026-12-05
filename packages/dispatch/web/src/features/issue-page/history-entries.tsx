@@ -649,7 +649,7 @@ function Turn({
         {turn.deleted === null ? (
           <MarkdownBody
             markdown={turn.body}
-            source={textSourceOf(turn.kind, turn.id, issueKey)}
+            source={textSourceOf(turn.kind, turn.id, issueKey, turn.questionDocument)}
             surface="issue-page-history-turn"
             tree={turn.bodyTree}
           />
@@ -670,6 +670,7 @@ function Turn({
                 author: turn.author,
                 id: turn.id,
                 kind: turn.kind,
+                questionDocument: turn.questionDocument,
                 text: turn.body,
               });
             }}

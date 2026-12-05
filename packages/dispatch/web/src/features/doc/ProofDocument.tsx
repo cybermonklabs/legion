@@ -364,7 +364,7 @@ export function ProofDocument({
   // Where a `#id` in this document's text resolves: this document, whose question blocks
   // declare the asks it names (`refs.ScopeOf` of a document version is the document).
   const textSource = useMemo(
-    () => textSourceOf("artifact", artifact.id, artifact.issue_key),
+    () => textSourceOf("artifact", artifact.id, artifact.issue_key, artifact.id),
     [artifact.id, artifact.issue_key]
   );
   const followReference = useReferenceClick();

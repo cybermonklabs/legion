@@ -207,7 +207,7 @@ function DecisionControls({
   const block = useMemo(() => anchorBlock(decision), [decision]);
   const quote = useMemo(() => anchorQuote(decision), [decision]);
   const source = useMemo(
-    () => textSourceOf("artifact", documentId, issueKey),
+    () => textSourceOf("artifact", documentId, issueKey, documentId),
     [documentId, issueKey]
   );
   // The heading as plain words, which Keep and Change are named after: a write's label and a
