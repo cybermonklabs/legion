@@ -66,6 +66,19 @@ var ErrStartAtRefused = errors.New("runtime: the shim refused to start the worki
 // transport loss, it sends that operator to the wrong side of the daemon.
 var ErrIdentityUnavailable = errors.New("runtime: the role's GitHub App identity could not be minted")
 
+// ErrBranchStartMarkUnavailable is the daemon's store failing to read or to write the issue's mark
+// that its generation's start of the working copy at the branch ran (supervise's Deps.BranchStarted
+// and Deps.MarkBranchStarted): supervise's Machine.branchStarted and Machine.markBranchStarted wrap
+// it around the error each hook gave, and around nothing else. Like a lost frame it is charged
+// nothing (OutcomeBranchStartMarkUnavailable, supervise.Charges) — the mark is the daemon's own
+// record, read before the start and written after it, before the adoption and the prompt, so the
+// failure is no answer about this workspace or this agent — and the delivery waits for the next
+// hello, sweep, turn end or ready.
+//
+// It is a sentinel of its own for the reason ErrIdentityUnavailable is: reported as a transport
+// loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
+var ErrBranchStartMarkUnavailable = errors.New("runtime: the issue's mark of its start at the branch could not be read or written")
+
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
 // the write. A deadline that ends before the frame is written writes no frame. For most requests

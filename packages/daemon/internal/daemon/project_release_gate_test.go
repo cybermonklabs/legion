@@ -327,9 +327,11 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // (phase_ended) waits, as a hook's prompt does: it tells a role and wakes a released one. So do
 // the architect's notice of a run of provider errors and the ask of the update round the
 // controller's pod update opens (`pod:<pod uid>`), as every round's ask but the release's own
-// does. The reconcile of a tree's news (design_changes) and the two reads of Dispatch for a root's
-// design-gate basis and for a re-parented root (pending_basis_seed, reparent_seed) run: each tells
-// a role only through a start or a notice, which waits. The project's three state events run too
+// does. The reconcile of a tree's news (design_changes), the two reads of Dispatch for a root's
+// design-gate basis and for a re-parented root (pending_basis_seed, reparent_seed), the read of an
+// issue's checks for its close (close_read) and the read of whether a closed issue's work merged
+// (merge_read) run: each tells a role only through a start or a notice, which waits. The
+// project's three state events run too
 // (state_change, state_admission and state_boot): they publish to Dispatch
 // what it observes of the daemon and start or prompt no role, and the release's own stops write
 // state_change rows, each claim it stops a change of that claim's state, which a held row would
@@ -337,8 +339,9 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // one state lane. Both shapes of a Dispatch claim's release run (claim_release), the one a claim
 // write queues for a session it left behind among them: it
 // starts no role, and a claim the release stops keeps its session, so its stop leaves none behind.
-// The publish of the project's controller to Dispatch (project_controller_publish) and the GitHub
-// branch of a task of an issue's plan (task_branch) run: neither starts or prompts a role.
+// The publish of the project's controller to Dispatch (project_controller_publish), the write of an
+// issue's close wait onto its document (close_wait_publish) and the GitHub branch of a task of an
+// issue's plan (task_branch) run: none of them starts or prompts a role.
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -399,6 +402,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindProjectControllerPublish: {{"the publish of the project's controller", record.ProjectControllerPublish{}, false}},
 		record.OutboxKindDesignGatesPublish:       {{"an issue's design gates' publish", record.DesignGatesPublish{}, false}},
 		record.OutboxKindRoleHoldersPublish:       {{"an issue's role holders' publish", record.RoleHoldersPublish{}, false}},
+		record.OutboxKindCloseWaitPublish:         {{"the write of an issue's close wait onto its document", record.CloseWaitPublish{}, false}},
 		record.OutboxKindStepRecord:               {{"a step record's write", record.StepRecord{}, false}},
 		record.OutboxKindPlanRecord:               {{"a plan record's write", record.PlanRecord{}, false}},
 		record.OutboxKindIssueSuspend:             {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
@@ -410,6 +414,8 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindIssueBranch:              {{"an issue's branch", record.IssueBranch{}, false}},
 		record.OutboxKindTaskBranch:               {{"the branch of a task of an issue's plan", record.TaskBranch{Generation: 1, Task: "a"}, false}},
 		record.OutboxKindDesignChanges:            {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
+		record.OutboxKindCloseRead:                {{"a read of an issue's checks for its close", record.CloseRead{}, false}},
+		record.OutboxKindMergeRead:                {{"a read of whether a closed issue's work merged", record.MergeRead{}, false}},
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},

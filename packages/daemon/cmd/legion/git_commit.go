@@ -54,6 +54,17 @@ func (l gitTrailer) sameAs(held string) bool {
 // names the sub-owner.
 func gitTrailers(env map[string]string) []gitTrailer {
 	var lines []gitTrailer
+	if id := agentSession(env); id != "" {
+		lines = append(lines, gitTrailer{"Omp-Session", id})
+	}
+	if role := legionclaim.Role(env["LEGION_ROLE"]); legionclaim.IsRole(role) || role == legionclaim.RoleController {
+		lines = append(lines, gitTrailer{"Legion-Role", string(role)})
+	}
+	return lines
+}
+
+// agentSession selects the same session for commit attribution, request counts and budgets.
+func agentSession(env map[string]string) string {
 	host := env["DISPATCH_HOST"]
 	if host == "" && env["CLAUDE_CODE_CHILD_SESSION"] == "1" {
 		host = "claude"
@@ -67,13 +78,10 @@ func gitTrailers(env map[string]string) []gitTrailer {
 			id = env["CLAUDE_CODE_SESSION_ID"]
 		}
 	}
-	if legionclaim.SessionIDRule.MatchString(id) {
-		lines = append(lines, gitTrailer{"Omp-Session", id})
+	if !legionclaim.SessionIDRule.MatchString(id) {
+		return ""
 	}
-	if role := legionclaim.Role(env["LEGION_ROLE"]); legionclaim.IsRole(role) || role == legionclaim.RoleController {
-		lines = append(lines, gitTrailer{"Legion-Role", string(role)})
-	}
-	return lines
+	return id
 }
 
 // gitIntRule is a value that git 2.47.3's git_parse_int reads as an int: what strtoimax reads in

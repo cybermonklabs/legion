@@ -243,6 +243,41 @@ func TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask(t 
 	}
 }
 
+// A root's architect the project release stopped after the root's next change is started at the
+// tree's run, the generation a start of the tree's architect serves (record.Issue.GenerationOf),
+// and not at the root's own generation, which the next change raised: the outbox's generation
+// fence holds the architect's start to the tree's run and would finish a start at the root's own
+// generation without acting, leaving the claim the release stopped with no start. The root here
+// stands at generation 2 on its tree's run 1.
+func TestTheBootStartsARootArchitectTheProjectReleaseStoppedAtTheTreesRun(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := "LEGION-208"
+	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 2, TreeGeneration: 1, Status: "in_progress", Rank: "U",
+		HandedOver: true})
+	seedSlot(t, pool, record.Slot{Issue: root, Index: 0})
+	seedReleaseStopped(t, pool, root, claim.RoleArchitect, 0)
+	stored := storedIssue(t, pool, root)
+	if stored.GenerationOf("start", claim.RoleArchitect) != 1 || stored.Generation != 2 {
+		t.Fatalf("the root as stored = generation %d, tree's run %d; want 2 and 1: the case's premise", stored.Generation, stored.TreeGeneration)
+	}
+
+	if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("apply the boot: %v", err)
+	}
+
+	starts := roleStartsOf(t, pool, root, claim.RoleArchitect)
+	if len(starts) != 1 {
+		t.Fatalf("the boot left the root's architect the starts %+v, want exactly one", starts)
+	}
+	if start := starts[0]; start.Generation != 1 || start.Task != "" || start.Phase != "" || !start.RuleResume || start.NeedsSlot {
+		t.Fatalf("the boot's start of the root's architect = %+v, want one at the tree's run 1 with no task and no phase, marked ruleResume and waiting for no slot",
+			start)
+	}
+}
+
 // deliverRetroAfterClose stands for the outbox having run the start of key's retro after its
 // close, which the close queued: the start's row is gone, as the outbox deletes a row it ran.
 func deliverRetroAfterClose(t *testing.T, pool *pgxpool.Pool, key string) {

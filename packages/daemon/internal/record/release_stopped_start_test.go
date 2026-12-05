@@ -286,3 +286,85 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 		})
 	}
 }
+
+// On a tree root after its next change a start of the root's architect serves the tree's run and
+// every other start of the root serves the root's own generation (Issue.GenerationOf), and the
+// outbox's generation fence holds each start to its own role's. So EnqueueStart holds the start it
+// takes out to the generation of that start's own role, not to the caller's. The root here stands
+// at generation 3 on its tree's run 2. The architect's start at the run and a tester's start at
+// the root's own generation are each one a lane would run, so either, taken out by a start of the
+// other role, leaves its stopped claim the start the fence makes. The architect's start at an
+// earlier run, and the tester's start at the run, behind the root's own generation, are starts the
+// fence finishes without acting, so they leave none, though the second carries the generation of
+// the architect's start that takes it out.
+func TestEnqueueStartHoldsTheRowItTakesOutToItsOwnRolesGenerationOnATreeRoot(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, tc := range []struct {
+		name string
+		key  string
+		// owed, stands and generation are the role, phase and generation of the start the root
+		// owes before the call, whose role's claim the project release stopped; later and laterAt
+		// are the role and generation of the caller's start.
+		owed       claim.Role
+		stands     phase.Phase
+		generation uint64
+		later      claim.Role
+		laterAt    uint64
+		// started is whether the call leaves the owed role a start of its own.
+		started bool
+	}{
+		{name: "the architect's start at the tree's run that an implementer's takes out", key: "LEGION-341",
+			owed: claim.RoleArchitect, stands: phase.Accepting, generation: 2, later: claim.RoleImplementer, laterAt: 3, started: true},
+		{name: "a tester's start at the root's generation that the architect's takes out", key: "LEGION-342",
+			owed: claim.RoleTester, stands: phase.Testing, generation: 3, later: claim.RoleArchitect, laterAt: 2, started: true},
+		{name: "the architect's start at an earlier run", key: "LEGION-343",
+			owed: claim.RoleArchitect, stands: phase.Accepting, generation: 1, later: claim.RoleImplementer, laterAt: 3},
+		{name: "a tester's start at the tree's run, behind the root's generation", key: "LEGION-344",
+			owed: claim.RoleTester, stands: phase.Testing, generation: 2, later: claim.RoleArchitect, laterAt: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := issueFixture(tc.key)
+			root.TreeGeneration = 2
+			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.later, Generation: tc.laterAt, Phase: phase.Implementing,
+				Task: "Carry on.", Entry: 2, NeedsSlot: true}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, root))
+				stored, err := records.Issue(ctx, tx, tc.key)
+				must(t, err)
+				if stored == nil || stored.GenerationOf("start", claim.RoleArchitect) != 2 || stored.GenerationOf("start", claim.RoleTester) != 3 {
+					t.Fatalf("the root as stored = %+v, want its architect's start at the tree's run 2 and every other start at its generation 3: the case's premise", stored)
+				}
+				putSuspendedClaim(t, tx, tc.key, tc.owed, supervise.SuspendedByProjectRelease)
+				held, err := NewOutboxRow(tc.key, SuperviseRequest{Op: "start", Tree: tc.key, Role: tc.owed, Generation: tc.generation,
+					Phase: tc.stands, Task: "Carry the phase on.", Entry: 1, NeedsSlot: true}, at)
+				must(t, err)
+				must(t, records.Enqueue(ctx, tx, held))
+				row, err := NewOutboxRow(tc.key, later, at)
+				must(t, err)
+				must(t, records.EnqueueStart(ctx, tx, row))
+
+				var others []startRow
+				for _, start := range startRows(t, tx, tc.key) {
+					if !reflect.DeepEqual(start.request, later) {
+						others = append(others, start)
+					}
+				}
+				if !tc.started {
+					if len(others) != 0 {
+						t.Fatalf("the starts of %s beside the %s's = %+v, want none: the outbox's generation fence finishes the %s's start at %d without acting",
+							tc.key, tc.later, others, tc.owed, tc.generation)
+					}
+					return
+				}
+				want := ReleaseStoppedStart(tc.key, tc.owed, "", tc.generation)
+				if len(others) != 1 || !reflect.DeepEqual(others[0].request, want) {
+					t.Fatalf("the starts of %s beside the %s's = %+v, want the one start %+v: the %s's start at %d was its stopped claim's one start, current for its role",
+						tc.key, tc.later, others, want, tc.owed, tc.generation)
+				}
+			})
+		})
+	}
+}
