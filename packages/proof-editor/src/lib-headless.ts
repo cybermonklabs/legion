@@ -50,7 +50,7 @@ import { remarkReadOnlyDirectives } from './read-only-directives.js';
 import { remarkUnfitTypedBlocks } from './typed-block-drawing.js';
 import { relaxAskContentCheck } from './ask-content.js';
 import { remarkRawHtmlAsText } from './raw-html.js';
-import { mathCreatable, mathSchemas, remarkMath } from './math.js';
+import { mathCreatable, mathSchemas, remarkMath, withoutEmptyInlineMath } from './math.js';
 
 /**
  * What a single newline inside a paragraph (a CommonMark soft break) becomes. `'space'`, the
@@ -339,7 +339,7 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
   ) => string;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
-    return serializer(doc);
+    return serializer(withoutEmptyInlineMath(doc));
   };
 
   return { schema, parseMarkdown, serializeMarkdown };

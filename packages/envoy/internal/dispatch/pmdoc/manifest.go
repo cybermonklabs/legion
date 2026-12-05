@@ -454,7 +454,11 @@ func SchemaVersion() int {
 // SchemaCreatable returns R, the highest since among the elements this build may create: a build
 // whose SchemaVersion is R or more reads everything this build writes.
 func SchemaCreatable() int {
-	return active.Load().creatable
+	manifest := active.Load()
+	if createStaged.Load() {
+		return manifest.maxSince
+	}
+	return manifest.creatable
 }
 
 func creatable(element Element) bool {
@@ -485,7 +489,8 @@ func DocumentSince(doc *Node) int {
 // and each enum attribute's value. It reports whether yield never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
-		if node == nil {
+		// Known empty inline math is omitted by stored-tree reads and writes.
+		if node == nil || emptyMathInline(node) && m.nodes["math_inline"] {
 			continue
 		}
 		if typ, typed := m.types[node.Type]; typed {

@@ -93,7 +93,7 @@ import { arrowCommentPlugin } from 'proof-sdk-upstream/src/editor/plugins/arrow-
 import { findHighlightsPlugin } from 'proof-sdk-upstream/src/editor/plugins/find-highlights';
 import { markdownLinkClickPlugin } from 'proof-sdk-upstream/src/editor/plugins/markdown-link-click';
 import { mermaidCodeBlockPlugin } from './mermaid-code-block-view';
-import { mathInputPlugin, mathRemarkPlugin, mathSchemas } from './math';
+import { mathInputPlugin, mathRemarkPlugin, mathSchemas, withoutEmptyInlineMath } from './math';
 import { mathViewPlugin } from './math-view';
 import type { MermaidDrawer } from './mermaid-svg';
 import { taskCheckboxesPlugin } from 'proof-sdk-upstream/src/editor/plugins/task-checkboxes';
@@ -731,6 +731,8 @@ async function theConstruction(
     installSelfHealingParser(ctx);
     if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
     setDefaultMarkdownParser(ctx.get(parserCtx));
+    const serialize = ctx.get(serializerCtx);
+    ctx.set(serializerCtx, (doc) => serialize(withoutEmptyInlineMath(doc)));
   });
 
   const view = editor.ctx.get(editorViewCtx);

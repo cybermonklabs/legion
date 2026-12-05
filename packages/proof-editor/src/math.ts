@@ -1,4 +1,6 @@
+import { Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import { AddMarkStep } from "@milkdown/kit/prose/transform";
 import type { NodeSchema } from "@milkdown/kit/transformer";
 import { $nodeSchema, $prose, $remark } from "@milkdown/kit/utils";
 import type { Literal, Root } from "mdast";
@@ -42,6 +44,29 @@ export function mathCreatable(schema: BlockSchema | undefined): boolean {
       return node !== undefined && creatable(schema.version, node);
     })
   );
+}
+
+/** Omits erased inline formulas from a Markdown write without changing the live source editor. */
+export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
+  if (doc.isLeaf) return doc;
+  let children: ProseMirrorNode[] | undefined;
+  for (let index = 0; index < doc.childCount; index++) {
+    const child = doc.child(index);
+    const next =
+      child.type.name === "math_inline" && child.content.size === 0
+        ? null
+        : withoutEmptyInlineMath(child);
+    if (next === child) {
+      children?.push(child);
+      continue;
+    }
+    if (children === undefined) {
+      children = [];
+      for (let earlier = 0; earlier < index; earlier++) children.push(doc.child(earlier));
+    }
+    if (next !== null) children.push(next);
+  }
+  return children === undefined ? doc : doc.copy(Fragment.fromArray(children));
 }
 
 const unclosedMathInline = new WeakMap<TokenizeContext, { from: number; to: number }>();
@@ -166,13 +191,16 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
   data.toMarkdownExtensions ??= [];
   data.toMarkdownExtensions.push({
     handlers: {
-      math_inline: (node) => `$${(node as MathLiteral).value}$`,
+      math_inline: (node) => {
+        const value = (node as MathLiteral).value ?? "";
+        return value === "" ? "" : `$${value}$`;
+      },
       math_block: (node) => {
-        const value = (node as MathLiteral).value;
+        const value = (node as MathLiteral).value ?? "";
         let width = 2;
         for (const run of value.matchAll(/\$+/g)) width = Math.max(width, run[0].length + 1);
         const fence = "$".repeat(width);
-        return `${fence}\n${value}\n${fence}`;
+        return value === "" ? `${fence}\n${fence}` : `${fence}\n${value}\n${fence}`;
       },
     },
     unsafe: enabled ? [{ character: "$", inConstruct: "phrasing" }] : [],
@@ -203,6 +231,8 @@ function mathSchema(name: "math_inline" | "math_block") {
     const spec: NodeSchema = {
       group: inline ? "inline" : "block",
       inline,
+      // ProseMirror's AddMarkStep marks inline atoms, not non-leaf inline containers.
+      atom: inline,
       content: "text*",
       // Raw formula text takes no marks; surrounding marks belong to the inline node itself.
       marks: "",
@@ -226,6 +256,7 @@ function mathSchema(name: "math_inline" | "math_block") {
       toMarkdown: {
         match: (node: { type: { name: string } }) => node.type.name === name,
         runner: (state, node) => {
+          if (inline && node.content.size === 0) return;
           state.addNode(name, undefined, node.textContent);
         },
       },
@@ -241,6 +272,28 @@ export const mathInputPlugin = (schema: BlockSchema | undefined) =>
   $prose(() => {
     const enabled = mathCreatable(schema);
     return new Plugin({
+      appendTransaction(transactions, _oldState, state) {
+        if (
+          !transactions.some((tr) =>
+            tr.steps.some(
+              (step) => step instanceof AddMarkStep && step.mark.type.name === "inlineCode"
+            )
+          )
+        )
+          return null;
+        // The preset's code command still formats prose, but cannot turn a formula into code.
+        const code = state.schema.marks.inlineCode;
+        let tr: typeof state.tr | null = null;
+        state.doc.descendants((node, pos) => {
+          if (node.type.name !== "math_inline") return true;
+          if (code.isInSet(node.marks)) {
+            tr ??= state.tr;
+            tr.setNodeMarkup(pos, undefined, node.attrs, code.removeFromSet(node.marks));
+          }
+          return false;
+        });
+        return tr;
+      },
       props: {
         handleTextInput(view, from, to, text) {
           if (!enabled || text !== "$" || !view.editable) return false;

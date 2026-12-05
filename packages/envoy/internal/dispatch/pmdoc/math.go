@@ -71,7 +71,7 @@ func holdsMath(node *Node) bool {
 	if node == nil {
 		return false
 	}
-	if node.Type == "math_inline" || node.Type == "math_block" {
+	if node.Type == "math_inline" && !emptyMathInline(node) || node.Type == "math_block" {
 		return true
 	}
 	for _, child := range node.Children {
@@ -197,4 +197,8 @@ func mathSource(node *Node) string {
 		source.WriteString(child.Text)
 	}
 	return source.String()
+}
+
+func emptyMathInline(node *Node) bool {
+	return node.Type == "math_inline" && len(node.Children) == 0
 }

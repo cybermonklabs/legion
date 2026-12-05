@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { toggleMark } from "@milkdown/kit/prose/commands";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import {
@@ -117,6 +118,60 @@ test("a math edit keeps the source DOM under the caret and writes the same sourc
     },
     { blockSchema: stagedSchema }
   );
+});
+
+test("an erased inline source stays editable until the caret leaves, then saves as prose", async () => {
+  const staged = await createHeadlessProof({ blockSchema: stagedSchema });
+  for (const schema of [blockSchema, stagedSchema]) {
+    await withMarksEditor(
+      "",
+      ({ view, handle, ydoc }) => {
+        const peer = new Y.Doc();
+        try {
+          prosemirrorToYXmlFragment(
+            staged.parseMarkdown("Before $x_1$ after.\n"),
+            peer.getXmlFragment("prosemirror")
+          );
+          ydoc.transact(() => {
+            const fragment = ydoc.getXmlFragment("prosemirror");
+            fragment.delete(0, fragment.length);
+            Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+          });
+          let pos = -1;
+          view.state.doc.descendants((node, at) => {
+            if (node.type.name === "math_inline") pos = at;
+          });
+          expect(pos).toBeGreaterThan(0);
+          view.dispatch(
+            view.state.tr.setSelection(TextSelection.create(view.state.doc, pos + 1, pos + 4))
+          );
+          view.dispatch(view.state.tr.deleteSelection());
+          expect(formulas(view.state.doc)).toEqual([""]);
+          expect(view.dom.querySelector<HTMLElement>("[data-math-source]")?.hidden).toBe(false);
+          expect(handle.getMarkdown()).toBe("Before  after.\n");
+          let copied = "";
+          const slice = view.state.doc.slice(0, view.state.doc.content.size);
+          view.someProp("clipboardTextSerializer", (serialize) => {
+            copied = serialize(slice, view);
+            return true;
+          });
+          expect(copied).toBe("Before  after.\n");
+          view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+          expect(formulas(view.state.doc)).toEqual([]);
+          expect(view.state.doc.firstChild?.childCount).toBe(1);
+          expect(handle.getMarkdown()).toBe("Before  after.\n");
+        } finally {
+          peer.destroy();
+        }
+      },
+      { blockSchema: schema }
+    );
+  }
+  const empty = staged.schema.nodes.math_inline.create(null, null, [
+    staged.schema.marks.strong.create(),
+  ]);
+  const doc = staged.schema.node("doc", null, staged.schema.node("paragraph", null, empty));
+  expect(staged.serializeMarkdown(doc).trim()).toBe("");
 });
 
 test("the release parser stays off, while stored math still reads, renders and edits at N", async () => {
@@ -396,6 +451,51 @@ test("surrounding math marks survive parse, rendering, Yjs updates and mark remo
       expect(view.dom.querySelector("strong [data-math]")).not.toBeNull();
       view.dispatch(view.state.tr.insertText("+1", 7));
       expect(handle.getMarkdown()).toContain("[see $x+1$ now](https://example.com/a)");
+    },
+    { blockSchema: stagedSchema }
+  );
+});
+
+test("selection formatting marks the formula node and never its raw source", async () => {
+  await withMarksEditor(
+    "Bold me $y_2$ here.\n",
+    ({ view, handle }) => {
+      for (const [name, expected] of [
+        ["strong", "**Bold me $y_2$ here.**\n"],
+        ["emphasis", "*Bold me $y_2$ here.*\n"],
+        ["strike_through", "~~Bold me $y_2$ here.~~\n"],
+        ["link", "[Bold me $y_2$ here.](https://example.com/a)\n"],
+      ]) {
+        view.dispatch(
+          view.state.tr.setSelection(
+            TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1)
+          )
+        );
+        const type = view.state.schema.marks[name];
+        const command = toggleMark(
+          type,
+          name === "link" ? { href: "https://example.com/a" } : null
+        );
+        expect(command(view.state, view.dispatch)).toBe(true);
+        const formula = view.state.doc.firstChild?.child(1);
+        expect(formula?.marks.map((mark) => mark.type.name)).toContain(name);
+        expect(formula?.firstChild?.marks).toEqual([]);
+        expect(handle.getMarkdown()).toBe(expected);
+        expect(command(view.state, view.dispatch)).toBe(true);
+        expect(handle.getMarkdown()).toBe("Bold me $y_2$ here.\n");
+      }
+      const window = view.dom.ownerDocument.defaultView as Window & typeof globalThis;
+      const event = new window.KeyboardEvent("keydown", {
+        key: "e",
+        keyCode: 69,
+        ctrlKey: true,
+      });
+      expect(view.someProp("handleKeyDown", (handler) => handler(view, event))).toBe(true);
+      const formula = view.state.doc.firstChild?.child(1);
+      expect(formula?.type.name).toBe("math_inline");
+      expect(formula?.marks).toEqual([]);
+      expect(formula?.firstChild?.marks).toEqual([]);
+      expect(handle.getMarkdown()).toContain("$y_2$");
     },
     { blockSchema: stagedSchema }
   );

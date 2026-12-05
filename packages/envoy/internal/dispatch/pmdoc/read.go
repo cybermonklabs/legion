@@ -113,12 +113,17 @@ func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) 
 
 func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
 	var out []*Node
+	droppedMath := false
 	for _, child := range frag.Children() {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
 			n, err := readElement(c, readText, depth, copyAttrs)
 			if err != nil {
 				return nil, err
+			}
+			if emptyMathInline(n) && active.Load().nodes["math_inline"] {
+				droppedMath = true
+				continue
 			}
 			out = append(out, n)
 		case *crdt.YXmlText:
@@ -130,6 +135,9 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 		default:
 			return nil, fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
 		}
+	}
+	if droppedMath {
+		out = joinTexts(out)
 	}
 	return out, nil
 }

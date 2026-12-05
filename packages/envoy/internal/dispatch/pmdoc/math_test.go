@@ -408,3 +408,58 @@ func TestMathMarksKeepRequiredLinkSpellingAndRejectCode(t *testing.T) {
 		t.Fatalf("inline code around math is not refused: %v", err)
 	}
 }
+
+func TestMathEmptyInlineCanonicalizesStorage(t *testing.T) {
+	allow := CreateStagedForTest()
+	tree, err := Parse("Before $x_1$ after.\n")
+	if err != nil {
+		allow()
+		t.Fatal(err)
+	}
+	doc := crdt.New(crdt.WithClientID(37))
+	fragment := doc.GetXmlFragment("prosemirror")
+	doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, fragment, tree) })
+	allow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paragraph := fragment.Children()[0].(*crdt.YXmlElement)
+	formula := paragraph.Children()[1].(*crdt.YXmlElement)
+	doc.Transact(func(txn *crdt.Transaction) { formula.Delete(txn, 0, 1) })
+	got, err := Read(fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Children[0].Children) != 1 || TextContent(got) != "Before  after." {
+		t.Fatalf("an erased browser formula was not dropped with its adjacent text joined: %+v", got)
+	}
+	back, err := ReadBack(got)
+	if err != nil || !back.Equal(got) {
+		t.Fatalf("erased browser formula does not read back: %v", err)
+	}
+	older, err := UseManifestForTest(manifestAsOf(t, 14))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Read(fragment)
+	older()
+	if !errors.Is(err, ErrUnknownElement) {
+		t.Fatalf("a build that does not know math read an empty stored math node: %v", err)
+	}
+	tree.Children[0].Children[1].Children = nil
+	rendered, err := Render(tree)
+	if err != nil || rendered != "Before  after.\n" {
+		t.Fatalf("a tree write gave an erased inline formula a spelling: %q, %v", rendered, err)
+	}
+	if err := RefuseMisreadWrite(got, tree); err != nil {
+		t.Fatalf("erasing a formula is refused instead of writing its adjacent prose: %v", err)
+	}
+	doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, fragment, tree) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	paragraph = fragment.Children()[0].(*crdt.YXmlElement)
+	if len(paragraph.Children()) != 1 {
+		t.Fatal("a tree write retained the erased formula instead of one rich-text run")
+	}
+}

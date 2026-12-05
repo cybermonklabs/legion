@@ -389,8 +389,11 @@ func (r *renderer) block(n *Node, prefix string) {
 		source := mathSource(n)
 		fence := strings.Repeat("$", max(2, longestRun(source, '$')+1))
 		r.writeSyntax(fence + "\n" + prefix)
-		r.writeText(strings.ReplaceAll(source, "\n", "\n"+prefix))
-		r.writeSyntax("\n" + prefix + fence)
+		if source != "" {
+			r.writeText(strings.ReplaceAll(source, "\n", "\n"+prefix))
+			r.writeSyntax("\n" + prefix)
+		}
+		r.writeSyntax(fence)
 	case "code_block":
 		language, _ := n.Attrs["language"].(string)
 		fence := codeBlockFence(n)
@@ -1118,11 +1121,18 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 	var out []*Node
 	merged := false
 	for index, child := range children {
+		if emptyMathInline(child) {
+			if out == nil {
+				out = make([]*Node, index, len(children))
+				copy(out, children[:index])
+			}
+			continue
+		}
 		clean := writtenTree(child, childLineBreaks)
 		var previous *Node
-		if out != nil {
+		if len(out) > 0 {
 			previous = out[len(out)-1]
-		} else if index > 0 {
+		} else if out == nil && index > 0 {
 			previous = children[index-1]
 		}
 		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" && marksEqual(previous.Marks, clean.Marks)

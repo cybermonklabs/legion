@@ -1,5 +1,6 @@
 /** The staged server parses and stores math on every real host; recordings cannot prove that
  *  the editor, immutable version and streamed turn read the same source or retain previews. */
+import type { ElementHandle } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { setLiveSessions } from "./agents";
 import {
@@ -23,9 +24,10 @@ import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 const forms = fixture("math-release");
+const markdown = `${forms.markdown}\n[about $y_2$](dispatch://CORE-1) end.\n`;
 
 async function expectMath(scope: Locator): Promise<void> {
-  await expect(scope.locator('[data-math-state="ready"] math')).toHaveCount(3);
+  await expect(scope.locator('[data-math-state="ready"] math')).toHaveCount(4);
   await expect(scope.locator('[data-math-state="error"]')).toHaveCount(1);
   const error = scope.locator('[data-math-state="error"]');
   await expect(error.locator("[data-math-source]")).toBeVisible();
@@ -34,12 +36,18 @@ async function expectMath(scope: Locator): Promise<void> {
   await expect(scope).toContainText("It costs $110 a month and $20 more.");
   await expect(scope).toContainText("Escaped $5 is a price.");
   await expect(scope).toContainText("Math forms end.");
-  // The exact three ready formulas above have settled before this snapshot enumerates their sources.
+  // The exact four ready formulas above have settled before this snapshot enumerates their sources.
   for (const source of await scope.locator('[data-math-state="ready"] [data-math-source]').all()) {
     await expect(source).toBeHidden();
   }
   await expect(scope.locator("code").filter({ hasText: "$x_y$" }).first()).toBeVisible();
   await expect(scope.locator("script, iframe")).toHaveCount(0);
+  const linked = scope.locator(
+    'a:is([href="/issues/CORE-1"], [data-dispatch-href="dispatch://CORE-1"])'
+  );
+  await expect(linked.locator('[data-math-state="ready"] annotation')).toHaveText("y_2");
+  await expect(linked.getByRole("math")).toHaveCount(1);
+  await expect(linked).toContainText("about ");
 }
 
 test.skip(process.env.DISPATCH_TEST_CREATE_STAGED !== "1", "requires the staged math harness");
@@ -47,12 +55,13 @@ test.skip(process.env.DISPATCH_TEST_CREATE_STAGED !== "1", "requires the staged 
 // One row covers the editor, its immutable version and the common body renderer's real hosts.
 // The shared corpus supplies the good forms, invalid source, code and prose dollars.
 test("math draws in documents, comments, asks, messages and live turns", async ({ browser }) => {
+  const creates = process.env.DISPATCH_MATH_PAGE_CREATES === "1";
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([referenceSession]);
-  const issue = await createIssue({ project: "CORE", title: "Math reading", spec: forms.markdown });
-  const comment = await createComment(issue.key, { body: forms.markdown }, referenceAgent);
-  const message = await createMessage(issue.key, { body: forms.markdown }, referenceAgent);
-  const ask = await createAsk(issue.key, { question: forms.markdown }, referenceAgent);
+  const issue = await createIssue({ project: "CORE", title: "Math reading", spec: markdown });
+  const comment = await createComment(issue.key, { body: markdown }, referenceAgent);
+  const message = await createMessage(issue.key, { body: markdown }, referenceAgent);
+  const ask = await createAsk(issue.key, { question: markdown }, referenceAgent);
   const referenced = await createComment(
     issue.key,
     { body: "Valid $\\text{CORE-1}$ and invalid $\\text{CORE-1$.\n\nCORE-1\n" },
@@ -67,7 +76,7 @@ test("math draws in documents, comments, asks, messages and live turns", async (
           message: {
             at: 1000,
             id: "math-turn",
-            parts: [{ type: "text", text: forms.markdown }],
+            parts: [{ type: "text", text: markdown }],
             role: "assistant",
             streaming: false,
           },
@@ -104,17 +113,26 @@ test("math draws in documents, comments, asks, messages and live turns", async (
     await page.goto("/");
     await expectMath(await askCard(page, ask.id));
     await page.goto(`/agents/${SESSION_ID}/live`);
-    await expectMath(frontLiveView(page).getByTestId("agent-message-assistant"));
     const live = frontLiveView(page).getByTestId("agent-message-assistant");
-    // expectMath above awaited these previews; retain this exact DOM node to detect a redraw.
-    const drawn = await live.locator("[data-math-preview] math").first().elementHandle();
-    expect(drawn).not.toBeNull();
+    let drawn: ElementHandle<HTMLElement | SVGElement> | null = null;
+    if (creates) {
+      await expectMath(live);
+      // The previews have settled above; retain this exact node to detect a redraw.
+      drawn = await live.locator("[data-math-preview] math").first().elementHandle();
+      expect(drawn).not.toBeNull();
+    } else {
+      // Live turns carry Markdown, not a stored tree: the ordinary page must not create math.
+      await expect(live).toContainText("Inline $e^{i\\pi} + 1 = 0$ remains between prose.");
+      await expect(live.locator("[data-math]")).toHaveCount(0);
+      await expect(live.locator("pre code")).toHaveText("\\int_0^1 x^2 \\, dx\n");
+      await expect(live).toContainText("Math forms end.");
+    }
     await publishAgentStreamFrame(SESSION_ID, {
       kind: "message",
       message: {
         at: 1000,
         id: "math-turn",
-        parts: [{ type: "text", text: `${forms.markdown}\nStreaming prose grows.\n` }],
+        parts: [{ type: "text", text: `${markdown}\nStreaming prose grows.\n` }],
         role: "assistant",
         streaming: false,
       },
@@ -122,8 +140,15 @@ test("math draws in documents, comments, asks, messages and live turns", async (
       v: 1,
     });
     await expect(live).toContainText("Streaming prose grows.");
-    await expectMath(live);
-    expect(await drawn?.evaluate((node) => node.isConnected)).toBe(true);
+    if (creates) {
+      await expectMath(live);
+      expect(await drawn?.evaluate((node) => node.isConnected)).toBe(true);
+    } else {
+      await expect(live.locator("[data-math]")).toHaveCount(0);
+      await expect(live).toContainText("Inline $e^{i\\pi} + 1 = 0$ remains between prose.");
+    }
+    await live.locator('a[href="/issues/CORE-1"]').filter({ hasText: "about " }).click();
+    await expect(page).toHaveURL(/\/issues\/CORE-1(?:\?|$)/);
   } finally {
     await alice.close();
   }

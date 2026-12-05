@@ -61844,6 +61844,254 @@
     }
   },
   {
+    "name": "math-empty",
+    "markdown": "Empty display math.\n\n$$\n$$\n\n- $$\n  $$\n- Kept tight.\n\n1. $$\n   $$\n2. Kept tight.\n\n- Item\n  $$\n  $$\n\nEscaped parentheses \\(\\) are prose.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Empty display math."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "$$ $$"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$$ $$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000006"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000007"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kept tight."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000009"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000010"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$$ $$"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000011"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000012"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kept tight."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000013"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000014"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000015"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Item $$ $$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000016"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Escaped parentheses () are prose."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AUMBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQETRW1wdHkgZGlzcGxheSBtYXRoLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAEWBgQAARcFJCQgJCQoAAEWB2Jsb2NrSWQBdwhiLTAwMDAwMocBFgMLYnVsbGV0X2xpc3QHAAEeAwlsaXN0X2l0ZW0HAAEfAwlwYXJhZ3JhcGgHAAEgBgQAASEFJCQgJCQoAAEgB2Jsb2NrSWQBdwhiLTAwMDAwNSgAAR8FbGFiZWwBdwPigKIoAAEfCGxpc3RUeXBlAXcGYnVsbGV0KAABHwZzcHJlYWQBeSgAAR8HYmxvY2tJZAF3CGItMDAwMDA0hwEfAwlsaXN0X2l0ZW0HAAEsAwlwYXJhZ3JhcGgHAAEtBgQAAS4LS2VwdCB0aWdodC4oAAEtB2Jsb2NrSWQBdwhiLTAwMDAwNygAASwFbGFiZWwBdwPigKIoAAEsCGxpc3RUeXBlAXcGYnVsbGV0KAABLAZzcHJlYWQBeSgAASwHYmxvY2tJZAF3CGItMDAwMDA2KAABHgZzcHJlYWQBeSgAAR4HYmxvY2tJZAF3CGItMDAwMDAzhwEeAwxvcmRlcmVkX2xpc3QHAAFBAwlsaXN0X2l0ZW0HAAFCAwlwYXJhZ3JhcGgHAAFDBgQAAUQFJCQgJCQoAAFDB2Jsb2NrSWQBdwhiLTAwMDAxMCgAAUIFbGFiZWwBdwPigKIoAAFCCGxpc3RUeXBlAXcGYnVsbGV0KAABQgZzcHJlYWQBeSgAAUIHYmxvY2tJZAF3CGItMDAwMDA5hwFCAwlsaXN0X2l0ZW0HAAFPAwlwYXJhZ3JhcGgHAAFQBgQAAVELS2VwdCB0aWdodC4oAAFQB2Jsb2NrSWQBdwhiLTAwMDAxMigAAU8FbGFiZWwBdwPigKIoAAFPCGxpc3RUeXBlAXcGYnVsbGV0KAABTwZzcHJlYWQBeSgAAU8HYmxvY2tJZAF3CGItMDAwMDExKAABQQVvcmRlcgF9ASgAAUEGc3ByZWFkAXkoAAFBB2Jsb2NrSWQBdwhiLTAwMDAwOIcBQQMLYnVsbGV0X2xpc3QHAAFlAwlsaXN0X2l0ZW0HAAFmAwlwYXJhZ3JhcGgHAAFnBgQAAWgKSXRlbSAkJCAkJCgAAWcHYmxvY2tJZAF3CGItMDAwMDE1KAABZgVsYWJlbAF3A+KAoigAAWYIbGlzdFR5cGUBdwZidWxsZXQoAAFmBnNwcmVhZAF5KAABZgdibG9ja0lkAXcIYi0wMDAwMTQoAAFlBnNwcmVhZAF5KAABZQdibG9ja0lkAXcIYi0wMDAwMTOHAWUDCXBhcmFncmFwaAcAAXoGBAABeyFFc2NhcGVkIHBhcmVudGhlc2VzICgpIGFyZSBwcm9zZS4oAAF6B2Jsb2NrSWQBdwhiLTAwMDAxNgA=",
+    "rendered_by_milkdown": "Empty display math.\n\n$$ $$\n\n* $$ $$\n* Kept tight.\n\n1. $$ $$\n2. Kept tight.\n\n* Item $$ $$\n\nEscaped parentheses () are prose.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Empty display math."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Kept tight."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Kept tight."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Item $$ $$"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Escaped parentheses () are prose."
+        }
+      ]
+    }
+  },
+  {
     "name": "math-fences",
     "markdown": "Native delimiter boundaries.\n\n$$$$$$\n\\text{cost \\$5}+a$$b\n$$$\n\\{x_y*z\\}\n$$$$\nend\n$$$$$$$\n\nAfter delimiter boundaries.\n",
     "pm_json": {

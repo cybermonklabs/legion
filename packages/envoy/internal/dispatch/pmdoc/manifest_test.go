@@ -824,10 +824,10 @@ func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 // store here holds a made-up typed block, staged, read from this build's version and created
 // from the next, so the test holds whatever the shipped manifest stages. Until the process is
 // told, a write that puts the block into a document that holds none is refused, and once told the
-// same write is taken. The setting changes what a write may create and nothing a reader is told:
-// SchemaCreatable stays as it was. The store's installer installs the manifest again at each
-// wake, and the setting outlives that reinstall. Its restore makes the process refuse the write
-// again.
+// same write is taken. SchemaCreatable then advertises the highest since the process can write,
+// so a staged dashboard can edit through the normal fleet admission. The store's installer
+// installs the manifest again at each wake, and the setting outlives that reinstall. Its restore
+// makes the process refuse the write and advertise its ordinary creation version again.
 func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	const markdown = ":::staged{#s1}\nBody.\n:::\n"
 	built := BuiltSchemaVersion()
@@ -852,8 +852,8 @@ func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	if _, err := ParseForWrite(markdown, nil); err != nil {
 		t.Fatalf("a write of the staged block once the process is told = %v, want it taken", err)
 	}
-	if got := SchemaCreatable(); got != creatable {
-		t.Errorf("SchemaCreatable() once the process is told = %d, want the %d it was", got, creatable)
+	if got := SchemaCreatable(); got != built {
+		t.Errorf("SchemaCreatable() once the process is told = %d, want staged version %d", got, built)
 	}
 	if err := installStoreManifest(t, staged); err != nil {
 		t.Fatalf("install the store manifest again, as the store's installer does at a wake: %v", err)
@@ -863,6 +863,9 @@ func TestATestProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	}
 
 	restore()
+	if got := SchemaCreatable(); got != creatable {
+		t.Errorf("SchemaCreatable() after restore = %d, want ordinary version %d", got, creatable)
+	}
 	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("a write of the staged block after the restore = %v, want it refused again", err)
 	}

@@ -1,12 +1,14 @@
 /** Two real browser clients edit the same stored document and the actual CLI reads its bytes.
  *  A recording cannot apply or persist either browser's source edits. */
+
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { EditorView } from "@milkdown/prose/view";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject, getArtifactText } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { documentEditor, openSpec, placeCaret } from "./editor";
+import { documentEditor, openSpec, placeCaret, selectTextIn } from "./editor";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -157,9 +159,189 @@ test("prose edits keep formula bytes and math source edits reach a second browse
       body: finalRead.stdout,
       contentType: "text/plain",
     });
+    // Erasing source is a real edit, not a Markdown replacement of the surrounding paragraph.
+    const inlineSource = math.locator("[data-math-source]");
+    await math.locator("[data-math-preview]").click();
+    await selectTextIn(first, inlineSource, `${source}+z_2`);
+    await first.keyboard.press("Backspace");
+    await expect(inlineSource).toHaveText("");
+    saved = saved.replace(`$${source}+z_2$`, "");
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toBe(saved);
+    await placeCaret(first, "after", "Math forms end.");
+    await expect(documentEditor(first).locator('[data-math="inline"]')).toHaveCount(3);
+    await expect(documentEditor(second).locator('[data-math="inline"]')).toHaveCount(3);
+    const display = documentEditor(first).locator('[data-math="block"]').first();
+    const displaySource = "\\sum_{i=1}^{n} a_i + \\text{CORE-1} + \\$5";
+    await display.locator("[data-math-preview]").click();
+    await selectTextIn(first, display.locator("[data-math-source]"), displaySource);
+    await first.keyboard.press("Backspace");
+    saved = saved.replace(`$$\n${displaySource}\n$$`, () => "$$\n$$");
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toBe(saved);
+    await placeCaret(first, "after", "Math forms end.");
+    await second.reload();
+    await expect(documentEditor(second).locator('[data-math="inline"]')).toHaveCount(3);
+    await expect(
+      documentEditor(second).locator('[data-math="block"]').first().locator("[data-math-source]")
+    ).toHaveText("");
+    const erasedRead = await runDispatch(["doc-read", "--issue", issue.key], home);
+    expect(erasedRead.code, erasedRead.stdout + erasedRead.stderr).toBe(0);
+    expect(erasedRead.stdout.startsWith(saved)).toBe(true);
+    await testInfo.attach("stored-erased-math-cli.txt", {
+      body: erasedRead.stdout,
+      contentType: "text/plain",
+    });
   } finally {
     await alice.close();
     await bob.close();
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("selection formatting saves one mark around prose and its inline formula", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const paragraphs = [
+    "Bold me $y_2$ here.",
+    "Italic me $z_3$ here.",
+    "Strike me $w_4$ here.",
+    "Link me $v_5$ here.",
+  ];
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Selection formatting",
+    spec: `${paragraphs.join("\n\n")}\n`,
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    // As parse-counting.ts does, instrument served assets rather than adding a production hook.
+    // Capture the real view at setProps, returning it unchanged so selection and edits are real.
+    await page.route(/\.js(\?|$)/, async (route) => {
+      const response = await route.fetch();
+      const source = await response.text();
+      const capture =
+        "globalThis.__dispatchMathViews ??= new WeakMap();" +
+        "globalThis.__dispatchCaptureMathView ??= view => {" +
+        "if(view.dom) globalThis.__dispatchMathViews.set(view.dom,view); return view;};";
+      const body =
+        capture +
+        source.replace(
+          /(?<![\w$.])([A-Za-z_$][\w$]*)\.setProps\(/g,
+          "globalThis.__dispatchCaptureMathView($1).setProps("
+        );
+      const headers = { ...response.headers() };
+      delete headers["content-encoding"];
+      delete headers["content-length"];
+      await route.fulfill({ body, headers, status: response.status() });
+    });
+    await openSpec(page, issue.key, "Bold me");
+    let saved = (await getArtifactText(issue.primary_artifact_id)).markdown;
+    for (const [index, chord, selector, marked] of [
+      [0, "Control+b", "strong", `**${paragraphs[0]}**`],
+      [1, "Control+i", "em", `*${paragraphs[1]}*`],
+      [2, "Control+Alt+x", "del", `~~${paragraphs[2]}~~`],
+      [
+        3,
+        undefined,
+        'a[href="https://example.com/a"]',
+        `[${paragraphs[3]}](https://example.com/a)`,
+      ],
+    ] as const) {
+      const paragraph = documentEditor(page)
+        .locator("p")
+        .filter({
+          hasText: paragraphs[index].split(" $")[0],
+        });
+      await selectTextIn(page, paragraph, paragraphs[index].replaceAll("$", ""));
+      if (chord !== undefined) {
+        await page.keyboard.press(chord);
+      } else {
+        // Link has no preset keyboard binding. Apply its AddMarkStep to the browser's actual
+        // selection, as ToggleLink does, rather than importing already-marked Markdown.
+        await documentEditor(page).evaluate((element) => {
+          const view = (
+            globalThis as unknown as {
+              __dispatchMathViews: WeakMap<Element, EditorView>;
+            }
+          ).__dispatchMathViews.get(element);
+          if (view === undefined) throw new Error("the served editor view was not captured");
+          const { from, to } = view.state.selection;
+          view.dispatch(
+            view.state.tr.addMark(
+              from,
+              to,
+              view.state.schema.marks.link.create({ href: "https://example.com/a" })
+            )
+          );
+        });
+      }
+      saved = saved.replace(paragraphs[index], marked);
+      await expect
+        .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+        .toBe(saved);
+      await page.reload();
+      await expect(documentEditor(page).locator(`${selector} annotation`)).toHaveCount(1);
+    }
+    expect(saved).not.toContain("&#");
+    await testInfo.attach("selection-math-markdown.txt", {
+      body: saved,
+      contentType: "text/plain",
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+test("typing follows the dashboard creation policy and saves inline and display source", async ({
+  browser,
+}, testInfo) => {
+  const creates = process.env.DISPATCH_MATH_PAGE_CREATES === "1";
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Math typing", spec: "Type here.\n" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await openSpec(page, issue.key, "Type here.");
+    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+    await placeCaret(page, "after", "Type here.");
+    await page.keyboard.type(" $typed_1$.");
+    await expect(documentEditor(page).locator('[data-math="inline"]')).toHaveCount(creates ? 1 : 0);
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toContain(creates ? "$typed_1$" : "\\$typed_1\\$");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("$$");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("z_2");
+    await expect(documentEditor(page).locator('[data-math="block"]')).toHaveCount(creates ? 1 : 0);
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toContain(creates ? "$$\nz_2\n$$" : "z_2");
+    await page.reload();
+    await expect(documentEditor(page).locator('[data-math="inline"]')).toHaveCount(creates ? 1 : 0);
+    await expect(documentEditor(page).locator('[data-math="block"]')).toHaveCount(creates ? 1 : 0);
+    if (creates) {
+      await expect(documentEditor(page).locator('[data-math="inline"] annotation')).toHaveText(
+        "typed_1"
+      );
+      await expect(documentEditor(page).locator('[data-math="block"] annotation')).toHaveText(
+        "z_2"
+      );
+    } else {
+      await expect(documentEditor(page)).toContainText("$typed_1$");
+      await expect(documentEditor(page)).toContainText("$$");
+      await expect(documentEditor(page)).toContainText("z_2");
+    }
+    await testInfo.attach("typed-math-markdown.txt", {
+      body: (await getArtifactText(issue.primary_artifact_id)).markdown,
+      contentType: "text/plain",
+    });
+  } finally {
+    await alice.close();
   }
 });

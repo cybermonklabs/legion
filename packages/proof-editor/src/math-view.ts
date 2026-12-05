@@ -128,6 +128,16 @@ export const mathViewPlugin = $prose(() => {
     getPos: () => number | undefined
   ): NodeView => MathView.create(views, node, view, getPos);
   return new Plugin({
+    appendTransaction(transactions, oldState, state) {
+      const before = oldState.selection.$from;
+      if (before.parent.type.name !== "math_inline") return null;
+      let pos = before.before();
+      for (const tr of transactions) pos = tr.mapping.map(pos);
+      const node = state.doc.nodeAt(pos);
+      if (node?.type.name !== "math_inline" || node.content.size !== 0) return null;
+      if (state.selection.from > pos && state.selection.to < pos + node.nodeSize) return null;
+      return state.tr.delete(pos, pos + node.nodeSize);
+    },
     props: { nodeViews: { math_inline: create, math_block: create } },
     view: () => ({
       update: () => {

@@ -90,6 +90,10 @@ func normalizePNodeContent(nodes []*Node) []normalizedChild {
 	out := make([]normalizedChild, 0, len(nodes))
 	for index := 0; index < len(nodes); {
 		node := nodes[index]
+		if emptyMathInline(node) {
+			index++
+			continue
+		}
 		if node.Type != "text" {
 			out = append(out, normalizedChild{element: node})
 			index++
@@ -97,10 +101,23 @@ func normalizePNodeContent(nodes []*Node) []normalizedChild {
 		}
 
 		start := index
-		for index < len(nodes) && nodes[index].Type == "text" {
+		var text []*Node
+		for index < len(nodes) {
+			if emptyMathInline(nodes[index]) {
+				if text == nil {
+					text = slices.Clone(nodes[start:index])
+				}
+			} else if nodes[index].Type != "text" {
+				break
+			} else if text != nil {
+				text = append(text, nodes[index])
+			}
 			index++
 		}
-		out = append(out, normalizedChild{text: nodes[start:index]})
+		if text == nil {
+			text = nodes[start:index]
+		}
+		out = append(out, normalizedChild{text: text})
 	}
 	return out
 }
@@ -384,7 +401,8 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 // as it walks them, rather than building that slice at each level of the tree, and allocates
 // nothing of its own.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type {
+	// An erased inline formula must be removed even when the input still holds the same node.
+	if element.NodeName != node.Type || emptyMathInline(node) {
 		return false
 	}
 	attrs := element.GetAttributeValues()

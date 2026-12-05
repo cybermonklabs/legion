@@ -585,6 +585,200 @@
     "yjs_update_v1_b64": "AWQBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEjSXQgY29zdHMgJDExMCBhIG1vbnRoIGFuZCAkMjAgbW9yZS4oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABJgYEAAEnIk5vIG9wZW5lciAkIHgkIGFuZCBubyBjbG9zZXIgJHggJC4oAAEmB2Jsb2NrSWQBdwhiLTAwMDAwMocBJgMJcGFyYWdyYXBoBwABSwYEAAFMG05vIGNsb3NlIGJlZm9yZSBkaWdpdCAkeCQyLigAAUsHYmxvY2tJZAF3CGItMDAwMDAzhwFLAwlwYXJhZ3JhcGgHAAFpBgQAAWocRXNjYXBlZCAkeCQgYW5kIGxpdGVyYWwgJDIwLigAAWkHYmxvY2tJZAF3CGItMDAwMDA0hwFpAwlwYXJhZ3JhcGgHAAGIAQYEAAGJAQ1Ud28gZm9ybXVsYXMghwGJAQMLbWF0aF9pbmxpbmUHAAGXAQYEAAGYAQNhXzGHAZcBBgQAAZwBBiB0aGVuIIcBnAEDC21hdGhfaW5saW5lBwABowEGBAABpAEFYl57Mn2HAaMBBgQAAaoBAS4oAAGIAQdibG9ja0lkAXcIYi0wMDAwMDWHAYgBAwlwYXJhZ3JhcGgHAAGtAQYEAAGuAQ1QdW5jdHVhdGlvbiAohwGuAQMLbWF0aF9pbmxpbmUHAAG8AQYEAAG9AQF4hwG8AQYEAAG/AQcpLCBhbmQghwG/AQMLbWF0aF9pbmxpbmUHAAHHAQYEAAHIAQE1hwHHAQYEAAHKAQkgZG9sbGFycy4oAAGtAQdibG9ja0lkAXcIYi0wMDAwMDaHAa0BAwlwYXJhZ3JhcGgHAAHVAQYEAAHWAQxCYWNrc2xhc2hlcyCHAdYBAwttYXRoX2lubGluZQcAAeMBBgQAAeQBFFxhbHBoYStce2FfYipjXH0rXCQ1hwHjAQYEAAH5AQogc3RheSByYXcuKAAB1QEHYmxvY2tJZAF3CGItMDAwMDA3hwHVAQMJcGFyYWdyYXBoBwABhQIGBAABhgImSW5saW5lIGRvdWJsZSBkb2xsYXJzICQkeCQkIHN0YXkgdGV4dC4oAAGFAgdibG9ja0lkAXcIYi0wMDAwMDiHAYUCAwlwYXJhZ3JhcGgHAAGuAgYEAAGvAgVDb2RlIIYBtAIKaW5saW5lQ29kZQJ7fYQBtQIFJGFfYiSGAboCCmlubGluZUNvZGUEbnVsbIQBuwIFIGFuZCCGAcACCmlubGluZUNvZGUCe32EAcECBSRhYGIkhgHGAgppbmxpbmVDb2RlBG51bGyEAccCCyBzdGF5IGNvZGUuKAABrgIHYmxvY2tJZAF3CGItMDAwMDA5hwGuAgMKbWF0aF9ibG9jawcAAdQCBgQAAdUCCHhfMQoKeF8yKAAB1AIHYmxvY2tJZAF3CGItMDAwMDEwhwHUAgMKbWF0aF9ibG9jawcAAd8CBgQAAeACElxzdW1fe2k9MX1ee259IGFfaSgAAd8CB2Jsb2NrSWQBdwhiLTAwMDAxMYcB3wIDCXBhcmFncmFwaAcAAfQCBgQAAfUCJkxvbmcgY2xvc2VyIGxlYXZlcyB0aGlzIHByb3NlIG91dHNpZGUuKAAB9AIHYmxvY2tJZAF3CGItMDAwMDEyhwH0AgMKYmxvY2txdW90ZQcAAZ0DAwptYXRoX2Jsb2NrBwABngMGBAABnwMFeF57Mn0oAAGeAwdibG9ja0lkAXcIYi0wMDAwMTSHAZ4DAwlwYXJhZ3JhcGgHAAGmAwYEAAGnAxhRdW90ZWQgcHJvc2UgYWZ0ZXIgbWF0aC4oAAGmAwdibG9ja0lkAXcIYi0wMDAwMTUoAAGdAwdibG9ja0lkAXcIYi0wMDAwMTOHAZ0DAwlwYXJhZ3JhcGgHAAHCAwYEAAHDAxxBbiBlc2NhcGVkIGJhY2tzbGFzaCBiZWZvcmUghwHDAwMLbWF0aF9pbmxpbmUHAAHgAwYEAAHhAwF4hwHgAwYEAAHjAywgYW5kIFVuaWNvZGUgd2hpdGVzcGFjZSAkwqB4JCBzdGF5IGRpc3RpbmN0LigAAcIDB2Jsb2NrSWQBdwhiLTAwMDAxNgA="
   },
   {
+    "name": "math-empty",
+    "markdown": "Empty display math.\n\n$$\n$$\n\n- $$\n  $$\n- Kept tight.\n\n1. $$\n   $$\n2. Kept tight.\n\n- Item\n  $$\n  $$\n\nEscaped parentheses \\(\\) are prose.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Empty display math."
+            }
+          ]
+        },
+        {
+          "type": "math_block",
+          "attrs": {
+            "blockId": "b-000002"
+          }
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  }
+                },
+                {
+                  "type": "math_block",
+                  "attrs": {
+                    "blockId": "b-000006"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000007"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000008"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kept tight."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ordered_list",
+          "attrs": {
+            "order": 1,
+            "spread": false,
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000010"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000011"
+                  }
+                },
+                {
+                  "type": "math_block",
+                  "attrs": {
+                    "blockId": "b-000012"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000013"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000014"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Kept tight."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000015"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": null,
+                "blockId": "b-000016"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000017"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Item"
+                    }
+                  ]
+                },
+                {
+                  "type": "math_block",
+                  "attrs": {
+                    "blockId": "b-000018"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000019"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Escaped parentheses () are prose."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AUMBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQETRW1wdHkgZGlzcGxheSBtYXRoLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwptYXRoX2Jsb2NrKAABFgdibG9ja0lkAXcIYi0wMDAwMDKHARYDC2J1bGxldF9saXN0BwABGAMJbGlzdF9pdGVtBwABGQMJcGFyYWdyYXBoKAABGgdibG9ja0lkAXcIYi0wMDAwMDWHARoDCm1hdGhfYmxvY2soAAEcB2Jsb2NrSWQBdwhiLTAwMDAwNigAARkFbGFiZWwBdwPigKIoAAEZCGxpc3RUeXBlAXcGYnVsbGV0KAABGQZzcHJlYWQBeSgAARkHYmxvY2tJZAF3CGItMDAwMDA0hwEZAwlsaXN0X2l0ZW0HAAEiAwlwYXJhZ3JhcGgHAAEjBgQAASQLS2VwdCB0aWdodC4oAAEjB2Jsb2NrSWQBdwhiLTAwMDAwOCgAASIFbGFiZWwBdwPigKIoAAEiCGxpc3RUeXBlAXcGYnVsbGV0KAABIgZzcHJlYWQBeSgAASIHYmxvY2tJZAF3CGItMDAwMDA3KAABGAZzcHJlYWQBeSgAARgHYmxvY2tJZAF3CGItMDAwMDAzhwEYAwxvcmRlcmVkX2xpc3QHAAE3AwlsaXN0X2l0ZW0HAAE4AwlwYXJhZ3JhcGgoAAE5B2Jsb2NrSWQBdwhiLTAwMDAxMYcBOQMKbWF0aF9ibG9jaygAATsHYmxvY2tJZAF3CGItMDAwMDEyKAABOAVsYWJlbAF3A+KAoigAATgIbGlzdFR5cGUBdwZidWxsZXQoAAE4BnNwcmVhZAF5KAABOAdibG9ja0lkAXcIYi0wMDAwMTCHATgDCWxpc3RfaXRlbQcAAUEDCXBhcmFncmFwaAcAAUIGBAABQwtLZXB0IHRpZ2h0LigAAUIHYmxvY2tJZAF3CGItMDAwMDE0KAABQQVsYWJlbAF3A+KAoigAAUEIbGlzdFR5cGUBdwZidWxsZXQoAAFBBnNwcmVhZAF5KAABQQdibG9ja0lkAXcIYi0wMDAwMTMoAAE3BW9yZGVyAX0BKAABNwZzcHJlYWQBeSgAATcHYmxvY2tJZAF3CGItMDAwMDA5hwE3AwtidWxsZXRfbGlzdAcAAVcDCWxpc3RfaXRlbQcAAVgDCXBhcmFncmFwaAcAAVkGBAABWgRJdGVtKAABWQdibG9ja0lkAXcIYi0wMDAwMTeHAVkDCm1hdGhfYmxvY2soAAFgB2Jsb2NrSWQBdwhiLTAwMDAxOCgAAVgFbGFiZWwBdwPigKIoAAFYCGxpc3RUeXBlAXcGYnVsbGV0KAABWAZzcHJlYWQBeSgAAVgHYmxvY2tJZAF3CGItMDAwMDE2KAABVwZzcHJlYWQBeSgAAVcHYmxvY2tJZAF3CGItMDAwMDE1hwFXAwlwYXJhZ3JhcGgHAAFoBgQAAWkhRXNjYXBlZCBwYXJlbnRoZXNlcyAoKSBhcmUgcHJvc2UuKAABaAdibG9ja0lkAXcIYi0wMDAwMTkA"
+  },
+  {
     "name": "math-fences",
     "markdown": "Native delimiter boundaries.\n\n$$$$$$\n\\text{cost \\$5}+a$$b\n$$$\n\\{x_y*z\\}\n$$$$\nend\n$$$$$$$\n\nAfter delimiter boundaries.\n",
     "pm_json": {

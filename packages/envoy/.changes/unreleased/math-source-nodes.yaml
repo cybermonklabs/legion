@@ -12,3 +12,6 @@ body: |-
   Math typing scans escapes without backtracking; ordinary stored display trees retain their existing version.
   A binary that reaches an older store before its type migration installs only the native elements that store version reads.
   Inline formulas charge their live element and raw source text to the write's element budget; ordinary Markdown admission is unchanged.
+  Empty inline formulas are omitted from writes and removed from the editor when the caret leaves; empty display formulas retain tight-list spacing.
+  Selection formatting covers inline formulas, and reference links preserve their rendered formula DOM and MathML.
+  A test-only staged server advertises its staged writers so a staged dashboard can create and save formulas through normal document admission.

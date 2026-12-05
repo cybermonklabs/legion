@@ -105,6 +105,9 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
     The live editor installs `mathInputPlugin` before commonmark and `mathViewPlugin` from `./math-view`.
     Its code-block view receives the manifest too, so a legacy `math` code fence draws as math only after creation is enabled.
     The tokenizers, source serializers and formula views stay in those modules.
+    Both entry points import `withoutEmptyInlineMath` from `./math` before Markdown serialization, so an erased inline formula writes no text or empty mark wrapper.
+    The live entry point wraps `serializerCtx` after editor construction, covering clipboard copies as well as `getMarkdown`; the headless entry point wraps `serializeMarkdown`.
+    The live math view removes that node when the caret leaves its empty source.
 
 ## The two micromark copies
 

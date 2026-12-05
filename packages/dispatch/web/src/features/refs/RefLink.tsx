@@ -651,6 +651,8 @@ function adjoinsItsLink(
  * (`adjoinsItsLink`) is formatted in part. A search hit's mark formats nothing.
  */
 function anchorFormatting(anchor: HTMLAnchorElement, root: HTMLElement): WordsFormatting {
+  // A formula is the author's content, even when its preview has no text yet.
+  if (anchor.querySelector("[data-math]") !== null) return "mixed";
   if (adjoinsItsLink(anchor, "previousSibling") || adjoinsItsLink(anchor, "nextSibling")) {
     return "mixed";
   }
@@ -685,10 +687,10 @@ function anchorFormatting(anchor: HTMLAnchorElement, root: HTMLElement): WordsFo
  * their formatting. Words that are plain, or all under one formatting (each formatting element
  * the one child of the one around it), are what the portal draws - the words while the target
  * loads, or the name drawn in their place - so the innermost formatting is emptied for it, and a
- * name keeps the formatting the words had. Words formatted in part are their author's
- * (`referenceReading`), so no name is drawn in their place: they stay as the paint drew them, each
- * formatting and search mark over its own words, and the portal draws into an empty span that
- * opens `link`, which puts a picture's thumbnail before the words.
+ * name keeps the formatting the words had. Words formatted in part and formulas are their
+ * author's (`referenceReading`), so no name is drawn in their place: they stay as the paint drew
+ * them, each formatting and search mark over its own words. The portal draws into an empty span
+ * that opens `link`, which puts a picture's thumbnail before the words.
  */
 function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean } {
   let reached = link;
@@ -699,7 +701,7 @@ function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean 
     }
     reached = only;
   }
-  if (reached.querySelector(WORD_FORMATTING_OR_CODE) === null) {
+  if (reached.querySelector(`${WORD_FORMATTING_OR_CODE}, [data-math]`) === null) {
     reached.replaceChildren();
     return { host: reached, wordsKept: false };
   }

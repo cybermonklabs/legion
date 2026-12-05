@@ -10,7 +10,7 @@ import { dropDatabase, sqlAt } from "./psql";
 const mode = process.argv[2] ?? "";
 const specs: Record<string, string[]> = {
   ordinary: ["math-unchanged.e2e.ts"],
-  source: ["math-source.e2e.ts"],
+  source: ["math-reference-link.e2e.ts", "math-source.e2e.ts"],
   staged: ["math-render.e2e.ts", "math-load.e2e.ts"],
 };
 if (specs[mode] === undefined)
@@ -25,9 +25,9 @@ if (
     "ordinary requires DISPATCH_MATH_BASE_SERVER_BIN and DISPATCH_MATH_BASE_WEB_DIST built from the unmodified base"
   );
 }
-if (mode === "staged" && !process.env.DISPATCH_E2E_SERVER_WEB_DIST) {
+if (mode !== "ordinary" && !process.env.DISPATCH_E2E_SERVER_WEB_DIST) {
   throw new Error(
-    "staged requires DISPATCH_E2E_SERVER_WEB_DIST built with both math test settings"
+    "source and staged require DISPATCH_E2E_SERVER_WEB_DIST built with both math test settings"
   );
 }
 const scratch = mode === "ordinary" ? mkdtempSync(join(tmpdir(), "math-baseline-")) : undefined;
@@ -35,7 +35,7 @@ const cwd = fileURLToPath(new URL("..", import.meta.url));
 const evidence = mkdtempSync(join(tmpdir(), "math-evidence-"));
 console.log(`Math acceptance evidence: ${evidence}`);
 try {
-  for (const variant of mode === "ordinary" ? ["base", "head"] : [mode]) {
+  for (const variant of mode === "ordinary" ? ["base", "head"] : ["reading", "creating"]) {
     const database = `math_release_${randomUUID().replaceAll("-", "_")}`;
     const url = new URL(server);
     url.pathname = `/${database}`;
@@ -54,7 +54,8 @@ try {
       delete env[name];
     env.DISPATCH_E2E_TEST_HOOKS = mode === "ordinary" ? "0" : "1";
     if (mode !== "ordinary") env.DISPATCH_TEST_CREATE_STAGED = "1";
-    if (mode === "staged")
+    env.DISPATCH_MATH_PAGE_CREATES = variant === "creating" ? "1" : "0";
+    if (variant === "creating")
       env.DISPATCH_E2E_SERVER_WEB_DIST = process.env.DISPATCH_E2E_SERVER_WEB_DIST;
     if (scratch) {
       env.DISPATCH_MATH_BASELINE = join(scratch, "base.json");
