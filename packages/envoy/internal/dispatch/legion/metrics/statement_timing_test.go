@@ -761,7 +761,7 @@ func restoreInsertCostIssue(t testing.TB, pool *store.Pool, issue insertCostIssu
 		defer func() { _ = tx.Rollback(ctx) }()
 		tag, err := tx.Exec(ctx, `delete from events where issue_key = $1 and actor->>'id' like $2`, issue.key, insertCostSessionPrefix+"%")
 		if err != nil {
-			t.Errorf("delete the events the test wrote on %s: %v", issue.key, err)
+			t.Errorf("delete the events the benchmark wrote on %s: %v", issue.key, err)
 			return
 		}
 		if _, err := tx.Exec(ctx, `
@@ -779,9 +779,9 @@ func restoreInsertCostIssue(t testing.TB, pool *store.Pool, issue insertCostIssu
 			t.Errorf("count what is left on %s: %v", issue.key, err)
 			return
 		}
-		t.Logf("cleanup: deleted %d events of the sessions this test writes as, and put the row of %s back; it holds %d events and %d pairs, and held %d and %d", tag.RowsAffected(), issue.key, events, pairs, issue.events, issue.pairs)
+		t.Logf("cleanup: deleted %d events of the sessions this benchmark writes as, and put the row of %s back; it holds %d events and %d pairs, and held %d and %d", tag.RowsAffected(), issue.key, events, pairs, issue.events, issue.pairs)
 		if events != issue.events || pairs != issue.pairs {
-			t.Errorf("%s holds %d events and %d pairs after the cleanup, and held %d and %d before the test", issue.key, events, pairs, issue.events, issue.pairs)
+			t.Errorf("%s holds %d events and %d pairs after the cleanup, and held %d and %d before the benchmark", issue.key, events, pairs, issue.events, issue.pairs)
 		}
 	})
 }

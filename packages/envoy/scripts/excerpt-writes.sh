@@ -62,7 +62,7 @@
 # writes (`dispatch: marked stale reference excerpts owed` or `dispatch: checked stale reference
 # excerpts`, naming batches and longest_batch), which it prints, and then until the counters of
 # refs hold still. Each server is stopped with SIGTERM and waited for once its measurement is done,
-# before the test runs on the database it leaves.
+# before the benchmark runs on the database it leaves.
 #
 # The counters hold still when n_tup_upd, n_tup_hot_upd and n_dead_tup of refs, each read in a
 # psql session of its own every 5 s (a session reads the statistics once and keeps that snapshot),

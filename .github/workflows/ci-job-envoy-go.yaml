@@ -534,7 +534,8 @@ jobs:
           job-status: ${{ job.status }}
 
   # The skip counter's own test, the store-form count, the moto run, the compile of cmd/dispatch's
-  # basebuild files and the route adopter, beside the legs.
+  # basebuild files, the three vets of the build with one identity provider left out and the route
+  # adopter, beside the legs.
   envoy-go-skips:
     name: envoy-go (skip counter)
     runs-on: ubuntu-24.04-arm

@@ -2008,10 +2008,11 @@ hold_database_skips_packages()
 # own: envoy-go-alone runs the rows whose bound is on time and the xid window rows, which need a
 # runner nothing else loads; envoy-go-race-impossible the rest of the plain run the race build
 # cannot make; envoy-go-skips the skip counter's test, the store-form count, the moto run, the
-# compile of cmd/dispatch's basebuild files and the route adopter; and envoy-go-natslive the
-# container-backed matrix, the integration suite and the callout check. The race step's legs are
-# envoy-go-race-legs, of ci-job-envoy-go-race.yaml. ci-ok reads the jobs of each file through
-# ci.yaml's envoy-go and envoy-go-race, which call them.
+# compile of cmd/dispatch's basebuild files, the three vets of the build with one identity provider
+# left out and the route adopter; and envoy-go-natslive the container-backed matrix, the
+# integration suite and the callout check. The race step's legs are envoy-go-race-legs, of
+# ci-job-envoy-go-race.yaml. ci-ok reads the jobs of each file through ci.yaml's envoy-go and
+# envoy-go-race, which call them.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 ENVOY_PLAIN_JOB = "envoy-go"
 ENVOY_RACE_JOB = "envoy-go-race"

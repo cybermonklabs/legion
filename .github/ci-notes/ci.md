@@ -3942,8 +3942,9 @@ to one area's code can run that area's legs:
   decode cap and settlement past ygo's default queue), the four (`PG_STAT_STATEMENTS_TESTS`) on a
   second Postgres that preloads pg_stat_statements, started by the job on port 5433 for them;
   envoy-go-skips, the skip counter's own test, the store-form count, the run of the built
-  agent-secrets against moto, the compile of cmd/dispatch's basebuild files and the route adopter;
-  and envoy-go-natslive, the container-backed matrix, the integration suite and the callout check.
+  agent-secrets against moto, the compile of cmd/dispatch's basebuild files, the three vets of the
+  build with one identity provider left out and the route adopter; and envoy-go-natslive, the
+  container-backed matrix, the integration suite and the callout check.
 - envoy-go-race's step in six legs: the listener's tests in two, a group each
   (`.github/go-legs/packages/envoy/cmd/listener.yaml`, written by `.github/scripts/go_legs_groups.py`
   as the daemon's are), the bus with the registry store, the session cache, kvwatch, the NATS
