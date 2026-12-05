@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Actor } from "../../api/types";
+import { containsWithPanels } from "../../components/panel-nesting";
 import { pageComposer } from "../../theme/classes";
 import {
   type ListedReplies,
@@ -308,11 +309,11 @@ export function IssueComposer({
       {...{ [FOOT_BOX_ATTRIBUTE]: "" }}
       hidden={!shown}
       onFocus={(event) => {
-        // Where the reader came to the box from. A move inside the box is no arrival, and nor is
-        // one from nowhere - the window taking the focus back - which keeps the element the
-        // reader came from before.
+        // Where the reader came to the box from. A move inside the box or its panels is no
+        // arrival, and nor is one from nowhere - the window taking the focus back - which keeps
+        // the element the reader came from before.
         const from = event.relatedTarget;
-        if (!(from instanceof HTMLElement) || event.currentTarget.contains(from)) return;
+        if (!(from instanceof HTMLElement) || containsWithPanels(event.currentTarget, from)) return;
         cameFrom.current = from;
       }}
       ref={section}
