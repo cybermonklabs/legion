@@ -139,7 +139,7 @@ func TestAnIssuePodProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
-	for _, name := range []string{"issue workspace", "supervise provision", "review clone"} {
+	for _, name := range []string{"issue workspace", "review clone"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -165,9 +165,6 @@ func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 			switch name {
 			case "issue workspace":
 				provision = func() error { return r.ensureWorkspace(ctx, issue, repo, "main") }
-			case "supervise provision":
-				recorded := record.Issue{Key: issue, Repo: repo.String(), DefaultBranch: "main"}
-				provision = func() error { return r.provisionWorkspace(ctx, recorded) }
 			case "review clone":
 				located, err := workspace.Location(r.stateDir, repo, issue)
 				if err != nil {
@@ -186,12 +183,6 @@ func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 				if err := provision(); err == nil || !strings.Contains(err.Error(), "mint the implement App") || !strings.Contains(err.Error(), "installation cannot mint a token") {
 					t.Fatalf("%s provision = %v, want the refused provisioning mint", name, err)
 				}
-			}
-			if name == "supervise provision" {
-				if got := outboxRowsOfKind(t, pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
-					t.Fatalf("supervise provision wrote %d controller notices, want 0", got)
-				}
-				return
 			}
 			checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
 		})
@@ -238,6 +229,36 @@ func TestSandboxCredentialRefreshRefusalsDoNotTellTheController(t *testing.T) {
 				t.Fatalf("refresh wrote %d controller notices, want 0", got)
 			}
 		})
+	}
+}
+
+// The supervise row's provision of an issue's workspace (outbox.provisionWorkspace) tells nobody of
+// a refused mint, however often it meets one: supervise retries this provision, the row running
+// again on its backoff, so the refusal is no stop of a launch for the controller to hear of.
+func TestASuperviseWorkspaceProvisionRefusalDoesNotTellTheController(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), isolatedOutboxPool(t)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
+	r := &outbox{
+		log: quietLogger(), stateDir: t.TempDir(),
+		tokens:     struct{ appauth.Tokens }{refusingImplementMint(t, pool)},
+		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}},
+		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Provision(ctx, run, request)
+		},
+	}
+	recorded := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main"}
+	for range 2 {
+		if err := r.provisionWorkspace(ctx, recorded); err == nil || !strings.Contains(err.Error(), "mint the implement App") || !strings.Contains(err.Error(), "installation cannot mint a token") {
+			t.Fatalf("supervise provision = %v, want the refused provisioning mint", err)
+		}
+	}
+	if got := outboxRowsOfKind(t, pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+		t.Fatalf("supervise provision wrote %d controller notices, want 0", got)
 	}
 }
 

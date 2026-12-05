@@ -129,9 +129,10 @@ func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.
 // it read. It renders the wait the issue's row holds when the row runs, not the one it held when
 // the row was queued, so a row that stands while the wait changes writes the newest wait. A
 // person's edit between the read and the write is refused with the token that stands, and the row
-// writes once more over it, replacing the edit and logging that it did. No write replaces the
-// document unguarded. A permanent refusal and a closed issue's ISSUE_CLOSED finish the row, each
-// logged, and an outage fails it, so the row runs again.
+// writes once more over it, replacing the edit and logging that it did. A token refused twice, the
+// document moved again between the two writes, fails the run, so the row runs again and reads the
+// token afresh. No write replaces the document unguarded. A permanent refusal and a closed issue's
+// ISSUE_CLOSED finish the row, each logged, and an outage fails it, so the row runs again.
 func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -222,9 +223,19 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	if err := runner.execute(context.Background(), queued); err == nil || permanentRefusal(queued, err) {
 		t.Fatalf("an outage = %v, want a failure the row runs again on", err)
 	}
+	logs.Reset()
+	board.uploadErr = &dispatch.StaleDocument{Current: closeWaitToken(9),
+		Err: &dispatch.Error{Status: http.StatusConflict, Code: "PRECONDITION_FAILED", Message: "document upload precondition failed"}}
+	uploads := len(board.uploads)
+	err := runner.execute(context.Background(), queued)
+	var stale *dispatch.StaleDocument
+	if !errors.As(err, &stale) || len(board.uploads) != uploads+2 || len(loggedLines(t, logs.String(), closeWaitRefused)) != 0 {
+		t.Fatalf("a token refused twice = %v after %d uploads, want the second refusal failing the run after two uploads, and no refusal logged:\n%s",
+			err, len(board.uploads)-uploads, logs.String())
+	}
 	board.uploadErr = nil
 	board.tokenErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	uploads := len(board.uploads)
+	uploads = len(board.uploads)
 	if err := runner.execute(context.Background(), queued); err == nil || len(board.uploads) != uploads {
 		t.Fatalf("a failed token read = %v after %d uploads, want a failure and no upload", err, len(board.uploads)-uploads)
 	}

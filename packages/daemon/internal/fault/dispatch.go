@@ -290,8 +290,13 @@ var dispatchRows = [...]ruleRow[dispatchInput]{
 		dispatchConflict(CallerFault, DispatchPreconditionFailed, DispatchPreconditionFailed),
 		dispatchUnrecognized,
 	}},
-	// A refused close-wait.md is logged, and the issue's record keeps its wait.
-	{DispatchCloseWait, Log, dispatchWriteRules},
+	// A refused close-wait.md is logged, and the issue's record keeps its wait. A stale token is no
+	// such refusal: the caller writes again on a stale token, over the token the refusal names, and
+	// a token refused twice runs the row again, which reads the token afresh.
+	{DispatchCloseWait, Log, []rule[dispatchInput]{
+		dispatchConflict(Transient, DispatchPreconditionFailed, DispatchPreconditionFailed),
+		dispatchFinalWrite, dispatchOther,
+	}},
 	{DispatchClaimHeld, Architect, []rule[dispatchInput]{
 		dispatchConflict(Transient, DispatchIssueClaimed, DispatchClaimHeldCode),
 		dispatchUnrecognized,
