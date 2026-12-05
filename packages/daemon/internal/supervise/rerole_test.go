@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // stepStands is a request's standing (Standing) for a step its issue still asks for.
@@ -270,8 +271,8 @@ func TestAReroledClaimIsGivenTheNewRolesEntryThoughTheEarlierRoleReachedIt(t *te
 // change. A task of no role's work — an operator's own, the daemon's delivery of a relaunch's
 // record, a wake's — is left where it is.
 //
-// The control (the pull request records the run) is Rerole retiring a task of a phase alone, as
-// before this test: the re-roled claim still holds the look's task and the retro's.
+// The control is Rerole retiring a task of a phase alone: the re-roled claim still holds the look's
+// task and the retro's.
 func TestAReroleRetiresEveryTaskOfTheEarlierRolesWorkAndKeepsATaskOfNoRole(t *testing.T) {
 	opened := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -312,6 +313,178 @@ func TestAReroleRetiresEveryTaskOfTheEarlierRolesWorkAndKeepsATaskOfNoRole(t *te
 				if tc.retired && HoldsTask(c.Pending) {
 					t.Fatalf("%s the re-roled claim holds the task %+v, want no task: the earlier role's is retired", where, c.Pending)
 				}
+			}
+		})
+	}
+}
+
+// A start that gives the claim another role waits, with nothing of the claim changed, while the
+// claim holds a task of its role's work that no turn has taken and whose work still stands
+// (ReroleWaits): a phase entry's task whose entry still holds, a look's task of the check's
+// current look and the retro's task while the retro is open, each queued on a claim whose agent is
+// still coming up, and the retro's task a claim suspended since kept. That task's turn runs first,
+// in the role the claim holds. The controls do not wait: each of those tasks once its work has
+// ended, a task a turn has taken, a task of no role's work, the retro's task a failed claim kept,
+// which it sends only at a start's retry, and a start of the role the claim holds already.
+func TestAReroleWaitsForAnUntakenTaskOfTheRolesWorkThatStands(t *testing.T) {
+	opened := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	phaseTask := RequestDeliver{Claim: testToken, ID: "outbox:40", Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1}
+	lookTask := RequestDeliver{Claim: testToken, ID: "outbox:41", Task: "Production check of LEGION-209.", Generation: 7,
+		CheckLook: CheckLook{Look: 1, OpenedAt: opened}, LookID: "look-1"}
+	retroTask := RequestDeliver{Claim: testToken, ID: "outbox:42", Task: "The retro of LEGION-209.", Generation: 7, RetroRun: 7}
+	// launching queues task on the claim while its agent is still coming up.
+	launching := func(task RequestDeliver) func(h *harness) {
+		return func(h *harness) {
+			h.reach(StateRegistered)
+			h.must(task)
+		}
+	}
+	// kept leaves the claim in state holding the retro's task, as the store keeps a claim that runs
+	// nothing and kept its task through its let-go.
+	kept := func(state ClaimState) func(h *harness) {
+		return func(h *harness) {
+			h.reach(StateIdle)
+			h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
+			c := h.store.load(testToken)
+			c.State = state
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				h.t.Fatalf("store the claim %s: %v", state, err)
+			}
+			d := Delivery{ID: retroTask.ID, Task: retroTask.Task, Generation: retroTask.Generation, RetroRun: retroTask.RetroRun, QueuedAt: h.clock.Now()}
+			if err := h.store.PutDelivery(h.ctx, h.token, d); err != nil {
+				h.t.Fatalf("store the %s claim's task: %v", state, err)
+			}
+			h.restart()
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		holds func(h *harness)
+		task  string
+		ended bool
+		role  claim.Role
+		waits bool
+	}{
+		{name: "a phase entry's task whose entry still holds", holds: launching(phaseTask), task: phaseTask.ID, waits: true},
+		{name: "a look's task of the check's current look", holds: launching(lookTask), task: lookTask.ID, waits: true},
+		{name: "the retro's task while the retro is open", holds: launching(retroTask), task: retroTask.ID, waits: true},
+		{name: "the retro's task a suspended claim kept", holds: kept(StateSuspended), task: retroTask.ID, waits: true},
+		{name: "control: a phase entry's task whose entry has ended", holds: launching(phaseTask), task: phaseTask.ID, ended: true},
+		{name: "control: a look's task whose look has ended", holds: launching(lookTask), task: lookTask.ID, ended: true},
+		{name: "control: the retro's task once the retro has ended", holds: launching(retroTask), task: retroTask.ID, ended: true},
+		{name: "control: a task a turn has taken", task: retroTask.ID, holds: func(h *harness) {
+			h.reach(StateReady)
+			h.must(retroTask)
+			h.must(StreamTurnStart{Claim: testToken})
+		}},
+		{name: "control: a task of no role's work", holds: launching(RequestDeliver{Claim: testToken, ID: "operator-task", Task: "look at the logs"}), task: "operator-task"},
+		{name: "control: the retro's task a failed claim kept", holds: kept(StateFailed), task: retroTask.ID},
+		{name: "control: a start of the role the claim holds", holds: launching(retroTask), task: retroTask.ID, role: claim.RoleImplementer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return !tc.ended, nil }
+			h.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) { return !tc.ended, nil }
+			h.deps.RetroAfterCloseHolds = func(context.Context, string, RetroRun) (bool, error) { return !tc.ended, nil }
+			c := queuedClaim()
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			tc.holds(h)
+			before := h.claim()
+			if before.Pending == nil || before.Pending.ID != tc.task {
+				t.Fatalf("the claim holds %+v, want the task %s: the case's premise", before.Pending, tc.task)
+			}
+			role := tc.role
+			if role == "" {
+				role = claim.RoleTester
+			}
+
+			err := h.m.ReroleWaits(context.Background(), role)
+			if !tc.waits {
+				if err != nil {
+					t.Fatalf("the re-role into the %s = %v, want it let through", role, err)
+				}
+				return
+			}
+			if !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the re-role into the %s = %v, want a wait for the task's turn", role, err)
+			}
+			after := h.claim()
+			if after.State != before.State || after.Role != before.Role || after.SuspensionHeld || after.Pending == nil || after.Pending.ID != tc.task {
+				t.Fatalf("after the wait the claim is %s as the %s, a suspension held: %t, holding %+v; want it %s as the %s holding the task %s, nothing of it changed",
+					after.State, after.Role, after.SuspensionHeld, after.Pending, before.State, before.Role, tc.task)
+			}
+		})
+	}
+}
+
+// A suspension a re-role asked (RequestSuspend.Rerole) and the claim holds gives way to a task of
+// the work of the role the claim holds that reaches the claim after it was asked, no turn has
+// taken, and whose work stands (heldLands): the retro's task queued on a launching claim is sent
+// at the agent's ready, and the one queued during a turn is sent at that turn's end, with the claim
+// running and holding no suspension either way. The controls are the same with a suspension of the
+// daemon's that no re-role asked, which lands at the ready or the turn's end and leaves the claim
+// suspended holding the task unsent, and a re-role's whose retro has ended, which lands too.
+func TestAReroleHeldSuspensionGivesWayToAnUntakenTaskOfTheRolesWork(t *testing.T) {
+	retroTask := RequestDeliver{Claim: testToken, ID: "outbox:42", Task: "The retro of LEGION-209.", Generation: 7, RetroRun: 7}
+	for _, tc := range []struct {
+		name   string
+		rerole bool
+		open   bool
+		turn   bool
+		lands  bool
+	}{
+		{name: "queued while the claim launches", rerole: true, open: true},
+		{name: "queued during a turn", rerole: true, open: true, turn: true},
+		{name: "control: a suspension no re-role asked, queued while the claim launches", open: true, lands: true},
+		{name: "control: a suspension no re-role asked, queued during a turn", open: true, turn: true, lands: true},
+		{name: "control: the retro has ended", rerole: true, lands: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			h.deps.RetroAfterCloseHolds = func(context.Context, string, RetroRun) (bool, error) { return tc.open, nil }
+			c := queuedClaim()
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			if tc.turn {
+				h.reach(StateWorking)
+			} else {
+				h.reach(StateLaunching)
+			}
+			suspend := RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "its agent's next work on LEGION-209 is the tester's", Rerole: tc.rerole}
+			if err := h.handle(suspend); !errors.Is(err, ErrSuspendHeld) {
+				t.Fatalf("the suspension = %v, want it held: the case's premise", err)
+			}
+			h.must(retroTask)
+			if p := h.claim().Pending; p == nil || p.ID != retroTask.ID || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the claim holds %+v, want the retro's task untaken: the case's premise", p)
+			}
+			before := len(h.prompts())
+			if tc.turn {
+				h.must(StreamTurnEnd{Claim: testToken})
+			} else {
+				h.connect()
+				h.register()
+				h.ready()
+			}
+
+			after := h.claim()
+			if tc.lands {
+				if after.State != StateSuspended {
+					t.Fatalf("the claim is %s, want the held suspension landed", after.State)
+				}
+				return
+			}
+			if after.State == StateSuspended || after.SuspensionHeld {
+				t.Fatalf("the claim is %s, a suspension held: %t; want it running with the re-role's suspension dropped", after.State, after.SuspensionHeld)
+			}
+			sent := h.prompts()[before:]
+			if len(sent) == 0 || !strings.Contains(sent[len(sent)-1].Message, retroTask.Task) {
+				t.Fatalf("the claim's process was sent %+v, want the retro's task", sent)
 			}
 		})
 	}

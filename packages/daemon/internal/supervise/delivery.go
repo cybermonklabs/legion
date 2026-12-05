@@ -977,8 +977,8 @@ func (c Claim) openRoundHoldsTask() bool {
 // that round (dropUpdateTask), and the send after the end drops an ask of any other round here.
 // The delivery id names the round, and keeps it across every take-back (rotateTaskID), so an ask
 // whose turn a death cut off comes back still an ask and is dropped here rather than sent again.
-// That drop and the phase check's are one shape below, and both leave through the answer every
-// drop of a delivery gives the mark armed for it (answerAskFirstAfterDrop).
+// That drop and the phase check's are one shape below, and both leave through the answer to the
+// mark a restart armed for the dropped delivery (answerAskFirstAfterDrop).
 //
 // A third drop takes the same shape: the daemon's own delivery of a relaunch's record
 // (Delivery.Relaunch, queueRelaunch) whose record no longer tells. Its text is that record's
@@ -1084,7 +1084,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// architect's held task that names nothing any more (asksRoot's branch below,
 	// currentRootTask): that branch clears askFirst before anything else, so it leaves no
 	// question armed and asks none. Each drop ends with the claim given the delivery of its
-	// record of the last let-go when that record still tells (relaunchAfterDrop).
+	// record of the last let-go, or of the other role it took, when that record still tells
+	// (relaunchAfterDrop).
 	//
 	// Which drop applies, if any, is pendingDrop's. says is whether a task it keeps has anything to
 	// say: a task queued for news of the approved design alone can have nothing left once the record
@@ -1292,7 +1293,9 @@ const (
 // takes, which sendPending still renders and may retire for news that no longer stands
 // (currentNews), a rewrite of the task that only a task of news alone can end in nothing. The
 // error is a fence's read, with no drop decided. It is the one statement of these drops: the
-// launch that goes on for a held task over a start its issue left asks it too (pendingWorkHolds).
+// launch that goes on for a held task over a start its issue left asks it too, and so does a start
+// that gives the claim another role, for the earlier role's task, and that start's held suspension
+// (pendingWorkHolds, ReroleWaits, heldLands).
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
 	if _, asks := updateRoundOf(p.ID); asks {
 		return dropUpdateAsk, nil
@@ -1586,12 +1589,12 @@ func (m *Machine) currentTaskText(ctx context.Context) (Delivery, error) {
 // the news.
 //
 // A task queued for its news alone that is left with nothing to say is not sent, and the answer
-// is false: sendPending retires it through the one exit every drop leaves by, which answers the
-// question a restart left for it (answerAskFirstAfterDrop) and gives a claim that drop leaves
-// holding nothing the delivery of its untold record of the last let-go (relaunchAfterDrop). The
-// rewritten task is persisted before it is sent, so a restart reads the task this send carried. A
-// task that carries no news is never asked about, and every task holds where nothing answers
-// (Deps.DesignNews nil).
+// is false: sendPending retires it as it retires every task one of its fences drops, through one
+// exit, which answers the question a restart left for it (answerAskFirstAfterDrop) and gives a
+// claim that drop leaves holding nothing the delivery of its untold record of the last let-go or
+// of the other role it took (relaunchAfterDrop). The rewritten task is persisted before it is
+// sent, so a restart reads the task this send carried. A task that carries no news is never asked
+// about, and every task holds where nothing answers (Deps.DesignNews nil).
 //
 // d is the held task as currentTaskText answers it, whose news can carry a later text of the
 // task's block that nothing wrote yet: the render reads it from d, and the one write here saves the
@@ -1636,12 +1639,15 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 // and the task of a retro after a close that is no longer open — the retirement's (machine.go's
 // retire), the retirement of the task of a phase the workflow stopped (RetireStoppedTask), and
 // dropUpdateTask, which makes it of its own for the three drops a round that is over makes
-// through it (leaveRound, endPodUpdate, openPodUpdate's round switch). The one drop that does not
-// run it is currentRootTask's retirement of a root architect's held task that names nothing any
+// through it (leaveRound, endPodUpdate, openPodUpdate's round switch). Two drops do not run it.
+// One is currentRootTask's retirement of a root architect's held task that names nothing any
 // more: sendPending's asksRoot branch clears askFirst before it, without asking, so no question is
-// left to answer. Left armed over nothing pending, the question would make the claim's next task
-// the running turn's — confirmed by a turn of another cause, never prompted, and retired unsent by
-// that turn's end — and the worker would never receive that task at all.
+// left to answer. The other is a re-role's retirement of the earlier role's task (Rerole): a claim
+// that runs nothing has no question armed, since a restart arms it only over a claim ready, idle
+// or working (build) and the let-go that leaves a claim running nothing drops it (forgetSend).
+// Left armed over nothing pending, the question would make the claim's next task the running
+// turn's — confirmed by a turn of another cause, never prompted, and retired unsent by that turn's
+// end — and the worker would never receive that task at all.
 //
 // It asks what a send would have asked, and confirms nothing: no delivery is left to confirm, so
 // an agent the ask finds in a turn only moves the claim to working, dated from the answer

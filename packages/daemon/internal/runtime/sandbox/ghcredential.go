@@ -634,13 +634,13 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 // nothing of it.
 //
 // A failed read of the plan or of the Secret is never a slot read as starting another App: that
-// answer holds the launch for the pod's update round (runtime.PodRefusal), which a read that failed
-// for a moment must not cost. An unread plan is errSlotPlanUnread, a runtime.ErrLaunchReadFailed,
-// which the supervisor tries again at the probe interval charging nothing, as issueSlots promises
-// for a plan that cannot be read. A failed read of the Secret is a launch failure, charged as the
+// answer is a runtime.PodRefusal, which a read that failed for a moment is not. An unread plan,
+// which issueSlots records (launch.planUnread), is errSlotPlanUnread, a
+// runtime.ErrLaunchReadFailed. A failed read of the Secret is the launch's error, as the failed
 // read of the same Secret is where the launch writes its slot's credential (writeLaunchCredential)
-// and as every other request the launch makes of the API server, each of which is sent again while
-// that server answers it overloaded, within the launch's deadline (launching, resend).
+// and as the failure of every other request the launch makes of the API server, each of which is
+// sent again while that server answers it overloaded, within the launch's deadline (launching,
+// resend).
 func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch) (bool, error) {
 	spec, slot := l.spec, l.slot()
 	appOf := func(role claim.Role) (appauth.AppRole, error) {
@@ -675,8 +675,7 @@ func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch)
 // errSlotPlanUnread is slotAppChanges' answer for a launch into a plan agent's slot, a name no role
 // has, where the launch could not read the agents of the issue's plan (launch.planUnread): the
 // build gave that slot the App of the agent's first step (builtSlotApp), which no plan read says
-// now. It is a runtime.ErrLaunchReadFailed, so the supervisor charges it nothing and tries the
-// launch again at the probe interval, and that retry reads the plan again (issueSlots).
+// now. It is a runtime.ErrLaunchReadFailed, and every launch reads the plan again (issueSlots).
 var errSlotPlanUnread = fmt.Errorf("the agents of the issue's plan could not be read at this launch, so the App the build gave a plan agent's slot is unknown: %w", runtime.ErrLaunchReadFailed)
 
 type slotKey struct {

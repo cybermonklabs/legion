@@ -981,8 +981,8 @@ func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack
 // slot is right after a daemon restart: what that launcher says cannot be read until it connects,
 // and a launch into the slot reads it then (relaunch). It refuses a slot no claim token of the
 // issue carries (claim.AgentToken), and a project no token spells: no launcher serves such a slot,
-// and an answer that it waits would let a re-role into it start with no credential wait. It reads
-// the launchers this runtime accepted and makes no API call.
+// so no answer of what its launcher says can stand. It reads the launchers this runtime accepted
+// and makes no API call.
 func (r *Runtime) SlotWaitsForCredential(issue string, slot claim.Agent) (string, bool, error) {
 	project, err := claim.ProjectToken(r.project)
 	if err != nil {

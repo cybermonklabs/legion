@@ -4241,7 +4241,9 @@ func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func
 // its send would deliver rather than drop (pendingDrop, the drops sendPending makes). A launch that
 // went on for a task its send then drops would start a process for work that is gone. An
 // operator's own task, which no drop names, holds. A claim that holds no such task answers false.
-// The error is a drop's read.
+// A start that gives the claim another role reads it too, for a task of the earlier role's work,
+// whose turn it waits for where this holds (ReroleWaits), and the suspension that start asks gives
+// way where this holds (heldLands). The error is a drop's read.
 func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if !HoldsWork(p) || !p.ConfirmedAt.IsZero() {
@@ -5374,7 +5376,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
 		return err
 	}
-	if m.held != nil {
+	if m.heldLands(ctx) {
 		return m.endHeld(ctx, false, stopSent)
 	}
 	o := m.endOutcome(runtime.OutcomeProcessDied, "died")

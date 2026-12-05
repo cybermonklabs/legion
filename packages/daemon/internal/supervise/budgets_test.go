@@ -662,9 +662,8 @@ func TestALaunchThatWaitsForItsPodsUpdateIsChargedNothing(t *testing.T) {
 // again at the probe interval: past what the launch budget allows, the claim is still launching
 // with no launch failure charged, and the try once the plan reads starts it.
 //
-// The control (the pull request records the run) is launchTries without its branch for
-// runtime.ErrLaunchReadFailed: each unread plan is then charged a launch failure, and the claim
-// fails once its launch failures run out.
+// The control is launchTries without its branch for runtime.ErrLaunchReadFailed: each unread plan
+// is then charged a launch failure, and the claim fails once its launch failures run out.
 func TestALaunchWhoseReadFailedIsTriedAgainChargingNothing(t *testing.T) {
 	limit := testLimits().LaunchFailures
 	h := newHarness(t)

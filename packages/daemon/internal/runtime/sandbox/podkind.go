@@ -247,8 +247,7 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 // its update round adds any other agent's slot once the plan reads again (slotsDrift). The launch
 // records that the plan was not read (launch.planUnread), so a launch into a kept pod does not read
 // a plan agent's slot by its name (slotAppChanges): where it needs the App the build gave that slot,
-// it ends before anything is done in the pod with runtime.ErrLaunchReadFailed, which the supervisor
-// tries again at the probe interval and charges nothing (errSlotPlanUnread).
+// it ends before anything is done in the pod with runtime.ErrLaunchReadFailed (errSlotPlanUnread).
 func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if _, issue := l.kind.(issuePod); !issue {
 		return

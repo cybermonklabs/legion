@@ -648,6 +648,13 @@ type RequestSuspend struct {
 	// suspension serves is for (the daemon's prepareClaimForStep). The claim records it, the rule
 	// Claim.StepSuspended owns.
 	StepSuspend bool
+	// Rerole marks the suspension as the one a start asks so the claim can take the role of the
+	// work the start is for (the daemon's reroleForStep, Machine.Rerole). Held, it gives way to a
+	// task of the work of the role the claim holds that no turn has taken and whose work stands: it
+	// is dropped rather than landed over that task (heldLands), and the start asks it again on its
+	// row's next try. A hold another suspension also asks carries no mark (holdSuspension,
+	// holdSuspendUntilReady).
+	Rerole bool
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -2755,7 +2762,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
-	if m.held != nil && !m.stopWaitsForResult() {
+	if m.heldLands(ctx) && !m.stopWaitsForResult() {
 		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
 			if m.held == nil {
 				// The stop landed and let the process go; only its write failed, and the claim is
@@ -3408,7 +3415,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	m.disarm(TimerRegistration)
-	if m.held != nil {
+	if m.heldLands(ctx) {
 		return m.suspendHeld(ctx)
 	}
 	return finishReady(m, ctx)
@@ -3441,7 +3448,7 @@ func finishReady(m *Machine, ctx context.Context) error {
 // suspension still wins: the retry completes that suspension instead of publishing ready and
 // releasing notices to a claim the operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
-	if m.held != nil {
+	if m.heldLands(ctx) {
 		return m.suspendHeld(ctx)
 	}
 	return finishReady(m, ctx)

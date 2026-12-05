@@ -57,16 +57,17 @@ func TestASlotsLauncherSaysWhetherItWaitsForTheCredential(t *testing.T) {
 	unread("after the launcher's connection closed")
 }
 
-// A launch into a kept pod judges the launcher it reached, whatever the outbox judged before it:
-// right after a daemon restart no launcher is connected, so the outbox lets a re-role through, and
-// the launch may then reach a launcher of the release before, whose hello said no credential wait
-// and which starts a child at once, as whatever App the slot's gh files held. Key a's claim
-// `…-implementer` runs as the implementer in the kept pod, then is launched as the tester, a role
-// of the review App: with such a launcher the launch is refused, runtime.ErrAwaitsPodUpdate,
-// naming the pod and the slot, before anything is written, stopped or sent in the pod. The
-// controls are the same launch with a launcher that waits, and a launch as the merger, a role of
-// the implement App the slot already holds, with a launcher that does not wait: both start. Every
-// launcher here readies a child by the start's role (startRoleInit), so only the App is judged.
+// A launch into a kept pod judges the launcher it reached: right after a daemon restart no
+// launcher is connected, so the slot reads as unread (SlotWaitsForCredential,
+// runtime.ErrSlotLauncherUnread), and the launch may then reach a launcher of the release before,
+// whose hello said no credential wait and which starts a child at once, as whatever App the slot's
+// gh files held. Key a's claim `…-implementer` runs as the implementer in the kept pod, then is
+// launched as the tester, a role of the review App: with such a launcher the launch is refused,
+// runtime.ErrAwaitsPodUpdate, naming the pod and the slot, before anything is written, stopped or
+// sent in the pod. The controls are the same launch with a launcher that waits, and a launch as
+// the merger, a role of the implement App the slot already holds, with a launcher that does not
+// wait: both start. Every launcher here readies a child by the start's role (startRoleInit), so
+// only the App is judged.
 func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testing.T) {
 	t.Parallel()
 	keyed := claim.Token("legion-legion-legion-208-implementer")
@@ -111,8 +112,8 @@ func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testin
 			if !errors.As(err, &refusal) || refusal.Pod != loc.Sandbox.PodUID {
 				t.Errorf("the refusal %v names the pod %q, want a runtime.PodRefusal of the pod %s", err, refusal.Pod, loc.Sandbox.PodUID)
 			}
-			// The supervisor keeps the refusal's locator as the pod the claim's launch waits on,
-			// which the daemon's update round opens over and replaces through (Claim.AwaitsPod).
+			// The refusal's locator is the claim's own in the pod, at the launch's generation
+			// (runtime.PodRefusal.Locator).
 			if at := refusal.Locator; at.Claim != keyed || at.Sandbox == nil || at.Sandbox.PodUID != loc.Sandbox.PodUID ||
 				at.Sandbox.Name != loc.Sandbox.Name || at.Sandbox.Generation != again.Generation {
 				t.Errorf("the refusal's locator is %+v, want the claim's own locator in the pod %s at the launch's generation %d", at, loc.Sandbox.PodUID, again.Generation)
@@ -189,11 +190,10 @@ func TestALaunchIntoAPlanAgentsSlotOfItsFirstStepsAppStartsThoughItsLauncherDoes
 // l.agentRoles), which a launch reads at each try (issueSlots). So a launch of the agent's claim
 // as the implementer into the kept pod, whose launcher does not wait for a start's credential,
 // while the plan cannot be read, answers an error that is no runtime.PodRefusal and no wait for
-// the pod's update round (errSlotPlanUnread), and is runtime.ErrLaunchReadFailed, which the
-// supervisor tries again at the probe interval charging nothing; nothing is written or sent in the
-// pod, and its retry, once the plan reads again, starts the slot. Read by the slot's name,
-// `implementer-2`, a role the deployment does not define, the launch would be refused, and the
-// claim held until the pod's update round replaced the pod.
+// the pod's update round (errSlotPlanUnread), and is runtime.ErrLaunchReadFailed; nothing is
+// written or sent in the pod, and the same launch tried again once the plan reads starts the slot.
+// Read by the slot's name, `implementer-2`, a role the deployment does not define, the launch would
+// be refused with a runtime.PodRefusal.
 func TestALaunchIntoAPlanAgentsSlotWhosePlanCannotBeReadIsRetriedRatherThanRefused(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withoutCredentialWait(), withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
@@ -312,10 +312,9 @@ func TestALaunchOfAnotherRoleIntoASlotWhoseLauncherReadiesByTheSlotIsRefused(t *
 }
 
 // A slot whose name no claim token carries is refused, never answered as a slot whose launcher
-// waits for the credential nor as one whose launcher is unread (runtime.ErrSlotLauncherUnread):
-// either answer lets a re-role into the slot start with no credential wait (the daemon's
-// reroleWaitsForCredential). The control: the slot of an agent's name with no launcher connected
-// is unread.
+// waits for the credential nor as one whose launcher is unread (runtime.ErrSlotLauncherUnread): no
+// launcher serves such a slot, so no answer of what its launcher says can stand. The control: the
+// slot of an agent's name with no launcher connected is unread.
 func TestASlotNoTokenCarriesIsRefusedRatherThanLetThrough(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testOptions())

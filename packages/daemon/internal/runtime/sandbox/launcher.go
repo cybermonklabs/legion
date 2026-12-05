@@ -100,15 +100,15 @@ type launcherSession struct {
 	// credentialWait is whether this launcher's hello said it starts a child only once its slot's
 	// gh files hold the credential the start names (shimwire.LauncherHello.CredentialWait), so a
 	// launch into it carries that credential to wait for (writeLaunchCredential). A launcher of an
-	// image before that wait says nothing: a start that gives its slot's claim another role waits
-	// for the pod's update round (Runtime.SlotWaitsForCredential).
+	// image before that wait says nothing, and is one runtime.DriftCredentialWait names
+	// (Runtime.SlotWaitsForCredential).
 	credentialWait bool
 	// startRoleInit is whether this launcher's hello said its role-init readies a child's workspace
 	// by the start's role, not by its slot (shimwire.LauncherHello.StartRoleInit). A launcher of an
 	// image before it says nothing and readies every child by its slot's name, so a launch into it
 	// of the reviewer in another slot, or of another role in the reviewer's slot, is refused
-	// (relaunch, readiesOtherWorkspace), and a start that gives its slot's claim another role waits
-	// for the pod's update round (Runtime.SlotWaitsForCredential).
+	// (relaunch, readiesOtherWorkspace), and it is one runtime.DriftCredentialWait names
+	// (Runtime.SlotWaitsForCredential).
 	startRoleInit bool
 
 	mu      sync.Mutex

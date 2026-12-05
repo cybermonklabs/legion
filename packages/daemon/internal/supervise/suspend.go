@@ -127,7 +127,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	}
 	switch {
 	case m.held == nil:
-		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
+		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause, Rerole: request.Rerole}, false
 		m.log.Info("supervise: the suspension is held for the agent's turn to end", "reason", request.Reason, "by", request.By)
 	case request.outranks(*m.held):
 		m.log.Info("supervise: a suspension that outranks the held suspension takes it over", "reason", request.Reason,
@@ -138,8 +138,10 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 			"heldPause", m.held.Pause, "held", m.held.Reason)
 		m.held.Pause, m.held.Reason = request.Pause, request.Reason
 	}
-	// The held suspension's mark follows this request by the rank rule (stepMark).
+	// The held suspension's mark follows this request by the rank rule (stepMark), and it is a
+	// re-role's (RequestSuspend.Rerole, heldLands) only while every request that reached it was.
 	m.held.StepSuspend = stepMark(m.held.By, m.held.StepSuspend, request)
+	m.held.Rerole = m.held.Rerole && ev.(RequestSuspend).Rerole
 	// The held deadline only moves earlier, and the timer is re-armed only when that deadline comes
 	// before the one already armed: a stop the runtime refused is retried at the probe interval
 	// (suspendHeld), and a deadline later than that retry must not push it back.
@@ -246,6 +248,7 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 			"reason", request.Reason, "pause", request.Pause, "kind", m.wake.kind, "due", m.wake.due(), "incarnation", m.claim.Locator.Incarnation)
 		return m.letProcessGoFor(ctx, request, true, stopOwed)
 	}
+	rerole := ev.(RequestSuspend).Rerole && (m.held == nil || m.held.Rerole)
 	switch held := m.held; {
 	case held != nil && request.By == SuspendedByReleased && held.By != SuspendedByReleased:
 		m.log.Info("supervise: the held suspension keeps its own source over a released one", "reason", request.Reason,
@@ -257,6 +260,9 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 		m.held, m.heldLaunch = &request, true
 		m.log.Info("supervise: the suspension waits for the rule-resuming agent to become ready", "reason", request.Reason, "by", request.By)
 	}
+	// A hold is a re-role's (RequestSuspend.Rerole, heldLands) only while every request that reached
+	// it was.
+	m.held.Rerole = rerole
 	return ErrSuspendHeld
 }
 
