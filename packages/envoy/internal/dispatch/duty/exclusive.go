@@ -23,6 +23,13 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
+// trackedLeases is implemented by the serving store's lease pool. It may detach a session
+// while the callback runs, when the callback has no access to the connection with its lock.
+type trackedLeases interface {
+	StartLeasePass(context.Context, *pgxpool.Conn) bool
+	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
+}
+
 // leaseNamespace is the first key of every loop lease ("LOOP"), and the reason a lease is taken in
 // the two-key form at all: Postgres keeps the two-key space apart from the single-key one, which
 // internal/dispatch/docs already fills - a document's room, a project's rank allocation, an agent's
@@ -326,14 +333,16 @@ func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name str
 // its report decides whether the period is recorded and what the call answers, and ctx does not.
 // A pass that returned true served its period: the period is recorded, the line of a pass that
 // ran is written, and the call answers true, also where shutdown cancelled ctx after the pass's
-// work was done. The pass is the one that knows its work got done - a census that wrote its total
-// line before a SIGTERM arrived has logged its whole day - and a period left unserved there would
-// have a later tick do that work a second time. A pass that returned false leaves its period
-// unserved, and the call answers false: with ctx ended, it writes Exclusive's line of a pass
-// shutdown cut short; with ctx not ended, one line saying the period is left unserved, with the
-// tick's due and its period as the line of a pass that ran carries them. That line names no cause,
-// which is the pass's own to write. So a pass whose work shutdown cut short reports false: one
-// that reported true for work it did not finish would record a period that nothing served.
+// work was done, unless the lease pool detached the pass's session at the exit deadline while the
+// pass still ran (exclusiveOn). The pass is the one that knows its work got done - a census that
+// wrote its total line before a SIGTERM arrived has logged its whole day - and a period left
+// unserved there would have a later tick do that work a second time. A pass that returned false
+// leaves its period unserved, and the call answers false: with ctx ended, it writes Exclusive's
+// line of a pass shutdown cut short; with ctx not ended, one line saying the period is left
+// unserved, with the tick's due and its period as the line of a pass that ran carries them. That
+// line names no cause, which is the pass's own to write. So a pass whose work shutdown cut short
+// reports false: one that reported true for work it did not finish would record a period that
+// nothing served.
 func ExclusiveServing(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) bool) bool {
 	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
 }
@@ -373,9 +382,20 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name)
 		return false
 	}
-	// Deferred, so a pass that panics gives its lease back on the way out rather than holding it
-	// for as long as the connection lives.
-	defer freeLeaseOn(c, logger, conn, name)
+	// Panic still gives the lease back. A detached session stays locked until the callback
+	// has returned or unwound; it then closes without touching the former pooled connection.
+	var detached *pgx.Conn
+	defer func() {
+		if detached == nil {
+			freeLeaseOn(c, logger, conn, name)
+			return
+		}
+		closeCtx, cancel := LeaseCallOn(c)
+		defer cancel()
+		if err := detached.Close(closeCtx); err != nil {
+			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
+		}
+	}()
 	// Shutdown came while the lease was being taken: the period read would only delay giving the
 	// lease back.
 	if ctx.Err() != nil {
@@ -416,8 +436,19 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
-	passServed := pass(ctx)
-	if !passServed && ctx.Err() != nil {
+	var passServed bool
+	if tracked, ok := leases.(trackedLeases); ok && ctx.Done() != nil {
+		if !tracked.StartLeasePass(ctx, conn) {
+			return false
+		}
+		func() {
+			defer func() { detached = tracked.FinishLeasePass(conn) }()
+			passServed = pass(ctx)
+		}()
+	} else {
+		passServed = pass(ctx)
+	}
+	if detached != nil || (!passServed && ctx.Err() != nil) {
 		// Shutdown cut this pass short, so what it did is a part of a pass and not one: the
 		// period is left unserved deliberately, and whichever process is up at the next tick
 		// makes the pass. A record here would be a period served by work that did not finish -
@@ -428,10 +459,13 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		//
 		// The pass's report is read before ctx, so a pass that reported its period served is
 		// recorded below however ctx reads: shutdown came after its work was done
-		// (ExclusiveServing). A pass of Exclusive's (alwaysServes) that finished microseconds
-		// before the cancellation arrived is read as cut short, and costs one early pass next
-		// period. That is the safe direction of the two and is deliberately not tightened: the
-		// reverse error is the silent gap above.
+		// (ExclusiveServing). The one exception is a pass still running when the lease pool
+		// detached its session at the exit deadline (store.LeasePool, FinishLeasePass): that
+		// session is closed and never written through, so its period is left unserved whatever
+		// the pass reported, and a later tick of the period runs the pass again. A pass of
+		// Exclusive's (alwaysServes) that finished microseconds before the cancellation arrived
+		// is read as cut short, and costs one early pass next period. That is the safe direction
+		// of the two and is deliberately not tightened: the reverse error is the silent gap above.
 		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)
 		return false
 	}

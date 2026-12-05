@@ -116,17 +116,19 @@ func skipOneRepeatOne(tables []censusstore.Table) []censusstore.Table {
 	return kept
 }
 
-// process is one envoy-dispatch process of the census test: its store, its lease pool and the
-// log its census loop writes to.
+// process is one envoy-dispatch process of the census test: its store, its lease pool, that lease
+// pool's connections for flushProcesses to flush, and the log its census loop writes to.
 type process struct {
-	database *store.Store
-	leases   *pgxpool.Pool
-	log      *logtest.Buffer
+	database   *store.Store
+	leases     *store.LeasePool
+	leaseConns *pgxpool.Pool
+	log        *logtest.Buffer
 }
 
 func newProcess(t *testing.T, database *store.Store) process {
 	t.Helper()
-	return process{database: database, leases: storetest.Leases(t, database.Pool), log: &logtest.Buffer{}}
+	return process{database: database, leases: storetest.Leases(t, database.Pool),
+		leaseConns: storetest.RawLeases(t, database.Pool), log: &logtest.Buffer{}}
 }
 
 // census is the census this process's loop runs: Run's, reading through refuse's wrap of the
@@ -266,7 +268,7 @@ func flushStatistics(t *testing.T, pools ...idlePool) {
 func flushProcesses(t *testing.T, processes ...process) {
 	t.Helper()
 	for _, p := range processes {
-		flushStatistics(t, p.database.Pool, p.leases)
+		flushStatistics(t, p.database.Pool, p.leaseConns)
 	}
 }
 
@@ -811,6 +813,7 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	leases := storetest.Leases(t, database.Pool)
+	leaseConns := storetest.RawLeases(t, database.Pool)
 	// census_locked holds three live rows and census_dropped two, and each one dead row, which its
 	// update left, so the lines of their failed reads have counts other than 0 to keep.
 	seed(t, database,
@@ -827,7 +830,7 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 	// here, while every connection is idle, or they would land after the reading taken before the
 	// pass and read as the census's, and the census's list read could miss the rows the test reads
 	// of the two tables after the pass.
-	flushStatistics(t, database.Pool, leases)
+	flushStatistics(t, database.Pool, leaseConns)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -848,7 +851,7 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 		t.Fatalf("lock census_locked: %v", err)
 	}
 
-	flushStatistics(t, database.Pool, leases)
+	flushStatistics(t, database.Pool, leaseConns)
 	before := rowWrites(t, database)
 	log := &stampedLog{locked: make(chan struct{})}
 	c := newCensus(database.Pool, slog.New(slog.NewJSONHandler(log, nil)))
@@ -908,7 +911,7 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 		t.Errorf("the pass that met census_locked's lock did not serve %s", day)
 	}
 
-	flushStatistics(t, database.Pool, leases)
+	flushStatistics(t, database.Pool, leaseConns)
 	after := rowWrites(t, database)
 	for _, table := range slices.Sorted(maps.Keys(after)) {
 		was, now := before[table], after[table]

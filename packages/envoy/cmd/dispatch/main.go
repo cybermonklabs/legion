@@ -295,7 +295,7 @@ type bootConfig struct {
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
 	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test
 	// whose request holds the drain waits all of it out; resolveBootConfig refuses one longer than
-	// httpDrainBeforeDocuments (outboxStopBudget).
+	// httpDrainBeforeDocuments, so the document service's budget fits before the exit deadline.
 	HTTPDrain time.Duration
 	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
 	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the
@@ -534,7 +534,7 @@ func main() {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
 		}
-		defer natsClient.Close()
+		defer closeNATSOnExit("publisher", natsClient.Close)
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -555,7 +555,7 @@ func main() {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			os.Exit(1)
 		}
-		defer streamConn.Close()
+		defer closeNATSOnExit("agent-stream", streamConn.Close)
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
@@ -1354,6 +1354,13 @@ func main() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
+	// `advances` membership projection kept by deferred constraint triggers. The fill populates
+	// rows written before the triggers existed, once, in the background on the shared pool with no
+	// lease: each short batch serializes on the triggers' advisory transaction lock and the
+	// singleton cursor row, so processes booting together share the work and exit as soon as
+	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill).
+	go api.RunPriorityMembersFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
@@ -1481,12 +1488,15 @@ func main() {
 	// free when the next pass is due. ciInstance is filled in once this process is registered,
 	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
-	// The verify loop's one watch of the CI verify requests, which every writer the reconcile binds
-	// lists them from, kept for the process's life. Its end is deferred after the NATS client's
-	// Close, so it runs first at the shutdown, while the connection still carries the delete of
-	// its consumer.
+	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()
-	defer endCIVerifyWatch(ciVerifyWatch)
+	var exitDeadline time.Time
+	// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
+	// opened. End the watch while its publisher can still delete the consumer, then close the
+	// agent-stream connection, then the publisher.
+	// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
+	// serving path. Passing it as a defer argument would capture zero during boot.
+	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
 	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
@@ -1866,8 +1876,9 @@ func main() {
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
+	exitDeadline, err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain)
+	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
