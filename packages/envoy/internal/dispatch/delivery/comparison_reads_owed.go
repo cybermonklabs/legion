@@ -255,21 +255,6 @@ func ReadStoredCommitHolds(ctx context.Context, q refs.Queryer, repoFull, commit
 	return holdAnswerOf(holds), AnswerFresh, nil
 }
 
-// CommitPullsReadStands reports whether a read of the pull requests of sha in repoFull that
-// GitHub answered stands at now (commit_pull_reads): its not_before, CommitPullReadStaleAfter or
-// CommitPullSettledFor past the read (readOwedCommitPulls), is after now.
-func CommitPullsReadStands(ctx context.Context, q refs.Queryer, repoFull, sha string, now time.Time) (bool, error) {
-	var stands bool
-	if err := q.QueryRow(ctx, `
-		select exists (
-			select 1 from commit_pull_reads where repo = lower($1) and sha = $2 and answered and not_before > $3
-		)
-	`, repoFull, sha, now).Scan(&stands); err != nil {
-		return false, fmt.Errorf("read whether the pull requests of %s@%s were read: %w", repoFull, sha, err)
-	}
-	return stands, nil
-}
-
 // GitHubReadLandedEventType is the event the delivery reconcile appends to each issue that owed a
 // read of GitHub once the read has landed and changed the answer the issue's results read gives
 // (readOwedComparisonReads): the web app reads the issue's results again on it, as it does on
@@ -417,7 +402,7 @@ func (r *Reconcile) readOwed(ctx context.Context, row owedReadRow, now time.Time
 // readOwedCommitPulls reads the pull requests GitHub names for the owed commit and writes each
 // one's head row (Attributor.ReadThroughCommitPulls), and records the answered read in
 // commit_pull_reads, which the results read reads before it owes the commit again
-// (CommitPullsReadStands): for CommitPullReadStaleAfter, or for CommitPullSettledFor where GitHub
+// (ReadStoredCommitPulls): for CommitPullReadStaleAfter, or for CommitPullSettledFor where GitHub
 // named pull requests and none of them heads the commit. The answer changed where a head row was
 // written.
 func (r *Reconcile) readOwedCommitPulls(ctx context.Context, key owedReadKey, now time.Time) (bool, error) {
@@ -474,7 +459,7 @@ func (r *Reconcile) readOwedDefaultBranch(ctx context.Context, key owedReadKey, 
 // readOwedCommitOnBranch asks GitHub whether the owed branch carries the owed commit and stores
 // the answer in branch_commits (writeBranchCommit), dropping the branch's refusal, as a compare
 // read GitHub answered drops it. A refusal stores the branch's refusal, but for the repository's
-// stored default branch, which no refusal holds (isDefaultBranch). The answer changed where no
+// stored default branch, which no refusal holds (storeBranchRefusal). The answer changed where no
 // answer was stored for the commit or it is another, or where a refusal was dropped or added.
 func (r *Reconcile) readOwedCommitOnBranch(ctx context.Context, key owedReadKey, now time.Time) (bool, error) {
 	onBranch, err := askGitHubCommitOnBranch(ctx, r.github, key.repo, key.ref, key.sha)
@@ -541,7 +526,7 @@ func (r *Reconcile) readOwedCommitHolds(ctx context.Context, key owedReadKey, no
 // (Attributor.RefreshPullRequestHead), under the spelling of the repository its stored row has.
 // The answer changed where the stored merge, its time or its commit, is another.
 func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadKey, now time.Time) (bool, error) {
-	before, found, err := MergedPullRequestOf(ctx, r.pool, key.repo, key.number, HeadAnswers{})
+	before, found, err := MergedPullRequestOf(ctx, r.pool, key.repo, key.number)
 	if err != nil {
 		return false, err
 	}
@@ -555,7 +540,7 @@ func (r *Reconcile) readOwedMergedPullRequest(ctx context.Context, key owedReadK
 		}
 		return false, err
 	}
-	after, stored, err := MergedPullRequestOf(ctx, r.pool, key.repo, key.number, HeadAnswers{})
+	after, stored, err := MergedPullRequestOf(ctx, r.pool, key.repo, key.number)
 	if err != nil {
 		return false, err
 	}

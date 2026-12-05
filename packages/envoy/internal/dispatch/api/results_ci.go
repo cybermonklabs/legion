@@ -134,8 +134,8 @@ type ciRun struct {
 // that names one are taken the same way from the issue's pull requests in that repository alone,
 // compared without case (R3): a head of another repository is no head of the check, and no check
 // run is read there for it. The checks of one scope share their heads (ciHeadSetsOf, ciHeadsOf),
-// and the merged ones are ordered by the read's fill (fillMergeTimes, over fills, the memo
-// listCheckResults made). In a read at a commit a reader named, each head of an open or a merged
+// and the merged ones are ordered only where their stored times permit it (mergesOrdered).
+// In a read at a commit a reader named, each head of an open or a merged
 // pull request at that commit, out of the same pull requests (those of the check's repository
 // alone, where it names one) and of a repository and commit not among the heads yet, is read too,
 // so a check CI proves read at a merged pull request's head answers from it. Where Dispatch cannot
@@ -309,113 +309,70 @@ type ciHeadSet struct {
 	ordered bool
 }
 
-// ciHeadSetsOf is the heads each scope of proved is read at, by the scope (ciRepoScopeOf): "" for
-// the checks that name no repository in `ci_repo`, whose heads are of every repository (R4), and
-// the repository's canonical name, lower-cased, for the checks that name one, whose heads are of
-// that repository alone (R3). Each scope's heads are read once (ciHeadsOf), at a generation of
-// the read's fill its own read ended at. A refresh one scope's fill makes can move another
-// scope's rows, so where a later scope's read ended at another generation than an earlier one's,
-// every scope is read again, as comparedWith reads the bases again: the heads each check is read
-// at are then the heads its comparison names. Each row is refreshed once a read (refreshMerge),
-// so the reads settle.
+// ciHeadSetsOf reads each repository scope once. This request changes no head row, so later
+// scopes cannot invalidate an earlier scope's comparison.
 func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comparisonReader, proved []provedCI) (map[string]ciHeadSet, error) {
-	for {
-		sets := map[string]ciHeadSet{}
-		var settled uint64
-		moved := false
-		for _, p := range proved {
-			if _, read := sets[p.scope]; read {
-				continue
-			}
-			heads, ordered, err := s.ciHeadsOf(ctx, issueKey, p.scope, reader)
-			if err != nil {
-				return nil, err
-			}
-			if len(sets) > 0 && reader.fills.generation != settled {
-				moved = true
-			}
-			settled = reader.fills.generation
-			sets[p.scope] = ciHeadSet{heads: heads, ordered: ordered}
-		}
-		if !moved {
-			return sets, nil
-		}
-	}
-}
-
-// ciHeadsOf is the heads a check CI proves is read at, of the pull requests of issueKey
-// (delivery.Attributor.HeadsAttributedTo) in the repository scope names (repositoryHeads), where
-// scope is the check's (ciRepoScopeOf), and of every repository where it is "". Each decision it
-// makes is made within those rows alone. The heads are the head of each open pull request there,
-// each in its own row's repository and each commit of a repository once, the open pull request
-// of the highest number first, whose read is the check's `ci`; where none is open there, the
-// final head of the merged pull request that merged last there: in every repository the one head
-// delivery.NewestPullRequestHead answers, and in one the head SQL marks as the newest merge among
-// its rows (delivery.AttributedHead.NewestMergedInRepo); and none where Dispatch holds neither
-// there. Where none is open, the merged pull requests are taken in the order they merged only
-// once the read's fill (fillMergeTimes, over fills) says those rows can be: where it says they
-// cannot, ordered is false and no head is read, since the head of the highest number, or of a
-// merge with no time ordered last, may be an older merge's than the newest.
-//
-// In a read at a commit a reader named (`?at=`), each head of an open or a merged pull request
-// at that commit, out of the same rows (those of the repository scope names, where it names one),
-// is read too, after the heads those rules select, and alone where ordered is true and they select
-// none (withNamedCommitHeads): a check CI proves read at a merged pull request's head answers from
-// that head's run though no read naming no commit selects it (R8 lets `--at` name a merged pull
-// request's head), and each repository among those rows whose pull request heads the commit is
-// read there, so a fail in one is never hidden by a pass in another. A commit that heads no open
-// or merged pull request there adds no head, so ciAt answers it not_derived_at and Dispatch reads
-// no check run at it: the head of a pull request in another repository than the one scope names is
-// no head of the check.
-func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
-	for {
-		generation := reader.fills.generation
-		attributed, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issueKey, reader.answers)
-		if err != nil {
-			return nil, false, err
-		}
-		if scope != "" {
-			attributed = repositoryHeads(attributed, scope)
-		}
-		var heads []delivery.NewestHead
-		for _, head := range attributed {
-			if head.Open {
-				heads = withCIHead(heads, head)
-			}
-		}
-		if len(heads) > 0 {
-			slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
-		}
-		merged := make([]delivery.MergeTime, len(attributed))
-		for index, head := range attributed {
-			merged[index] = head.MergeTime()
-		}
-		ordered := s.fillMergeTimes(ctx, reader.fills, merged)
-		if generation != reader.fills.generation {
+	sets := map[string]ciHeadSet{}
+	for _, p := range proved {
+		if _, read := sets[p.scope]; read {
 			continue
 		}
-		if !ordered {
-			return nil, false, nil
-		}
-		if scope != "" {
-			for _, head := range attributed {
-				if head.NewestMerged {
-					heads = withCIHead(heads, head)
-					break
-				}
-			}
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
-		}
-		head, found, err := delivery.NewestPullRequestHead(ctx, s.deps.Store.Pool, issueKey, reader.answers)
+		heads, ordered, err := s.ciHeadsOf(ctx, issueKey, p.scope, reader)
 		if err != nil {
-			return nil, true, err
+			return nil, err
 		}
-		if found {
-			heads = append(heads, head)
+		sets[p.scope] = ciHeadSet{heads: heads, ordered: ordered}
+	}
+	return sets, nil
+}
+
+// ciHeadsOf selects each stored open head in scope, newest pull request first. With none open,
+// it selects the newest merged head only where the stored merge times can order the set. A
+// missing time owes a background read where a refresh could learn it (mergesOrdered), and no
+// head is read while its place in that order is unknown. A named commit adds its stored heads
+// from the same scope (withNamedCommitHeads), but makes no comparison owe.
+func (s *server) ciHeadsOf(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
+	attributed, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issueKey)
+	if err != nil {
+		return nil, false, err
+	}
+	if scope != "" {
+		attributed = repositoryHeads(attributed, scope)
+	}
+	var heads []delivery.NewestHead
+	for _, head := range attributed {
+		if head.Open {
+			heads = withCIHead(heads, head)
+		}
+	}
+	if len(heads) > 0 {
+		slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
+		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+	}
+	merged := make([]delivery.MergeTime, len(attributed))
+	for index, head := range attributed {
+		merged[index] = head.MergeTime()
+	}
+	if !reader.mergesOrdered(ctx, merged) {
+		return nil, false, nil
+	}
+	if scope != "" {
+		for _, head := range attributed {
+			if head.NewestMerged {
+				heads = withCIHead(heads, head)
+				break
+			}
 		}
 		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 	}
+	head, found, err := delivery.NewestPullRequestHead(ctx, s.deps.Store.Pool, issueKey)
+	if err != nil {
+		return nil, true, err
+	}
+	if found {
+		heads = append(heads, head)
+	}
+	return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 }
 
 // withNamedCommitHeads is heads followed by each of attributed whose commit is at, the commit a

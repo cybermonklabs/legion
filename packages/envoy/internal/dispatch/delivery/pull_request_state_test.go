@@ -77,7 +77,7 @@ func (s stateIntake) deliverPayload(number int, payload map[string]string) {
 // route reads): the subjects of its `before_merge` checks.
 func (s stateIntake) subjects(issue string) []int {
 	s.t.Helper()
-	heads, err := unrenamed().HeadsAttributedTo(s.ctx, s.pool, issue, HeadAnswers{})
+	heads, err := unrenamed().HeadsAttributedTo(s.ctx, s.pool, issue)
 	if err != nil {
 		s.t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}

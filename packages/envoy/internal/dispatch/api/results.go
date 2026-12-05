@@ -171,7 +171,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	// The row keeps linkedCommitRepo, so the results read compares the result with the branches
 	// of that linked repository (comparisonReader, onNamedBranch), reads its pull requests
-	// through it (readThroughHead) and decides a `before_merge` result by it (commitStands):
+	// in the background (owePulls) and decides a `before_merge` result by it (commitStands):
 	// asked of repo, the repository the check's issue resolves to, GitHub answers 404 for such a
 	// commit and the result reads unknown. Such a repository is one GitHub said holds the commit.
 	// Every other row keeps none and is compared in the repository the check's issue resolves to,
@@ -728,12 +728,12 @@ type issueCheckResults struct {
 // issue has no pull request there its `ci` is the case no_head and names that repository.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
-// issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
-// (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
-// check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (ciHeadsOf), of the check's repository alone
-// where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
+// The only reads of GitHub it leaves are the check runs of a check CI proves. The merged heads
+// are ordered from their stored times alone, with no comparison owe at a named commit.
+// The check runs are read at each head a read naming no commit selects, and at the named commit
+// too in each repository where it heads an open or merged pull request of the issue
+// (ciHeadsOf), in the check's repository alone where it names one in `ci_repo`:
+// the derived result of each is that head's, and stands at the
 // named commit only where that commit is the head. Where no pull request is open and Dispatch
 // cannot order the merged ones, ciHeadsOf returns before it joins the named commit's heads, so
 // Dispatch reads no check run at any head or at the named commit, and every check CI proves of
@@ -766,7 +766,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
+	body, reader, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -775,6 +775,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
 	trees.resolve()
+	reader.oweReads(r.Context())
 	WriteJSON(w, http.StatusOK, body)
 }
 
@@ -826,12 +827,11 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		}
 		checks[index].Results = results
 	}
-	// Learn heads before deriving CI, so both reads use the same stored or request-local heads.
-	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
-	// cut reads nothing from GitHub and derives nothing.
+	// Read the stored bases before deriving CI. Neither step changes a head row. At a cut the
+	// read compares and derives nothing, and therefore has no comparison reader.
 	var reader *comparisonReader
 	if !atCut {
-		reader = newComparisonReader(ctx, s, at)
+		reader = newComparisonReader(s, issueKey, at)
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)
 		if err != nil {

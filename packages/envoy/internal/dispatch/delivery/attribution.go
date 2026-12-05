@@ -626,8 +626,8 @@ type Attributor struct {
 	resolvedQuery   string
 	linkedQuery     string
 	headQuery       string
-	headsRead       headsStatement
-	mergeInRead     headsStatement
+	headsRead       string
+	mergeInRead     string
 }
 
 // NewAttributor is the Attributor of renames.

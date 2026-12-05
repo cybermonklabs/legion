@@ -388,8 +388,7 @@ func resolvedCredential(ctx context.Context) *model.Credential {
 
 // readOnlyCredential is the credential of the caller ctx carries where that caller resolved and
 // its credential is read-only (model.Credential.ReadOnly), and nil otherwise (resolvedCredential).
-// The read-only gate (refuseLimitedToken) and a results read (newComparisonReader) both read the
-// caller by it: the one the gate found decided or resolved itself.
+// The read-only gate (refuseLimitedToken) reads the caller the limited-token gate resolved.
 func readOnlyCredential(ctx context.Context) *model.Credential {
 	if credential := resolvedCredential(ctx); credential != nil && credential.ReadOnly {
 		return credential

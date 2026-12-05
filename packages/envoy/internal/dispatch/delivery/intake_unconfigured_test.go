@@ -77,7 +77,7 @@ func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 	if head.IssueKey == nil || *head.IssueKey != key || head.State != "open" || head.HeadSHA != sha {
 		t.Fatalf("the head row of %s#%d = %+v, want open at %s and attributed to %s", deliveryRepo, number, head, sha, key)
 	}
-	newest, found, err := NewestPullRequestHead(ctx, pool, key, HeadAnswers{})
+	newest, found, err := NewestPullRequestHead(ctx, pool, key)
 	if err != nil || !found || newest.Number != number || newest.HeadSHA != sha {
 		t.Fatalf("NewestPullRequestHead(%s) = %+v, found %t, %v; want %s#%d at %s", key, newest, found, err, deliveryRepo, number, sha)
 	}

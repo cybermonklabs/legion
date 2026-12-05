@@ -245,7 +245,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 // a before_merge check with) holds pull request number of acme/gadgets.
 func headSetHolds(t *testing.T, ctx context.Context, pool *store.Pool, issue string, number int) bool {
 	t.Helper()
-	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue)
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}

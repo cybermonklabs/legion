@@ -3,14 +3,10 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -157,7 +153,7 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	first, second, edited := "2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z", "2026-03-03T10:00:00Z"
 	check := func(t *testing.T, ctx context.Context, pool *store.Pool, issue string) {
 		t.Helper()
-		merged, err := unrenamed().MergeOfIssue(ctx, pool, issue, HeadAnswers{})
+		merged, err := unrenamed().MergeOfIssue(ctx, pool, issue)
 		if err != nil {
 			t.Fatalf("MergeOfIssue(%s): %v", issue, err)
 		}
@@ -296,91 +292,6 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	}
 }
 
-// Whether a commit holds a merge is read from GitHub once and kept for good, a no as a yes,
-// since two commits never change. GitHub's compare of the commit with the merge commit answers
-// it: `behind` is a yes, `diverged` a no. A read that fails tells nothing and is kept nowhere,
-// so the next asks again. The answer is kept under the lowercased repository, as branch_commits
-// keeps its own, so a caller that spells the repository with capitals reads it too.
-func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const (
-		merge  = "abababababababababababababababababababab"
-		before = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
-		after  = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
-		unread = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
-	)
-	reads := map[string]*atomic.Int32{after: {}, before: {}, unread: {}}
-	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/compare/{comparison}", func(w http.ResponseWriter, r *http.Request) {
-		switch r.PathValue("comparison") {
-		case after + "..." + merge:
-			reads[after].Add(1)
-			mustEncode(t, w, map[string]any{"status": "behind"})
-		case before + "..." + merge:
-			reads[before].Add(1)
-			mustEncode(t, w, map[string]any{"status": "diverged"})
-		case unread + "..." + merge:
-			reads[unread].Add(1)
-			w.WriteHeader(http.StatusBadGateway)
-			mustEncode(t, w, map[string]any{"message": "Server Error"})
-		default:
-			t.Errorf("an unexpected comparison: %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	client := fake.newTestClient()
-	branches := &Branches{}
-	now := time.Now()
-
-	for _, row := range []struct {
-		commit string
-		want   HoldAnswer
-	}{{after, Holds}, {before, DoesNotHold}, {unread, HoldUnknown}} {
-		if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want {
-			t.Fatalf("CommitHolds(%s, %s) = %v, want %v", row.commit, merge, got, row.want)
-		}
-	}
-	kept := func(commit string) (holds, found bool) {
-		t.Helper()
-		err := pool.QueryRow(ctx, `
-			select holds from commit_holds where repo = 'acme/widgets' and commit_sha = $1 and merge_sha = $2
-		`, commit, merge).Scan(&holds)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, false
-		}
-		if err != nil {
-			t.Fatalf("read the kept answer of %s: %v", commit, err)
-		}
-		return holds, true
-	}
-	if holds, found := kept(after); !found || !holds {
-		t.Fatalf("the kept answer of %s = %v, %v; want a yes", after, holds, found)
-	}
-	if holds, found := kept(before); !found || holds {
-		t.Fatalf("the kept answer of %s = %v, %v; want a no", before, holds, found)
-	}
-	if _, found := kept(unread); found {
-		t.Fatalf("a read that failed kept an answer for %s, want none", unread)
-	}
-
-	later := now.Add(24 * time.Hour)
-	if got := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds {
-		t.Fatalf("CommitHolds(%s) a day later = %v, want Holds", after, got)
-	}
-	if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold {
-		t.Fatalf("CommitHolds(%s) a day later = %v, want DoesNotHold", before, got)
-	}
-	if got := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown {
-		t.Fatalf("CommitHolds(%s) again = %v, want HoldUnknown", unread, got)
-	}
-	for commit, want := range map[string]int32{after: 1, before: 1, unread: 2} {
-		if got := reads[commit].Load(); got != want {
-			t.Errorf("GitHub was asked about %s %d times, want %d", commit, got, want)
-		}
-	}
-}
-
 // The landing of a branch on the base it merged into is a merged pull request whose head is
 // that branch: LandingOf lists each, newest merge first, with its merge commit and final head,
 // whatever spelling of the repository its row carries. A pull request still open from that
@@ -411,7 +322,7 @@ func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMe
 	write("acme/widgets", 9, headOfFive, "legion/ACME-9", "merged", mergeOfFive, "2026-03-05T10:00:00Z", "2026-03-05T10:00:00Z")
 	write("acme/tools", 10, headOfFive, branch, "merged", mergeOfFive, "2026-03-05T10:00:00Z", "2026-03-05T10:00:00Z")
 
-	landed, err := LandingOf(ctx, pool, "acme/widgets", branch, HeadAnswers{})
+	landed, err := LandingOf(ctx, pool, "acme/widgets", branch)
 	if err != nil {
 		t.Fatalf("LandingOf(%s): %v", branch, err)
 	}
@@ -454,7 +365,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	write(10, headOfSix, "release", mergeOfSix, "2026-03-01T10:00:00Z", "2026-03-03T10:00:00Z")
 	write(9, headOfFive, "main", mergeOfFive, "2026-03-02T10:00:00Z", "2026-03-02T10:00:00Z")
 
-	linked, err := unrenamed().MergeIn(ctx, pool, issue, "acme/tools", HeadAnswers{})
+	linked, err := unrenamed().MergeIn(ctx, pool, issue, "acme/tools")
 	if err != nil {
 		t.Fatalf("MergeIn(%s, acme/tools): %v", issue, err)
 	}
@@ -464,7 +375,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	if linked[0].MergeCommitSHA != mergeOfFive || linked[0].BaseRef != "main" || linked[0].HeadSHA != headOfFive {
 		t.Fatalf("MergeIn(%s, acme/tools)[0] = %+v, want #9's merge commit, base and final head", issue, linked[0])
 	}
-	own, err := unrenamed().MergeIn(ctx, pool, issue, "acme/widgets", HeadAnswers{})
+	own, err := unrenamed().MergeIn(ctx, pool, issue, "acme/widgets")
 	if err != nil || len(own) != 0 {
 		t.Fatalf("MergeIn(%s, acme/widgets) = %v, %v; want none: it is the issue's own repository", issue, numbersOf(own), err)
 	}
@@ -502,7 +413,7 @@ func TestTheNewestMergeIsMarkedInTheIssueAndInEachRepository(t *testing.T) {
 	write("acme/tools", 9, headOfNine, "merged", "2026-03-04T10:00:00Z")
 	write("acme/tools", 10, headOfTen, "open", "")
 
-	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue)
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
@@ -547,7 +458,7 @@ func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
 		}
 	}
-	pull, found, err := MergedPullRequestOf(ctx, pool, "Acme/Widgets", 5, HeadAnswers{})
+	pull, found, err := MergedPullRequestOf(ctx, pool, "Acme/Widgets", 5)
 	if err != nil || !found {
 		t.Fatalf("MergedPullRequestOf(Acme/Widgets, 5) = %+v, %v, %v; want acme/widgets#5", pull, found, err)
 	}
@@ -559,7 +470,7 @@ func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 		repo   string
 		number int
 	}{{"acme/widgets", 6}, {"acme/widgets", 7}, {"acme/tools", 5}} {
-		if pull, found, err := MergedPullRequestOf(ctx, pool, none.repo, none.number, HeadAnswers{}); err != nil || found {
+		if pull, found, err := MergedPullRequestOf(ctx, pool, none.repo, none.number); err != nil || found {
 			t.Fatalf("MergedPullRequestOf(%s, %d) = %+v, %v, %v; want no merged pull request", none.repo, none.number, pull, found, err)
 		}
 	}

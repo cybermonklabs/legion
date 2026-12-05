@@ -48,7 +48,7 @@ import (
 // linked_pulls is materialized: it is the handful of pull requests one issue links, read once,
 // so a join of it to the heads compares each head with a stored name and number, rather than
 // evaluating the link's pattern and the canonical name's expression again for every head it
-// meets, as it would for the laid heads of a read-only caller's read (answeredHeadsRelation).
+// meets.
 func linkedPullRequestTerms(renames refs.Renames) string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
 	linked_pulls as materialized (
@@ -80,9 +80,7 @@ const pullRequestURLPattern = `^https://github\.com/(` + refs.GitHubOwnerPattern
 // linkedHeadJoin joins each linked_pulls row, l, to the stored head row of the pull request it
 // names, h: the same number in the same repository, compared without case, since a row written
 // from a `pull_request` envelope carries GitHub's own spelling of the repository and a link is
-// read lowercased. Every read of the linked heads joins them so. In a read of the results path,
-// pull_request_heads is the relation its WITH list names (headsStatement), so the linked rows a
-// read-only caller reads carry its request's answers as the attributed rows do.
+// read lowercased. Every read of the linked heads joins them so.
 const linkedHeadJoin = `join pull_request_heads h on lower(h.repo) = lower(l.repo) and h.number = l.number`
 
 // LinkedPullRequest is one pull request an issue's external links name in a repository the
@@ -153,9 +151,10 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 	return found, nil
 }
 
-// mergeInRead lists linked merged pull requests over the same stored or request-local heads.
-func mergeInRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), mergeInQuery, 2, "")
+// mergeInRead is MergeIn's statement whole, its linked pull requests read over renames
+// (linkedPullRequestTerms). NewAttributor builds it once from its rename pairs.
+func mergeInRead(renames refs.Renames) string {
+	return `with recursive ` + linkedPullRequestTerms(renames) + mergeInQuery
 }
 
 var mergeInQuery = `

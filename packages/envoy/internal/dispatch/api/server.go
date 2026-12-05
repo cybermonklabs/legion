@@ -877,22 +877,6 @@ type server struct {
 	// priorities read reads its member issues from once the fill is done (priorityMembersFilled):
 	// a done read is kept for the process's life, a not-done one for a second.
 	priorityMembers priorityMembersRead
-	// branches is what the results reads last learned about each repository's default branch
-	// (delivery.Branches), held across requests so the Verification tab's refetch on every
-	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about
-	// every branch a check is compared with, and caches the default branch alone, since what
-	// a named branch holds of a commit is kept in the database (branch_commits). The policy is
-	// delivery's; the server holds the one cache the process shares.
-	branches delivery.Branches
-	// commitPulls is the moment before which the results read will not read GitHub again for the
-	// pull requests of a commit it could answer for no other way (delivery.CommitPullReads,
-	// comparisonReader.readThroughHead), held across requests so one commit costs at most one such
-	// read per delivery.CommitPullReadStaleAfter however often the tab refetches, and one per
-	// delivery.CommitPullSettledFor once GitHub has put that pull request's head elsewhere. The
-	// policy is delivery's; the server holds the one cache the process shares. A read-only
-	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
-	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
-	commitPulls delivery.CommitPullReads
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of

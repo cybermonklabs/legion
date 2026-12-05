@@ -111,16 +111,11 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 //
 // It answers a repository whether or not Dispatch can read it — the deployment holding no App
 // key, the App having lost the repository — because the results read needs it for an answer
-// that asks GitHub nothing: onBranch answers from the branch_commits row Dispatch already
-// holds while that row stands, with no call at all (delivery.Branches.CommitOnBranch), and a
-// nil here would turn every such answer unknown. branchBases walks the branches for that row
-// whenever Dispatch can name one with no read of GitHub, readable just now or not: an
-// `after_merge` check whose issue merged asks the merge's own branch first, and every check
-// compared with a default branch asks the name this process has already resolved once, which
-// delivery keeps for the purpose. A repository no read of this process ever named a default
-// branch for has that one name fewer to ask the stored answer about, since a row is keyed by
-// a branch: an `after_merge` check whose issue merged asks the branch of the merge there all
-// the same, and a check with no branch left to name is the one that compares nothing. The
+// that asks GitHub nothing: onBranch answers from the stored branch_commits row
+// (delivery.ReadStoredCommitOnBranch), and a nil here would turn every such answer unknown.
+// branchBases walks the branches whenever Dispatch can name one: the stored default branch or
+// a merged pull request's base. A missing default branch is not a repository refusal, and the
+// read owes the answer it lacks (comparisonReader.defaultBranchIn). The
 // record route makes the no-App-key check at its own call site, where every use of the answer
 // is a GitHub round trip, and takes the repository alone: a resolve that did not answer stores
 // the result there exactly as an issue with no repository does, since neither is GitHub's

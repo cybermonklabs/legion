@@ -1095,6 +1095,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
 	}
+	reader.oweReads(r.Context())
 	WriteJSON(w, http.StatusOK, issueChecksV2{
 		page: pageOf(checks, query.pageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
