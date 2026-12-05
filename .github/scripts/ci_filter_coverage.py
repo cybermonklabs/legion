@@ -6120,9 +6120,13 @@ def go_import_path(package: str, root: Path) -> str | None:
 
 def tests_run(events: Path) -> dict:
     """{import path: its top-level tests} of each package whose test binary ran a test, by the go
-    test events of the job's jsonfiles."""
+    test events of the job's jsonfiles: the *.jsonl at the top level of `events`, where go-test.sh
+    and the scripts that name its jsonfile write each go test run of the job. A jsonfile under a
+    subdirectory is no run of the job's: database-skips.test.sh copies there the jsonfiles of its
+    control runs, each made under a RUNNER_TEMP of its own, so their trace records are not the
+    job's and a package such a copy names is no package of the job that ran untraced."""
     found: dict = defaultdict(set)
-    for jsonfile in sorted(events.glob("**/*.jsonl")):
+    for jsonfile in sorted(events.glob("*.jsonl")):
         with open(jsonfile, errors="replace") as lines:
             for line in lines:
                 try:
@@ -6184,9 +6188,10 @@ def reads_check(argv: list) -> int:
     FILTERS. It fails naming, for each read the map does not attribute to the package whose test
     binary made it, the package, the path, the program that read it and the //ci:reads line to add;
     and fails by name where the map cannot be read, a record is unfinished or unreadable, a
-    package ran tests (by the jsonfiles) with no record, or no test run of the table tests a
-    traced package. It prints how many packages, reads and lines it read, resolved and not, and how
-    many reads the records left out as no test's (trace_left_out), by kind."""
+    package ran tests (by the jsonfiles at the top level of EVENTS, tests_run) with no record, or
+    no test run of the table tests a traced package. It prints how many packages, reads and lines
+    it read, resolved and not, and how many reads the records left out as no test's
+    (trace_left_out), by kind."""
     if len(argv) != 2:
         print("ci_filter_coverage.py: usage: reads-check EVENTS FILTERS", file=sys.stderr)
         return 2

@@ -28,7 +28,10 @@
 #     program of the repository the wrapper starts the binary through, whose own file is left out and
 #     whose read of the file it is handed is the test's;
 #   - filters that fell open, no ci-filters artifact, no package map, an unfinished record and a
-#     package that ran tests with no record each fail the check by name.
+#     package that ran tests with no record each fail the check by name;
+#   - a jsonfile under a subdirectory of the events directory, where database-skips.test.sh copies
+#     its control runs' jsonfiles, names no package that ran tests in the job, while the same
+#     jsonfile at the top level fails the check naming its package.
 #
 # THE PREFLIGHT CASES check `--preflight` names each of sudo, cgroup v2, the pinned bpftrace and BTF
 # where it is missing, and that go-test.sh and the wrapper fail closed where bpftrace is missing or
@@ -508,6 +511,22 @@ events reads example.com/fixture/pkg/a example.com/fixture/pkg/b
 check_reads reads declared
 check "a package that ran tests with no record: exits 1" "$(is "$status" 1)"
 check "naming it" "$(contains "$out" 'example.com/fixture/pkg/b ran tests in this job and no record of its test binary')"
+
+echo "case: a jsonfile under a subdirectory of the events directory is no run of the job's"
+# database-skips.test.sh copies the jsonfiles of its control runs, each made under a RUNNER_TEMP of
+# its own, under controls/ of the job's events directory; their trace records are not the job's.
+mkdir -p "$work/events/copies/reads/pkg/a" "$work/events/copies/controls/x"
+cp "$work/events/reads/reads/pkg/a/1.json" "$work/events/copies/reads/pkg/a/"
+events copies example.com/fixture/pkg/a
+printf '{"Action":"run","Package":"%s","Test":"TestA"}\n' example.com/fixture/pkg/b >"$work/events/copies/controls/x/job-1.jsonl"
+check_reads copies declared
+check "a package that ran tests only in a jsonfile under a subdirectory, with no record: exits 0" "$(is "$status" 0)"
+check "and the check does not name it" "$(is "$(contains "$out" 'example.com/fixture/pkg/b')" false)"
+# Control: the same jsonfile at the top level of the events directory is a run of the job's.
+cp "$work/events/copies/controls/x/job-1.jsonl" "$work/events/copies/job-2.jsonl"
+check_reads copies declared
+check "control: the same jsonfile at the top level fails the check" "$(is "$status" 1)"
+check "  naming the package" "$(contains "$out" 'example.com/fixture/pkg/b ran tests in this job and no record of its test binary')"
 
 # tracer_available: a runner with passwordless sudo, cgroup v2, the pinned bpftrace and BTF, where
 # the wrapper's run cases run; false in a pod with no BPF, where they are skipped and named.

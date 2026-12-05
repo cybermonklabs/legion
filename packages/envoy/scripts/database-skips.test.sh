@@ -189,8 +189,9 @@ keep_events() {
   for file; do
     existing["$file"]=1
   done
-  # go_cpu_record.py kept compares these controls' tests between commits. Both go-test-events-check
-  # and go_cpu_record.py coverage read only top-level *.jsonl, so neither counts these copies.
+  # go_cpu_record.py kept compares these controls' tests between commits. go-test-events-check,
+  # go_cpu_record.py coverage and ci_filter_coverage.py reads-check read only top-level *.jsonl, so
+  # none of them counts these copies.
   local dest="$JOB_RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/$name"
   while IFS= read -r -d '' file; do
     if [ -z "${existing[$file]:-}" ]; then
