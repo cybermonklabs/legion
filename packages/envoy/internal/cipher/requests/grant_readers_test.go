@@ -26,7 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The statements below are main's, frozen as literals with their expiry tests,
+// The statements below are main's (mainProxyGrantsOfEnrollmentQuery with the code's tie-break
+// added to its order by), frozen as literals with their expiry tests,
 // grantAndEnrollmentLive("g", "e"), credentialColumns and holdsForItsSession written out, so a
 // later edit of a helper cannot move the oracle.
 
@@ -34,9 +35,9 @@ import (
 const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
 		where enrollment_id=$1 and revoked_at is null and (g.expires_at is null or g.expires_at > now()) order by expires_at nulls last, created_at`
 
-// mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with p.name and
-// p.slot added to its order by as the code's statement adds them: main's ordered by g.id alone,
-// which left a grant's rows in its plan's order, so two reads of one state could disagree.
+// mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main given the
+// code's order by, g.id then p.name and p.slot: main's ordered by g.id alone, which left a
+// grant's rows in its plan's order, so two reads of one state could disagree.
 const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		p.name, p.slot, p.placeholder,
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''), e.kind, e.operator, e.subject, e.projects, c.service

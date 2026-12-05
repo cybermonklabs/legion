@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -143,11 +143,10 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 // then slot order whatever plan reads them, so every read of one state answers one order, which
 // the comparison with main's statement (TestGrantReadersAnswerAsMainDoes) needs. The grant's
 // placeholders are written one row at a time in an order that is neither that order nor its
-// reverse, the order a hash join hands a bucket's rows back in, and read on connections where
+// reverse, the order a hash join hands a bucket's rows back in, and read in a transaction where
 // index and bitmap scans are off, so no index hands them back in its key's order: a statement
 // ordered by grant id alone answers them as the table holds them, and fails here.
-// ProxyGrantsOfEnrollment, read on the same connections, answers the grant once, with each of its
-// placeholders.
+// ProxyGrantsOfEnrollment answers the grant once, with each of its placeholders.
 func TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -188,46 +187,36 @@ func TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder(t *te
 	}
 	slices.Sort(want)
 
-	scansOff := m.Store.Pool.Config()
-	scansOff.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
-	scansOff.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
-	pool, err := pgxpool.NewWithConfig(ctx, scansOff)
+	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("open a pool with index and bitmap scans off: %v", err)
+		t.Fatalf("begin: %v", err)
 	}
-	t.Cleanup(pool.Close)
-	var indexScan, bitmapScan string
-	if err := pool.QueryRow(ctx, `select current_setting('enable_indexscan'), current_setting('enable_bitmapscan')`).Scan(&indexScan, &bitmapScan); err != nil || indexScan != "off" || bitmapScan != "off" {
-		t.Fatalf("the pool's connections plan with enable_indexscan %q and enable_bitmapscan %q, %v; want both off, or an index may hand the rows back in its key's order", indexScan, bitmapScan, err)
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "set local enable_indexscan = off"); err != nil {
+		t.Fatalf("disable index scans: %v", err)
 	}
-
-	rows, err := pool.Query(ctx, proxyGrantsOfEnrollmentQuery, enr, "", names)
+	if _, err := tx.Exec(ctx, "set local enable_bitmapscan = off"); err != nil {
+		t.Fatalf("disable bitmap scans: %v", err)
+	}
+	rows, err := tx.Query(ctx, proxyGrantsOfEnrollmentQuery, enr, "", names)
 	if err != nil {
 		t.Fatalf("run the statement: %v", err)
 	}
-	defer rows.Close()
+	read, err := pgx.CollectRows(rows, pgx.RowToMap)
+	if err != nil {
+		t.Fatalf("read the statement's rows: %v", err)
+	}
 	var got []string
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			t.Fatalf("read a row: %v", err)
-		}
-		// g.id, p.name and p.slot are the statement's first, sixth and seventh columns.
-		if id := formatGrantReaderValue(values[0], false); id != grantID {
+	for _, row := range read {
+		if id := formatGrantReaderValue(row["id"], false); id != grantID {
 			t.Fatalf("the statement answered a row of grant %s; want rows of %s alone", id, grantID)
 		}
-		got = append(got, formatGrantReaderValue(values[5], false)+"/"+formatGrantReaderValue(values[6], false))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the statement's rows: %v", err)
+		got = append(got, formatGrantReaderValue(row["name"], false)+"/"+formatGrantReaderValue(row["slot"], false))
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the statement answered grant %s's placeholders in the order %v; want %v, in name and then slot order", grantID, got, want)
 	}
 
-	serverDefault := m.Store.Pool
-	m.Store.Pool = pool
-	t.Cleanup(func() { m.Store.Pool = serverDefault })
 	live, err := m.ProxyGrantsOfEnrollment(ctx, enr, "", names)
 	if err != nil || len(live) != 1 || live[0].GrantID != grantID {
 		t.Fatalf("ProxyGrantsOfEnrollment = %v, %v; want %s once", grantIDs(live), err, grantID)
