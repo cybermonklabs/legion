@@ -492,7 +492,9 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // (judgeClose), with pr the merge it follows. While the issue was in the workflow before that judge,
 // it then opens the production check of pr's merge (openCheck, idempotent through checksMerge):
 // after judgeClose so a close on an earlier task merge does not overwrite pr's check with that
-// earlier merge's check or suspend pr's first look behind beginLinger. A pull request that is
+// earlier merge's check or suspend pr's first look behind beginLinger. openCheck reads the issue as
+// the judge left it, so a judge that closed the issue starts the check's first look at once, and one
+// that left it in the workflow opens the check with no look until its close. A pull request that is
 // neither linked nor on a branch held by the issue is none of its set, and its merge tells nobody.
 func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
 	issue := s.issue

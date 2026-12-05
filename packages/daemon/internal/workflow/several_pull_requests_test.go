@@ -269,6 +269,31 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		}
 	})
 
+	// The check of the held merge started no look, so no look of it runs in the Sandbox the
+	// linger's close deletes, and the close does not wait on it (checksTheLingerWaitsOn).
+	t.Run("a member of a lingering tree whose check waits for its close, and the linger's expiry", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		clock := &checkClock{now: stepClock}
+		engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
+		root := stepRoot(t, pool, phase.Implementing)
+		child := stepChild(t, pool, "LEGION-209", phase.Merging, nil)
+		seedChildPR(t, pool, record.PullRequestOpen)
+		apply := applyFacts(t, pool, engine)
+		linkDeploy(t, pool, apply, child.Key, root.Key, 2, "fix/deploy")
+		mustSpend(t, "the park of the root", apply("root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2,
+			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}))
+		mustSpend(t, "the merge of #43", apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
+		stillOpen(t, pool, child.Key, phase.Merging, "the merge of #43 in the lingering tree")
+		if check := productionCheck(t, pool, child.Key); check == nil || !check.Open() || check.Number != 43 || check.Looks != 0 {
+			t.Fatalf("premise: after the held merge of #43 the check of %s = %+v, want open for #43 with no look", child.Key, check)
+		}
+		mustSpend(t, "the linger's expiry", apply("linger", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}))
+		if got := handoverFences(t, pool); !slices.Contains(got, child.Key) {
+			t.Fatalf("the linger's expiry fenced %v for hand-over, want %s: its close is held by %s, and its check has no look to wait on", got, child.Key, linkedPR)
+		}
+	})
+
 	t.Run("a merge of the task's own pull request the issue links", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := noCheckEngine()

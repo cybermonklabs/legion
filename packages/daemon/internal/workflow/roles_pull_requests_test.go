@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const ownPR = "sjawhar/legion#42"
@@ -313,7 +314,11 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 
 // The merge of each pull request of the set, a linked one included, opens the production check of
 // that merge, naming its repository, its number and its merge commit (dispatch://INFRA-5910 D6,
-// spec v14 / Verification v17). Keeping two checks side by side is INFRA-4116 part 2 (#6136).
+// spec v14 / Verification v17). Keeping two checks side by side is INFRA-4116 part 2 (#6136). A
+// merge that leaves the issue in merging opens its check with no look, since no look runs while the
+// issue is in the workflow (record.WhyLookDoesNotHold), and the merge that closes the issue queues
+// the first look of its own check, one the outbox runs (dispatch://INFRA-5910, the architect's
+// decision of round 3, point 1).
 func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}
@@ -355,19 +360,35 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 				if check == nil || !check.Open() || check.Repo != s.fact.Repo || check.Number != s.fact.Number || check.MergeSHA != s.mergeSHA {
 					t.Fatalf("after %s the check of %s = %+v, want open for %s#%d at %s", s.id, root.Key, check, s.fact.Repo, s.fact.Number, s.mergeSHA)
 				}
-				starts := lookStarts(t, pool, root.Key)
-				if len(starts) != i+1 {
-					t.Fatalf("after %s the look starts of %s = %d, want %d", s.id, root.Key, len(starts), i+1)
+				all := lookStarts(t, pool, root.Key)
+				if i < len(steps)-1 {
+					stillOpen(t, pool, root.Key, phase.Merging, s.id+" with "+s.other+" open")
+					for _, start := range all {
+						if start.CheckOpenedAt.Equal(check.OpenedAt) {
+							t.Fatalf("after %s, which leaves %s in merging, a look start of its check is queued, %+v, want none: its first look waits for the close",
+								s.id, root.Key, start)
+						}
+					}
+					if check.Looks != 0 || check.LookOpen {
+						t.Fatalf("after %s, which leaves %s in merging, its check = %+v, want no look: its first look waits for the close", s.id, root.Key, check)
+					}
+					continue
 				}
-				last := starts[len(starts)-1]
-				if !last.CheckOpenedAt.Equal(check.OpenedAt) || last.Role != claim.RoleTester {
-					t.Fatalf("after %s the look start = %+v, want check opened at %s for tester", s.id, last, check.OpenedAt)
+				closedDone(t, pool, root.Key, s.id+", the second merge")
+				done := storedIssue(t, pool, root.Key)
+				var runs []record.SuperviseRequest
+				for _, start := range all {
+					if record.WhyLookDoesNotHold(&done, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+						runs = append(runs, start)
+					}
 				}
-				if want := "Repository " + s.fact.Repo + ", pull request " + s.names + "."; !strings.Contains(last.Task, want) || strings.Contains(last.Task, s.other) {
-					t.Fatalf("after %s the look task = %q, want %q and not %q", s.id, last.Task, want, s.other)
+				if len(runs) != 1 || runs[0].Role != claim.RoleTester {
+					t.Fatalf("after %s, which closes %s, the look starts the outbox runs = %+v of %d queued, want one for tester", s.id, root.Key, runs, len(all))
+				}
+				if want := "Repository " + s.fact.Repo + ", pull request " + s.names + "."; !strings.Contains(runs[0].Task, want) || strings.Contains(runs[0].Task, s.other) {
+					t.Fatalf("after %s the look task = %q, want %q and not %q", s.id, runs[0].Task, want, s.other)
 				}
 			}
-			closedDone(t, pool, root.Key, "the second merge")
 		})
 	}
 

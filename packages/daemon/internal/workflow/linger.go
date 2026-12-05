@@ -517,10 +517,11 @@ type judgedClose struct {
 // what holds that close smaller (dispatch://INFRA-5910 decision 9), why naming the fact for the log
 // and merge the merge it follows, nil for none: the departure of an issue beneath it (leave), the
 // boot's sweep (sweepMerged), the merge of a pull request of its set that is not the issue's own
-// (mergedNotOwn), the close with no merge of the last open pull request of its set that held its
-// close (lastClosed, from pullRequestBranchRead), and a change of its links (takeLinks,
-// pullRequestLinkRead, refuseLinkOfAnotherIssue). It reads the issue again, and does nothing where
-// the issue awaits no merge (awaitsMerge). An issue held for its pull requests
+// (mergedNotOwn), the merge of a linked pull request that is a task's own outside merging, or that
+// went into another issue's branch (merged), the close with no merge of the last open pull request
+// of its set that held its close (lastClosed, from pullRequestBranchRead), and a change of its
+// links (takeLinks, pullRequestLinkRead, refuseLinkOfAnotherIssue). It reads the issue again, and
+// does nothing where the issue awaits no merge (awaitsMerge). An issue held for its pull requests
 // (record.HoldForPullRequests) is released where no link of its set holds the close any longer
 // (releaseHeldClose). Any other closes its merge in hand (closeAwaitingMerge), which owns every
 // condition of the close (closeMerged).
@@ -933,8 +934,13 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 // it in its phase. A wait on its check would hold the tree's Sandbox up to that check's bound, past
 // the moment the tree closed before (decision 10 of dispatch://INFRA-3518/spec), and no look of
 // that check runs in the Sandbox the close deletes. A root's own check never counts here: a root
-// that ran again lingers only through its leave, which closes such a check. Each check's issue is
-// read as recorded, since an issue handed over as a root of its own keeps its check's tree.
+// that ran again lingers only through its leave, which closes such a check. Nor does a check that
+// started no look while its issue is in the workflow (openCheck), such as the check of a member
+// whose close a pull request of its set holds: its first look waits for that member's close, its
+// bound defers while the member awaits its merge (checkBound), and none of its looks runs in the
+// Sandbox the close deletes.
+// Each check's issue is read as recorded, since an issue handed over as a root of its own keeps
+// its check's tree.
 func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree string) ([]record.ProductionCheck, error) {
 	open, err := e.store.OpenProductionChecksOfTree(ctx, tx, tree)
 	if err != nil {
@@ -946,7 +952,7 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 		if err != nil {
 			return nil, err
 		}
-		if issue != nil && ranAgain(*issue, check) {
+		if issue != nil && (ranAgain(*issue, check) || check.Looks == 0 && InWorkflow(*issue)) {
 			continue
 		}
 		waits = append(waits, check)

@@ -550,8 +550,12 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // move, since the merge is the one fact GitHub never sends again. A merge before merging is the
 // architect's to act on, as the shipped daemon routes it: it is told, and the merge closes the
 // issue once it reaches merging (transition). A merge into the branch of another issue's pull
-// request records the merge and tells the owning architect once (otherIssueBaseReason). It
-// closes no issue, moves no phase and settles no review round.
+// request records the merge and tells the owning architect once (otherIssueBaseReason). The merge
+// there of a pull request the issue links holds the issue's close no longer, as every merge of a
+// linked pull request does (dispatch://INFRA-5910 D4): the review round is asked again
+// (reaskRound) and the close is judged again (judgeClose), and it opens no production check of its
+// own, since its change reaches the default branch only through the merge of that branch. Any
+// other merge there closes no issue, moves no phase and settles no review round.
 // In either case, a merge advances production checks waiting for its branch:
 // they open when a later merge reaches the default branch or a base that is not another issue's branch.
 // A redelivered merge changes nothing.
@@ -629,7 +633,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	issue = &s.issue
 	if pr.MergedIntoIssueBase {
 		var path stackedCheckPath
-		if issue.Phase != phase.Done {
+		if issue.Phase != phase.Done && !pr.Linked {
 			path, err = e.stackedMergePath(ctx, tx, pr, base)
 			if err != nil {
 				return intake.Result{}, err
@@ -638,6 +642,14 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
 			Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
 			return intake.Result{}, err
+		}
+		if pr.Linked {
+			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
+				return intake.Result{}, err
+			}
+			if _, err := e.judgeClose(ctx, tx, issue.Key, pr, fmt.Sprintf("its linked pull request %s merged into %s", prName(pr.Repo, pr.Number), pr.Base)); err != nil {
+				return intake.Result{}, err
+			}
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
@@ -849,8 +861,19 @@ func waitingForTree(issue string, merged record.PullRequest, waiting []string) s
 }
 
 // otherIssueBaseReason tells the architect what the merge means for the default branch and
-// how the issue leaves the workflow. A child's departure does not depend on the base merging.
+// how the issue leaves the workflow. A child's departure does not depend on the base merging. The
+// merge of a pull request the issue links, in an issue not done yet, holds its close no longer and
+// has the close judged again (merged), so its words say that instead: the change reaches the
+// default branch only through the base's merge, and this merge opens no production check of its own.
 func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stackedCheckPath, checksProduction bool) string {
+	if pr.Linked && issue.Phase != phase.Done {
+		reason := fmt.Sprintf("Pull request %s, which %s links, merged into `%s`. The merge of a linked pull request holds the issue's close no longer, so the close of %s is judged again. The change reaches the default branch only through the merge of `%s`, directly or through later base merges.",
+			prName(pr.Repo, pr.Number), issue.Key, pr.Base, issue.Key, pr.Base)
+		if checksProduction {
+			reason += " This merge opens no production check of its own."
+		}
+		return reason
+	}
 	reason := fmt.Sprintf("Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.", pr.Number, pr.Base)
 	if issue.Phase == phase.Done {
 		return reason + fmt.Sprintf(" The change reaches the default branch `%s` only if `%s` carries it there, directly or through later base merges.", issue.DefaultBranch, pr.Base) +
@@ -945,8 +968,11 @@ func (e *Engine) closeWaitOf(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // closeMerged closes the issue of s, which awaits its merge in merging (or is held from merging, a
 // hold the close clears: a failed merger's claim, an escalation, a stopped task's or the upgrade's
 // data move's), on its merged pull request pr, and reports why it waited instead (closeWait): the
-// issues beneath it, or the links of its set that hold its close; empty when it closed. In a
-// running tree the close is the table's row to done (transition), which leaves: a child's close
+// issues beneath it, or the links of its set that hold its close; empty when it closed. A close
+// that links of its set hold opens the production check of pr's merge while the issue waits in
+// merging, with no look (openCheck, the issue still in the workflow): its first look starts at the
+// issue's close, when the close's own openCheck meets that check again. In a running tree the
+// close is the table's row to done (transition), which leaves: a child's close
 // retires five of its claims and opens its production check in the live session of the role the
 // project's `production_check` names, and retires all six and opens no check where that setting is
 // off; a root's close lingers its tree and opens its check behind the linger's rows (leave). A

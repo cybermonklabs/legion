@@ -170,12 +170,14 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 }
 
 // bootGeneration is the generation the boot gives an open check that has none, read from its
-// issue as the record holds it (RepairOpenChecks). A check opens only at a done, an older binary
-// closed a child's check at its re-entry, and the way back (docs/kubernetes.md, "Rolling back the
-// release whose look report gives its look id") closes the open checks of the children that run
-// again, so an issue in the workflow holds such a check only as a root an older binary re-admitted
-// after the check's merge: its generation less one, which is below the generation it runs at
-// however many times it was re-admitted, so its leave with no merge closes the check (ranAgain).
+// issue as the record holds it (RepairOpenChecks). Only an older binary writes such a check, and it
+// opened a check only at a done (openCheck now opens one at a merge whose close waits too, with its
+// generation), closed a child's check at its re-entry, and the way back (docs/kubernetes.md,
+// "Rolling back the release whose look report gives its look id") closes the open checks of the
+// children that run again, so an issue in the workflow holds such a check only as a root an older
+// binary re-admitted after the check's merge: its generation less one, which is below the
+// generation it runs at however many times it was re-admitted, so its leave with no merge closes
+// the check (ranAgain).
 // An issue out of the workflow gets its own generation: a child's such check is the check of its
 // last merge, and a root that an older binary re-admitted and that then left with no merge keeps
 // its check open, as that binary left it, and closes it at its next run that leaves with no
