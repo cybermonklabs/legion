@@ -1,5 +1,5 @@
 /** The time a stored spec of twenty Markdown tables takes to draw in the live editor, each table in
- *  its frame with its controls: the editor opens the server's document over its Yjs room. Its
+ *  its frame with the line above it: the editor opens the server's document over its Yjs room. Its
  *  claim is a wall-clock time, so it runs one row at a time in chromium-alone and in no other. */
 // The file imports only modules the base has too, so the tester can check it out onto the base
 // with its entry in `clockSpecNames` and nothing else.
@@ -10,7 +10,7 @@ import { expect, test } from "./test";
 declare global {
   interface Window {
     /** `performance.now()` read in the frame after the 20th table was in the page, laid out,
-     *  with its frame's controls drawn; `undefined` until then. */
+     *  with its frame's line drawn; `undefined` until then. */
     __twentyTablesDrawnAt?: number;
   }
 }
@@ -20,8 +20,8 @@ declare global {
  * times, each in a new page. An observer armed before the navigation reads `performance.now()` -
  * the time since the navigation started - in a `requestAnimationFrame` after a `MutationObserver`
  * sees the 20th table in the page and laid out, and, where a frame holds it, with the frame's line
- * and each header's sort control drawn, so at the head a bare table painted before its controls
- * does not end the reading. The row prints the 7 times and their fastest. It asserts nothing of the
+ * drawn, so at the head a bare table painted before its frame's line does not end the reading. The
+ * row prints the 7 times and their fastest. It asserts nothing of the
  * time itself: the tester runs this same row at the base, where no frame holds a table, with this
  * file and its entry in `clockSpecNames` checked out onto it, and holds the fastest of the head to
  * at most 1.1 times the fastest of the base. This spec runs in `chromium-alone`, which is out of
@@ -79,7 +79,7 @@ function twentyTables(): string {
 }
 
 // SLOW(>=2s): a spec of twenty 10x20 tables seeded, then seven cold loads of its live editor, each
-// in a new page, each read until the 20th table is laid out with its frame's controls.
+// in a new page, each read until the 20th table is laid out with its frame's line.
 test("draws twenty tables in the page load", async ({ context }) => {
   test.setTimeout(240_000);
   await createProject({ key: "CORE", name: "Core" });
@@ -95,20 +95,17 @@ test("draws twenty tables in the page load", async ({ context }) => {
     try {
       await page.setViewportSize(DESKTOP);
       // Armed before the document's first script runs: each mutation reads the editor's tables,
-      // and once the 20th is laid out, with its frame's controls where a frame holds it, the frame
+      // and once the 20th is laid out, with its frame's line where a frame holds it, the frame
       // after it is read.
       await page.addInitScript(
-        ({ columns, tables }) => {
+        ({ tables }) => {
           const drawn = (): boolean => {
             const table = document.querySelectorAll(".milkdown table")[tables - 1];
             if (table === undefined || table.getBoundingClientRect().width === 0) return false;
             const frame = table.closest("[data-markdown-table-frame]");
-            if (frame === null) return true;
-            const bar = frame.querySelector("[data-markdown-table-bar] button");
-            const sorts = frame.querySelectorAll(
-              "[data-markdown-table-header-controls] button[aria-label^='Sort by']"
+            return (
+              frame === null || frame.querySelector("[data-markdown-table-bar] button") !== null
             );
-            return bar !== null && sorts.length === columns;
           };
           const observer = new MutationObserver(() => {
             if (!drawn()) return;
@@ -119,7 +116,7 @@ test("draws twenty tables in the page load", async ({ context }) => {
           });
           observer.observe(document, { childList: true, subtree: true });
         },
-        { columns: COLUMNS, tables: TABLES }
+        { tables: TABLES }
       );
       await page.goto(`/issues/${issue.key}/spec`);
       await expect(documentEditor(page).locator("table")).toHaveCount(TABLES, { timeout: 60_000 });

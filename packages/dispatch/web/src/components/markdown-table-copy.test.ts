@@ -8,7 +8,7 @@ import {
   type MarkdownEngine,
   warmMarkdownRenderer,
 } from "../features/refs/markdown-engine";
-import { MarkdownTableFrames } from "./MarkdownTableFrame";
+import { loadMarkdownTableModel, MarkdownTableFrames } from "./MarkdownTableFrame";
 import { readMarkdownTable, readTableColumns } from "./markdown-table-cells";
 import { copyFramedTables, markdownTableClipboard } from "./markdown-table-copy";
 import { domTableFrameHost, frameTableElement } from "./markdown-table-dom-host";
@@ -22,7 +22,7 @@ import {
 let engine: MarkdownEngine;
 
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await Promise.all([warmMarkdownRenderer(), loadMarkdownTableModel()]);
   const ready = loadedEngine();
   if (ready === undefined) throw new Error("the Markdown engine did not load");
   engine = ready;

@@ -1,8 +1,10 @@
 import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import {
+  lazy,
+  memo,
   type PointerEvent,
   type ReactNode,
-  type RefObject,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,29 +12,19 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 
-import { textMutedOnCanvas } from "../theme/classes";
-import {
-  borderDefault,
-  focusVisibleRing,
-  surfaceMutedBg,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
+import { importWhenOnline } from "../features/shell/DeploymentResilience";
+
 import { Chip } from "./Chip";
-import { ColumnFilter } from "./ColumnFilter";
-import { COLUMN_WIDTH_STEP, ColumnsMenu, type ColumnsMenuEntry } from "./ColumnsMenu";
-import { ControlRow } from "./ControlRow";
-import { controlPadding } from "./control-names";
-import type { RowNoun } from "./DataTable";
-import { columnFilterChips, filterChips } from "./filter-chips";
-import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
-import type { ParsedMarkdownTable } from "./markdown-table-cells";
+import { COLUMN_WIDTH_STEP, type ColumnsMenuEntry } from "./ColumnsMenu";
+import type { FocusAfter, ViewUpdate } from "./markdown-table-bar";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
-import { nextSort, useMarkdownTableModel } from "./markdown-table-model";
+import type { MarkdownTableModelParts as ModelParts } from "./markdown-table-model-parts";
+import { frameLineButtons, RestingLine, restingLineIn } from "./markdown-table-resting-line";
 import {
-  clearedView,
   type MarkdownTableViewState,
+  nextSort,
   readTableView,
   tableViewActive,
   updateTableView,
@@ -46,39 +38,65 @@ import { TABLE_SCROLL_LABEL } from "./table-scroll-label";
  * the elements a place hands it (`MarkdownTableFrameHost`) - the line above the table, a sort
  * control and an edge to drag in each header, and once **Search and filter** is open, the shared
  * control row and a filter in each header. Its view is kept in the page's store
- * (`markdown-table-state.ts`), and its model is built only while a view is on or the row is open
- * (`MarkdownTableModelParts`).
+ * (`markdown-table-state.ts`), and its model is built only while a view is on or the row is open,
+ * by a part that loads apart from the frame (`markdown-table-model-parts.tsx`).
  */
 
-/** What the rows of a Markdown table are called, in its header filters. */
-const ROW_NOUN: RowNoun = {
-  group: { many: "groups", one: "group" },
-  line: { many: "rows", one: "row" },
-  many: "rows",
-  one: "row",
-};
+/** The import of the model part's chunk: the build's own, or a test's
+ *  (`importMarkdownTableModelForTests`). Dynamic so that the part, with the table library, is a
+ *  chunk of its own, apart from the page's first load; under the app's policy for a chunk that
+ *  fails (`importWhenOnline`), as the editor's own chunks are. */
+const importModelParts = () => importWhenOnline(() => import("./markdown-table-model-parts"));
+let importChunk = importModelParts;
 
-const NONE_UNLOADED: readonly string[] = [];
-const NO_COUNTS: ReadonlyMap<string, number> = new Map();
+/** The model part, once its chunk is in. */
+let modelParts: typeof ModelParts | undefined;
+/** The load of the model part's chunk, while it is out and once it is in; none after one that
+ *  failed, so the next load tries again. */
+let modelPartsLoad: Promise<typeof ModelParts> | undefined;
 
-/** **Search and filter** and **Close**: the look of a panel's trigger (`PanelTrigger`), at the
- *  compact size of the line above a table. */
-const BAR_BUTTON = `rounded-lg border text-sm font-semibold whitespace-nowrap outline-none focus-visible:ring-2 ${controlPadding.compact} ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
-
-const BAR_COUNT = `text-xs whitespace-nowrap ${textMutedOnCanvas}`;
-
-/** `30 rows`, `1 row`. */
-function rowsText(count: number): string {
-  return `${count} ${count === 1 ? "row" : "rows"}`;
+/**
+ * Loads the chunk of the part that builds a table's model, with the table library, once. A frame
+ * starts the load as it draws its header controls (`useFirstUse`), so a first press on a
+ * control finds the part in; a test that draws the part loads it first.
+ */
+export function loadMarkdownTableModel(): Promise<typeof ModelParts> {
+  modelPartsLoad ??= importChunk().then(
+    (loaded) => {
+      modelParts = loaded.MarkdownTableModelParts;
+      return loaded.MarkdownTableModelParts;
+    },
+    (error: unknown) => {
+      modelPartsLoad = undefined;
+      throw error;
+    }
+  );
+  return modelPartsLoad;
 }
 
-/** A change of the table's view in the store. */
-type ViewUpdate = (change: (view: MarkdownTableViewState) => MarkdownTableViewState) => void;
+/** Has the next load of the model part's chunk come from `load`, a test's held import, or from
+ *  the build's own again with `null`. */
+export function importMarkdownTableModelForTests(load: typeof importModelParts | null): void {
+  importChunk = load ?? importModelParts;
+}
 
-/** Where the focus goes after the press that took the control holding it away: the search box
- *  once **Search and filter** opened the row, **Search and filter** once **Close** shut it or
- *  the sort chip went. */
-type FocusAfter = "search" | "trigger" | null;
+/**
+ * The model part, drawn once its chunk is in. A press made before then - a sort, **Search and
+ * filter** - is kept in the view, and the part draws it as it mounts. A chunk already in is handed
+ * over in the same render, through a thenable that calls back at once, so the part shows no
+ * fallback where the frame's controls loaded it first.
+ */
+const LazyModelParts = lazy(() => {
+  const loaded = modelParts;
+  if (loaded === undefined) return loadMarkdownTableModel().then((part) => ({ default: part }));
+  const ready = {
+    // biome-ignore lint/suspicious/noThenProperty: a thenable on purpose - `lazy` reads one that called back before `then` returned as resolved, and draws the part in this render rather than after a microtask.
+    then: (resolve: (module: { readonly default: typeof ModelParts }) => void) =>
+      resolve({ default: loaded }),
+  };
+  // `lazy`'s type names a promise; it calls `then` alone.
+  return ready as unknown as Promise<{ readonly default: typeof ModelParts }>;
+});
 
 /** Each column's start width, the width it takes with no width set, and its floor. */
 interface Measured {
@@ -398,157 +416,96 @@ function useScrollStop(host: MarkdownTableFrameHost): void {
   }, [ownsScrollStop, scrollBox, table, takesEdits]);
 }
 
-/** The table as its model reads it, read again when its host or the host's revision moves. */
-function useTableReading(host: MarkdownTableFrameHost): ParsedMarkdownTable {
-  const reading = useRef<{
-    readonly host: MarkdownTableFrameHost;
-    readonly revision: number;
-    readonly table: ParsedMarkdownTable;
-  } | null>(null);
-  let current = reading.current;
-  if (current === null || current.host !== host || current.revision !== host.revision) {
-    current = { host, revision: host.revision, table: host.readTable() };
-    reading.current = current;
-  }
-  return current.table;
+/** How long a frame waits for the browser to be idle before it draws its controls all the same. */
+const HEADER_CONTROLS_WAIT_MS = 1000;
+
+/**
+ * Starts loading the model part's chunk, for a press that may come. A load that fails is tried
+ * again as the part is drawn, which shows its error.
+ */
+function preloadModelParts(): void {
+  loadMarkdownTableModel().catch(() => undefined);
 }
 
 /**
- * The part of a frame mounted only while its view is active or **Search and filter** is open,
- * the one that reads the table and builds its model. It shows the rows the model keeps, in
- * its order, while the view is active, and every row in the order of the document once it is
- * not, or once it goes; when the table is read again, it shows them again under the same view.
- * Open, it draws the shared control row in the line above the table and a filter in each header,
- * right of its sort control.
- *
- * A post painted again keeps the same bar and header slots (`useRenderedMarkdown`), so the
- * controls stay mounted across repaints with their state and focus intact.
+ * Whether the frame draws its controls: each header's sort control and the edge that resizes its
+ * column, and, where the place drew the line above the table at rest itself (`restingLine`), the
+ * whole frame. A page of many tables draws its tables first; the controls follow once the browser
+ * is idle, or sooner at the first pointer over the frame or focus in it - Tab stops on the line
+ * above the table before any header - or as soon as `needed`: while the table has a view of a
+ * person's, its widths, a sort, a search or a filter, or **Search and filter** is open, whose
+ * filters stand right of the sort controls. From then on they stay. A pointer or the
+ * focus draws them within its own event (`flushSync`), so the press or the key that follows lands
+ * on them. A press already down on the place's line is let finish there, and its click goes to
+ * the frame's own control at the same place. Until then each header's controls slot keeps the
+ * sort control's size (`styles.css`), so no column is wider or narrower once they come. Where the
+ * browser has no idle callback, they are drawn at once. The model part's chunk starts loading
+ * with them.
  */
-function MarkdownTableModelParts({
-  active,
-  entries,
-  focusAfter,
-  host,
-  update,
-  view,
-}: {
-  readonly active: boolean;
-  readonly entries: readonly ColumnsMenuEntry[];
-  readonly focusAfter: RefObject<FocusAfter>;
-  readonly host: MarkdownTableFrameHost;
-  readonly update: ViewUpdate;
-  readonly view: MarkdownTableViewState;
-}): ReactNode {
-  const parsed = useTableReading(host);
-  const model = useMarkdownTableModel({
-    onFiltersChange: (filters) => update((current) => ({ ...current, filters })),
-    parsed,
-    view,
-  });
-  const search = useRef<HTMLInputElement | null>(null);
-  /** The key of the column whose filter is open. */
-  const [openFilter, setOpenFilter] = useState<string | null>(null);
-
-  const shown = active ? model.order : null;
-  /** The host this part last drew its rows with. */
-  const drawnHost = useRef(host);
-  useLayoutEffect(() => {
-    drawnHost.current = host;
-    host.showRows(shown);
-  }, [host, shown]);
-  // Once this part goes, every row shows again, in the order of the document, and the table takes
-  // edits again. Only then: a new host of the same table - a peer's edit of an editor table, a
-  // post painted again - is drawn by the effect above alone, so the table is never let go and
-  // frozen again in one commit.
-  useLayoutEffect(() => () => drawnHost.current.showRows(null), []);
-  useLayoutEffect(() => {
-    if (focusAfter.current !== "search" || search.current === null) return;
-    focusAfter.current = null;
-    search.current.focus();
-  });
-  // A chip a press takes off hands the focus to the chip now at its place, else to the one
-  // before it, else to the search box.
-  const chipsLine = useRef<HTMLDivElement>(null);
-  const noteChipFocus = useFocusPlace(
-    () => chipsLine.current,
-    () => search.current
-  );
-
-  if (!view.open) return null;
-  const count = `${model.order.length} of ${rowsText(parsed.rows.length)}`;
-  const chips = columnFilterChips(model.table.getAllLeafColumns());
-  return (
-    <>
-      {createPortal(
-        // The shared control row holds the search box, **Clear** and the Columns menu; the count
-        // and **Close** follow it, and the chips of the filters that are on take a line of their
-        // own under it, at every width: a frame has no **Filter** whose panel would list them
-        // where the row is too narrow to (`ControlRow`'s `chips`).
-        <div className="flex min-w-0 flex-col gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <ControlRow
-              className="min-w-0 grow basis-80"
-              clear={() => update(clearedView)}
-              clearLabel="Clear"
-              columns={{ entries }}
-              search={{
-                label: "Search this table",
-                onChange: (text) => update((current) => ({ ...current, search: text })),
-                ref: search,
-                value: view.search,
-              }}
-              size="compact"
-            />
-            <span className={BAR_COUNT}>{count}</span>
-            <button
-              className={BAR_BUTTON}
-              onClick={() => {
-                focusAfter.current = "trigger";
-                update((current) => ({ ...clearedView(current), open: false }));
-              }}
-              type="button"
-            >
-              Close
-            </button>
-          </div>
-          {chips.length === 0 ? null : (
-            // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the line took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the line (`armOnPress`), so the line needs no role of its own.
-            <div
-              className="flex min-w-0 flex-wrap items-center gap-2"
-              {...ARM_ON_PRESS}
-              onFocus={noteChipFocus}
-              ref={chipsLine}
-            >
-              {filterChips(chips, "compact")}
-            </div>
-          )}
-        </div>,
-        host.bar,
-        "bar"
-      )}
-      {host.headers.map(({ controls }, index) => {
-        const key = host.columns[index]?.key;
-        const column = key === undefined ? undefined : model.columns.get(key);
-        return column === undefined || key === undefined
-          ? null
-          : createPortal(
-              <ColumnFilter
-                column={column}
-                counts={model.counts.get(key) ?? NO_COUNTS}
-                noun={ROW_NOUN}
-                onOpenChange={(open) =>
-                  setOpenFilter((current) => (open ? key : current === key ? null : current))
-                }
-                open={openFilter === key}
-                size="compact"
-                unloaded={NONE_UNLOADED}
-              />,
-              controls,
-              `filter-${index}`
-            );
-      })}
-    </>
-  );
+function useFirstUse(host: MarkdownTableFrameHost, needed: boolean): boolean {
+  const { bar, frame } = host;
+  const [wanted, setWanted] = useState(() => typeof requestIdleCallback !== "function");
+  if (needed && !wanted) setWanted(true);
+  useEffect(() => {
+    if (wanted) {
+      preloadModelParts();
+      return;
+    }
+    let pressing = false;
+    // Once: the focus the frame's first draw hands on to its own line is in the frame too.
+    let drawn = false;
+    const draw = () => {
+      if (drawn) return;
+      drawn = true;
+      preloadModelParts();
+      flushSync(() => setWanted(true));
+    };
+    let idle = 0;
+    const whenIdle = () => {
+      if (pressing) {
+        idle = requestIdleCallback(whenIdle, { timeout: HEADER_CONTROLS_WAIT_MS });
+        return;
+      }
+      preloadModelParts();
+      setWanted(true);
+    };
+    idle = requestIdleCallback(whenIdle, { timeout: HEADER_CONTROLS_WAIT_MS });
+    const focused = () => {
+      if (!pressing) draw();
+    };
+    const down = () => {
+      pressing = true;
+    };
+    const up = () => {
+      pressing = false;
+    };
+    const clicked = (event: MouseEvent) => {
+      const resting = restingLineIn(bar);
+      const pressed = event.target instanceof Element ? event.target.closest("button") : null;
+      if (resting === null || pressed === null || !resting.contains(pressed)) return;
+      const at = [...resting.querySelectorAll("button")].indexOf(pressed);
+      event.preventDefault();
+      event.stopPropagation();
+      draw();
+      frameLineButtons(bar)[at]?.click();
+    };
+    frame.addEventListener("pointerover", draw);
+    frame.addEventListener("focusin", focused);
+    frame.addEventListener("pointerdown", down, true);
+    frame.addEventListener("pointerup", up, true);
+    frame.addEventListener("pointercancel", up, true);
+    frame.addEventListener("click", clicked, true);
+    return () => {
+      cancelIdleCallback(idle);
+      frame.removeEventListener("pointerover", draw);
+      frame.removeEventListener("focusin", focused);
+      frame.removeEventListener("pointerdown", down, true);
+      frame.removeEventListener("pointerup", up, true);
+      frame.removeEventListener("pointercancel", up, true);
+      frame.removeEventListener("click", clicked, true);
+    };
+  }, [bar, frame, wanted]);
+  return wanted || needed;
 }
 
 /**
@@ -556,10 +513,29 @@ function MarkdownTableModelParts({
  * filter** in the line above it, and the chip of its sort while one is on; an icon-only sort
  * control in each header, whose press goes A to Z, Z to A, then the order of the document, with
  * `aria-sort` on the header cell while it sorts; and the edge at each header's right, whose drag
- * sets the column's width (`useColumnWidths`). The bar and the header controls take no text
- * selection (`styles.css`). Its model and the open row are `MarkdownTableModelParts`'.
+ * sets the column's width (`useColumnWidths`), both drawn after the line (`useFirstUse`). Where
+ * the place drew the line at rest itself (`drawRestingLine`), the frame draws nothing until its
+ * first use, and then takes the place's line away for its own. The bar and the header controls
+ * take no text selection (`styles.css`). Its model and the open row are the model part's
+ * (`markdown-table-model-parts.tsx`), which loads apart: until it is in, a press stays in the
+ * view and the line stays at rest.
  */
 export function MarkdownTableFrame({ host }: { readonly host: MarkdownTableFrameHost }): ReactNode {
+  const view = useMarkdownTableView(host.stateKey);
+  // A table a person used keeps what they made of it, its widths among them, from its first draw.
+  const wanted = useFirstUse(host, tableViewActive(view) || view.open || view.widths.size > 0);
+  if (host.restingLine === true && !wanted) return null;
+  return <LiveFrame headerControls={wanted} host={host} />;
+}
+
+/** The frame's controls, drawn: its line, and its header controls once `headerControls`. */
+function LiveFrame({
+  headerControls,
+  host,
+}: {
+  readonly headerControls: boolean;
+  readonly host: MarkdownTableFrameHost;
+}): ReactNode {
   const { stateKey } = host;
   const view = useMarkdownTableView(stateKey);
   const active = tableViewActive(view);
@@ -568,6 +544,17 @@ export function MarkdownTableFrame({ host }: { readonly host: MarkdownTableFrame
   const focusAfter = useRef<FocusAfter>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   useScrollStop(host);
+
+  // The line the place drew at rest goes once this frame's own stands beside it, in the same
+  // commit, and the focus on one of its controls moves to the frame's control at the same place.
+  useLayoutEffect(() => {
+    const resting = restingLineIn(host.bar);
+    if (resting === null) return;
+    const focused = resting.ownerDocument.activeElement;
+    const at = [...resting.querySelectorAll("button")].findIndex((button) => button === focused);
+    resting.remove();
+    if (at !== -1) frameLineButtons(host.bar)[at]?.focus();
+  }, [host.bar]);
 
   const { columns, headers } = host;
   const sortColumn = view.sort?.column;
@@ -622,79 +609,83 @@ export function MarkdownTableFrame({ host }: { readonly host: MarkdownTableFrame
   });
 
   const sorted = columns.find((column) => column.key === sortColumn);
+  const restingLine = createPortal(
+    <RestingLine
+      chip={
+        view.sort !== null && sorted !== undefined ? (
+          <Chip
+            onClick={() => {
+              focusAfter.current = "trigger";
+              update((current) => ({ ...current, sort: null }));
+            }}
+            removable={{ title: "Remove the sort" }}
+            selected
+            size="compact"
+          >
+            {`Sorted by ${sorted.label}, ${sortDesc ? "Z to A" : "A to Z"}`}
+          </Chip>
+        ) : null
+      }
+      entries={widths.entries}
+      onOpen={() => {
+        focusAfter.current = "search";
+        update((current) => ({ ...current, open: true }));
+      }}
+      rowCount={host.rowCount}
+      triggerRef={trigger}
+    />,
+    host.bar,
+    "bar"
+  );
   return (
     <>
-      {headers.map(({ controls, resize }, index) => {
-        const column = columns[index];
-        if (column === undefined) return null;
-        return [
-          createPortal(
-            <TableSortButton
-              ariaLabel={`Sort by ${column.label}`}
-              direction={sortColumn === column.key ? (sortDesc ? "desc" : "asc") : false}
-              iconOnly
-              onClick={() =>
-                update((current) => ({ ...current, sort: nextSort(current.sort, column.key) }))
-              }
-              size="compact"
-            />,
-            controls,
-            `sort-${index}`
-          ),
-          createPortal(
-            <TableResizeEdge {...widths.edge(index)} resizing={widths.resizing === index} />,
-            resize,
-            `resize-${index}`
-          ),
-        ];
-      })}
-      {view.open
-        ? null
-        : createPortal(
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={BAR_COUNT}>{rowsText(host.rowCount)}</span>
-              <ColumnsMenu entries={widths.entries} size="compact" />
-              <button
-                className={BAR_BUTTON}
-                onClick={() => {
-                  focusAfter.current = "search";
-                  update((current) => ({ ...current, open: true }));
-                }}
-                ref={trigger}
-                type="button"
-              >
-                Search and filter
-              </button>
-              {view.sort !== null && sorted !== undefined ? (
-                <Chip
-                  onClick={() => {
-                    focusAfter.current = "trigger";
-                    update((current) => ({ ...current, sort: null }));
-                  }}
-                  removable={{ title: "Remove the sort" }}
-                  selected
+      {headerControls
+        ? headers.map(({ controls, resize }, index) => {
+            const column = columns[index];
+            if (column === undefined) return null;
+            return [
+              createPortal(
+                <TableSortButton
+                  ariaLabel={`Sort by ${column.label}`}
+                  direction={sortColumn === column.key ? (sortDesc ? "desc" : "asc") : false}
+                  iconOnly
+                  onClick={() =>
+                    update((current) => ({ ...current, sort: nextSort(current.sort, column.key) }))
+                  }
                   size="compact"
-                >
-                  {`Sorted by ${sorted.label}, ${sortDesc ? "Z to A" : "A to Z"}`}
-                </Chip>
-              ) : null}
-            </div>,
-            host.bar,
-            "bar"
-          )}
+                />,
+                controls,
+                `sort-${index}`
+              ),
+              createPortal(
+                <TableResizeEdge {...widths.edge(index)} resizing={widths.resizing === index} />,
+                resize,
+                `resize-${index}`
+              ),
+            ];
+          })
+        : null}
+      {view.open ? null : restingLine}
       {active || view.open ? (
-        <MarkdownTableModelParts
-          active={active}
-          entries={widths.entries}
-          focusAfter={focusAfter}
-          host={host}
-          update={update}
-          view={view}
-        />
+        <Suspense fallback={view.open ? restingLine : null}>
+          <LazyModelParts
+            active={active}
+            entries={widths.entries}
+            focusAfter={focusAfter}
+            host={host}
+            update={update}
+            view={view}
+          />
+        </Suspense>
       ) : null}
     </>
   );
 }
+
+/** A frame drawn again only when its host is another one or its own view moves: a place hands
+ *  over its hosts again at each report of its tables - each batch of an editor's build - and a
+ *  frame whose host it kept draws nothing again then. */
+const KeptFrame = memo(MarkdownTableFrame);
 
 /** One frame for each table a place hands over, keyed by its host's id. */
 export function MarkdownTableFrames({
@@ -702,5 +693,5 @@ export function MarkdownTableFrames({
 }: {
   readonly hosts: readonly MarkdownTableFrameHost[];
 }): ReactNode {
-  return hosts.map((host) => <MarkdownTableFrame host={host} key={host.id} />);
+  return hosts.map((host) => <KeptFrame host={host} key={host.id} />);
 }

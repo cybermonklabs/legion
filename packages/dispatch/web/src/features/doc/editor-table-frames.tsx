@@ -15,6 +15,7 @@ import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
 import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
 import { type FramedTableCopy, withoutBlockIds } from "../../components/markdown-table-copy";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
+import { drawRestingLine, restingLineIn } from "../../components/markdown-table-resting-line";
 import { OUTLINE_ROW } from "../../components/table-scroll-label";
 import { registerBodyReferences } from "../refs/copy-references";
 import { collectPictureAnchors, type PictureAnchor } from "../refs/DispatchPicture";
@@ -274,6 +275,7 @@ function EditorFrames({
               },
               readTable: () => readMarkdownTable(node),
               revision,
+              restingLine: restingLineIn(editorFrame.bar) !== null,
               rowCount: Math.max(node.childCount - 1, 0),
               scrollBox: editorFrame.scrollBox,
               // The table is frozen while it shows an order, and takes edits again with none.
@@ -422,7 +424,12 @@ export function useEditorTableFrames({
         else reports.set(build, tables);
         return { ...state, reports };
       });
-    const tableFrame: TableFrameOptions = { onTablesChange };
+    // The line above each table at rest is drawn as the editor builds the table, so a page of
+    // many tables draws none of its frames until a person reaches one (`MarkdownTableFrame`).
+    const tableFrame: TableFrameOptions = {
+      drawBar: (bar, node) => drawRestingLine(bar, Math.max(node.childCount - 1, 0)),
+      onTablesChange,
+    };
     return { tableFrame };
   }, [store]);
 

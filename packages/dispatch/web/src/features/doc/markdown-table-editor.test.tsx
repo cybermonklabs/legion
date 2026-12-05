@@ -12,6 +12,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { answerRequests } from "../../__tests__/network";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import type { Artifact, IssueReferenceSummary } from "../../api/types";
+import { loadMarkdownTableModel } from "../../components/MarkdownTableFrame";
 import { EMPTY_TABLE_VIEW, updateTableView } from "../../components/markdown-table-state";
 import { node as treeNode } from "../issue-page/decisions-filter/decisions-fixtures";
 import type { TreeNode } from "../issue-page/issue-tree";
@@ -29,9 +30,10 @@ import { type EditorRowTables, useEditorTableFrames } from "./editor-table-frame
 import { compiledBlockSchema } from "./schema";
 
 // The copied rows of a sorted table are painted by the shared renderer, whose Markdown engine
-// loads lazily, and the rows run in random order, so the file loads it before its first row.
+// loads lazily, and the rows run in random order, so the file loads it before its first row, and
+// the part of a table's frame that builds its model, which loads apart too.
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await Promise.all([warmMarkdownRenderer(), loadMarkdownTableModel()]);
 });
 
 // A reference in a copied row reads the issue it names, as a post's does.

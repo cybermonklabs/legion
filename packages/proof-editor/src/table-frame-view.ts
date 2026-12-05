@@ -72,6 +72,10 @@ export interface EditorTableFrame {
 export interface TableFrameOptions {
   /** The tables the editor draws now, in document order, at each mount, update and destroy. */
   readonly onTablesChange: (tables: readonly EditorTableFrame[]) => void;
+  /** Draws into a table's bar what it shows before the host's frame draws there: called as the
+   *  table's view is built, and again at each change of its node, inside the editor's own update
+   *  of its DOM, where ProseMirror reads none of what it writes. */
+  readonly drawBar?: (bar: HTMLElement, node: ProseMirrorNode) => void;
 }
 
 /** A frame whose table is frozen, and so whose body rows are hidden: `./lib.ts`'s `markOffsets`
@@ -190,6 +194,10 @@ class TableFrames {
     if (this.view === view) return;
     this.view = view;
     registries.set(view, this);
+  }
+
+  drawBar(bar: HTMLElement, node: ProseMirrorNode): void {
+    this.options.drawBar?.(bar, node);
   }
 
   changed(): void {
@@ -353,6 +361,7 @@ class TableFrameView implements NodeView {
     this.projected = projected;
     this.table.replaceChildren(this.colgroup, this.contentDOM, this.projected);
     const { bar, frame, scrollBox } = frameParts(document);
+    frames.drawBar(bar, node);
     scrollBox.append(this.table);
     this.bar = bar;
     this.scrollBox = scrollBox;
@@ -394,6 +403,7 @@ class TableFrameView implements NodeView {
     }
     if (!node.eq(this.node)) {
       this.revision += 1;
+      this.frames.drawBar(this.bar, node);
       this.frames.changed();
     }
     this.node = node;

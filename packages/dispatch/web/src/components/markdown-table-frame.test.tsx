@@ -8,17 +8,18 @@ import {
   type MarkdownEngine,
   warmMarkdownRenderer,
 } from "../features/refs/markdown-engine";
-import { MarkdownTableFrames } from "./MarkdownTableFrame";
+import { loadMarkdownTableModel, MarkdownTableFrames } from "./MarkdownTableFrame";
 import { readMarkdownTable, readTableColumns } from "./markdown-table-cells";
 import { domTableFrameHost, frameTableElement } from "./markdown-table-dom-host";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
+import { drawRestingLine, frameLineButtons, RESTING_LINE } from "./markdown-table-resting-line";
 import { EMPTY_TABLE_VIEW, readTableView, updateTableView } from "./markdown-table-state";
 import { TABLE_SCROLL_LABEL } from "./table-scroll-label";
 
 let engine: MarkdownEngine;
 
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await Promise.all([warmMarkdownRenderer(), loadMarkdownTableModel()]);
   const ready = loadedEngine();
   if (ready === undefined) throw new Error("the Markdown engine did not load");
   engine = ready;
@@ -158,6 +159,156 @@ test("the bar at rest counts the rows beside Columns and Search and filter, and 
     view.unmount();
     fruit.done();
     single.done();
+  }
+});
+
+/** The page's idle callbacks, held until `idle` runs them: happy-dom has none, and a frame on a
+ *  page with none draws its header controls at its first draw. */
+function holdIdleCallbacks(): { readonly idle: () => void; readonly restore: () => void } {
+  const held = new Map<number, IdleRequestCallback>();
+  let next = 0;
+  const original = {
+    cancel: globalThis.cancelIdleCallback,
+    request: globalThis.requestIdleCallback,
+  };
+  globalThis.requestIdleCallback = (callback) => {
+    next += 1;
+    held.set(next, callback);
+    return next;
+  };
+  globalThis.cancelIdleCallback = (id) => {
+    held.delete(id);
+  };
+  return {
+    idle: () =>
+      act(() => {
+        for (const [id, callback] of [...held]) {
+          held.delete(id);
+          callback({ didTimeout: false, timeRemaining: () => 50 });
+        }
+      }),
+    restore: () => {
+      if (original.request === undefined) Reflect.deleteProperty(globalThis, "requestIdleCallback");
+      else globalThis.requestIdleCallback = original.request;
+      if (original.cancel === undefined) Reflect.deleteProperty(globalThis, "cancelIdleCallback");
+      else globalThis.cancelIdleCallback = original.cancel;
+    },
+  };
+}
+
+test("the line comes first, and each header's controls once the browser is idle, at the first focus or pointer in the frame, or while its view is on", async () => {
+  const idle = holdIdleCallbacks();
+  const user = userEvent.setup();
+  const focused = framed(FRUIT);
+  const pointed = framed(FRUIT);
+  const waiting = framed(FRUIT);
+  const sorted = framed(FRUIT);
+  updateTableView(sorted.host.stateKey, (current) => ({
+    ...current,
+    sort: { column: "Count", desc: false },
+  }));
+  /** Each header's sort control, by its name, and how many edges each header holds. */
+  const controlsOf = ({ host }: { readonly host: MarkdownTableFrameHost }) => ({
+    edges: host.headers.map(({ resize }) => resize.children.length),
+    sorts: host.headers.map(
+      ({ controls }) => within(controls).queryByRole("button")?.getAttribute("aria-label") ?? null
+    ),
+  });
+  const none = { edges: [0, 0, 0], sorts: [null, null, null] };
+  const drawn = { edges: [1, 1, 1], sorts: ["Sort by Name", "Sort by Count", "Sort by Kind"] };
+  const view = render(
+    <MarkdownTableFrames hosts={[focused.host, pointed.host, waiting.host, sorted.host]} />
+  );
+  try {
+    for (const frame of [focused, pointed, waiting]) {
+      expect(within(frame.host.bar).getByRole("button", { name: "Columns" })).toBeInTheDocument();
+      expect(controlsOf(frame)).toEqual(none);
+    }
+    expect(controlsOf(sorted)).toEqual(drawn);
+
+    // Tab stops on the line first, and goes on from it to the header's sort control.
+    await user.tab();
+    expect(within(focused.host.bar).getByRole("button", { name: "Columns" })).toHaveFocus();
+    expect(controlsOf(focused)).toEqual(drawn);
+    await user.tab();
+    await user.tab();
+    expect(
+      within(focused.host.headers[0]?.controls ?? focused.host.frame).getByRole("button")
+    ).toHaveFocus();
+
+    await user.hover(within(pointed.host.bar).getByText("3 rows"));
+    expect(controlsOf(pointed)).toEqual(drawn);
+    expect(controlsOf(waiting)).toEqual(none);
+
+    idle.idle();
+    expect(controlsOf(waiting)).toEqual(drawn);
+  } finally {
+    view.unmount();
+    for (const frame of [focused, pointed, waiting, sorted]) frame.done();
+    idle.restore();
+  }
+});
+
+/** The markup of `node`, each element's attributes in the order of their names, without the mark
+ *  of a copy of the line at rest. */
+function markupOf(node: Node | null | undefined): string {
+  if (node === null || node === undefined) return "";
+  if (!(node instanceof Element)) return node.textContent ?? "";
+  const attributes = node
+    .getAttributeNames()
+    .filter((name) => name !== RESTING_LINE)
+    .sort()
+    .map((name) => `${name}="${node.getAttribute(name)}"`);
+  const inner = [...node.childNodes].map(markupOf).join("");
+  return `<${node.localName} ${attributes.join(" ")}>${inner}</${node.localName}>`;
+}
+
+test("a place's copy of the line at rest is the frame's own line, which takes its place at the first focus, click or idle, with the focus and the press", async () => {
+  const idle = holdIdleCallbacks();
+  const own = framed(FRUIT);
+  const resting = [framed(FRUIT), framed(FRUIT), framed(FRUIT)].map((frame) => {
+    drawRestingLine(frame.host.bar, frame.host.rowCount);
+    return { ...frame, host: { ...frame.host, restingLine: true } };
+  });
+  const [focused, clicked, waiting] = resting;
+  if (focused === undefined || clicked === undefined || waiting === undefined) {
+    throw new Error("no frames");
+  }
+  const view = render(
+    <MarkdownTableFrames hosts={[own.host, focused.host, clicked.host, waiting.host]} />
+  );
+  /** Whether `frame` drew its own line and its header controls. */
+  const live = ({ host }: { readonly host: MarkdownTableFrameHost }) => ({
+    resting: host.bar.querySelector(`[${RESTING_LINE}]`) !== null,
+    sorts: host.headers.filter(({ controls }) => controls.childElementCount > 0).length,
+    own: frameLineButtons(host.bar).length,
+  });
+  try {
+    expect(own.host.bar.firstElementChild).not.toBeNull();
+    expect(markupOf(focused.host.bar.firstElementChild)).toBe(
+      markupOf(own.host.bar.firstElementChild)
+    );
+    for (const frame of resting) expect(live(frame)).toEqual({ own: 0, resting: true, sorts: 0 });
+
+    const columns = within(focused.host.bar).getByRole("button", { name: "Columns" });
+    act(() => columns.focus());
+    expect(live(focused)).toEqual({ own: 2, resting: false, sorts: 3 });
+    expect(within(focused.host.bar).getByRole("button", { name: "Columns" })).toHaveFocus();
+
+    const open = within(clicked.host.bar).getByRole("button", { name: "Search and filter" });
+    await act(async () => open.click());
+    expect(live(clicked).resting).toBe(false);
+    expect(
+      within(clicked.host.bar).getByRole("searchbox", { name: "Search this table" })
+    ).toHaveFocus();
+
+    expect(live(waiting)).toEqual({ own: 0, resting: true, sorts: 0 });
+    idle.idle();
+    expect(live(waiting)).toEqual({ own: 2, resting: false, sorts: 3 });
+  } finally {
+    view.unmount();
+    for (const frame of [own, ...resting]) frame.done();
+    idle.restore();
   }
 });
 

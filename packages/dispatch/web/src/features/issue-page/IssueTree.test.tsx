@@ -52,6 +52,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
+import { loadMarkdownTableModel } from "../../components/MarkdownTableFrame";
 import { pageFocusedRow } from "../../theme/classes";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -220,9 +221,10 @@ afterEach(() => {
 });
 
 // The rows, their chips and the crumbs draw through the shared engine, which loads lazily, and
-// the rows run in random order, so the file loads the engine before its first row.
+// the rows run in random order, so the file loads the engine before its first row, and the part
+// of a table's frame that builds its model, which loads apart too.
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await Promise.all([warmMarkdownRenderer(), loadMarkdownTableModel()]);
 });
 
 /** A reading of `markdown`, as the server sends one: what a chip names its target by. */

@@ -6,6 +6,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
+import { loadMarkdownTableModel } from "../../components/MarkdownTableFrame";
 import {
   EMPTY_TABLE_VIEW,
   readTableView,
@@ -33,7 +34,7 @@ import { ATTACH_BATCH } from "./useRenderedMarkdown";
  */
 
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await Promise.all([warmMarkdownRenderer(), loadMarkdownTableModel()]);
 });
 
 afterEach(restoreParseWorker);

@@ -213,6 +213,39 @@ test("the table frame DOM matches the shared contract", async () => {
   });
 });
 
+test("a host draws into each table's bar as its view is built and at each change of its node, and the editor reads none of it", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+  const drawn: { readonly bar: HTMLElement; readonly rows: number }[] = [];
+  /** Writes the table's row count into its bar, as a host's line at rest does. */
+  const drawBar = (bar: HTMLElement, node: ProseMirrorNode) => {
+    drawn.push({ bar, rows: node.childCount });
+    const words = bar.ownerDocument.createElement("span");
+    words.textContent = `${node.childCount} rows`;
+    bar.replaceChildren(words);
+  };
+
+  await withMarksEditor(
+    TWO_ROW_TABLE,
+    ({ view }) => {
+      const table = reported[0];
+      if (table === undefined) throw new Error("no table reported");
+      expect(drawn).toEqual([{ bar: table.bar, rows: 3 }]);
+      expect(table.bar.textContent).toBe("3 rows");
+
+      const { to } = findText(view.state.doc, "b");
+      view.dispatch(view.state.tr.insertText("c", to));
+      expect(drawn.map(({ bar, rows }) => ({ rows, same: bar === table.bar }))).toEqual([
+        { rows: 3, same: true },
+        { rows: 3, same: true },
+      ]);
+      domObserverOf(view).flush();
+      expect(view.state.doc.textContent).not.toContain("rows");
+      expect(findText(view.state.doc, "bc").from).toBeGreaterThan(0);
+    },
+    { tableFrame: { drawBar, onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
 test("controls never write to the editor or shared document", async () => {
   let reported: readonly EditorTableFrame[] = [];
 

@@ -9,7 +9,7 @@ import {
   type MarkdownEngine,
   warmMarkdownRenderer,
 } from "../features/refs/markdown-engine";
-import { MarkdownTableFrames } from "./MarkdownTableFrame";
+import { loadMarkdownTableModel, MarkdownTableFrames } from "./MarkdownTableFrame";
 import {
   type ParsedMarkdownTable,
   readMarkdownTable,
@@ -20,14 +20,13 @@ import {
   createMarkdownTableModel,
   LIST_FILTER_LIMIT,
   markdownTableModelsBuilt,
-  nextSort,
 } from "./markdown-table-model";
-import { EMPTY_TABLE_VIEW, type MarkdownTableViewState } from "./markdown-table-state";
+import { EMPTY_TABLE_VIEW, type MarkdownTableViewState, nextSort } from "./markdown-table-state";
 
 let engine: MarkdownEngine;
 
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await Promise.all([warmMarkdownRenderer(), loadMarkdownTableModel()]);
   const ready = loadedEngine();
   if (ready === undefined) throw new Error("the Markdown engine did not load");
   engine = ready;

@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import { loadMarkdownTableModel } from "../../components/MarkdownTableFrame";
 import { EMPTY_TABLE_VIEW, updateTableView } from "../../components/markdown-table-state";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
@@ -21,9 +22,10 @@ import type { WaitingItem } from "./useWaitingItems";
 import { type DashboardPage, WaitingList } from "./WaitingList";
 
 // A decision's text is drawn on the page by the shared renderer, whose Markdown engine loads
-// lazily, and the rows run in random order, so the file loads it before its first row.
+// lazily, and the rows run in random order, so the file loads it before its first row, and the
+// part of a table's frame that builds its model, which loads apart too.
 beforeAll(async () => {
-  await warmMarkdownRenderer();
+  await Promise.all([warmMarkdownRenderer(), loadMarkdownTableModel()]);
 });
 
 // A stale approval of what waits (dispatch://INFRA-5702/spec#b-r-in-place, R5): the one approval

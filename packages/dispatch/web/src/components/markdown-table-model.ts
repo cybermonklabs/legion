@@ -71,16 +71,6 @@ export function markdownTableModelsBuilt(): number {
   return modelsBuilt;
 }
 
-/** The sort after a press on `column`'s sort control: A to Z, then Z to A, then the order of the
- *  document. A press on another column sorts by it alone, from A to Z. */
-export function nextSort(
-  sort: MarkdownTableViewState["sort"],
-  column: string
-): MarkdownTableViewState["sort"] {
-  if (sort === null || sort.column !== column) return { column, desc: false };
-  return sort.desc ? null : { column, desc: true };
-}
-
 /** The search: a row stays when each word typed, case ignored, is in some cell of it. The
  *  words are split once per search (`resolveFilterValue`), not once per row. */
 const searchRows: FilterFn<MarkdownTableModelRow> = (row, _column, words: readonly string[]) =>

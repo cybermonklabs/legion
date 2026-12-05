@@ -843,6 +843,12 @@ html:has([data-issue-page])
   position: relative;
 }
 
+/* The edge's slot draws no box of its own: the edge in it stands against the header cell, and the
+   cell lays out its inner box alone, with no line around an empty slot. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-resize {
+  display: contents;
+}
+
 :is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-inner {
   display: flex;
   align-items: flex-start;
@@ -853,11 +859,16 @@ html:has([data-issue-page])
   flex: 1 1 auto;
 }
 
+/* The slot is never smaller than the compact sort control it holds (`TableSortButton`'s
+   `min-h-6 min-w-6`), so a header is as wide while the frame has yet to draw its controls
+   (`useFirstUse`) as once it has. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-controls {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 0.125rem;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
   font-weight: 400;
 }
 

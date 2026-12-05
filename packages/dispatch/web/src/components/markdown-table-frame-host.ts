@@ -45,6 +45,10 @@ export interface MarkdownTableFrameHost {
   /** Whether the frame owns the scroll box's tab stop: false inside a row of the new issue page,
    *  whose `RowText` owns it. */
   readonly ownsScrollStop: boolean;
+  /** Whether the place drew the line above the table at rest itself (`drawRestingLine`), so the
+   *  frame draws nothing until its first use: a pointer over it, the focus in it, an idle
+   *  browser. */
+  readonly restingLine?: boolean;
   /** Shows the body rows `order` names, in that order; null shows every row, in the order of the
    *  document. An editor's table is frozen while it shows an order - no edit changes it, and its
    *  own body rows hide - and takes edits again with null. */
