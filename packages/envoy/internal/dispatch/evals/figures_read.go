@@ -487,7 +487,8 @@ func (s stagedPaints) overDays(read *StoredFigures) {
 // read reads; builtCut.serves), a stored row it would read was folded under another fold key than
 // the eval's definition now has and the read is no first paint, or one does not decode.
 //
-// No first paint folds day rows, a release's included. A release whose foldKeyOf differs from the
+// A release adds no first paint that folds day rows to the one case ReadStoredFiguresIn names
+// (held_through, logPastHeld). A release whose foldKeyOf differs from the
 // build that folded the stored rows (a new key for every eval, or a catalogue eval whose listing or
 // agg it changed) reads, until its rebuild flips, rows of the previous release's key, and from the
 // flip's first transaction on the rebuild's staged figures under its own key (flipStaging). A

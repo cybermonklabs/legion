@@ -20,7 +20,8 @@ import (
 // every cut whose figures the rebuild staged, naming the evals it staged them of, whatever mark
 // held the cut before (markStagedCuts). From its commit a first paint of such a cut lays the staged
 // figures over the stored ones where the batch that applies each would write it now (flipStaging),
-// and reads no day row; a read of an older range of an eval the mark names folds the day rows it
+// and reads no day row but in the one case ReadStoredFiguresIn names (held_through, logPastHeld);
+// a read of an older range of an eval the mark names folds the day rows it
 // flipped (builtCut.serves), the fold the staged figures hold, and every other eval reads its
 // stored figures, which the rebuild found the fold of those rows already, so it staged none of
 // them. The refold of each of those marks (refoldStaleCuts) then applies the staged figures rather

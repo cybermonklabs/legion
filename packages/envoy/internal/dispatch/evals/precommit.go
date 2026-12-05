@@ -24,7 +24,8 @@ import (
 // the first paint of each cut it marks and stages it, and its commit points each mark at the
 // staging (eval_figure_cuts_stale.painted) and records the first paint as folded (ready_through).
 // A first paint then reads a cut's figures from before the write or from after it, never from
-// between, and reads no day row: the commit lands the rows or the selection, the marks and the
+// between, and reads no day row but in the one case ReadStoredFiguresIn names (held_through,
+// logPastHeld): the commit lands the rows or the selection, the marks and the
 // staged figures together, a read of the cut lays the staged rows over the stored ones
 // (ReadStoredFiguresIn, readStagedPaints), and the commit's own eval_days changes (the rewrite's,
 // the register write's, or the move's defaults changes) send the open pages the new figures. A
