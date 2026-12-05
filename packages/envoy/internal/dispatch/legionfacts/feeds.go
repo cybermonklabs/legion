@@ -26,24 +26,22 @@ import (
 // delivery.ChangeKindPullRequest (readChangePage).
 
 // pages is what one page of a pass read of the three feeds: a page of each, the moment the page
-// read the observations at (at, readPages), whether this page acts on a change cursor that may
-// have passed over changes it never read (lost, by delivery.CursorLost: the log's newest seq
-// stands below the cursor's, or the change the cursor rests on has left the log or been replaced
-// while it was younger than the retention, or after the consumer last read the log to its end
-// more than the retention ago), whether a feed holds more rows, which makes the pass read another
-// page at once (more), and whether that page must carry the work no feed names, because this one
-// met a lost change cursor it may not answer and held it (unfed, readPages).
+// read the observations at, or, on a database with no cursor row, the moment right after it read
+// the feeds' heads (at, readPages), whether this page acts on a change cursor that may have passed
+// over changes it never read (lost, by delivery.CursorLost: the log's newest seq stands below the
+// cursor's, or the change the cursor rests on has left the log or been replaced while it was
+// younger than the retention, or after the consumer last read the log to its end more than the
+// retention ago), whether a feed holds more rows, which makes the pass read another page at once
+// (more), and whether that page must carry the work no feed names, because this one met a lost
+// change cursor it may not answer and held it (unfed, readPages).
 type pages struct {
 	events       feed
 	observations feed
 	changes      feed
-	// at is the page's moment, the reading of the consumer's clock it took right before it read
-	// its page of the observations, or right after it read the feeds' heads (readPages): its page
-	// of the observations holds each row observed after it, and its rows are computed as of it.
-	at    time.Time
-	lost  bool
-	more  bool
-	unfed bool
+	at           time.Time
+	lost         bool
+	more         bool
+	unfed        bool
 }
 
 // readPages is one page of each of the three feeds, read from where each cursor stands. now is
@@ -55,9 +53,9 @@ type pages struct {
 // after the page read its moment, or one a daemon whose clock leads Dispatch's stamped ahead. The
 // moment is read for each page rather than once for the pass, because a pass that catches up a
 // backlog reads its later pages minutes after it starts, and a moment read at its start would
-// hold every observation that arrived meanwhile. checked is this page's own reading of the
-// consumer's clock (passPage), which the change cursor is judged at and a read of the change log
-// to its end is stamped with.
+// hold every observation that arrived meanwhile. checked is the page's first reading of the
+// consumer's clock, which readPages takes before it reads any feed: the change cursor is judged at
+// it, and a read of the change log to its end is stamped with it.
 //
 // A database holding no cursor row at all (committed false) has committed no pass, because every
 // pass writes the cursors together (advanceCursors), so every feed would be read from its start. It
@@ -96,7 +94,8 @@ type pages struct {
 // checked would take the loss away as well where its reader stalled, since the page after it
 // would find it read a moment ago. The issues that page's own changes named are kept and
 // computed, which is work the next page makes again from the held cursor.
-func readPages(ctx context.Context, q Querier, cursors feedCursors, committed bool, safe int64, now func() time.Time, checked time.Time, limit int, unfed bool) (pages, error) {
+func readPages(ctx context.Context, q Querier, cursors feedCursors, committed bool, safe int64, now func() time.Time, limit int, unfed bool) (pages, error) {
+	checked := now()
 	if !committed {
 		read, err := readFeedHeads(ctx, q, safe, checked)
 		if err != nil {

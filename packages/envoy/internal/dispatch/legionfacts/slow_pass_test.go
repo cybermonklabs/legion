@@ -28,9 +28,8 @@ import (
 // pass began, commits, and the clock moves to the end of the pass, which every later reading
 // answers.
 //
-// Negative control: with the hold decided by the moment the pass reads once at its start, as it
-// was before the fix (readPage handing readPages a clock that answers ran, the pass's moment), the
-// observation stamped 30 s after that moment is held, the pass says it held an input back, the
+// Negative control: with readPage handing readPages a clock that answers ran, the pass's moment,
+// the observation stamped 30 s after that moment is held, the pass says it held an input back, the
 // open issue's row stays as it was, and the observations cursor's stamp stays at the first pass's
 // moment: this test fails.
 func TestASlowPassReadsTheObservationsThatArrivedWhileItRanAndStampsTheCursor(t *testing.T) {
@@ -103,8 +102,8 @@ func TestASlowPassReadsTheObservationsThatArrivedWhileItRanAndStampsTheCursor(t 
 // a row a daemon whose clock leads Dispatch's stamped ahead. The pass says it held an input back,
 // so the loop asks for another soon (runPass); the observations cursor stands below the held row
 // and keeps the stamp of the last pass that held none, so the cursors' age grows with the hold;
-// and the held row moves no row until a page whose moment has passed it reads it. This is what
-// the fix must still hold: a moment read for each page reads the observations that arrived while
+// and the held row moves no row until a page whose moment has passed it reads it. This is the hold
+// a page's own moment keeps: a moment read for each page reads the observations that arrived while
 // the pass ran (TestASlowPassReadsTheObservationsThatArrivedWhileItRanAndStampsTheCursor), and no
 // page names an issue for an input newer than the moment its rows are of.
 //
@@ -115,9 +114,9 @@ func TestASlowPassReadsTheObservationsThatArrivedWhileItRanAndStampsTheCursor(t 
 // committed right after the page read its moment is stamped after that moment, is read by the
 // statement that reads the observations, and is the last the clock committed; every earlier one
 // is stamped before that moment. The check reads the page's moment from the cursor of the
-// observations read ahead (its at), so it counts no readings of the clock. Before the fix the
-// pass's first reading decided the hold of every page, so every observation the clock committed
-// was held and this test failed there too; what it guards is the hold the fix keeps.
+// observations read ahead (its at), so it counts no readings of the clock. With every page's hold
+// decided by the pass's first reading of the clock, every observation the clock committed is held
+// and this test fails as well; what it guards is the hold a page's own moment keeps.
 func TestAnObservationCommittedAfterItsPageReadItsMomentIsHeld(t *testing.T) {
 	t.Parallel()
 	run := newConsumer(t, 4)
@@ -156,10 +155,11 @@ func TestAnObservationCommittedAfterItsPageReadItsMomentIsHeld(t *testing.T) {
 	if !heldBack {
 		t.Errorf("the pass whose clock committed the observations %s says it held no input back", describe(arrivals))
 	}
-	var moment time.Time
-	if err := run.database.Pool.QueryRow(t.Context(), `select at from issue_facts_cursor where name = $1`, observationsAheadCursor).Scan(&moment); err != nil {
+	stood, _, err := readCursors(t.Context(), run.database.Pool)
+	if err != nil {
 		t.Fatalf("read the moment the page read the observations at: %v", err)
 	}
+	moment := stood.observations.aheadAt
 	late := []arrival{}
 	for _, one := range arrivals {
 		if one.observed.After(moment) {
@@ -225,9 +225,9 @@ func TestAnObservationCommittedAfterItsPageReadItsMomentIsHeld(t *testing.T) {
 // later than the pass's start. An open issue's row is closed at the newest input its facts read
 // (metrics.ProjectFactsClosed), and no input arrives while this pass runs, so the moments its
 // pages compute at move no fact: the rows it writes are the rows a pass at one moment writes,
-// which is the moment every page of a pass computed at before the fix, and the rows every pass
-// test of this package holds the stored rows to (storedRowsAreTheWholeComputation). updated_at is
-// the write's own moment and no fact.
+// which is the moment every page of a pass computes at when the pass reads the clock once, and the
+// rows every pass test of this package holds the stored rows to (storedRowsAreTheWholeComputation).
+// updated_at is the write's own moment and no fact.
 //
 // The history is the rig's three trees, read whole by a first pass. A minute later each open
 // issue has a phase observation and the first of them an event, all committed before the pass
@@ -260,10 +260,10 @@ func TestAPassWhoseClockMovesWritesTheRowsOfAPassAtOneMoment(t *testing.T) {
 	if heldBack {
 		t.Errorf("the pass that began at %s, after every input it read, says it held an input back", start.UTC())
 	}
-	// The pass reads its moment once, and each page reads its own; the observations alone, one a
-	// page, take a page each and a page after the last full one.
-	if least := len(run.fixture.Open) + 2; readings < least {
-		t.Errorf("the pass of one-row pages read its clock %d times, want at least %d: one for the pass and one for each of the %d pages its %d observations take, so the check above read fewer pages than it needs",
+	// The pass reads its clock once, and each page reads it twice, for checked and for its moment;
+	// the observations alone, one a page, take a page each and a page after the last full one.
+	if least := 1 + 2*(len(run.fixture.Open)+1); readings < least {
+		t.Errorf("the pass of one-row pages read its clock %d times, want at least %d: one for the pass and two for each of the %d pages its %d observations take, so the check above read fewer pages than it needs",
 			readings, least, len(run.fixture.Open)+1, len(run.fixture.Open))
 	}
 	storedRowsAreTheWholeComputation(t, run, want,

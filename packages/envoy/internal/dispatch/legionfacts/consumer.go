@@ -175,7 +175,7 @@ type Deps struct {
 // (pass); the moment each page computes at, read right before the page reads its page of the
 // observations, which a row's updated_at, the observations cursors' stamps and the record of a
 // whole read carry (readPages); and checked, which each page reads before it reads its feeds,
-// and judges and stamps its change cursor by (passPage).
+// and judges and stamps its change cursor by (readPages).
 type schedule struct {
 	page    int
 	now     func() time.Time
@@ -317,11 +317,11 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // stored rows it changed and whether it held an input back: an event above its safe horizon, an
 // observation newer than the moment of the page that read it, or the logs reset under a page that
 // had read them, whose write wrote nothing and ended the pass (writePass). Each page computes its
-// rows as of a moment of its own, read right before it reads its page of the observations
-// (readPages), and judges and stamps its change cursor by another reading of the clock (passPage).
-// The first page carries the work no feed announces (passPage), and so does a later page where
-// the page before it met a lost change cursor it held (readPages), so the pass answers the loss
-// itself rather than leave it to a pass no wake may start.
+// rows as of a moment of its own, read right before it reads its page of the observations, and
+// judges and stamps its change cursor by another reading of the clock (readPages). The first page
+// carries the work no feed announces (passPage), and so does a later page where the page before
+// it met a lost change cursor it held (readPages), so the pass answers the loss itself rather
+// than leave it to a pass no wake may start.
 //
 // The events feed is read up to the safe horizon the pass reads once (safeHorizon,
 // events.Horizon.SafeOrAwait, the reading the suggestion outcomes take): one observation, which
@@ -464,8 +464,7 @@ func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran ti
 	if err != nil {
 		return pageRead{}, err
 	}
-	checked := sched.now()
-	read, err := readPages(ctx, deps.Pool, cursors, committed, safe, sched.now, checked, sched.page, unfed)
+	read, err := readPages(ctx, deps.Pool, cursors, committed, safe, sched.now, sched.page, unfed)
 	if err != nil {
 		return pageRead{}, err
 	}
