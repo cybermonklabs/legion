@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Stop records message withdrawals on the newest delivery attempt to the session
+  that existed when Stop was pressed. Retries created after the press keep their
+  acceptance and are not marked withdrawn, even when the Stop answer arrives late.
+time: 2026-12-05T09:37:38Z
+custom:
+    Issue: stop-withdrawn-attempt

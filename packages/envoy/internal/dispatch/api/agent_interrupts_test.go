@@ -479,6 +479,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), lifetime: lifetime})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+			fake.Set(databaseClock(t, database))
 			logs := &logtest.Buffer{}
 			logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
 			input := agentInterruptInput{TurnID: turn}
@@ -828,6 +829,107 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	}
 }
 
+func TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		late bool
+	}{
+		{name: "in time"},
+		{name: "late within grace", late: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const turn = "retried-turn"
+			uri, conn, seeds := agentstreamtest.Hub(t, interruptTestSession)
+			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
+			fake := clocktest.New(time.Now())
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t),
+			})
+			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+			// Keep attempt 1 unaccepted: a message can be accepted only once, and
+			// the retry must take that acceptance through the real route.
+			if first := message.Deliveries[0]; first.Attempt != 1 || first.AcceptedAt != nil || first.WithdrawnAt != nil {
+				t.Fatalf("initial attempt = %+v, want unaccepted, unwithdrawn attempt 1", first)
+			}
+			started := databaseClock(t, database)
+			fake.Set(started)
+			deadline := started.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+			cutoff := deadline.Add(lateStopAnswerWindow)
+			defer fake.Set(cutoff)
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
+			response := httptest.NewRecorder()
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				handler.ServeHTTP(response, request)
+			}()
+			stop, err := control.NextMsgWithContext(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("the session did not receive its Stop request: %v", err)
+			}
+
+			retry := retryDelivery(t, handler, message.ID, "steer", "alice")
+			if retry.Code != http.StatusCreated {
+				t.Fatalf("retry after the Stop press = %d %s, want 201", retry.Code, retry.Body)
+			}
+			retried := decodeBody[model.MessageDelivery](t, retry)
+			if retried.Attempt != 2 || retried.SessionID != interruptTestSession || !retried.CreatedAt.After(started) {
+				t.Fatalf("retry = %+v, want attempt 2 to the same session created after %v", retried, started)
+			}
+			accept := acceptDelivery(t, handler, message.ID, 2, interruptTestSession)
+			if accept.Code != http.StatusOK {
+				t.Fatalf("accept the retry = %d %s, want 200", accept.Code, accept.Body)
+			}
+			accepted := decodeBody[acceptedDelivery](t, accept)
+			if accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != acceptedAsUserTurn {
+				t.Fatalf("accepted retry = %+v, want accepted_at and accepted_as user_turn", accepted)
+			}
+
+			if row.late {
+				fake.Set(deadline)
+				testwait.Receive(t, "the Stop's HTTP refusal before its answer", returned)
+				expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
+				fake.Set(cutoff.Add(-time.Second))
+			}
+			if got := withdrawalEvents(t, database); len(got) != 0 {
+				t.Fatalf("unanswered Stop wrote withdrawal events %+v", got)
+			}
+			if err := stop.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `"]}`)); err != nil {
+				t.Fatal(err)
+			}
+			if !row.late {
+				testwait.Receive(t, "the in-time Stop answer after retry acceptance", returned)
+				expectInterrupt(t, response, turn, agentstream.Stopped, []string{message.ID}, "")
+			}
+			awaitStopWork(t, served)
+
+			attempts := readWithdrawnMessage(t, handler, message.ID).Deliveries
+			if len(attempts) != 2 {
+				t.Fatalf("attempts after Stop = %+v, want two", attempts)
+			}
+			first, second := attempts[0], attempts[1]
+			if first.Attempt != 1 || first.WithdrawnAt == nil || first.AcceptedAt != nil {
+				t.Errorf("attempt at the press = %+v, want only attempt 1 withdrawn and still unaccepted", first)
+			}
+			if second.Attempt != 2 || second.WithdrawnAt != nil {
+				t.Errorf("retry after the press = %+v, want attempt 2 without a withdrawal", second)
+			}
+			if second.AcceptedAt == nil || !second.AcceptedAt.Equal(*accepted.AcceptedAt) ||
+				second.AcceptedAs == nil || *second.AcceptedAs != *accepted.AcceptedAs || second.State != accepted.State {
+				t.Errorf("retry after Stop = %+v, want acceptance and state unchanged from %+v", second, accepted.MessageDelivery)
+			}
+			want := model.MessageWithdrawnEventPayload{
+				MessageID: message.ID, Attempt: 1, SessionID: interruptTestSession,
+				Target: "session:" + interruptTestSession, TurnID: turn,
+			}
+			if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
+				t.Fatalf("withdrawal events = %+v, want exactly one naming attempt 1: %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	stream := agentstream.NewMemory()
@@ -1063,6 +1165,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: listener.URL})
 	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	rejected := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	fake.Set(databaseClock(t, database))
 	setStopped(t, stream, interruptTestSession, message.ID, "bad-message-id")
 	token := personalTokenHolding(t, database, model.ScopePerson)
 	logs := &logtest.Buffer{}

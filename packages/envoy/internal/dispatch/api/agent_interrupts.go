@@ -97,7 +97,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn)
+		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, started)
 		if err != nil {
 			recordError = true
 			s.writeHandlerError(w, r, err)
@@ -190,7 +190,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 		// This is not the keyed handler's commit. It must not share the
 		// handler's connection mark or try to change its already decided answer.
 		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
-		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn)
+		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, started)
 		cancelWrite()
 	}
 	s.logAgentStop(ctx, "dispatch: late agent stop answer", actor, sessionID, turnID, string(answer.Outcome), "", now.Sub(started), counts, err != nil)
@@ -239,8 +239,8 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 
 // recordWithdrawals preserves the session's order for the response. The database takes locks
 // independently of that order: issue owners first (as message corrections and retries do), then
-// message rows by ID. The latest attempt is read in a new statement after those locks are held.
-func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string) ([]string, withdrawalCounts, error) {
+// message rows by ID. The latest attempt at the press is read after those locks are held.
+func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, started time.Time) ([]string, withdrawalCounts, error) {
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
 	if len(ids) == 0 {
@@ -297,10 +297,11 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		cross join lateral (
 			select attempt, withdrawn_at from message_deliveries
 			where message_id = m.id and session_id = $2
+				and created_at <= $3
 			order by attempt desc limit 1
 		) d
 		order by wanted.position
-	`, valid, sessionID)
+	`, valid, sessionID, started)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
