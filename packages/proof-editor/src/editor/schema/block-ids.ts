@@ -19,12 +19,14 @@
  * and a document loaded from the server carries whatever ids the server gave it.
  * The headless engine stamps everything `parseMarkdown` produces (`withBlockIds`).
  */
-import type { Ctx } from '@milkdown/kit/ctx';
-import type { Node as ProseMirrorNode, DOMOutputSpec, TagParseRule } from '@milkdown/kit/prose/model';
-import type { NodeSchema } from '@milkdown/kit/transformer';
-import type { $NodeSchema } from '@milkdown/kit/utils';
-import { withDomAttributes } from './dom-attributes';
-import { uuidV4 } from './uuid';
+import type { Ctx } from "@milkdown/kit/ctx";
+import type {
+  DOMOutputSpec,
+  Node as ProseMirrorNode,
+  TagParseRule,
+} from "@milkdown/kit/prose/model";
+import type { NodeSchema } from "@milkdown/kit/transformer";
+import type { $NodeSchema } from "@milkdown/kit/utils";
 import {
   blockquoteSchema,
   bulletListSchema,
@@ -33,7 +35,7 @@ import {
   htmlSchema,
   orderedListSchema,
   paragraphSchema,
-} from '@milkdown/preset-commonmark';
+} from "@milkdown/preset-commonmark";
 import {
   extendListItemSchemaForTask,
   footnoteDefinitionSchema,
@@ -42,12 +44,14 @@ import {
   tableHeaderSchema,
   tableRowSchema,
   tableSchema,
-} from '@milkdown/preset-gfm';
-import { codeBlockSchemaExt } from 'proof-sdk-upstream/src/editor/schema/code-block-ext';
-import { frontmatterSchema } from 'proof-sdk-upstream/src/editor/schema/frontmatter';
+} from "@milkdown/preset-gfm";
+import { codeBlockSchemaExt } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
+import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
+import { withDomAttributes } from "./dom-attributes";
+import { uuidV4 } from "./uuid";
 
-export const BLOCK_ID_ATTR = 'blockId';
-export const BLOCK_ID_DOM_ATTR = 'data-block-id';
+export const BLOCK_ID_ATTR = "blockId";
+export const BLOCK_ID_DOM_ATTR = "data-block-id";
 
 export type BlockIdGenerator = () => string;
 
@@ -63,29 +67,34 @@ export function mintBlockId(): string {
   return generator();
 }
 
+/** True for a node that carries a block id: every block node except the document root. */
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
-  return node.isBlock && node.type.name !== 'doc' && BLOCK_ID_ATTR in node.type.spec.attrs!;
+  return node.isBlock && node.type.name !== "doc" && BLOCK_ID_ATTR in node.type.spec.attrs!;
 }
 
 export function blockIdOf(node: ProseMirrorNode): string | null {
   const value = node.attrs[BLOCK_ID_ATTR];
-  return typeof value === 'string' && value !== '' ? value : null;
+  return typeof value === "string" && value !== "" ? value : null;
 }
 
 function readBlockId(dom: unknown): string | null {
-  if (typeof dom !== 'object' || dom === null || !('getAttribute' in dom)) return null;
+  if (typeof dom !== "object" || dom === null || !("getAttribute" in dom)) return null;
   const value = (dom as Element).getAttribute(BLOCK_ID_DOM_ATTR);
-  return value === null || value === '' ? null : value;
+  return value === null || value === "" ? null : value;
 }
 
-
+/** Adds `data-block-id` to a DOMOutputSpec without disturbing the rest of it. */
 function withDomBlockId(spec: DOMOutputSpec, blockId: string | null): DOMOutputSpec {
   return blockId === null ? spec : withDomAttributes(spec, { [BLOCK_ID_DOM_ATTR]: blockId });
 }
 
 function withParsedBlockId(rule: TagParseRule): TagParseRule {
-  if (!('tag' in rule)) return rule;
-  const { getAttrs, attrs: staticAttrs, ...rest } = rule as TagParseRule & {
+  if (!("tag" in rule)) return rule;
+  const {
+    getAttrs,
+    attrs: staticAttrs,
+    ...rest
+  } = rule as TagParseRule & {
     getAttrs?: (dom: HTMLElement) => Record<string, unknown> | false | null;
     attrs?: Record<string, unknown>;
   };
@@ -99,6 +108,7 @@ function withParsedBlockId(rule: TagParseRule): TagParseRule {
   } as TagParseRule;
 }
 
+/** Extends a block NodeSchema with the `blockId` attribute and its DOM round-trip. */
 export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
   const toDOM = spec.toDOM;
   return {
@@ -113,6 +123,10 @@ function extend<T extends string>(schema: $NodeSchema<T>): $NodeSchema<T> {
   return schema.extendSchema((prev) => (ctx: Ctx) => withBlockIdSpec(prev(ctx)));
 }
 
+/**
+ * Every block schema is re-registered with `blockId`, including the upstream
+ * code-block and frontmatter schemas the consumer imports.
+ */
 export const blockIdSchemas = [
   codeBlockSchemaExt,
   frontmatterSchema,
@@ -133,7 +147,10 @@ export const blockIdSchemas = [
 ].map(extend);
 
 /** A copy of `doc` with every block identified; the input is returned unchanged when nothing is missing. */
-export function withBlockIds(doc: ProseMirrorNode, mint: BlockIdGenerator = mintBlockId): ProseMirrorNode {
+export function withBlockIds(
+  doc: ProseMirrorNode,
+  mint: BlockIdGenerator = mintBlockId
+): ProseMirrorNode {
   const seen = new Set<string>();
   let changed = false;
   const visit = (node: ProseMirrorNode): ProseMirrorNode => {
@@ -162,4 +179,3 @@ export function withBlockIds(doc: ProseMirrorNode, mint: BlockIdGenerator = mint
   const result = visit(doc);
   return changed ? result : doc;
 }
-

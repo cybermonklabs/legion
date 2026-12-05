@@ -1,4 +1,5 @@
-/** A real document room must join two signed-in editors and deliver Bob's edits to Alice.
+/** @stack real
+ *  A real document room must join two signed-in editors and deliver Bob's edits to Alice.
  *  The Go server also writes each quote anchor into the shared document as a comment mark. */
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";

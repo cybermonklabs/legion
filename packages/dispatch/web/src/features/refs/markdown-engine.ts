@@ -61,11 +61,9 @@ export type { RawHtml, SoftBreaks };
  */
 export interface MarkdownEngine {
   readonly serializer: DOMSerializer;
-  /** `DOMSerializer.renderSpec`, which opens one node where the serializer would write it whole,
-   *  for the painter that fills an element a batch at a time (`MarkdownBody`,
-   *  `paintBlockInSlices`). It is a static of that class, and this module names the class as a
-   *  type alone: everything written against prosemirror-model's own classes is built in the
-   *  chunk the engine loads with, so the first route parses none of them
+  /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
+   *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
+   *  from the engine chunk so the first route does not parse prosemirror-model's classes
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
   /** The schema this engine parses with, which the parse worker is built from too: what turns
@@ -543,8 +541,7 @@ export function renderWithEngine(
 
 /** `.dispatch-markdown` in styles.css overrides Tailwind Typography's fixed palette, heading
  * scale and font size, so a rendered body takes the surrounding text's size and colour. */
-export const markdownClassName =
-  "dispatch-markdown prose prose-sm prose-slate break-words dark:prose-invert";
+export const markdownClassName = "dispatch-markdown prose prose-sm break-words";
 
 /** What one reference a projected text writes resolved to, under its `dispatch://` reference
  *  (`MarkdownHeadline.addresses`): `name`, what the reference reads as standing on its own as its

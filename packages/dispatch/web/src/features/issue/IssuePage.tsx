@@ -1,9 +1,20 @@
+import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
-import type { Artifact, IssuePriority } from "../../api/types";
+import { issueCoverageQuery } from "../../api/queries";
+import type { Artifact, IssueCoverage, IssuePriority } from "../../api/types";
+import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -43,7 +54,6 @@ import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR } from "./PriorityControl";
 import { stateForIssue } from "./pins";
-import { SpecRequirements } from "./SpecRequirements";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
@@ -221,6 +231,43 @@ function RoleDocumentPanel({
             />
           )}
         </Tab>
+      ) : null}
+    </div>
+  );
+}
+
+// The Spec panel draws the requirements of the coverage read alone, so a read that changes only
+// its other fields (the issue's own gaps, whether it has a plan) re-renders nothing.
+const requirementsOf = (coverage: IssueCoverage) => coverage.requirements ?? [];
+
+/**
+ * The Spec panel's document: the spec, with the coverage read of its requirements
+ * (`GET /api/v1/issues/{key}/coverage`), read once for each mount of the panel. While the panel
+ * draws the live spec, each requirement's block carries its own marks
+ * (`features/doc/requirement-marks.tsx`), and one line under the document says when the read
+ * failed or found no requirement. A past version draws neither, and nothing is drawn for the read
+ * while it is out.
+ */
+function SpecDocument({
+  issueKey,
+  ...documentProps
+}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+  issueKey: string;
+}): ReactNode {
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey), select: requirementsOf });
+  // The marks follow the state of the read and not its data alone: a refetch that fails keeps the
+  // data of the answer before it, and an `artifact.version` event refetches this read
+  // (`api/event-refresh.ts`).
+  const requirements = coverage.isError ? undefined : coverage.data;
+  const live = documentProps.version === undefined;
+  return (
+    <div className="space-y-4">
+      <ArtifactDocument {...documentProps} requirementCoverage={{ requirements }} />
+      {live && coverage.isError ? (
+        <p className={dangerText}>Could not load the requirement coverage.</p>
+      ) : null}
+      {live && requirements?.length === 0 ? (
+        <EmptyState label="Requirements empty state" message="This spec marks no requirements." />
       ) : null}
     </div>
   );
@@ -537,24 +584,22 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <div className="space-y-4">
-            <ArtifactDocument
-              artifact={spec}
-              askId={askId}
-              commentId={commentId}
-              highlightTerm={highlightTerm}
-              isClosed={isClosed}
-              onToolbarChange={handleSpecToolbarChange}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
-              showDiff={specShowDiff}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-            />
-            <SpecRequirements issueKey={issueKey} />
-          </div>
+          <SpecDocument
+            artifact={spec}
+            askId={askId}
+            commentId={commentId}
+            highlightTerm={highlightTerm}
+            isClosed={isClosed}
+            issueKey={issueKey}
+            onToolbarChange={handleSpecToolbarChange}
+            owner={{ key: issueKey, kind: "issue" }}
+            onVersionChange={(version) => {
+              setSpecShowDiff(false);
+              selectDocumentVersion(spec, version);
+            }}
+            showDiff={specShowDiff}
+            version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+          />
         ) : null}
       </div>
       <RoleDocumentPanel

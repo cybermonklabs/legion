@@ -170,6 +170,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    // The scan covers the standalone empty state. Browser workspace checks drive the shared
+    // layout with live conversations in both panes and at the phone width.
+    layers: ["scan"],
+    name: "agent-workspace",
+    path: () => "/agents/workspace",
+    pattern: "/agents/workspace",
+    ready: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "broadcasts",
     path: () => "/agents/broadcasts",
@@ -636,7 +646,7 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
  *  and the `visual-phone` project runs. Derived from the layer each entry carries, as
  *  `shotRoutes` is, so a page joins this set by saying so in its own row.
  *
- *  A phone width is one under 768 px (`packages/dispatch/README.md`, "Projects"), where
+ *  A phone width is one under 768 px (`packages/dispatch/e2e/README.md`, "Projects"), where
  *  the shell hides the sidebar behind the navigation drawer and shows the compact top bar. That
  *  alone changes every page, so the entries that carry `shoot-phone` are those whose own content
  *  the width rearranges rather than only its frame: the Inbox becomes the compact row list with

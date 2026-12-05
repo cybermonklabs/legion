@@ -1,3 +1,6 @@
+/** @stack real another session's edit, a reply and an event committed elsewhere must reach the
+ *  pane; a resumed socket's gap refreshes the text reads; an approval compares the latest stored
+ *  version with the last approved one */
 import { type Browser, expect, test } from "@playwright/test";
 
 import { createArtifactComment, editArtifact } from "./api";

@@ -1,3 +1,5 @@
+/** @stack real the pane draws the server's comment marks, and falls back to the quote when the
+ *  server orphans its anchor after another session deletes those words */
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import {
   createArtifactComment,

@@ -1,3 +1,4 @@
+/** @stack real two editors crossing in one `/ws/doc` room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createProject, getArtifactText, getIssue } from "./api";
 import {

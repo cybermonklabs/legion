@@ -13,13 +13,9 @@ const script = join(import.meta.dir, "..", "envoy-session-delivery.sh");
 const fn = scriptFunctions(script);
 
 interface Case {
-  /** The comment markers in the order they were written. */
   readonly written: readonly string[];
-  /** The markers in the order the stream stored them (published_order). */
   readonly published: readonly string[];
-  /** Markers of published the stream holds no copy of, so they get no stream sequence. */
   readonly unstored?: readonly string[];
-  /** Each marker's first transcript line in pi and in cc; a marker absent from a session is left out. */
   readonly lines: Readonly<Record<"pi" | "cc", Readonly<Record<string, number>>>>;
   /**
    * The run's event record (events.jsonl) as the file's own text, which the function reads to
@@ -27,14 +23,9 @@ interface Case {
    * stays unset, as it is for a harness with no run behind it.
    */
   readonly record?: string;
-  /** The run's --disruptions list, which the exemption line names. Left out, it stays unset. */
   readonly disruptions?: string;
 }
 
-/**
- * Runs the function over `run`, and reports what it set order_ok to, what it printed, and the
- * path of the event record it was given (the empty string when it was given none).
- */
 function compare(run: Case): {
   readonly ok: string;
   readonly output: string;
@@ -142,8 +133,6 @@ describe("compare_issue_order", () => {
     expect(output).toContain("nothing was compared");
   });
 
-  // The one answer's other side: the run published comments, so the function compares them, and
-  // the same place names a published order that differs from the written one.
   test("names a published order that differs from the order the comments were written in", () => {
     const { ok, output } = compare({
       written: ["c1", "c2"],
@@ -160,7 +149,6 @@ describe("compare_issue_order", () => {
     );
   });
 
-  // An empty comparison with a record behind it: the record says which of the three it is.
   test("exempts a run whose event record was read and holds no comment", () => {
     const { ok, output } = compare({
       written: [],

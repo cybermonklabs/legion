@@ -1,15 +1,61 @@
 /**
- * Editor plugins for the decision block the caret is inside (`askBlockEditingPlugin`) and the
- * refusal of a reading in an ask the server reads open (`readingsInOpenAsksPlugin`).
+ * The node views and plugins a host installs over the document's typed blocks that need nothing of
+ * the host's own: the node view a block with slots for React takes (`SlottedBlockView`), the mark
+ * on the decision block the caret is inside (`askBlockEditingPlugin`), and the refusal of a reading
+ * in an ask the server reads open (`readingsInOpenAsksPlugin`). Dispatch installs them with its own
+ * decision-block, requirement and typed-block views (`features/doc/ask-block.ts`).
  */
 
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
+import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
 import { changedTopLevelBlocks } from "./changed-document-range";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+
+/**
+ * A node view drawn by its block's spec, with slots a React portal fills and ProseMirror never
+ * reads back: Dispatch's requirement block's view. A slot needs a node view, as Dispatch's
+ * decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside a spec-rendered
+ * node as a suspect edit and redraws the node from its state, which would wipe a portal, so
+ * `ignoreMutation` excludes the slots and `stopEvent` keeps the keystrokes and clicks in them out
+ * of the editor's keymaps. The slots stay mounted, and the portals in them with them, while the
+ * block's own text changes; a changed id, type or attribute is another block, which ProseMirror
+ * redraws (`update`).
+ */
+export abstract class SlottedBlockView implements NodeView {
+  abstract readonly dom: HTMLElement;
+  abstract readonly contentDOM: HTMLElement | undefined;
+  /** The view's slots, or none where it holds none. */
+  protected abstract readonly slots: readonly HTMLElement[];
+  private node: ProseMirrorNode;
+
+  constructor(node: ProseMirrorNode) {
+    this.node = node;
+  }
+
+  update(node: ProseMirrorNode): boolean {
+    if (!node.sameMarkup(this.node)) {
+      return false;
+    }
+    this.node = node;
+    return true;
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    if (this.slots.some((slot) => slot.contains(mutation.target))) {
+      return true;
+    }
+    // ProseMirror's own rule for everything else (`NodeViewDesc.ignoreMutation`).
+    return this.contentDOM === undefined && mutation.type !== "selection";
+  }
+
+  stopEvent(event: Event): boolean {
+    const { target } = event;
+    return target instanceof Node && this.slots.some((slot) => slot.contains(target));
+  }
+}
 
 /** The document position of the `ask` node the selection head sits inside, or undefined when
  * the caret is outside every decision block. */

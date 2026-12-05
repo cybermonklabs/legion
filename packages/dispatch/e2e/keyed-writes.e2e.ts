@@ -1,3 +1,4 @@
+/** @stack real idempotency keys, 409 KEY_IN_FLIGHT, reload resumption, sign-out races */
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
@@ -22,6 +23,7 @@ import {
   cutFirstAnswerBody,
   dropFirstAnswer,
   keptWrites,
+  outage,
   pendingWrites,
   recordUploadAttempts,
   replayed,
@@ -68,22 +70,6 @@ async function statusEvents(issue: string, status: string): Promise<DispatchEven
   return (await getIssueEvents(issue, {}, agent)).filter(
     (event) => event.type === "issue.updated" && event.payload.status === status
   );
-}
-
-/** Fails every `method` request matching `pattern` at the connection until `end`, as a network
- *  that is down fails it: none of them reaches Dispatch. The route stays through a reload. */
-async function outage(page: Page, pattern: string, method: string): Promise<{ end: () => void }> {
-  let down = true;
-  await page.route(pattern, (route) =>
-    down && route.request().method() === method
-      ? route.abort("internetdisconnected")
-      : route.fallback()
-  );
-  return {
-    end: () => {
-      down = false;
-    },
-  };
 }
 
 /** The issue header's Status: the shared list's single pick, named `Status` and then the status
@@ -757,7 +743,7 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
     // whose success it actually held back - an open it matched by name but whose handler it
     // never caught counts for nothing - and the row asserts that count at its end, where no
     // wait of its own can close a window: a selector that cannot fail is no guard
-    // (`packages/dispatch/README.md`, "End-to-end tests").
+    // (`docs/testing.md`, "A Dispatch browser row").
     await page.addInitScript(() => {
       let held = 0;
       Object.defineProperty(window, "keptFilesOpensHeld", { get: () => held });

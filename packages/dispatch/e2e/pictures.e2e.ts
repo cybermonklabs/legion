@@ -1,3 +1,4 @@
+/** @stack real pastes and uploads, with the live editor and stored markdown read back */
 import type { ArtifactUploadResponse } from "../web/src/api/types";
 import {
   REF_PREVIEW_CLOSE_DELAY_MS,

@@ -4,14 +4,21 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import type { Artifact, ArtifactText, Comment, DispatchEvent, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactText,
+  Comment,
+  DispatchEvent,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "../../api/types";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/DocumentView";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -114,7 +121,6 @@ function issueThread(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRo
   };
 }
 
-
 const heading: TextBlock = {
   attrs: { blockId: "rollout", level: 2 },
   content: [{ type: "text", text: "Rollout" }],
@@ -123,11 +129,13 @@ const heading: TextBlock = {
 function paragraph(blockId: string, text: string, markId?: string): TextBlock {
   return {
     attrs: { blockId },
-    content: [{
-      type: "text",
-      text,
-      marks: markId === undefined ? undefined : [{ type: "proofComment", attrs: { id: markId } }],
-    }],
+    content: [
+      {
+        type: "text",
+        text,
+        marks: markId === undefined ? undefined : [{ type: "proofComment", attrs: { id: markId } }],
+      },
+    ],
     type: "paragraph",
   };
 }
@@ -232,7 +240,9 @@ test("P1: a row reads its document once, with its blocks, while the skeleton is 
   getArtifactText.mockImplementation(() => text.promise);
   const { runtime, view } = renderPane(issueThread());
   try {
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-1", { blocks: true }));
+    await waitFor(() =>
+      expect(getArtifactText).toHaveBeenCalledWith("artifact-1", { blocks: true })
+    );
     expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
     // While the read is out, the pane says which document it is opening: the issue's, since the
     // anchor names no document.
@@ -313,65 +323,76 @@ function versionEvent(artifactId = "artifact-1"): DispatchEvent {
 
 const fallback = () => screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]");
 
-test.each([true, false])("P2/P4/P5: sliced pane waits for completion (block present: %p)", async (present) => {
-  const blocks = Array.from({ length: ATTACH_BATCH + 10 }, (_, i) =>
-    paragraph(`filler-${i}`, `Earlier paragraph ${i}`)
-  );
-  const text = paneText([heading, ...blocks, ...(present ? [budget] : [])]);
-  const clock = spyOn(performance, "now").mockReturnValue(0);
-  jest.useFakeTimers();
-  const { view } = renderPane(issueThread(), (client) => {
-    client.setQueryData(["artifact", "artifact-1"], spec("artifact-1"));
-    client.setQueryData(["artifact", "artifact-1", "display-text"], text);
-    client.setQueryData(["artifact", "artifact-1", "block-path", "budget"], { path: [] });
-  });
-  try {
-    await act(settle);
-    await tick(1, 1);
-    const doc = screen.getByRole("article", { name: "Document" });
-    expect(doc.querySelector("[data-markdown-pending]")).not.toBeNull();
-    expect(doc).not.toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
-    expect(doc.querySelector('[data-block-id="budget"]')).toBeNull();
-    expect(fallback()).toBeNull();
-    const column = screen.getByTestId("inbox-pane-scroller");
-    column.scrollTop = 75;
-    act(() => column.dispatchEvent(new Event("scroll")));
-    await tick(30, 1);
-    if (present) {
-      expect(doc).toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
-      expect(doc.querySelector("[data-dispatch-thread-anchor]")).toHaveAttribute("data-dispatch-thread-anchor", "budget");
-      expect(column.scrollTop).toBe(75);
-    } else {
-      expect(fallback()?.querySelector("[data-inbox-thread-quote]")).toHaveTextContent("three attempts");
+test.each([true, false])(
+  "P2/P4/P5: sliced pane waits for completion (block present: %p)",
+  async (present) => {
+    const blocks = Array.from({ length: ATTACH_BATCH + 10 }, (_, i) =>
+      paragraph(`filler-${i}`, `Earlier paragraph ${i}`)
+    );
+    const text = paneText([heading, ...blocks, ...(present ? [budget] : [])]);
+    const clock = spyOn(performance, "now").mockReturnValue(0);
+    jest.useFakeTimers();
+    const { view } = renderPane(issueThread(), (client) => {
+      client.setQueryData(["artifact", "artifact-1"], spec("artifact-1"));
+      client.setQueryData(["artifact", "artifact-1", "display-text"], text);
+      client.setQueryData(["artifact", "artifact-1", "block-path", "budget"], { path: [] });
+    });
+    try {
+      await act(settle);
+      await tick(1, 1);
+      const doc = screen.getByRole("article", { name: "Document" });
+      expect(doc.querySelector("[data-markdown-pending]")).not.toBeNull();
+      expect(doc).not.toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+      expect(doc.querySelector('[data-block-id="budget"]')).toBeNull();
+      expect(fallback()).toBeNull();
+      const column = screen.getByTestId("inbox-pane-scroller");
+      column.scrollTop = 75;
+      act(() => column.dispatchEvent(new Event("scroll")));
+      await tick(30, 1);
+      if (present) {
+        expect(doc).toHaveAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
+        expect(doc.querySelector("[data-dispatch-thread-anchor]")).toHaveAttribute(
+          "data-dispatch-thread-anchor",
+          "budget"
+        );
+        expect(column.scrollTop).toBe(75);
+      } else {
+        expect(fallback()?.querySelector("[data-inbox-thread-quote]")).toHaveTextContent(
+          "three attempts"
+        );
+      }
+    } finally {
+      view.unmount();
+      realClock();
+      clock.mockRestore();
     }
-  } finally {
-    view.unmount();
-    realClock();
-    clock.mockRestore();
   }
-});
+);
 
-test.each(["failed read", "refused tree"])("P6: a %s falls back, and a fresh token lets the same row draw", async (failure) => {
-  if (failure === "failed read") {
-    getArtifactText.mockRejectedValueOnce(new ApiError(409, { code: "DOC_SCHEMA" }));
-  } else {
-    getArtifactText.mockResolvedValueOnce(paneText([{ type: "unknown_block" }]));
+test.each(["failed read", "refused tree"])(
+  "P6: a %s falls back, and a fresh token lets the same row draw",
+  async (failure) => {
+    if (failure === "failed read") {
+      getArtifactText.mockRejectedValueOnce(new ApiError(409, { code: "DOC_SCHEMA" }));
+    } else {
+      getArtifactText.mockResolvedValueOnce(paneText([{ type: "unknown_block" }]));
+    }
+    const path = spyOn(api, "getArtifactBlockPath").mockReturnValue(new Promise(() => {}));
+    const { client, view } = renderPane(issueThread());
+    try {
+      await waitFor(() => expect(fallback()).not.toBeNull());
+      expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
+      getArtifactText.mockResolvedValue(paneText([heading, budget], "recovered"));
+      act(() => refreshQueries(client, eventRefreshTargets(versionEvent())));
+      expect((await drawn()).querySelector("[data-dispatch-thread-slot]")).not.toBeNull();
+      expect(getArtifactText).toHaveBeenCalledTimes(2);
+      expect(fallback()).toBeNull();
+    } finally {
+      view.unmount();
+      path.mockRestore();
+    }
   }
-  const path = spyOn(api, "getArtifactBlockPath").mockReturnValue(new Promise(() => {}));
-  const { client, view } = renderPane(issueThread());
-  try {
-    await waitFor(() => expect(fallback()).not.toBeNull());
-    expect(screen.queryByRole("article", { name: "Document" })).toBeNull();
-    getArtifactText.mockResolvedValue(paneText([heading, budget], "recovered"));
-    act(() => refreshQueries(client, eventRefreshTargets(versionEvent())));
-    expect((await drawn()).querySelector("[data-dispatch-thread-slot]")).not.toBeNull();
-    expect(getArtifactText).toHaveBeenCalledTimes(2);
-    expect(fallback()).toBeNull();
-  } finally {
-    view.unmount();
-    path.mockRestore();
-  }
-});
+);
 
 test("P7: a version event redraws with one new read and keeps the reader's place", async () => {
   const { client, view } = renderPane(issueThread());
@@ -380,7 +401,9 @@ test("P7: a version event redraws with one new read and keeps the reader's place
     const column = screen.getByTestId("inbox-pane-scroller");
     column.scrollTop = 87;
     act(() => column.dispatchEvent(new Event("scroll")));
-    getArtifactText.mockResolvedValue(paneText([heading, budget, paragraph("new", "New version words")], "second"));
+    getArtifactText.mockResolvedValue(
+      paneText([heading, budget, paragraph("new", "New version words")], "second")
+    );
     act(() => refreshQueries(client, eventRefreshTargets(versionEvent())));
     await screen.findByText("New version words");
     expect(getArtifactText).toHaveBeenCalledTimes(2);
@@ -392,29 +415,47 @@ test("P7: a version event redraws with one new read and keeps the reader's place
 
 test("P8: another row in the same document reuses the text read and places its own item", async () => {
   const row = issueThread();
-  getArtifactText.mockResolvedValue(paneText([heading, budget, paragraph("lease", "one lease", "mark-2")]));
+  getArtifactText.mockResolvedValue(
+    paneText([heading, budget, paragraph("lease", "one lease", "mark-2")])
+  );
   const { rerender, view } = renderPane(row);
   try {
     const doc = await drawn();
     expect(doc.querySelector(".dispatch-mark-active")).toHaveAttribute("data-id", "mark-1");
-    rerender(issueThread({ ...row, thread_id: "comment-3", anchor: { ...row.anchor!, block_id: "lease", mark_id: "mark-2" } }));
+    rerender(
+      issueThread({
+        ...row,
+        thread_id: "comment-3",
+        anchor: { ...row.anchor!, block_id: "lease", mark_id: "mark-2" },
+      })
+    );
     await waitFor(() =>
       expect(doc.querySelector(".dispatch-mark-active")).toHaveAttribute("data-id", "mark-2")
     );
-    expect(doc.querySelector("[data-dispatch-thread-anchor]")).toHaveAttribute("data-dispatch-thread-anchor", "lease");
+    expect(doc.querySelector("[data-dispatch-thread-anchor]")).toHaveAttribute(
+      "data-dispatch-thread-anchor",
+      "lease"
+    );
     expect(getArtifactText).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
   }
 });
 
-const cellPath = { id: "budget", type: "paragraph", path: [{ id: "table", type: "table", index: 1 }] };
+const cellPath = {
+  id: "budget",
+  type: "paragraph",
+  path: [{ id: "table", type: "table", index: 1 }],
+};
 const table: TextBlock = {
   type: "table",
   attrs: { blockId: "table" },
-  content: [{ type: "table_row", content: [{ type: "table_cell", content: [
-    { type: "paragraph", content: budget.content },
-  ] }] }],
+  content: [
+    {
+      type: "table_row",
+      content: [{ type: "table_cell", content: [{ type: "paragraph", content: budget.content }] }],
+    },
+  ],
 };
 
 test("P9: a late block path places a cell's thread under the table", async () => {
@@ -435,7 +476,9 @@ test("P9: a late block path places a cell's thread under the table", async () =>
       expect(wrap?.querySelector("[data-dispatch-thread-slot]")).not.toBeNull();
     });
     expect(await screen.findByTestId("pane-section-bar")).toBeInTheDocument();
-    expect(screen.getByTestId("inbox-pane-scroller").scrollTop).toBe(MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT);
+    expect(screen.getByTestId("inbox-pane-scroller").scrollTop).toBe(
+      MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT
+    );
   } finally {
     view.unmount();
     readPath.mockRestore();
@@ -443,23 +486,30 @@ test("P9: a late block path places a cell's thread under the table", async () =>
   }
 });
 
-test.each([404, "unknown"])("P10: a block path answering %p falls back to the quoted thread", async (answer) => {
-  const path = spyOn(api, "getArtifactBlockPath");
-  if (answer === 404) path.mockRejectedValue(new ApiError(404, { code: "BLOCK_NOT_FOUND" }));
-  else path.mockResolvedValue({ ...cellPath, path: [{ id: "unknown", index: 1, type: "table" }] });
-  getArtifactText.mockResolvedValue(paneText([heading, table]));
-  const { view } = renderPane(issueThread());
-  try {
-    await waitFor(() =>
-      expect(fallback()?.querySelector("[data-inbox-thread-quote]")).toHaveTextContent("three attempts")
-    );
-  } finally {
-    view.unmount();
-    path.mockRestore();
+test.each([404, "unknown"])(
+  "P10: a block path answering %p falls back to the quoted thread",
+  async (answer) => {
+    const path = spyOn(api, "getArtifactBlockPath");
+    if (answer === 404) path.mockRejectedValue(new ApiError(404, { code: "BLOCK_NOT_FOUND" }));
+    else
+      path.mockResolvedValue({ ...cellPath, path: [{ id: "unknown", index: 1, type: "table" }] });
+    getArtifactText.mockResolvedValue(paneText([heading, table]));
+    const { view } = renderPane(issueThread());
+    try {
+      await waitFor(() =>
+        expect(fallback()?.querySelector("[data-inbox-thread-quote]")).toHaveTextContent(
+          "three attempts"
+        )
+      );
+    } finally {
+      view.unmount();
+      path.mockRestore();
+    }
   }
-});
+);
 
-const decisionMarkdown = ':::ask{#nested urgency="med"}\nShip behind a flag?\n\n- Ship\n- Hold\n:::';
+const decisionMarkdown =
+  ':::ask{#nested urgency="med"}\nShip behind a flag?\n\n- Ship\n- Hold\n:::';
 const decisionRow = issueAsk({
   block_artifact: { id: "artifact-1", primary: true, slug: "spec" },
   block_id: "nested",
@@ -481,7 +531,11 @@ function renderDecision() {
         <QueryClientProvider client={client}>
           <MarginProvider>
             <AskAssignWritesProvider>
-              <ReadingPane onAnswered={() => {}} row={{ kind: "ask", ask: decisionRow }} viewer="alice" />
+              <ReadingPane
+                onAnswered={() => {}}
+                row={{ kind: "ask", ask: decisionRow }}
+                viewer="alice"
+              />
             </AskAssignWritesProvider>
           </MarginProvider>
         </QueryClientProvider>
@@ -499,7 +553,9 @@ test("P11: Skip to the answer reaches a decision nested in a list", async () => 
   const { view } = renderDecision();
   try {
     const doc = await drawn();
-    const card = doc.querySelector(`li [data-block-id="nested"] [data-ask-card="${decisionRow.id}"]`);
+    const card = doc.querySelector(
+      `li [data-block-id="nested"] [data-ask-card="${decisionRow.id}"]`
+    );
     expect(card).not.toBeNull();
     expect(await screen.findByTestId("pane-section-bar")).toBeInTheDocument();
     const column = screen.getByTestId("inbox-pane-scroller");
@@ -515,12 +571,15 @@ test("P11: Skip to the answer reaches a decision nested in a list", async () => 
 
 test("P12: a version moves the same open thread, preserving reply content, draft, focus and caret", async () => {
   const user = userEvent.setup();
-  const markdown = "```mermaid\nflowchart TD\nA-->B\n```\n\n![A picture](https://example.com/preview.png)";
+  const markdown =
+    "```mermaid\nflowchart TD\nA-->B\n```\n\n![A picture](https://example.com/preview.png)";
   const beforeWorker = globalThis.Worker;
   globalThis.Worker = class extends EventTarget {
     constructor() {
       super();
-      queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data: { ready: true } })));
+      queueMicrotask(() =>
+        this.dispatchEvent(new MessageEvent("message", { data: { ready: true } }))
+      );
     }
     postMessage(request: MermaidRequest) {
       queueMicrotask(() =>
@@ -559,7 +618,9 @@ test("P12: a version moves the same open thread, preserving reply content, draft
     const reply = within(thread).getByRole<HTMLTextAreaElement>("textbox");
     await user.type(reply, "draft words");
     reply.setSelectionRange(2, 7);
-    getArtifactText.mockResolvedValue(paneText([heading, paragraph("budget", "three attempts and new words", "mark-1")], "second"));
+    getArtifactText.mockResolvedValue(
+      paneText([heading, paragraph("budget", "three attempts and new words", "mark-1")], "second")
+    );
     act(() => refreshQueries(client, eventRefreshTargets(versionEvent())));
     await screen.findByText("three attempts and new words");
     expect(doc.querySelector('[data-inbox-thread="comment-1"]')).toBe(thread);
@@ -591,7 +652,9 @@ test("P13: repaint keeps the decision's footer, option, draft, focus and caret",
     const field = within(footer).getByRole<HTMLTextAreaElement>("textbox");
     await user.type(field, "draft answer");
     field.setSelectionRange(2, 6);
-    getArtifactText.mockResolvedValue(paneText([paragraph("new", "Version changed"), ...content], "second"));
+    getArtifactText.mockResolvedValue(
+      paneText([paragraph("new", "Version changed"), ...content], "second")
+    );
     act(() => refreshQueries(client, eventRefreshTargets(versionEvent())));
     await screen.findByText("Version changed");
     expect(doc.querySelector("[data-dispatch-ask-footer]")).toBe(footer);
@@ -607,9 +670,16 @@ test("P13: repaint keeps the decision's footer, option, draft, focus and caret",
 
 test("P14: a source ask's event reads a project document's copy again", async () => {
   const content = (displayTree(decisionMarkdown) as TextTree | undefined)?.content ?? [];
-  const copy = { block_id: "nested", copied_from: "source-ask", copied_from_document: "dispatch://CORE/artifact/plan" };
+  const copy = {
+    block_id: "nested",
+    copied_from: "source-ask",
+    copied_from_document: "dispatch://CORE/artifact/plan",
+  };
   getArtifact.mockResolvedValue({ ...spec("artifact-1"), issue_key: null });
-  getArtifactText.mockResolvedValueOnce({ ...paneText(content), asks: [{ ...copy, state: "open" }] });
+  getArtifactText.mockResolvedValueOnce({
+    ...paneText(content),
+    asks: [{ ...copy, state: "open" }],
+  });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const asks = spyOn(api, "listArtifactAsks").mockResolvedValue([]);
@@ -617,8 +687,17 @@ test("P14: a source ask's event reads a project document's copy again", async ()
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <MarginProvider>
-          <DocumentPane anchoredThread={undefined} artifactId="artifact-1" blockId="nested"
-            fallback="No document" head={() => null} issueKey={null} item="copy" loadingName="Notes" onAskAnswered={() => {}} />
+          <DocumentPane
+            anchoredThread={undefined}
+            artifactId="artifact-1"
+            blockId="nested"
+            fallback="No document"
+            head={() => null}
+            issueKey={null}
+            item="copy"
+            loadingName="Notes"
+            onAskAnswered={() => {}}
+          />
         </MarginProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -628,19 +707,59 @@ test("P14: a source ask's event reads a project document's copy again", async ()
     expect(screen.queryByText("Ship on Friday.")).toBeNull();
     getArtifactText.mockResolvedValue({
       ...paneText(content, "second"),
-      asks: [{ ...copy, state: "answered", answer: "Ship on Friday.", answered_by: "alice", selected: ["Ship"] }],
+      asks: [
+        {
+          ...copy,
+          state: "answered",
+          answer: "Ship on Friday.",
+          answered_by: "alice",
+          selected: ["Ship"],
+        },
+      ],
     });
-    act(() => refreshQueries(client, eventRefreshTargets({
-      type: "ask.answered",
-      artifact_id: "source-doc",
-      issue_key: null,
-      project: "CORE",
-      payload: { id: "source-ask", block_id: "source-block", block_artifact: { id: "source-doc" } },
-    } as DispatchEvent)));
+    act(() =>
+      refreshQueries(
+        client,
+        eventRefreshTargets({
+          type: "ask.answered",
+          artifact_id: "source-doc",
+          issue_key: null,
+          project: "CORE",
+          payload: {
+            id: "source-ask",
+            block_id: "source-block",
+            block_artifact: { id: "source-doc" },
+          },
+        } as DispatchEvent)
+      )
+    );
     expect(await screen.findByText("Ship on Friday.")).toBeInTheDocument();
     expect(getArtifactText).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
     asks.mockRestore();
+  }
+});
+
+// The coverage marks of a requirement are the Spec panel's alone: the pane draws a requirement as
+// the typed block's own drawing does, with no slot for a mark.
+test("the pane draws a requirement with no slot", async () => {
+  const requirement: TextBlock = {
+    attrs: { blockId: "r1" },
+    content: [paragraph("r1-words", "The page draws each requirement once.")],
+    type: "requirement",
+  };
+  getArtifactText.mockResolvedValue(paneText([heading, requirement, budget]));
+  const { runtime, view } = renderPane(issueThread());
+  try {
+    const doc = await drawn();
+    expect(
+      doc.querySelector('[data-proof-block-type="requirement"]'),
+      "the pane drew no requirement"
+    ).toHaveTextContent("The page draws each requirement once.");
+    expect(doc.querySelectorAll("[data-requirement-slot]")).toHaveLength(0);
+    expect(runtime.editors).toHaveLength(0);
+  } finally {
+    view.unmount();
   }
 });

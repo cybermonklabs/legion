@@ -216,6 +216,22 @@ export function duplicateRows<Row extends ListedRow>(
  *  would leave that test measuring a lane the shard job does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 
+// Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
+// the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). Only
+// the stub projects in e2e/playwright.config.ts run them: the config's top-level `testIgnore`
+// holds the pattern, and so does every other project that sets its own `testIgnore`, since
+// that overrides the top-level setting. A moved row lives in such a file rather than carrying an
+// annotation, because a real-stack spec takes its `test` from e2e/test.ts, which resets the
+// database before every row and signs the default context in: a stubbed row left among them would
+// pay that fixture for nothing (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+export const stubSpecs = /\.stub\.e2e\.ts$/;
+
+// Specs of two Dispatch processes behind the round-robin proxy (e2e/round-robin-proxy.ts), each
+// named `*.multiprocess.e2e.ts`. The default run ignores them, since they need both processes and
+// the proxy's own routes; two-process mode (DISPATCH_E2E_PROCESSES=2, `bun run e2e:multiprocess`)
+// runs them alone, in Chromium, since every other spec runs against one server already.
+export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
+
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
  *  lane is these four and the `@pr` tag; the large-document cost project runs separately from
@@ -280,10 +296,10 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
 
 /** The projects whose rows are read from the wall clock: that a card's draw holds the main thread
  *  for less than a second, measured through `e2e/main-thread-hold.ts`, and what the agent
- *  surfaces cost in time, measured by `agent-workspace-timing.e2e.ts` itself. They run one row at
- *  a time so that a reading is the page's own work rather than what three other lanes took. They
- *  are named here rather than in the config for the reason `stubProjectNames` above gives: the
- *  config selects its own projects with this list, a bun test holds each of them to the fields
+ *  surfaces cost in time, measured by `agent-workspace-timing.e2e.ts` and
+ *  `agent-workspace-budget.e2e.ts`. They run one row at a time so that a reading measures the
+ *  page's own work. They are named here for the reason `stubProjectNames` above gives:
+ *  the config selects its projects with this list, a bun test holds each of them to the fields
  *  that keep them out of the default selection and at one row at a time, and the three modules
  *  that account for the whole suite list these projects beside the default ones, since a listing
  *  that names no project holds no row of theirs once they are out of the default selection. A
@@ -295,11 +311,11 @@ export const clockProjectNames: readonly string[] = [
   "webkit-alone",
 ];
 
-/** The specs those projects run, each by the part of its file name that is its own. A
- *  wall-clock file is spelled once here and read twice - by the pattern below, which is how the
- *  projects select their files, and by `clockFileOnCommandLine`, which is how a command that
- *  names one of those files with no project is refused. */
+/** A wall-clock file is spelled once here and read twice: by the pattern below, which the
+ *  projects use to select files, and by `clockFileOnCommandLine`, which refuses a command that
+ *  names one of these files without a project. */
 export const clockSpecNames: readonly string[] = [
+  "agent-workspace-budget",
   "agent-workspace-timing",
   "heavy-bodies",
   "nested-directive",

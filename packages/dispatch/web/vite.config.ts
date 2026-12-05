@@ -1,9 +1,10 @@
+import { mkdir, readdir, rename } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type Rollup } from "vite";
 import {
   type GeneratedCode,
   packageRoot,
@@ -41,7 +42,8 @@ const vite = packageRoot("vite", fileURLToPath(new URL(".", import.meta.url)));
  * The code the build emits from no source file it records: Vite's own helpers (module preload,
  * and the CommonJS interop of the @rollup/plugin-commonjs build Vite 5 carries inside it), the
  * wrappers that interop puts around a CommonJS module, whose own file the build records, and the
- * source map a `--sourcemap` build writes beside each chunk, of modules the chunk holds.
+ * source map the build writes of each chunk (`build.sourcemap`), of modules the chunk holds,
+ * which `hiddenSourceMaps` then moves to dist/source-maps.
  */
 const GENERATED_CODE: GeneratedCode[] = [
   viteRuntimeGeneratedCode(vite),
@@ -100,6 +102,90 @@ function thirdPartyNoticesFile(): { page: Plugin; worker: () => Plugin } {
 const notices = thirdPartyNoticesFile();
 
 /**
+ * The repository's root, below which each source map names its sources: this file is
+ * `packages/dispatch/web/vite.config.ts`.
+ */
+const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+
+/**
+ * The source map options of the page's bundle and of each worker's (`build.sourcemap` is
+ * "hidden"). A map holds no source text, and names each source by its path from the repository's
+ * root, such as `packages/dispatch/web/src/main.tsx`, so it names no directory of the machine
+ * that built it. Rollup hands the transform each source as a path relative to the map's directory,
+ * and the map's own path: the page's maps are below the out dir's `assets/`, and a worker's below
+ * `assets/` of the working directory, since Vite generates a worker's bundle in memory with no out
+ * dir and writes its files into the page's `assets/` later. So the source resolves against the
+ * map's directory to its file either way. Rollup writes the answer with forward slashes.
+ */
+const sourceMapOutput: Rollup.OutputOptions = {
+  sourcemapExcludeSources: true,
+  sourcemapPathTransform: (source, sourcemapPath) =>
+    relative(repoRoot, resolve(dirname(sourcemapPath), source)),
+};
+
+/**
+ * Puts each source map of the build in dist/source-maps, outside dist/assets, the files the
+ * server publishes, and keeps every map free of source text.
+ *
+ * Vite writes the map again for each chunk whose preload calls it rewrites
+ * (`vite:build-import-analysis`), after Rollup has written it, and that map holds a
+ * `sourcesContent` of nulls; `generateBundle`, ordered after every plugin's own, takes the key out.
+ *
+ * `writeBundle` moves each map below dist/assets to dist/source-maps, under its own file name.
+ * The plugin is in the page's plugin list alone, as `precompressedAssets` is and for the same
+ * reason: the page's build writes each worker bundle and its map into the same assets directory
+ * as files of its own bundle, so one pass once it has written them reaches every map. Of two maps
+ * of one name, the move would keep only the second, so the build refuses two.
+ *
+ * Rollup runs the `writeBundle` hooks of different plugins at once unless a hook is `sequential`.
+ * This one is: it starts once the hooks of the plugins before it have finished, and the hooks of
+ * the plugins after it, `precompressedAssets` among them, start once it has finished. So
+ * `precompressAssets` never lists dist/assets while a map is moved out of it.
+ */
+const hiddenSourceMaps: Plugin = {
+  name: "hidden-source-maps",
+  apply: "build",
+  generateBundle: {
+    order: "post",
+    handler(_options, bundle) {
+      for (const file of Object.values(bundle)) {
+        if (file.type !== "asset" || !file.fileName.endsWith(".map")) continue;
+        const text =
+          typeof file.source === "string" ? file.source : Buffer.from(file.source).toString();
+        if (!text.includes('"sourcesContent"')) continue;
+        const { sourcesContent: _, ...map } = JSON.parse(text);
+        file.source = JSON.stringify(map);
+      }
+    },
+  },
+  writeBundle: {
+    sequential: true,
+    async handler(options) {
+      if (options.dir === undefined) {
+        throw new Error("hidden-source-maps: the build names no output directory");
+      }
+      const assets = join(options.dir, "assets");
+      const sourceMaps = join(options.dir, "source-maps");
+      const maps = (await readdir(assets, { recursive: true, encoding: "utf8" })).filter((name) =>
+        name.endsWith(".map")
+      );
+      const names = new Set<string>();
+      for (const map of maps) {
+        const name = basename(map);
+        if (names.has(name)) {
+          throw new Error(`hidden-source-maps: two source maps are named ${name}`);
+        }
+        names.add(name);
+      }
+      await mkdir(sourceMaps, { recursive: true });
+      await Promise.all(
+        maps.map((map) => rename(join(assets, map), join(sourceMaps, basename(map))))
+      );
+    },
+  },
+};
+
+/**
  * Writes a brotli and a gzip copy beside each JavaScript, CSS and SVG file of the build worth
  * compressing (src/precompressed-assets.ts), which Dispatch sends to a browser that takes that
  * encoding. It is in the page's plugin list alone: the page's build writes each worker bundle into
@@ -119,14 +205,21 @@ const precompressedAssets: Plugin = {
 
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, precompressedAssets],
+  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
-  worker: { format: "es", plugins: () => [notices.worker()] },
+  worker: {
+    format: "es",
+    plugins: () => [notices.worker()],
+    rollupOptions: { output: sourceMapOutput },
+  },
   define: {
     // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
-    // DISPATCH_BUILD wins over GITHUB_SHA, which CI sets on every step, so one job can build two
-    // distinct dashboards of one commit (`bun run e2e:multiprocess`'s second build).
+    // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which is the run's commit and
+    // not always the one built, and over the clock, which differs per build. Its one caller,
+    // packages/envoy/scripts/build-dispatch-build.sh, sets it to the commit it builds, so one
+    // commit builds the same bytes in every run. No script in packages/dispatch sets it: the
+    // two-process rows take a B of their own from a release's web dist, not from this commit.
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),
@@ -147,14 +240,22 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
-    // The largest chunks are the entry (an `index-*.js` of 1,234,470 bytes raw) and ECharts (an
-    // `index-*.js` of 1,134,772 bytes), which only the Delivery page loads, both past Vite's
-    // 500 kB default; the entry is past this limit too, so the build warns for it.
+    // Each chunk's source map, which `hiddenSourceMaps` moves to dist/source-maps; "hidden"
+    // adds no `sourceMappingURL` comment to the chunk, so a browser never fetches a map.
+    sourcemap: "hidden",
+    rollupOptions: { output: sourceMapOutput },
+    // The largest chunk is the entry (`index-*.js`, 1,236,176 bytes raw), past Vite's 500 kB
+    // default and past this limit, so every build warns about it. ECharts is in
+    // `echarts-parts-*.js` (541,778 bytes), the chunk of features/delivery/echarts-parts.ts,
+    // which registers only the parts the Delivery timeline draws and which only the Delivery page
+    // loads. `web/scripts/today-chunks.ts` (rule 4) holds the ECharts chunks to 600,000 bytes,
+    // and this limit matches it (Vite counts it in thousands of characters of a chunk's code), so
+    // the build also warns about any other chunk that grows past it.
     // beautiful-mermaid and ELK live only in the Mermaid worker's bundle
     // (features/refs/mermaid-render.worker.ts, 1,565,608 bytes), fetched once a body or a
     // document holds a mermaid block; Vite emits it as an asset and holds it to no chunk limit.
-    // The editor's lazy chunk (`lib-*.js`, 237,946 bytes) carries none of the renderer.
-    chunkSizeWarningLimit: 1200,
+    // The editor's lazy chunk (`lib-*.js`, 198,591 bytes) carries none of the renderer.
+    chunkSizeWarningLimit: 600,
     emptyOutDir: true,
   },
   server: {

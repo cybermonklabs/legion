@@ -6,13 +6,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { artifactBlocksQuery } from "../../api/queries";
-import type { ArtifactBlock, AskWithTrees } from "../../api/types";
+import type { ArtifactBlock, AskWithTrees, RequirementCoverage } from "../../api/types";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { watchPicturePath } from "../refs/reference-target";
 import type { TextSource } from "../refs/text-references";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { AskBlockCard } from "./AskBlockCard";
+import type { RequirementBlockHost } from "./ask-block";
 import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
@@ -21,6 +22,7 @@ import type { EditorHandle, EditorOptions } from "./editor";
 import { composerKindFor, selectionBarKindFor } from "./marks";
 import { BlockReferenceRail, type BlockReferenceRailItem } from "./panels/BlockReferenceRail";
 import { createPendingWaiter } from "./pending-waiter";
+import { RequirementMarks } from "./requirement-marks";
 import type { AskBlockHost, ServedAsk } from "./typed-block-drawing";
 import { type AdmissionBlock, type LiveEditorOptions, useLiveDocument } from "./useLiveDocument";
 
@@ -97,6 +99,11 @@ interface LiveDocumentBodyProps {
   onQuoteRefused(message: string | undefined): void;
   owner: MarginOwner;
   pastVersion: boolean;
+  /** The live spec's coverage read (`ProofDocumentProps.requirementCoverage`). Passing it gives
+   *  the editor's requirement blocks their slots, so it is fixed for the life of a mount. */
+  requirementCoverage?: {
+    readonly requirements: readonly RequirementCoverage[] | undefined;
+  };
   servedAsk(blockId: string): ServedAsk | undefined;
   textSource: TextSource | undefined;
 }
@@ -119,6 +126,7 @@ export function LiveDocumentBody({
   onQuoteRefused,
   owner,
   pastVersion,
+  requirementCoverage,
   servedAsk,
   textSource,
 }: LiveDocumentBodyProps): ReactNode {
@@ -143,6 +151,11 @@ export function LiveDocumentBody({
       return [blockId, servedAsk(blockId)] as const;
     })
   );
+  // The requirement blocks' slots the coverage marks are drawn in, as the editor's node views
+  // publish them. Whether its blocks have slots is the one thing the editor's options read of the
+  // coverage, so a new read redraws the marks and rebuilds nothing.
+  const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
+  const hasRequirementSlots = requirementCoverage !== undefined;
   // The editor reads current answer states while handling an edit, without rebuilding when the
   // asks, login, or callbacks change.
   const askStates = useRef<ReadonlyMap<string, string>>(new Map());
@@ -171,8 +184,8 @@ export function LiveDocumentBody({
       // At the compact layout's width the labels sit outside the bar and yCursor's edge
       // widget disrupts the mobile browser's post-update text selection.
       awareness:
-        (document.documentElement.clientWidth > 0 &&
-          window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)
+        document.documentElement.clientWidth > 0 &&
+        window.matchMedia(COMPACT_VIEWPORT_QUERY).matches
           ? null
           : connection.awareness,
       askStateOf: (blockId) => askStates.current.get(blockId),
@@ -223,9 +236,12 @@ export function LiveDocumentBody({
         name: latest.current.login,
       },
       watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
+      // The requirement blocks' slots, which the Spec panel's live spec draws the coverage marks
+      // in. Every other document passes none.
+      requirementSlots: hasRequirementSlots ? { onHostsChange: setRequirementHosts } : undefined,
       documentRef,
     }),
-    [artifactId, documentRef, queryClient]
+    [artifactId, documentRef, hasRequirementSlots, queryClient]
   );
 
   // Bind the drawn editor for as long as it is this article's editor. The library installs the
@@ -363,6 +379,12 @@ export function LiveDocumentBody({
       ref={article}
     >
       <div ref={root} />
+      {pastVersion || requirementCoverage === undefined ? null : (
+        <RequirementMarks
+          hosts={requirementHosts}
+          requirements={requirementCoverage.requirements}
+        />
+      )}
       <DocumentReferences editor={editor} source={textSource} />
       <DocumentRefPicker
         editor={editor}

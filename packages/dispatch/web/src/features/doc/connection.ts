@@ -6,10 +6,18 @@ import type {
 } from "@legion/proof-editor/transport";
 
 import { reconnectDelayMs } from "../../api/live-socket";
+import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { countDocumentWork } from "./document-counters";
 
-const presenceColors = ["#0284c7", "#7c3aed", "#c2410c", "#047857", "#be123c", "#4338ca"] as const;
+const PRESENCE_COLOR_TOKENS = [
+  "--color-presence-1",
+  "--color-presence-2",
+  "--color-presence-3",
+  "--color-presence-4",
+  "--color-presence-5",
+  "--color-presence-6",
+] as const;
 
 /** What the page shows of a document's connection: the transport's status, or that the document
  *  could not load. */
@@ -71,7 +79,9 @@ export function colorForLogin(login: string): string {
   for (const character of login) {
     hash = (hash * 31 + character.charCodeAt(0)) | 0;
   }
-  return presenceColors[Math.abs(hash) % presenceColors.length] ?? presenceColors[0];
+  return readColorToken(
+    PRESENCE_COLOR_TOKENS[Math.abs(hash) % PRESENCE_COLOR_TOKENS.length] ?? PRESENCE_COLOR_TOKENS[0]
+  );
 }
 
 export function wsUrl(artifactId: string): string {

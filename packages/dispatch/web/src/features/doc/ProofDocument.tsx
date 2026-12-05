@@ -6,7 +6,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useLocation } from "react-router-dom";
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { Artifact, AuthenticatedUser, Version } from "../../api/types";
+import type { Artifact, AuthenticatedUser, RequirementCoverage, Version } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
 import { pageFailedText } from "../../theme/classes";
@@ -82,6 +82,15 @@ export interface ProofDocumentProps {
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange(version: number | null): void;
+  /** The live spec's coverage read, whose marks each requirement block carries in the slots of
+   *  its own node view (`requirement-marks.tsx`): `requirements` is `undefined` while the read is
+   *  out and after it failed, and then no block draws a mark. The Spec panel alone passes it.
+   *  Passing it at all is what gives the editor's requirement blocks their slots, so it is fixed
+   *  for the life of a mount: a new read redraws the marks and builds no new editor. Nothing is
+   *  drawn while a `version` is shown. */
+  requirementCoverage?: {
+    readonly requirements: readonly RequirementCoverage[] | undefined;
+  };
   user: AuthenticatedUser;
   version?: number;
 }
@@ -97,6 +106,7 @@ export function ProofDocument({
   onEditorHandle,
   onToolbarChange,
   onVersionChange,
+  requirementCoverage,
   showDiff,
   user,
   version,
@@ -514,6 +524,7 @@ export function ProofDocument({
           onQuoteRefused={setQuoteRefusal}
           owner={owner}
           pastVersion={version !== undefined}
+          requirementCoverage={requirementCoverage}
           servedAsk={servedAsk}
           textSource={textSource}
         />

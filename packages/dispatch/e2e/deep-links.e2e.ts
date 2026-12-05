@@ -1,3 +1,4 @@
+/** @stack real document landings need the live room and server-settled anchored marks */
 import {
   createArtifactComment,
   createAsk,

@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * The real server indexes the Inbox's decision and reply rows and serves the trees, block paths,
  * marks and version events their panes read. Stored versions and referenced documents are also
  * read here. The live room must keep its socket across version switches and save the held edit.
@@ -17,8 +17,8 @@ import {
   countDocumentSockets,
   documentEditor,
   documentTransport,
-  openDocumentSockets,
   indexedBlockAsk,
+  openDocumentSockets,
   openSpec,
   pickVersion,
   placeCaretAtEnd,
@@ -128,11 +128,14 @@ test("R1: j walks thirty document panes and the thirtieth decision can be answer
   for (let i = 1; i <= count; i += 1) {
     const text = `The ledger records rollout number ${i}.`;
     const block = `rollout-${i}`;
-    const issue = await createIssue({
-      project: PROJECT.key,
-      spec: `${text}\n\n${decisionBlock(block, `Ship rollout ${i}?`)}`,
-      title: `Rollout ${i}`,
-    }, session);
+    const issue = await createIssue(
+      {
+        project: PROJECT.key,
+        spec: `${text}\n\n${decisionBlock(block, `Ship rollout ${i}?`)}`,
+        title: `Rollout ${i}`,
+      },
+      session
+    );
     const ask = await indexedBlockAsk(issue.key, block);
     textByAsk.set(ask.id, text);
   }
@@ -176,11 +179,14 @@ test("R2: Enter and a digit act on the second decision in its pane @display-mode
   page,
 }) => {
   await createProject(PROJECT);
-  const issue = await createIssue({
-    project: PROJECT.key,
-    spec: `Rollout decisions\n\n${decisionBlock("first", "Ship the ledger?")}\n${decisionBlock("second", "Ship the mirror?")}`,
-    title: "Two rollout decisions",
-  }, session);
+  const issue = await createIssue(
+    {
+      project: PROJECT.key,
+      spec: `Rollout decisions\n\n${decisionBlock("first", "Ship the ledger?")}\n${decisionBlock("second", "Ship the mirror?")}`,
+      title: "Two rollout decisions",
+    },
+    session
+  );
   const first = await indexedBlockAsk(issue.key, "first");
   const second = await indexedBlockAsk(issue.key, "second");
   const sockets = countDocumentSockets(page);
@@ -189,9 +195,9 @@ test("R2: Enter and a digit act on the second decision in its pane @display-mode
   await page.goto(inboxAt(first.id));
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", first.id);
   // The Inbox's sort order is independent of the block order in the document.
-  const ordered = await inboxList(page).locator("[data-inbox-row]").evaluateAll((rows) =>
-    rows.map((row) => row.getAttribute("data-inbox-row"))
-  );
+  const ordered = await inboxList(page)
+    .locator("[data-inbox-row]")
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row")));
   await page.keyboard.press(ordered.indexOf(first.id) < ordered.indexOf(second.id) ? "j" : "k");
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", second.id);
   const doc = paneDocument(page);
@@ -201,7 +207,9 @@ test("R2: Enter and a digit act on the second decision in its pane @display-mode
   console.log(`R2 decision walk: ${reads.length} document text reads ${JSON.stringify(reads)}`);
   await page.keyboard.press("2");
   await expect(hold).toBeChecked();
-  await expect(doc.locator(`[data-ask-card="${first.id}"]`).getByRole("radio", { name: "Hold" })).not.toBeChecked();
+  await expect(
+    doc.locator(`[data-ask-card="${first.id}"]`).getByRole("radio", { name: "Hold" })
+  ).not.toBeChecked();
   await page.keyboard.press("Enter");
   await expect(card.locator("[data-ask-answer]")).toBeFocused();
   await card.getByRole("button", { name: "Answer", exact: true }).click();
@@ -211,18 +219,15 @@ test("R2: Enter and a digit act on the second decision in its pane @display-mode
   await expectLiveControl(browser);
 });
 
-async function commentThread(
-  issue: string,
-  quote: string,
-  occurrence = 0
-) {
+async function commentThread(issue: string, quote: string, occurrence = 0) {
   const root = await createComment(issue, {
     anchor: { artifact: "spec", occurrence, quote },
     body: `Review ${quote}.`,
   });
   await createComment(issue, { body: `Reply about ${quote}.`, reply_to: root.id }, session);
   const anchor = root.anchor;
-  if (anchor?.block_id == null || anchor.mark_id == null) throw new Error(`No anchor for ${root.id}`);
+  if (anchor?.block_id == null || anchor.mark_id == null)
+    throw new Error(`No anchor for ${root.id}`);
   return { block: anchor.block_id, item: replyRowId(root.id), mark: anchor.mark_id };
 }
 
@@ -238,38 +243,56 @@ test("R3: two thread panes of one paragraph each light only their own mark @disp
   page,
 }) => {
   await createProject(PROJECT);
-  const words = "The mirror replays the ledger, returns the lease, tracks the version and records the handoff.";
+  const words =
+    "The mirror replays the ledger, returns the lease, tracks the version and records the handoff.";
   const issue = await createIssue({ project: PROJECT.key, spec: words, title: "Ledger handoff" });
   const first = await commentThread(issue.key, "replays the ledger");
   const second = await commentThread(issue.key, "returns the lease");
-  const suggestion = await createComment(issue.key, {
-    anchor: { artifact: "spec", quote: "tracks the version" },
-    body: "Use the last version.",
-    suggestion: { replace_with: "tracks the last version" },
-  }, session);
-  const ask = await createAsk(issue.key, {
-    anchor: { artifact: "spec", quote: "records the handoff" },
-    question: "Which handoff?",
-  }, session);
+  const suggestion = await createComment(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "tracks the version" },
+      body: "Use the last version.",
+      suggestion: { replace_with: "tracks the last version" },
+    },
+    session
+  );
+  const ask = await createAsk(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "records the handoff" },
+      question: "Which handoff?",
+    },
+    session
+  );
   const sockets = countDocumentSockets(page);
   const reads = recordTextReads(page);
   await openThreadPane(page, first.item);
   const doc = paneDocument(page);
-  for (const [own, other] of [[first, second], [second, first]]) {
+  for (const [own, other] of [
+    [first, second],
+    [second, first],
+  ]) {
     if (own === second) {
-      const ordered = await inboxList(page).locator('[data-inbox-row^="reply:"]').evaluateAll((rows) =>
-        rows.map((row) => row.getAttribute("data-inbox-row"))
+      const ordered = await inboxList(page)
+        .locator('[data-inbox-row^="reply:"]')
+        .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row")));
+      await page.keyboard.press(
+        ordered.indexOf(first.item) < ordered.indexOf(second.item) ? "j" : "k"
       );
-      await page.keyboard.press(ordered.indexOf(first.item) < ordered.indexOf(second.item) ? "j" : "k");
     }
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", own.item);
     const wrap = doc.locator(`[data-dispatch-thread-anchor="${own.block}"]`);
-    await expect(wrap.locator(`p[data-block-id="${own.block}"] + [data-dispatch-thread-slot]`)).toBeVisible();
+    await expect(
+      wrap.locator(`p[data-block-id="${own.block}"] + [data-dispatch-thread-slot]`)
+    ).toBeVisible();
     await expect(wrap.locator(`[data-id="${own.mark}"].dispatch-mark-active`)).toHaveCount(1);
     const inactive = wrap.locator(`[data-id="${other.mark}"]`);
     await expect(inactive).toHaveClass(/\bmark-comment\b/);
     await expect(inactive).not.toHaveClass(/\bdispatch-mark-active\b/);
-    await expect(wrap.locator(`[data-proof="suggestion"][data-id="${suggestion.anchor?.mark_id}"]`)).toHaveCount(1);
+    await expect(
+      wrap.locator(`[data-proof="suggestion"][data-id="${suggestion.anchor?.mark_id}"]`)
+    ).toHaveCount(1);
     await expect(wrap.locator('span[data-dispatch="ask"]')).toHaveText("records the handoff");
     expect(ask.anchor?.mark_id).toBeTruthy();
   }
@@ -293,10 +316,14 @@ test("R4: only the second occurrence of an equal phrase is marked @display-mode"
   const thread = await commentThread(issue.key, quote, 1);
   const sockets = countDocumentSockets(page);
   await openThreadPane(page, thread.item);
-  const paragraph = paneDocument(page).locator(`[data-dispatch-thread-anchor="${thread.block}"] > p`);
+  const paragraph = paneDocument(page).locator(
+    `[data-dispatch-thread-anchor="${thread.block}"] > p`
+  );
   const mark = paragraph.locator(`[data-id="${thread.mark}"].dispatch-mark-active`);
   await expect(mark).toHaveText(quote);
-  expect(await paragraph.evaluate((block) => block.firstChild?.nodeValue)).toBe(`${quote} follows `);
+  expect(await paragraph.evaluate((block) => block.firstChild?.nodeValue)).toBe(
+    `${quote} follows `
+  );
   await expect(paragraph.locator("[data-id]")).toHaveCount(1);
   await expect(paragraph.locator("+ [data-dispatch-thread-slot]")).toBeVisible();
   await expectDocumentCounts(page, sockets, 0, "Repeated phrase in a pane");
@@ -318,15 +345,19 @@ test("R5: a cell thread stands under the second table with an identical quote @d
   });
   const thread = await commentThread(issue.key, quote, 1);
   const sockets = countDocumentSockets(page);
-  const path = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === `/api/v2/artifacts/${issue.primary_artifact_id}/blocks/${thread.block}`
+  const path = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+      `/api/v2/artifacts/${issue.primary_artifact_id}/blocks/${thread.block}`
   );
   await openThreadPane(page, thread.item);
   expect((await path).ok()).toBe(true);
   const tables = paneDocument(page).locator("table");
   await expect(tables).toHaveCount(2);
   await expect(tables.first().locator("[data-id]")).toHaveCount(0);
-  await expect(tables.last().locator(`[data-id="${thread.mark}"].dispatch-mark-active`)).toHaveText(quote);
+  await expect(tables.last().locator(`[data-id="${thread.mark}"].dispatch-mark-active`)).toHaveText(
+    quote
+  );
   await expect(tables.last().locator("+ [data-dispatch-thread-slot]")).toBeVisible();
   await expectDocumentCounts(page, sockets, 0, "Table path and placed reply");
   await expectLiveControl(browser);
@@ -340,7 +371,11 @@ test("R6: a version event causes one block-bearing pane read and draws the new w
   await createProject(PROJECT);
   const old = "The old lease record.";
   const next = "The new lease record.";
-  const issue = await createIssue({ project: PROJECT.key, spec: `Keep this anchor.\n\n${old}`, title: "A fresh version" });
+  const issue = await createIssue({
+    project: PROJECT.key,
+    spec: `Keep this anchor.\n\n${old}`,
+    title: "A fresh version",
+  });
   const thread = await commentThread(issue.key, "Keep this anchor");
   const sockets = countDocumentSockets(page);
   const id = issue.primary_artifact_id;

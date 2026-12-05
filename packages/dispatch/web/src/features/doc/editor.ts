@@ -9,6 +9,7 @@ import type {
 import type { BlockSchema } from "../../api/types";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
+import type { RequirementSlots } from "./ask-block";
 import { countDocumentWork } from "./document-counters";
 import { loadEditorStyles } from "./editor-styles";
 import type { WatchPicture } from "./picture-view";
@@ -43,6 +44,11 @@ export type EditorOptions = CreateProofEditorOptions & {
    *  its access while the batches run does so through this (`destroy`, `setAccess`): a
    *  destroyed construction's build stops. */
   onConstructed?: (construction: EditorConstruction) => void;
+  /** Who to tell when the slots of the requirement blocks come and go, for the
+   *  `RequirementBlockView` `installTypedBlocks` mounts below, which the coverage marks of the
+   *  live spec are drawn in. The Spec panel's document passes one; every other editor passes
+   *  none, and then a requirement draws as every other typed block does. */
+  requirementSlots?: RequirementSlots;
   /** What a version-less picture's latest version is read through, for the `image` node view
    *  `installTypedBlocks` mounts below. The reading is the page's (`watchPicturePath`, bound to
    *  its query client), so a picture shares one summary read with the links and cards beside it;
@@ -80,7 +86,8 @@ export const createEditor: CreateEditor = async (root, options) => {
         options.blockSchema,
         options.onAskBlockHosts,
         options.watchPicture,
-        options.askStateOf
+        options.askStateOf,
+        options.requirementSlots
       );
       options.beforeBuild?.(view);
     },

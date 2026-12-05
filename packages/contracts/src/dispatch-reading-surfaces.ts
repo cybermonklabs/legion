@@ -72,7 +72,6 @@ export type DispatchReadingSurface =
   | "decision-statement-line"
   | "issue-open-question"
   | "item-match-first-line"
-  | "spec-requirement-words"
   | "spec-version-summary"
   | "artifact-version-summary"
   | "change-view-diff"
@@ -85,6 +84,7 @@ export type DispatchReadingSurface =
   | "margin-thread-preview"
   | "anchor-quote"
   | "kept-draft"
+  | "compose-earlier-send"
   | "document-body"
   | "document-version-body"
   | "document-pane-body"
@@ -936,16 +936,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "decision-statement-line",
   },
-  // A requirement's line in the spec's Requirements list.
-  {
-    files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
-    reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
-    reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
-    record: false,
-    rendered: false,
-    surface: "spec-requirement-words",
-  },
   // A document version's summary, in the spec's version picker and on an artifact's page.
   {
     files: ["packages/dispatch/web/src/features/issue/SpecToolbar.tsx"],
@@ -1078,6 +1068,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "kept-draft",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/inbox/ComposeDialog.tsx"],
+    proof: {
+      file: "packages/dispatch/web/src/features/inbox/ComposeDialog.test.tsx",
+      test: "two stopped issue comments at one address show their own text beside the current refusal",
+    },
+    reach: "/inbox, New message, an earlier unconfirmed send below the editor",
+    reason:
+      "The dialog shows the text it kept from the editor, not a record read from Dispatch. It preserves the exact characters, including Markdown and delivery commands, so the reader can send the same text again.",
+    record: false,
+    rendered: false,
+    surface: "compose-earlier-send",
   },
   {
     files: [

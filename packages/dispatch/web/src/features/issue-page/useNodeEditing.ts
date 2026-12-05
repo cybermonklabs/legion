@@ -652,22 +652,20 @@ export function useNodeEditing({
     // the editable before the block is drawn - no key that could edit reaches the editor at all,
     // and none does while the editor's hold is not on, where the row reads as one with no block.
     //
-    // Tab and Shift+Tab the editor leaves to the browser - Milkdown answers them in a list item
-    // alone, where it sinks and lifts the item - moved the focus on to whatever the editor draws
-    // next, the whole document's: driving a preview, Tab from a statement's caret went to a
-    // control another block draws, an ask's Copy reference, and the box scrolled to it, away from
-    // the statement. So each such key is read again once the editor has had it (the bubble
-    // phase): where its default stands, the focus goes where the browser would take it, past
-    // every control the editor draws outside the node's block (`tabStopsFrom`): to a control the
-    // block draws itself, or the action bar's while it shows the selection's acts, or back to the
-    // editable, and past those Tab goes to the first tab stop after the editor's box and Shift+Tab
-    // to the row. A stop that refuses the focus, one the page does not draw, is stepped past. Out
+    // If Tab or Shift+Tab reaches the box in the bubble phase and the editor leaves its default
+    // enabled, the browser can focus a control in another block and scroll away from the row.
+    // Instead, the row moves focus as the browser would, past every control the editor draws
+    // outside the node's block (`tabStopsFrom`): to a control in that block, to the action bar
+    // while it shows actions for the selection, or back to the editable. Past those stops, Tab
+    // goes to the first tab stop after the editor's box. Shift+Tab goes to the row. A stop
+    // that refuses the focus, one the page does not draw, is stepped past. Out
     // of the box, the editing ends: Shift+Tab's as Escape's does, the row holding the focus, and
     // Tab's as a Tab out of the outline does, which lets go of the row where the focus is out of
     // the tree (`IssueTree.tsx`'s `useReleaseFocus`); a Tab past the page's last tab stop leaves
     // the focus on the page itself, as a browser's leaves the page. The key's default goes, so
-    // the box scrolls to nothing on the way, and nothing of the document changes. While the caret
-    // is not in the block the key never gets here (`confineKey`), and goes on to the browser.
+    // the box scrolls to nothing on the way, and nothing of the document changes.
+    // For either key from the editable with the caret outside the block, `confineKey` stops it
+    // in capture. It never reaches this listener, and the browser moves focus on its own.
     const rowSelector = rowSelectorOf(editingRow);
     const listening = new AbortController();
     box.addEventListener(
