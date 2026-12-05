@@ -993,24 +993,26 @@ func childrenWaitWordsOf(raw []byte) (*WaitWords, error) {
 
 // HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
 // issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
-// children_wait_task and children_wait_reason): Start, Task and Reason as ChildrenWait names them,
-// of that one task. The task stands running at the place of Start through the wait. The issue keeps
-// its one ChildrenWait beside them, which the move into awaiting_children writes from them in the
-// same transaction (workflow's awaitChildren), and the return out of awaiting_children sends each
-// task's own start to that task's agent and clears it (workflow's ReturnFromChildren). A plan of one
-// task and a run with no plan rows keep their start on the issue alone. The zero HeldStart holds
-// none.
+// children_wait_task, children_wait_reason and children_wait_words): Start, Task, Reason and Words
+// as ChildrenWait names them, of that one task, Words nil where the cause of its start has no words
+// of another author behind it. The task stands running at the place of Start through the wait. The
+// issue keeps its one ChildrenWait beside them, which the move into awaiting_children writes from
+// them in the same transaction (workflow's awaitChildren), and the return out of awaiting_children
+// sends each task's own start, its words among it, to that task's agent and clears it (workflow's
+// ReturnFromChildren). A plan of one task and a run with no plan rows keep their start on the issue
+// alone. The zero HeldStart holds none.
 type HeldStart struct {
 	Start  phase.Phase
 	Task   string
 	Reason string
+	Words  *WaitWords
 }
 
 // Wait is the wait of the task whose start h is, for a return that sends it (workflow's
-// ReturnFromChildren): h's start, task and reason, with the moment the issue's wait began and the
-// children it was on, which issue, the issue's own wait, keeps for every task of it.
+// ReturnFromChildren): h's start, task, reason and words, with the moment the issue's wait began and
+// the children it was on, which issue, the issue's own wait, keeps for every task of it.
 func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
-	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children}
+	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children, Words: h.Words}
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is

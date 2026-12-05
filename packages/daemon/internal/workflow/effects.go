@@ -633,7 +633,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 		if err := e.startStandingStep(ctx, tx, s); err != nil {
 			return err
 		}
-		return e.tellOwnersAcceptance(ctx, tx, s, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
+		return e.tellOwnersAcceptance(ctx, tx, s, func(at Standing) string { return e.startTask(ctx, s, begun, at) })
 	}
 	waits, err := e.waitForAgent(ctx, tx, &s, role)
 	if err != nil {
@@ -646,33 +646,84 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	if err != nil {
 		return err
 	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil)
+	entry, sent, err := e.enter(ctx, tx, &s, role, e.startTask(ctx, s, begun, at), begun.StepWaitFrom, begun.StartMovedBack, nil)
 	if err != nil {
 		return err
 	}
 	return e.started(ctx, tx, s, role, sent, entry, startMarks{roundNamed: true})
 }
 
+// unreadStartReportLine is the line the engine writes, once its fact commits, at a start of a step
+// that tells the task of s and finds a report begun kept in neither form it reads (startTaskOf).
+const unreadStartReportLine = "workflow: a start's kept report is of no form this release reads, so its task names where the work stands alone"
+
+// startTask is startTaskOf for the start of s's step, which tells s's task at the standing at, and
+// it logs once, on commit, with the issue, the task and the report's length in bytes, a report begun
+// kept in neither form startTaskOf reads (unreadStartReportLine), whose start is told as a start
+// that kept nothing is.
+func (e *Engine) startTask(ctx context.Context, s TaskScope, begun record.WaitedStart, at Standing) string {
+	text, read := startTaskOf(begun, s.issue, at)
+	if !read {
+		e.logOnCommit(ctx, unreadStartReportLine, "issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task,
+			"report_bytes", len(begun.StartReport))
+	}
+	return text
+}
+
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
-// at the standing at, which the start reads itself (standingPart): the task begun holds as written
-// (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
-// and else the phase-assignment record composed from where the work stands (at) and the report and
-// move fields begun kept (startReport, record.WaitedStart.StartReport). A start whose step waits
-// for its agent keeps begun whole on its task's row, and the start after the wait is that start
-// again, so a move back keeps its report, its reason and its mark through the wait, a move forward
-// the report of the step before, and a return from children its task.
-func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
+// at the standing at, which the start reads itself (standingPart), and whether begun's report is of
+// a form it reads: the task begun holds as written (record.WaitedStart.StartTask), the task the
+// return out of awaiting_children hands its start; else the phase-assignment record composed from
+// where the work stands (at) and the report and move fields begun kept as this release keeps them
+// (startReport, record.WaitedStart.StartReport); else, for a start an earlier release kept
+// (earlierStart), the record that gives that release's report and reason in this release's form
+// (EarlierReleaseStart); and else the record of where the work stands alone, as a start that kept
+// nothing is told, for a report of neither form among them, which answers false. A start whose step
+// waits for its agent keeps begun whole on its task's row, and the start after the wait is that
+// start again, so a move back keeps its report, its reason and its mark through the wait, a move
+// forward the report of the step before, and a return from children its task.
+func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) (string, bool) {
 	if begun.StartTask != "" {
-		return begun.StartTask
+		return begun.StartTask, true
 	}
 	var rec texts.PhaseAssignmentRecord
 	if begun.StartReport != "" && json.Unmarshal([]byte(begun.StartReport), &rec) == nil && rec.Kind == texts.PhaseAssignment {
 		rec.TaskHead = texts.TaskHead{Kind: texts.PhaseAssignment, Issue: issue.Key}
 		rec.Title, rec.Phase, rec.ViewOf = issue.Title, issue.Phase, issue.ViewOf
 		rec.Standing, rec.TaskText = at.facts, at.text
-		return taskText(rec)
+		return taskText(rec), true
 	}
-	return task(issue, at, record.PhaseRow{}, nil, PhaseMove{})
+	if earlierStart(begun) {
+		return taskText(EarlierReleaseStart(issue, at, begun.StartReport, begun.StartReason)), true
+	}
+	return task(issue, at, record.PhaseRow{}, nil, PhaseMove{}), begun.StartReport == ""
+}
+
+// earlierStart says whether begun, whose report does not decode as this release's record, is a
+// start that an earlier release kept for after its step's wait for its agent (legion-v26.99.0 or a
+// later tag before this release, record.WaitedStart): that release kept its report as prose, each
+// sentence after a space, so the report opens with one, and its reason apart (StartReason), and a
+// start of it that kept a reason and no report kept no prose. This release writes no reason
+// (record.Store.KeepWaitedStart), and its report is a JSON object, which opens with no space.
+func earlierStart(begun record.WaitedStart) bool {
+	if begun.StartReport == "" {
+		return begun.StartReason != ""
+	}
+	return strings.HasPrefix(begun.StartReport, " ")
+}
+
+// EarlierReleaseStart is the phase assignment of issue at the standing at that a start an earlier
+// release kept for after its step's wait for its agent tells (startTaskOf, earlierStart): report is
+// that release's prose report of the step before and the pull request, which names no field, so
+// the record gives it whole in its own field (texts.PhaseAssignmentRecord.EarlierReleaseReport),
+// trimmed of the space each of its sentences opened with; and reason is the reason that release
+// kept beside it, a move back's or a restart's, another author's words, which go in the reason
+// block as every carried reason does, with no author and no time, since that release kept
+// neither. It is the builder of the samples the daemon's golden file holds of the field.
+func EarlierReleaseStart(issue record.Issue, at Standing, report, reason string) texts.PhaseAssignmentRecord {
+	rec := PhaseAssignment(issue, at, record.PhaseRow{}, nil, PhaseMove{})
+	rec.EarlierReleaseReport, rec.Reason = strings.TrimSpace(report), wordsOf(reason, "", time.Time{})
+	return rec
 }
 
 // startReport encodes the report and move fields of a phase-assignment task for a start that may

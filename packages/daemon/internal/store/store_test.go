@@ -1111,8 +1111,9 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // the held task's 20261204000100, which writes plan_tasks' state check again, adds
 // plan_tasks.hold_reason and the three columns of a task's held start, and holds the running task
 // of each held issue from issues, the step wait's 20261204000200, which adds plan_tasks.step_wait,
-// step_wait_since and start_reason, and the waited starts' 20261204000201, which add
-// plan_tasks.step_wait_from, start_report, start_task and start_moved_back; each stands above
+// step_wait_since and start_reason, the waited starts' 20261204000201, which add
+// plan_tasks.step_wait_from, start_report, start_task and start_moved_back, and the held start
+// words' 20261205042302, which adds plan_tasks.children_wait_words; each stands above
 // 20261203030347, so each is this release's with no line of its own (inThisRelease, below). So do
 // the launch totals' 20261125171320 and the owner's told columns' 20261128211638, which alter
 // step_starts (20261117004117).

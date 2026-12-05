@@ -1037,6 +1037,86 @@ func TestAnArchitectsMoveBackToTestingGivesItsReasonToTheTesterTheReturnStarts(t
 	}
 }
 
+// A parent of several tasks keeps the words behind the cause of each task's held start on that
+// task's own row (record.HeldStart.Words, plan_tasks.children_wait_words), and the return gives
+// them to the task it builds for that task's rebuilt step. LEGION-208 runs task a, `implementer
+// reviewer`, at its implementer's step, and task b, `implementer:b tester acceptance:owner`, at its
+// owner's acceptance; c, which needs both, waits; a Dispatch child of LEGION-208 is open. The
+// owner moves b back from its acceptance to testing with its reason: the child holds the start of
+// b's testing, and b's own held start keeps the reason by the architect at the time of the move.
+// When the child is done, the return builds b's tester task for the first step after the
+// implementer's, which no held task carries, and that task gives the reason in its held_words
+// block, by the architect at the time of the move.
+//
+// The fault it catches is words kept on the issue's wait alone, which the return of a task's own
+// start never reads (its control: record.HeldStart.Wait copying no words, as before the task's row
+// kept them, under which b's tester task has no held_words block).
+func TestEachTaskOfAWaitingParentGivesTheWordsBehindItsOwnHeldStart(t *testing.T) {
+	t.Parallel()
+	const reason = "the acceptance found the empty list untested; test it again on the children's merges"
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"implementer:b", "tester", "acceptance:owner"}, state: record.TaskRunning, place: stepPlace(3)},
+		keyedTask{id: "c", steps: []string{"implementer:c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+	onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		pr, err := engine.store.PullRequest(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		return engine.transition(ctx, tx, s, TriggerBackward, phase.Testing, row, pr, reason)
+	})
+
+	moved := engine.now().UTC()
+	if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
+		waiting.ChildrenWait.Start != phase.Testing {
+		t.Fatalf("%s after b's move back stands in %s holding %+v, want awaiting_children holding testing", root.Key, waiting.Phase, waiting.ChildrenWait)
+	}
+	held := tasksOf(t, pool, engine, root.Key)["b"].HeldStart
+	if held.Start != phase.Testing || strings.Contains(held.Reason, reason) || held.Words == nil || held.Words.Text != reason ||
+		held.Words.By != string(claim.RoleArchitect) || !held.Words.At.Equal(moved) {
+		t.Fatalf("task b's held start = %+v (words %+v), want testing for the move back, its reason by the architect at %s apart from the wait's reason",
+			held, held.Words, moved)
+	}
+
+	returnsFromChildren(t, pool, engine, root.Key)
+
+	starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "b")
+	if len(starts) != 1 || starts[0].Phase != phase.Testing {
+		t.Fatalf("the tester's starts of task b after the return = %+v, want one, of testing", starts)
+	}
+	// The start ends a testing task of a parent with its base-merge sentence, so the task is read as
+	// its first record: the fields before its blocks, and the blocks.
+	task := starts[0].Task
+	t.Logf("task:\n%s", task)
+	fieldsEnd, blocks := texts.FirstRecord(task)
+	if fields := task[:fieldsEnd]; !strings.Contains(fields, "\nheld_start: testing\n") || strings.Contains(fields, reason) {
+		t.Fatalf("b's tester task has the fields %q, want held_start testing and none of the architect's words", fields)
+	}
+	var found bool
+	for _, block := range blocks {
+		if block.Name() != "held_words" {
+			continue
+		}
+		found = true
+		opened := task[block.Start:block.End]
+		if block.Words != reason || !strings.Contains(opened, `by="architect"`) || !strings.Contains(opened, `at="`+moved.Format(time.RFC3339)+`"`) {
+			t.Fatalf("b's tester task's held_words block is %q, want the architect's reason by the architect at %s", opened, moved.Format(time.RFC3339))
+		}
+	}
+	if !found {
+		t.Fatalf("b's tester task has no held_words block among %d blocks", len(blocks))
+	}
+}
+
 // A move of one task writes the one Dispatch status of where its tasks put the issue, by the rule
 // the issue's write keeps (tasksStanding, derivedStanding), so Dispatch is shown no status the
 // issue never stood in. LEGION-208 runs task a, `implementer tester`, and task b, `implementer

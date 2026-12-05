@@ -434,7 +434,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"tree", issue.Tree, "task", s.walk.Task, "act", "task_restarted", "from", from, "holds", first, "reason", reason)
 		waiting := s
 		waiting.issue.Phase = from
-		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), Cause: reason, Open: open})
+		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: e.startTask(ctx, s, begun, at), Cause: reason, Open: open})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err

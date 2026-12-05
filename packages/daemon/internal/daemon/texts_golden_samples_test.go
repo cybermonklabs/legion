@@ -420,6 +420,20 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "restarted", workflow.RestartedByPlan, "plan_version", version,
 				"stopped_tasks", stopped))
 	}
+	// A start an earlier release kept for after its step's wait for its agent (workflow's
+	// EarlierReleaseStart): that release's prose report of the step before and the pull request, in
+	// a field of its own, as that release wrote it but for the space its first sentence opened with.
+	// A forward move kept no reason, so neither rendering has the reason block, whose words that
+	// release kept with no author and no time.
+	{
+		issue := record.Issue{Key: r.key(27), Title: hostile[5], Phase: phase.Implementing}
+		report := []string{
+			" Handoff commit: " + r.sha("earlier-report/commit") + ". Step 3 (checker) reported: fail.",
+			" Handoff commit: " + r.sha("earlier-report/commit") + ". Step 4 (auditor) reported: fail. Pull request: #" + strconv.Itoa(80+r.n) + ".",
+		}[r.n-1]
+		b.task(r, "earlier-release-report", claim.RoleImplementer, issue.Key, workflow.EarlierReleaseStart(issue, workflow.WorkingCopy(issue, nil), report, ""),
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "earlier_release_report", strings.TrimSpace(report)))
+	}
 	// The retro after an issue's close (workflow's retroAfterCloseTask): the issue is
 	// closed, so the retro moves it nowhere, and a requirement it finds unmet goes to the tree
 	// root's architect on its role topic. The role of its agent is the implementer's.

@@ -4503,11 +4503,11 @@ Its migration `20261118092930_person_words` adds four columns, three `jsonb` col
   The resume of a root that waited on the person names that person beside the reason of the request.
 
 **The order with the release that merges a conflicting head forward.**
-This release's first two migrations, `20261118092930_person_words` and `20261118101218_update_drift_items`, come before `20261119003157_conflict_reads_and_merge_forward` of cybermonklabs/legion#4464, and its third, fourth and fifth, `20261122011615_production_check_reported_at`, `20261122040952_design_gate_document_issue` and `20261130180000_children_wait_words`, come after it.
+This release's first two migrations, `20261118092930_person_words` and `20261118101218_update_drift_items`, come before `20261119003157_conflict_reads_and_merge_forward` of cybermonklabs/legion#4464, and its third, fourth, fifth and sixth, `20261122011615_production_check_reported_at`, `20261122040952_design_gate_document_issue`, `20261130180000_children_wait_words` and `20261205042302_task_held_words`, come after it.
 `Migrate` applies every migration that a database has not recorded, in version order.
-So an upgrade of a database that neither release migrated applies the first two of this release, then that one, then the third, the fourth and the fifth of this release.
-An upgrade of a database that release migrated finds that one recorded and applies the five of this release, although the versions of the first two are lower.
-None of the six touches what another adds: the five of this release add columns, and the fourth fills its column on some rows, and they touch no `outbox_kind_check`, and that one writes the kind check, which holds every kind this release queues.
+So an upgrade of a database that neither release migrated applies the first two of this release, then that one, then the third, the fourth, the fifth and the sixth of this release.
+An upgrade of a database that release migrated finds that one recorded and applies the six of this release, although the versions of the first two are lower.
+None of the seven touches what another adds: the six of this release add columns, and the fourth fills its column on some rows, and they touch no `outbox_kind_check`, and that one writes the kind check, which holds every kind this release queues.
 A rollback past this release is a roll forward (below).
 A rollback past that release alone, to a daemon that sends a conflicting head back, takes the steps of [its own section](#rolling-back-the-release-that-merges-a-conflicting-head-forward-in-its-phase), which touch none of this release's columns.
 
@@ -4628,6 +4628,30 @@ update issues set children_wait_words = null where split_part(key, '-', 1) = '<P
 ```
 
 A wait whose words are cleared costs one thing: the task that its return builds for a rebuilt step gives its cause and no words.
+This migration adds no key to an outbox payload.
+
+**The words behind a task's held start need one statement, and a way back where `plan_tasks` is dropped.**
+The migration `20261205042302_task_held_words` adds one `jsonb` column, `plan_tasks.children_wait_words`.
+It holds, for a parent of several tasks, the words of another author behind the cause of the start that an open Dispatch child holds of one task, as the object that `issues.children_wait_words` holds, beside that task's own held start (`plan_tasks.children_wait_start` and the columns beside it).
+The return gives them to the task that it builds for that task's held testing, reviewing or accepting, in its `held_words` block, by their author at their time; the issue's column holds the words of the first such task alone, which the return reads for no task of a plan of several.
+A task that holds a start at the upgrade holds null, and its return gives its cause with no words, as the earlier release did.
+The daemon reads the column only where the task holds a start.
+An earlier image names the column in none of its reads or writes, so it reads and writes every task and ignores the words.
+Its writes also do not clear the column.
+A start that it holds on a task that still holds the words of an earlier start keeps those words beside it.
+After a roll forward, this release can then give the rebuilt task of that start the words of the earlier one.
+To prevent this, run this statement before the roll forward, with the daemon of the project that ran the earlier image stopped, and with `<PROJECT>` replaced as above:
+
+```sql
+-- The words that an earlier daemon's held start of a task can leave beside it, of one project.
+update plan_tasks set children_wait_words = null where split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+A task whose words are cleared costs one thing: the task that its return builds for a rebuilt step gives its cause and no words.
+A way back that drops `plan_tasks`, that of `20261117034837_issue_plans`, needs the way back in the header of `20261205042302_task_held_words.up.sql` ([`docs/rollbacks/20261205042302_task_held_words.md`](rollbacks/20261205042302_task_held_words.md)) run first, the last paragraph of that header, in the same `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with every daemon of the database stopped.
+It drops the column and deletes that migration's version row, so the roll-forward's `Migrate` adds the column again to the `plan_tasks` it creates, with no words on any task.
+Left out, that version row stays, the roll-forward creates `plan_tasks` without the column, and every read of the plan tasks fails (`column plan_tasks.children_wait_words does not exist`).
+Each of its statements runs again with no error too, where the column or the table is gone, so it runs in each project's session as well.
 This migration adds no key to an outbox payload.
 
 **The earlier release drops the new keys of a review decision.**

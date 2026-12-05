@@ -592,6 +592,91 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 	}
 }
 
+// A start that an earlier release (legion-v26.99.0, or a later tag before this release) kept for
+// after its step's wait for its agent is told in this release's form: task w, `implementer:k
+// tester`, stands at its first step, which waits for k while task m runs its step of k, and its
+// row holds what that release kept of a tester's move back, as that release wrote it — the phase
+// the move left and its mark of a move back, the report of the step before and the pull request
+// as prose, each sentence after a space, and the move's reason apart (record.WaitedStart.
+// StartReason). m passes, and w's step starts for k: the task names that release's report whole in
+// earlier_release_report and gives the reason in the reason block, with no author and no time,
+// since that release kept neither, and its entry counts as raised by a move back from testing. A
+// start that release kept with a reason and no report, a restart's, gives the reason alone. A
+// report of neither form, which no release wrote, is told as a start that kept nothing is, and the
+// log names it once with the issue and the task.
+//
+// The fault it catches is a prose report read as this release's JSON record alone (its control:
+// startTaskOf falling to the task of where the work stands for every report that fails to decode,
+// as before this release read the earlier one, under which w's task names no report and no reason).
+func TestAStartAnEarlierReleaseKeptForAfterItsAgentsWaitIsToldInThisReleasesForm(t *testing.T) {
+	t.Parallel()
+	const prose = " Handoff: test version 1 (dispatch handoff-read --issue LEGION-208 --phase test --version 1); the newest version of that record: " +
+		"dispatch handoff-read --issue LEGION-208 --phase test. A version above 1 is a correction its writer recorded after the daemon accepted version 1, " +
+		"so read it too. Handoff commit: head-w. Where a later version names another head, the head this task names is still head-w. " +
+		"Tester's verdict: fail. Pull request: #42."
+	for _, tc := range []struct {
+		name, report, reason string
+		read                 bool
+	}{
+		{name: "the prose report and the reason of a move back", report: prose, reason: "The second run of the suite still fails.", read: true},
+		{name: "a restart's reason with no report", reason: "the issue was set to todo while its task was stopped", read: true},
+		{name: "a report of neither form", report: `{"kind":"of no kind this release writes"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine, logged := waitEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "w", steps: []string{"implementer:k", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"m", "w"}, state: record.TaskWaiting})
+			since := stepClock.Add(-time.Hour)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().SetStepWait(t.Context(), tx, root.Key, root.Generation, "w", record.StepWaitAgent, &since)
+			})
+			if _, err := pool.Exec(t.Context(), `update plan_tasks set step_wait_from = 'testing', start_report = $2, start_reason = $3,
+				start_moved_back = true where issue = $1 and task = 'w'`, root.Key, tc.report, tc.reason); err != nil {
+				t.Fatalf("keep w's start as the earlier release kept it: %v", err)
+			}
+
+			taskMoves(t, pool, engine, root.Key, "m", TriggerImplementationReady, "")
+
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "w", stepPlace(1), record.StepWaitNone)
+			start := newestStart(t, pool, root.Key, claim.RoleImplementer)
+			assertStartOf(t, start, "w")
+			read := readTaskOf(t, start.Task)
+			got, named := read.fields["earlier_release_report"]
+			switch want := strings.TrimSpace(tc.report); {
+			case tc.read && want != "" && got != want:
+				t.Fatalf("w's task names earlier_release_report %q (named %t), want the earlier release's report whole: %q", got, named, want)
+			case (!tc.read || want == "") && named:
+				t.Fatalf("w's task names earlier_release_report %q, want none", got)
+			}
+			var reasons []taskBlock
+			for _, block := range read.blocks {
+				if block.name == "reason" {
+					reasons = append(reasons, block)
+				}
+			}
+			switch {
+			case tc.read && (len(reasons) != 1 || reasons[0].text != tc.reason || len(reasons[0].attrs) != 0):
+				t.Fatalf("w's task gives the reason blocks %+v, want one of %q with no author and no time", reasons, tc.reason)
+			case !tc.read && len(reasons) != 0:
+				t.Fatalf("w's task gives the reason blocks %+v, want none", reasons)
+			}
+			if row := phaseRowOf(t, pool, claim.RoleImplementer); !row.EntryMovedBack || row.EntryFrom != phase.Testing {
+				t.Fatalf("the implementer's entry is raised by a move back %t from %q, want a move back from testing", row.EntryMovedBack, row.EntryFrom)
+			}
+			lines := strings.Count(logged.String(), unreadStartReportLine)
+			if want := map[bool]int{true: 0, false: 1}[tc.read]; lines != want ||
+				(!tc.read && (!strings.Contains(logged.String(), "issue="+root.Key) || !strings.Contains(logged.String(), "task=w"))) {
+				t.Fatalf("the log names a report of no form %d times, want %d, with the issue %s and task w:\n%s", lines, want, root.Key, logged.String())
+			}
+		})
+	}
+}
+
 // A step of the one task of a plan of one starts at once for its agent, which no other task holds,
 // the outcome a step of several tasks reaches once its agent is free: task x is `implementer
 // tester:k`, and its implementer's pass starts its tester's step for k in that transaction, with

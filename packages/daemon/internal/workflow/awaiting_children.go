@@ -68,8 +68,10 @@ type childrenHold struct {
 	// CauseWords is the words of another author behind Cause, nil where there are none: the reason
 	// of a worker's move back, the body of the review that asked for changes, or the reason of the
 	// architect's retry. The move's notice carries them in a block of their own, by their author at
-	// their time (awaitingChildrenNotice), and the wait keeps them apart from its reason
-	// (record.ChildrenWait.Words) for the task a rebuilt return gives (returnTask).
+	// their time (awaitingChildrenNotice), and the wait keeps them apart from its reason for the task
+	// a rebuilt return gives (returnTask): the issue's wait (record.ChildrenWait.Words) for a plan of
+	// one task and a run with no plan rows, and the held start of the task the move holds for a plan
+	// of several (record.HeldStart.Words, heldWait).
 	CauseWords *record.WaitWords
 	// CauseReview is the review whose body CauseWords is, where a review that asked for changes
 	// raised the move: the pull request (owner/name#n) and GitHub's id of the review, which the
@@ -193,7 +195,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	if err := e.status(ctx, tx, issue, status, ""); err != nil {
 		return err
 	}
-	wait, stored, err := e.heldWait(ctx, tx, &s, record.HeldStart{Start: hold.Start, Task: hold.Task, Reason: reason}, hold.CauseWords, hold.Open, now)
+	wait, stored, err := e.heldWait(ctx, tx, &s, record.HeldStart{Start: hold.Start, Task: hold.Task, Reason: reason, Words: hold.CauseWords}, hold.Open, now)
 	if err != nil {
 		return err
 	}
@@ -270,18 +272,22 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 }
 
 // heldWait is the wait on children the move of s's task into awaiting_children writes on its issue
-// (record.Issue.ChildrenWait), held being the start the move holds, with its task and its reason,
-// open the open children that hold it and now the moment of the move, with the plan it read, nil
-// where it read none. Where s's run keeps the start on the issue alone (waitsByTask: a plan of one
-// task, a run with no plan rows), it is held with the moment of the move and the key of each of
-// open, and no plan is read. Where the run keeps a start on each task, it first writes held on s's
-// task (record.Store.SetHeldStart, Walk.HeldStart), in the transaction of the move, and the wait
-// is written from the tasks' starts as the store holds them then, read once, so no read sees the
-// two disagree: the start, the task and the reason of the first task, in task id order, that holds
-// one; the moment the wait began, which the move of a later task leaves as it is; and the children
-// the issue's wait is on, with each of open it does not hold yet added (addOpenChildren).
-func (e *Engine) heldWait(ctx context.Context, tx pgx.Tx, s *TaskScope, held record.HeldStart, words *record.WaitWords, open []record.OpenChild, now time.Time) (record.ChildrenWait, *record.StoredPlan, error) {
-	wait := record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason, Since: now, Words: words}
+// (record.Issue.ChildrenWait), held being the start the move holds, with its task, its reason and
+// the words behind its cause (childrenHold.CauseWords, nil for none), open the open children that
+// hold it and now the moment of the move, with the plan it read, nil where it read none. Where s's
+// run keeps the start on the issue alone (waitsByTask: a plan of one task, a run with no plan
+// rows), it is held with the moment of the move and the key of each of open, and no plan is read:
+// the words go on the issue's wait (record.ChildrenWait.Words), which the return reads. Where the
+// run keeps a start on each task, it first writes held on s's task, its words among it
+// (record.Store.SetHeldStart, Walk.HeldStart), in the transaction of the move, so each task's own
+// start keeps its own words, which the return sends with that task's start (record.HeldStart.Wait,
+// waitingStarts). The wait is then written from the tasks' starts as the store holds them then,
+// read once, so no read sees the two disagree: the start, the task, the reason and the words of the
+// first task, in task id order, that holds one; the moment the wait began, which the move of a
+// later task leaves as it is; and the children the issue's wait is on, with each of open it does
+// not hold yet added (addOpenChildren).
+func (e *Engine) heldWait(ctx context.Context, tx pgx.Tx, s *TaskScope, held record.HeldStart, open []record.OpenChild, now time.Time) (record.ChildrenWait, *record.StoredPlan, error) {
+	wait := record.ChildrenWait{Start: held.Start, Task: held.Task, Reason: held.Reason, Since: now, Words: held.Words}
 	if !waitsByTask(*s) {
 		wait.Children = make([]string, len(open))
 		for i, child := range open {
@@ -308,11 +314,6 @@ func (e *Engine) heldWait(ctx context.Context, tx pgx.Tx, s *TaskScope, held rec
 			issue.Key, issue.Generation, s.walk.Task)
 	}
 	wait = tasks[first].HeldStart.Wait(wait)
-	if tasks[first].Task == s.walk.Task {
-		wait.Words = words
-	} else if issue.ChildrenWait != nil {
-		wait.Words = issue.ChildrenWait.Words
-	}
 	if issue.ChildrenWait != nil {
 		wait.Since, wait.Children = issue.ChildrenWait.Since, slices.Clone(issue.ChildrenWait.Children)
 	}
@@ -827,8 +828,8 @@ func acceptedEntry(row record.PhaseRow) bool {
 //     wait stays (record.Issue.ChildrenWaitedAt), which leftItsPhase reads after the return.
 //   - A parent of several tasks whose tasks hold starts of their own (waitingStarts) sends the
 //     start of each task that holds one, in task id order, each as above and to its own task's
-//     agent (start names that task as its plan task), with the task's start and reason and the
-//     moment and the children of the issue's wait, and clears it (record.Store.SetHeldStart). A
+//     agent (start names that task as its plan task), with the task's start, reason and words and
+//     the moment and the children of the issue's wait, and clears it (record.Store.SetHeldStart). A
 //     task that holds none is started by nothing here, whatever step it stands at: its step runs
 //     on, or its next start was held. The issue is written once, where its tasks put it, with no
 //     wait, and Dispatch is written the status of that phase once (tasksStanding), never the
@@ -947,8 +948,8 @@ type childrenBack struct {
 // scope of the task it is of, which the return out of awaiting_children sends (ReturnFromChildren).
 // Where the tasks of issue's plan hold starts of their own (record.StoredPlan.HoldsStarts), which a
 // parent of several tasks writes (waitsByTask, awaitChildren), it is the start of each task that
-// holds one, held on that task's start and reason with the moment the issue's wait began and the
-// children it was on (record.HeldStart.Wait), and no task that holds none. Where none does, it is
+// holds one, held on that task's start, reason and words with the moment the issue's wait began and
+// the children it was on (record.HeldStart.Wait), and no task that holds none. Where none does, it is
 // the issue's own wait, on the task whose copy stands in awaiting_children over its start
 // (standingScopeOn, scopeStanding), whose pull request the return reads (pullRequestOfTaskIn): the
 // one task of a plan of one, a run with no plan rows (noPlanScope) and a wait the release before

@@ -2,6 +2,26 @@
   "samples": [
     {
       "kind": "phase-assignment",
+      "variant": "earlier-release-report",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1027",
+      "text": "kind: phase-assignment\nissue: ALPHA-1027\ntitle: \"a: b\"\nphase: implementing\nbranch: legion/ALPHA-1027\nearlier_release_report: \"Handoff commit: 70be89bbbda2cb614c38dc6d842e0f6c39dd0730. Step 3 (checker) reported: fail.\""
+    },
+    {
+      "kind": "phase-assignment",
+      "variant": "earlier-release-report",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2027",
+      "text": "kind: phase-assignment\nissue: BRAVO-2027\ntitle: \"back\\\\slash\"\nphase: implementing\nbranch: legion/BRAVO-2027\nearlier_release_report: \"Handoff commit: 9fb6dd1998ca446279a737a603a43906f795eca0. Step 4 (auditor) reported: fail. Pull request: #82.\""
+    },
+    {
+      "kind": "phase-assignment",
       "variant": "handoff",
       "sample": 1,
       "reader": "reviewer",
