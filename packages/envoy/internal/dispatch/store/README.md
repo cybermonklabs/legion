@@ -73,6 +73,7 @@ From `packages/envoy`, use `go run ./internal/dispatch/store/cmd/classcorpus lab
 The TSV has a `normalized` column with libpg_query's text after replacing literals with parameters; an unparseable statement has an empty value.
 Settle the classes in the plain TSV before compressing it for `internal/dispatch/store/testdata/classof_sent.tsv.gz`.
 Use `diff --texts <dir> --tsv internal/dispatch/store/testdata/classof_sent.tsv.gz` with the same command to find texts with no exact or normalized match.
+Both commands read every `*.txt` file in the tree under `--texts`, subdirectories included, print how many texts and files they read, and refuse a tree that holds no text.
 An unmatched text that libpg_query parses as a utility statement passes only if `ClassOf` gives it Write.
 
 **A read at a past time binds each statement to the cut.**

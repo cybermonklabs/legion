@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -51,10 +52,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *dir == "" || *tsv == "" || flags.NArg() != 0 {
 		return fmt.Errorf("classcorpus %s requires two paths and no positional arguments", args[0])
 	}
-	corpus, err := readTexts(*dir)
+	corpus, files, err := readTexts(*dir)
 	if err != nil {
 		return err
 	}
+	if len(corpus) == 0 {
+		return fmt.Errorf("classcorpus %s read no SQL text: %d census text files (*.txt) under %s", args[0], files, *dir)
+	}
+	fmt.Fprintf(stderr, "read %d SQL texts from %d census text files under %s\n", len(corpus), files, *dir)
 	texts := slices.Sorted(maps.Keys(corpus))
 	if args[0] == "diff" {
 		return diff(texts, *tsv, stdout, stderr)
@@ -62,22 +67,28 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return label(texts, corpus, *tsv, stdout)
 }
 
-func readTexts(dir string) (map[string]sqlclass.Class, error) {
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
+// readTexts reads every census text file (*.txt) in the tree under dir, its subdirectories
+// included, and answers the texts with the number of files it read.
+func readTexts(dir string) (map[string]sqlclass.Class, int, error) {
 	corpus := make(map[string]sqlclass.Class)
-	for _, file := range files {
-		if file.IsDir() || filepath.Ext(file.Name()) != ".txt" {
-			continue
+	files := 0
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-		path := filepath.Join(dir, file.Name())
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".txt" {
+			return nil
+		}
+		files++
 		if err := readTextFile(path, corpus); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return fmt.Errorf("%s: %w", path, err)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	return corpus, nil
+	return corpus, files, nil
 }
 
 func readTextFile(path string, corpus map[string]sqlclass.Class) error {
