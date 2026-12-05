@@ -1,3 +1,5 @@
+/** @stack real its claim is the cancel the server makes of a run its author typed past, counted
+ *  as the abandoned reply of the fake writing model the server streams from */
 import { createIssue, createProject } from "./api";
 import { chatCalls, modelsLane, prose, scriptChat } from "./fake-models-helpers";
 import { ANSWER_ENDS_MS, answerPanel, answerText, openBarOver, searchBox } from "./going-locators";

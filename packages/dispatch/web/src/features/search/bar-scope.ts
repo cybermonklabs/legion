@@ -11,6 +11,8 @@
  * that chip says which items are searched, this one, under the bar's controls, says what the
  * bar acts on, and only the filter chip can be removed.
  */
+import { cutText } from "@legion/contracts/text-cut";
+
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import {
   parseIssuePath,
@@ -56,7 +58,7 @@ function blockText(text: string): string {
   if (collapsed.length <= BLOCK_TEXT_MAX) {
     return collapsed;
   }
-  const cut = collapsed.slice(0, BLOCK_TEXT_MAX);
+  const cut = cutText(collapsed, BLOCK_TEXT_MAX);
   const lastSpace = cut.lastIndexOf(" ");
   return `${(lastSpace === -1 ? cut : cut.slice(0, lastSpace)).trimEnd()}…`;
 }

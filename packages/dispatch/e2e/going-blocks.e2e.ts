@@ -1,3 +1,5 @@
+/** @stack real each block is filled by the server's own read of a seeded fixture, drawn by the
+ *  server's display rule and record, and replayed from the run's stored frames */
 import { plannerSession, resetFakeEnvoy, reviewerSession, setLiveSessions } from "./agents";
 import {
   createIssue,

@@ -1,3 +1,6 @@
+/** @stack real the line on top and the hits are the server's search and the fake decision model's
+ *  answer, counted by the fakes, and a run of a held issue's words is read back from the
+ *  session's and the issue's messages */
 import { setLiveSessions } from "./agents";
 import { claimIssue, listAgentMessages, listIssueMessages, mintAgentToken } from "./api";
 import {

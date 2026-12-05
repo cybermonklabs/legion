@@ -1,3 +1,5 @@
+/** @stack real each plan is the fake writing model's, run by the server on a claimed issue's
+ *  spec, and the rows read back the suggestion, the message and the spec's text the server stored */
 import { setLiveSessions } from "./agents";
 import {
   acceptSuggestion,

@@ -1,3 +1,5 @@
+/** @stack real each Undo is the server writing back, closing and rejecting what a run it ran
+ *  changed, read back from the issues and comments it stored and another person's later write */
 import { setLiveSessions } from "./agents";
 import {
   createIssue,

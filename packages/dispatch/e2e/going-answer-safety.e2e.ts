@@ -1,3 +1,5 @@
+/** @stack real the prose it reads is what the server's filter left of the fake writing model's
+ *  reply, and the links are the item frames the server's stream carries */
 import { modelsLane, prose, scriptChat } from "./fake-models-helpers";
 import { answerPanel, answerText, askAndWait, openBarOver } from "./going-locators";
 import { seedIssue } from "./going-panel";

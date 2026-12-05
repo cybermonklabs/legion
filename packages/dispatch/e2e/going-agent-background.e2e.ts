@@ -1,3 +1,7 @@
+/** @stack real a Stop and an Esc are the server's stop of a run whose model call the fake records
+ *  its caller leaving, the chip and the Inbox read a run and a plan the server keeps going with
+ *  the bar closed, and a wait on the fake's 429 is the server's agent waiting out the time it
+ *  names */
 import { getIssue } from "./api";
 import {
   callTool,

@@ -1,3 +1,5 @@
+/** @stack real the conversation kept at the side is a run of the server's agent process, and the
+ *  context a click names is read from the call the fake writing model received */
 import { createIssue, createProject } from "./api";
 import {
   callTool,

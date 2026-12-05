@@ -1,3 +1,5 @@
+/** @stack real the run is the server's agent process calling the fake writing model, and its read
+ *  is the server's route answered as the person */
 import { callTool, modelsLane, prose, runCalls, say, scriptChat } from "./fake-models-helpers";
 import { newestRun, openBarOver, RUN_STEPS_MS, searchBox } from "./going-locators";
 import { seedCoreIssue } from "./going-panel";

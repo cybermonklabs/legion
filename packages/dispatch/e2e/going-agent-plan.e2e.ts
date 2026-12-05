@@ -1,3 +1,6 @@
+/** @stack real each plan is the fake writing model's proposal, which the server reads against the
+ *  items each page shows, runs once approved, and waits on again where another person changed an
+ *  item */
 import {
   createIssue,
   createProject,

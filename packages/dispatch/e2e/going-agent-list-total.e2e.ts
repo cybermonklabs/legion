@@ -1,6 +1,6 @@
-/** The row reads what the server's agent process made of the fake writing model's turns: the
- *  answer the server keeps when a run ends, the model calls the fake counted, and the result of a
- *  list of issues that the server gave the model. */
+/** @stack real The row reads what the server's agent process made of the fake writing model's
+ * turns: the answer the server keeps when a run ends, the model calls the fake counted, and the
+ * result of a list of issues that the server gave the model. */
 import { listIssues } from "./api";
 import { callTool, modelsLane, prose, runCalls, say, scriptChat } from "./fake-models-helpers";
 import { askTheAgent, newestRun, openBarOver, RUN_STEPS_MS } from "./going-locators";

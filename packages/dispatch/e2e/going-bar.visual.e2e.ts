@@ -102,7 +102,12 @@
  *
  *  The bounds are `e2e/visual.e2e.ts`'s - `threshold: 0`, `maxDiffPixels: 20` - which were
  *  measured on the pages; these rows' own drift has no measurement yet, and their first runs in
- *  the container are where it comes from. */
+ *  the container are where it comes from.
+ *
+ * @stack real it compares each state of the command bar, reached through runs the server's agent
+ * process makes of the fake models, against a committed baseline inside the pinned Playwright
+ * image, which is its own project
+ */
 import { fileURLToPath } from "node:url";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 

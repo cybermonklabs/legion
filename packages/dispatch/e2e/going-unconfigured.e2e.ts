@@ -1,3 +1,5 @@
+/** @stack real its claim is the capability the server reports with nothing configured, and that
+ *  the bar asks it for no answer */
 import { createIssue, createProject, getGoingCapability, setNewIssueSettings } from "./api";
 import { answerText, bar, lineOnTop, openBarOver, searchBox } from "./going-locators";
 import { countAskedRuns } from "./going-panel";

@@ -1,3 +1,6 @@
+/** @stack real every row reads what the server's agent process made of the fake writing model's
+ *  turns: a short answer that wrote nothing, steps and links streamed as the run's frames, and a
+ *  chart the server counts over its own read */
 import { GOING_MODEL_CALL_MAX } from "@legion/contracts";
 
 import { plannerSession, resetFakeEnvoy, setLiveSessions } from "./agents";

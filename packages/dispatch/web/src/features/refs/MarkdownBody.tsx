@@ -1,5 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 

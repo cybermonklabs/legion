@@ -1,5 +1,6 @@
-/** Every row reads what the bar draws of an answer the server's agent process kept from the fake
- *  writing model's turn: the mark the browser draws before each line of the answer's lists. */
+/** @stack real Every row reads what the bar draws of an answer the server's agent process kept
+ * from the fake writing model's turn: the mark the browser draws before each line of the answer's
+ * lists. */
 import { modelsLane, prose, say, scriptChat } from "./fake-models-helpers";
 import { askTheAgent, newestRun, openBarOver, RUN_STEPS_MS } from "./going-locators";
 import { seedIssues } from "./going-panel";

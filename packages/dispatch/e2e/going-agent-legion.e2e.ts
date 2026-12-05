@@ -1,3 +1,5 @@
+/** @stack real the hand-off is a plan the server runs as the person, read back from the issue and
+ *  its event log, and the new issue is the one the server files with its route and no message */
 import { setLiveSessions } from "./agents";
 import {
   createIssue,

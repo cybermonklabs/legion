@@ -95,6 +95,7 @@ import {
   CONTROL_LABELS,
   UNASKED_SOURCES,
 } from "./page-words";
+import { offPageColours } from "./shared-controls-fixture";
 
 /** What the upload write answers with, which the cases below hold back or refuse. */
 type StoredUpload = Awaited<ReturnType<typeof api.uploadArtifact>>;
@@ -2171,13 +2172,13 @@ test("the target line names an agent's state mark in the page's words, in each s
   });
 });
 
-/** The classes of `element` and of everything inside it that are a colour of the dashboard's
- *  palette (`theme/classes.ts`'s slate greys and rose and red refusals), which nothing inside the
- *  issue page is drawn in, since the page has a palette of its own. */
+/** What `element` and everything inside it draw in a colour of the dashboard's palette, which
+ *  nothing inside the issue page is drawn in, since the page has a palette of its own: each raw
+ *  colour utility and each colour `colourOf` reads that `PAGE_COLORS` does not name, the
+ *  dashboard's `THEME_COLORS` roles and `THEME_TINTS` tints among them (`offPageColours`), the
+ *  application's one focus indicator skipped. */
 function dashboardColours(element: Element): string[] {
-  return [element, ...element.querySelectorAll("*")]
-    .flatMap((one) => [...one.classList])
-    .filter((name) => /(?:slate|rose|red)-\d/u.test(name));
+  return offPageColours("the composer", [element, ...element.querySelectorAll("*")]).offenders;
 }
 
 // The reviewer's finding PRRT_kwDORFy7ds64NIrQ: what the box says of a file pasted into its

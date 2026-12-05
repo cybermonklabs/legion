@@ -1,3 +1,5 @@
+/** @stack real every row reads an answer the server streams from the fake writing and decision
+ *  models, cut, changed and linked by the server, and counts those models' calls */
 import { GOING_ANSWER_WORD_MAX } from "@legion/contracts";
 
 import { getGoingCapability, patchIssue } from "./api";
