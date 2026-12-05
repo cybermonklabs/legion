@@ -1,3 +1,6 @@
+/** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
+ *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
+ *  page */
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { firstDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";

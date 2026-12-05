@@ -90,6 +90,9 @@
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
+ *
+ * @stack real it measures the reads and waves of a cold landing against the real server, whose
+ * answers decide when each read can start, which a recording cannot answer for
  */
 import { once } from "node:events";
 

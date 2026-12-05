@@ -1,4 +1,4 @@
-/**
+/** @stack real
  * The Inbox page on a phone (`PhoneInboxBar`, `PhoneReadingView`): how much of the screen the
  * list and an opened item give to their words, what holds still, and how the page's one bar and
  * an item's one strip reach every control by touch and by key. Each row runs at a phone's whole

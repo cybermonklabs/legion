@@ -24,6 +24,9 @@
  * (`e2e/landing-waves.ts`). The skeleton is the route's fallback (`IssuePageFallback` in
  * `web/src/app.tsx`), the `aria-busy` block that stands in `#main-content` while a page's code
  * loads.
+ *
+ * @stack real it holds the real server's landing until the page's chunks have arrived and reads
+ * what the page draws from that answer, which a recording cannot time
  */
 import type { Page, Request } from "@playwright/test";
 

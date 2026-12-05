@@ -1,3 +1,4 @@
+/** @stack real live delivery of writes made after the page loaded */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";

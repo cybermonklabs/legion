@@ -1,9 +1,14 @@
-import { documentFromJSON } from "@legion/proof-editor/document-json";
+import {
+  DISPLAY_HIGHLIGHT_MARK,
+  DOMSerializer,
+  documentFromJSON,
+  type RenderSpecWithAttrs,
+  Schema,
+} from "@legion/proof-editor/display";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
-import { DOMSerializer, Schema } from "prosemirror-model";
 
-import type { MarkdownEngine, RenderSpecWithAttrs } from "./markdown-engine";
-import type { DocumentJSON } from "./markdown-parse.worker";
+import type { MarkdownEngine } from "./markdown-engine";
 import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE, SEARCH_HIGHLIGHT_MARK } from "./search-highlight";
 

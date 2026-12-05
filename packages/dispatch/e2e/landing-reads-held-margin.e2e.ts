@@ -57,6 +57,9 @@
  * margin with the name of the issue they cite, beside a block of the document's editor
  * (`namedInMargin`), timed on the page's own clock from the landing's answer (the `responseEnd` of
  * its resource timing) to the first frame that draws both.
+ *
+ * @stack real it holds the margin's chunk and the real server's landing and times the reads and
+ * the content against the server's answers, which a recording cannot answer for
  */
 import {
   createArtifactAsk,

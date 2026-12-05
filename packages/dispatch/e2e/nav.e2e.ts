@@ -1,3 +1,5 @@
+/** @stack real the sidebar's badges are counts the server computes over the issues and asks the row
+ *  seeds, and the row asserts the exact set of requests the page makes of that server */
 import { createAsk, createIssue, createProject } from "./api";
 import { isLanding, LANDING_PATH } from "./landing";
 import { expect, test } from "./test";

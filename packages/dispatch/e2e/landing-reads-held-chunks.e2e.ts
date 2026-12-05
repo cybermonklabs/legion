@@ -37,6 +37,9 @@
  * sent that the free load never sent, which is waste. It fails where either list is not empty for
  * any landing, and first where it drove other landings than `PAGES` names. What a READ and a WAVE
  * are is what `e2e/landing-reads.e2e.ts` says they are (`e2e/landing-waves.ts`).
+ *
+ * @stack real it loads each cold landing free and with its lazy chunks held against the real
+ * server, whose answers decide when each read can start, which a recording cannot answer for
  */
 import { once } from "node:events";
 

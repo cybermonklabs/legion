@@ -1,3 +1,5 @@
+/** @stack real each form of a key is resolved by the server, and the row reads the rows it
+ *  answers */
 import { createIssue, createProject } from "./api";
 import { pressOnceTheShellListens } from "./keyboard";
 import { setNextIssueNumber } from "./seed";

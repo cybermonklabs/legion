@@ -38,6 +38,9 @@
  * link to the cited spec drawn with the issue's title, each link to a block or an ask drawn with
  * its name rather than the address written, or the document's first block beside each margin
  * item drawn with the names the names read gives it.
+ *
+ * @stack real it holds the Markdown engine's chunk and measures the reads and waves of cold
+ * landings against the real server, which a recording cannot answer for
  */
 import type { Locator, Page } from "@playwright/test";
 

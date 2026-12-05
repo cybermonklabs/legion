@@ -77,7 +77,10 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
  *  its key and its freshness, for the card and for a host that starts it before the card mounts:
  *  the Inbox's column, whose decision block draws the card only once the editor has drawn the
  *  block. `human` is whether the sign-in read says the principal is a user (`useIsHuman`). */
-export function askSubscribersQuery(owner: AskOwner, human: boolean) {
+export function askSubscribersQuery(
+  owner: AskOwner,
+  human: boolean
+): ReturnType<typeof ownerSubscribersQuery> & { enabled: boolean; staleTime: number } {
   const subscription = ownerSubscription(owner);
   // Same key as the issue header (`IssueHeader`) and the project document page
   // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each

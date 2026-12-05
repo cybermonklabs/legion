@@ -1,3 +1,4 @@
+/** @stack real document landings need the live room and server-settled anchored marks */
 import {
   createArtifactComment,
   createAsk,
@@ -393,7 +394,7 @@ test("a document link followed while the page before it is still downloading its
     // and the held one is a download of the document itself, which the load event waits for.
     // Waiting for `load` here would mean waiting for the very request this row holds. The row
     // waits for that request instead, which is what says the page is downloading its document.
-    const transportCode = await holdFirstRequest(page, /\/assets\/yjs-[^/]+\.js$/u);
+    const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
     await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`, {
       waitUntil: "commit",
     });

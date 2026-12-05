@@ -1,13 +1,14 @@
-/** What the application shell draws when its own assets fail to download, and what it reserves
+/** @stack stub
+ *  What the application shell draws when its own assets fail to download, and what it reserves
  *  for the rails beside a route.
  *
  *  Every row here is about the page: a chunk the browser could not download, the viewer read the
  *  row itself refuses, a sidebar taller than the viewport, the gutter a route with no margin
  *  takes. None of it is a claim about what the server computes, so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). Three of
- *  them run with no recording at all, and take no `scene`: their page never reaches the API,
- *  because the row answers every read the page makes for its viewer, or the entry chunk never
- *  loads.
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  Three of them run with no recording at all, and take no `scene`: their page never reaches the
+ *  API, because the row answers every read the page makes for its viewer, or the entry chunk
+ *  never loads.
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */

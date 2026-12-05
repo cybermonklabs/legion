@@ -1,7 +1,7 @@
 import { type ComponentType, lazy, type ReactNode, useState } from "react";
 
 /** A module as `lazy` takes it: the component is its default export. */
-interface ComponentModule<P> {
+export interface ComponentModule<P> {
   readonly default: ComponentType<P>;
 }
 
