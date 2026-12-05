@@ -54,6 +54,12 @@ func codeSource(info *types.Info, x ast.Expr) (copiedCode, token.Pos) {
 	if r, ok := providerStatusField(info, x); ok {
 		return copiedCode{"provider", r.name}, r.pos
 	}
+	if r, ok := httpStatusField(info, x); ok {
+		return copiedCode{"HTTP", r.name}, r.pos
+	}
+	if r, ok := dispatchCodeField(info, x); ok {
+		return copiedCode{"Dispatch", r.name}, r.pos
+	}
 	return copiedCode{}, token.NoPos
 }
 

@@ -13,6 +13,12 @@ func TestPolicyCatchAllRulesCloseTheirRows(t *testing.T) {
 	checkClosingRules(t, envoyPublishRows[:])
 	checkClosingRules(t, envoyStateRows[:])
 	checkClosingRules(t, envoyStatusRows[:])
+	checkClosingRules(t, dispatchRows[:])
+	checkClosingRules(t, githubRows[:])
+	checkClosingRules(t, brokerRows[:])
+	checkClosingRules(t, brokerTradeRows[:])
+	checkClosingRules(t, bucketRows[:])
+	checkClosingRules(t, daemonAPIRows[:])
 }
 
 func checkClosingRules[T any](t *testing.T, rows []ruleRow[T]) {

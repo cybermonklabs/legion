@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1111,6 +1112,9 @@ func (s *server) cachedIssueReader(operation string) issueReader {
 func (s *server) listedIssues(ctx context.Context) (map[string]dispatch.IssueSummary, error) {
 	summaries, err := s.dispatch.ListIssues(ctx, s.dispatchProject, nil)
 	if err != nil {
+		if s.tellRefusal != nil {
+			s.tellRefusal(ctx, s.dispatchProject, fault.Dispatch(fault.DispatchReach, err))
+		}
 		return nil, err
 	}
 	listed := make(map[string]dispatch.IssueSummary, len(summaries))
@@ -2217,8 +2221,7 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 	from := read.Status
 	for range statusWriteAttempts {
 		written, err := write(ctx, read)
-		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+		if err == nil || fault.Dispatch(fault.DispatchStatusAt, err).Class != fault.CallerFault {
 			return written, read, err
 		}
 		reread, err := s.dispatch.IssueRow(ctx, read.Key)
@@ -2355,8 +2358,7 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 	for i, child := range children {
 		named[i] = fmt.Sprintf("%s (%s, %s)", child.Key, child.Project, child.Status)
 	}
-	var refusal *dispatch.Error
-	if errors.As(cause, &refusal) && refusal.Code == dispatch.ParentStatusConflict {
+	if fault.Dispatch(fault.DispatchChildStatusRefusal, cause).Code == fault.DispatchParentStatusConflict {
 		return fmt.Sprintf("%s is not %s while these Dispatch children of it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
 			"A parent is %s after its children; a child of another project is run by that project's daemon, and its own architect or a person moves it. "+
 			"%s once each one is done",

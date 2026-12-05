@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
@@ -134,7 +135,7 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	switch {
 	case errors.As(err, &refusal):
 		s.log.Warn(statusWriteNotLanded, append(named, "code", refusal.Code, "error", refusal.Message)...)
-		if refusal.Code == "ISSUE_CHANGED" {
+		if fault.Dispatch(fault.DispatchStatusAt, err).Class == fault.CallerFault {
 			return notWritten(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
 		}
 		return notWritten(http.StatusBadGateway, refusal.Code, fmt.Sprintf("Dispatch refused the status write of %s to %s: %s", reading.Key, status, refusal.Message))

@@ -160,9 +160,10 @@ func TestARatingOnARecordOfAnotherKindEndsWithAWarning(t *testing.T) {
 		Message: "rating is the rating a retro gives its plan, and step " + retroRecordID + " is a run of kind step"}
 	rig := newStepRecordRigOf(t, ratingRecordOf(), answersInTurn(refusal))
 	rig.run()
-	if left := rig.left(); left != 0 {
-		t.Fatalf("rows left after Dispatch refused the rating = %d, want none", left)
+	if left := rig.left(); left != 1 {
+		t.Fatalf("rows left after Dispatch refused the rating = %d, want only its notice", left)
 	}
+	checkQueuedBoundaryNotices(t, rig.pool, stepIssue, "publish_step_record", refusal.Code)
 	if puts := rig.client.received(); len(puts) != 1 {
 		t.Fatalf("PUTs of the rating = %d, want the one Dispatch refused", len(puts))
 	}
@@ -188,9 +189,10 @@ func TestAPlanRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newStepRecordRigOf(t, planRecordOf(), answersInTurn(tc.err))
 			rig.run()
-			if left := rig.left(); left != 0 {
-				t.Fatalf("rows left after Dispatch refused the plan = %d, want none", left)
+			if left := rig.left(); left != 1 {
+				t.Fatalf("rows left after Dispatch refused the plan = %d, want only its notice", left)
 			}
+			checkQueuedBoundaryNotices(t, rig.pool, stepIssue, "publish_plan_record", tc.err.Code)
 			if plans := rig.client.receivedPlans(); len(plans) != 1 {
 				t.Fatalf("PUTs of the plan = %d, want the one Dispatch refused", len(plans))
 			}
