@@ -71,7 +71,6 @@ import { presetPath } from "./issue-address";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
-import { PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -83,6 +82,7 @@ import {
   STATE_LINES,
   sentenceCase,
 } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
@@ -1327,7 +1327,8 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     await held.promise;
     const resolved = { ...suggested, resolved: true };
     comments = [resolved];
-    return resolved;
+    // A resolve also answers the thread's resolution before its write (`previous`).
+    return { ...resolved, previous: { resolved: false, resolved_at: null, resolved_by: null } };
   });
   const acceptComment = spyOn(api, "acceptComment").mockImplementation(async () => {
     const accepted = {
@@ -1433,7 +1434,7 @@ test("a keyboard Resolve keeps the focus on its control while its write is out a
     await held.promise;
     const resolved = { ...open, resolved: true };
     comments = [resolved];
-    return resolved;
+    return { ...resolved, previous: { resolved: false, resolved_at: null, resolved_by: null } };
   });
   const client = readsHeld();
   client.setQueryData(["comments", KEY], comments);

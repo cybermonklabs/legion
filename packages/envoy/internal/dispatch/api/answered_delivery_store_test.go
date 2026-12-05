@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // failingSendListener is an Envoy listener whose registry holds each of sessions live and whose
@@ -46,7 +47,7 @@ func failingSendListener(t *testing.T, sessions ...string) string {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server.URL
 }
 

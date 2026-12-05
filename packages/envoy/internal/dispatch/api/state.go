@@ -158,6 +158,9 @@ func (s *server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 	if event, err = s.appendEvent(ctx, tx, event); err != nil {
 		return userIssueState{}, err
 	}
+	// A command-bar call's landing records the state this write left beside it, so a second
+	// try of the call answers it (goingRecordAnswer).
+	goingRecordAnswer(ctx, http.StatusOK, func() any { return value })
 	if err := tx.Commit(ctx); err != nil {
 		return userIssueState{}, err
 	}

@@ -6,7 +6,6 @@ import type { Locator, Page } from "@playwright/test";
 import type { Actor, IssueDecisions } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   CONTROL_LABELS,
   GLYPH_TOKENS,
@@ -14,6 +13,7 @@ import {
   NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { setLiveSessions } from "./agents";
 import { createComment, deleteComment, getAsk, getIssue, listComments } from "./api";

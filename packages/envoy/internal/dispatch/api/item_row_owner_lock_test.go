@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -531,7 +532,7 @@ func recordingSessionListener(t *testing.T, capabilities ...string) (listener *h
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	return listener, func() []listenedFrame {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1077,7 +1078,7 @@ func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	// close waits for every connection in use to come back, which a writer a failed row left held
 	// never does, so it runs through the shared wait and fails naming the pool rather than hanging
 	// the binary to its timeout.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
 			callStore.Pool.Close)
 	})
@@ -1104,7 +1105,7 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	})
 	// Registered after the store's close and so run before it, cleanups running last registered
 	// first, which leaves the service its connection while it shuts down.
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown the command's document service: %v", err)
 		}

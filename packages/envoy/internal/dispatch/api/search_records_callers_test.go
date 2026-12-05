@@ -101,8 +101,12 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	}
 	served.detached.wait()
 	full := oneSearchRecord(t, database, "source = $1 and not keywords_only", searchorigin.AnswererSource)
-	keyword := oneSearchRecord(t, database, "source = $1 and keywords_only", searchorigin.AnswererSource)
+	// The run's exact-name lookup of the question's words, keywords alone (goingNamedHit), is the
+	// run's search too.
+	named := oneSearchRecord(t, database, "source = $1 and keywords_only and words = $2", searchorigin.AnswererSource, question)
+	keyword := oneSearchRecord(t, database, "source = $1 and keywords_only and words = $2", searchorigin.AnswererSource, "lighthouse keeper")
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
+	want[named.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", true, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
 	// The 24 hours from the moment the test began, the widest window the route reads, so no search

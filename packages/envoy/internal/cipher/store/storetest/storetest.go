@@ -32,7 +32,8 @@
 //     broker needs a TestMain for its databases, so nothing would wait for a drop left running.
 //   - This harness owns one admin pool per test binary for BROKER_TEST_DATABASE_URL: that login
 //     and database outlive the binary. Calls to testdb.DatabaseOn use direct connections so they
-//     cannot keep a temporary login or admin database open.
+//     cannot keep a temporary login or admin database open. The process's exit closes the pool,
+//     or CloseAdminPool after the run, for a binary that checks for leaked goroutines then.
 //
 // A test binary that -timeout ends leaves the databases of the tests it was running behind
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
@@ -55,6 +56,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,7 +92,12 @@ func rawServerURL(t testing.TB) string {
 	return raw
 }
 
+// adminPoolOpened is set by openAdminPool's one run, the open of the shared admin pool
+// (adminPool), so CloseAdminPool can tell whether a test opened it without opening it itself.
+var adminPoolOpened atomic.Bool
+
 var openAdminPool = sync.OnceValues(func() (*testdb.AdminPool, error) {
+	adminPoolOpened.Store(true)
 	return testdb.OpenAdminPool(os.Getenv(DatabaseURLEnv))
 })
 
@@ -102,6 +109,22 @@ func adminPool(t testing.TB) *testdb.AdminPool {
 		t.Fatalf("open the broker test admin pool: %v", err)
 	}
 	return pool
+}
+
+// CloseAdminPool closes the admin pool this test binary's tests share (adminPool) when one of
+// them opened it, and does nothing otherwise: it never opens the pool. Call it once, after every
+// database the pool made has been dropped, which is after the run (m.Run, or the Main that wraps
+// it, has returned), since each test drops its own databases in its cleanup; a database asked for
+// after it would find the pool closed. A broker test binary needs no call, since the process's
+// exit closes the pool; a binary that checks for leaked goroutines once its tests end (goleak)
+// calls it before the check, since the pool's background health check is one such goroutine.
+func CloseAdminPool() {
+	if !adminPoolOpened.Load() {
+		return
+	}
+	if pool, err := openAdminPool(); err == nil {
+		pool.Close()
+	}
 }
 
 // testSchema is the schema the template's tables are migrated into, and every clone's connection

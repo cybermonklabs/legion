@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The sender claim model's search (TestTheMentionSenderClaimModel; comment_mention_claim_model_test.go
@@ -769,7 +770,7 @@ func TestTheMentionSenderClaimModel(t *testing.T) {
 	// handler writing to io.Discard formatted every one first.
 	logs := slog.Default()
 	slog.SetDefault(slog.New(slog.DiscardHandler))
-	t.Cleanup(func() { slog.SetDefault(logs) })
+	testcleanup.Add(t, func() { slog.SetDefault(logs) })
 	type modelRun struct {
 		v       cmVariant
 		periods int

@@ -17,6 +17,14 @@ import (
 
 var deployProgram = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
+// deployAhead is how far past now a deploy's deployed_at may be, and deployAheadRefusal the words
+// a later one is refused in: by the route (createDeploy) and by the bar's rule for its call
+// (goingDeployProblem), which refuses one as the route does.
+const (
+	deployAhead        = 5 * time.Minute
+	deployAheadRefusal = "deployed_at must not be more than five minutes in the future"
+)
+
 type deployInput struct {
 	Repo       string     `json:"repo" required:"true"`
 	Program    string     `json:"program" required:"true"`
@@ -131,8 +139,8 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	if input.DeployedAt != nil {
 		deployedAt = input.DeployedAt.UTC()
 	}
-	if deployedAt.After(now.Add(5 * time.Minute)) {
-		return model.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
+	if deployedAt.After(now.Add(deployAhead)) {
+		return model.Deploy{}, false, errorf(apicode.DeployInput, deployAheadRefusal)
 	}
 	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {

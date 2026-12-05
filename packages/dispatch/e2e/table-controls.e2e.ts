@@ -78,6 +78,7 @@ import {
   setSignIns,
 } from "./fake-broker-helpers";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { decided, scriptDecision } from "./fake-models-helpers";
 import {
   barAction,
   chooseShow,
@@ -95,6 +96,8 @@ import {
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
+import { lineOnTop } from "./going-locators";
+import { usesFakeModels } from "./harness-models";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -2512,7 +2515,9 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   const seed = await seedKeptSearch();
   const bar = page.getByRole("dialog", { name: "Search" });
   const box = bar.getByRole("combobox", { name: "Search" });
-  const scope = bar.getByTestId("search-scope");
+  // Spec R2: what the bar acts on is the chip under its row of controls, whose title says it in
+  // full.
+  const scope = bar.getByTestId("going-box-chip");
   // Four issues, and the project document, which is grouped under its own name.
   const harbour = [
     "CORE-1: Harbour rollout",
@@ -2635,31 +2640,44 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   await expect(box, "the ArrowDown key").not.toHaveAttribute("aria-activedescendant", first ?? "");
   await page.keyboard.press("ArrowUp");
   await expect(box, "the ArrowUp key").toHaveAttribute("aria-activedescendant", first ?? "");
+  // Spec R2: with a decision model the line on top is the list's first row, so in the models
+  // lane the arrows came back to the line Ask, and one more ArrowDown puts the highlight on the
+  // first hit for Enter to open.
+  if (usesFakeModels) await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(bar, "the Enter key").toHaveCount(0);
   await expect(page, "the Enter key").toHaveURL(/\/(issues|projects)\//);
 
   // Over an issue: the page's actions on an empty box, Backspace widening the scope from the
-  // issue to its project, and the new issue the bar offers words nothing holds, which it files
-  // in the page's project.
+  // issue to its project, and the way the bar files words nothing holds, in the page's project.
   await page.goto(`/issues/${seed.rollout}`);
   await expect(page.getByTestId("issue-header")).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press(`${await modKey(page)}+k`);
-  await expect(scope).toHaveText(new RegExp(`Acting on ${seed.rollout}`));
+  // Spec R2: the chip under the bar's row of controls names what the bar acts on, and its title
+  // says it in full.
+  await expect(scope).toHaveAttribute("title", new RegExp(`Acting on ${seed.rollout}`));
   await expect(
     bar.getByRole("group", { name: "Actions" }).getByRole("option"),
     "the Actions group"
   ).not.toHaveCount(0);
   await page.keyboard.press("Backspace");
-  await expect(scope, "the Backspace key").toHaveText(/Acting on the project CORE/);
+  // Spec R2: the chip's title, as above.
+  await expect(scope, "the Backspace key").toHaveAttribute("title", /Acting on the project CORE/);
+  // Spec R2: with a decision model, the line on top's "File as a new issue" is how the bar files
+  // words nothing holds, and it replaces the New issue group; with none, in the default lane,
+  // the bar keeps main's New issue group below the hits.
+  if (usesFakeModels) await scriptDecision({ default: decided("dispatch_issue", 0.99) });
   await box.fill("zebrafish");
-  await expect(
-    bar.getByRole("group", { name: "New issue" }).getByRole("option", {
-      name: /Make a new issue from .zebrafish./,
-    }),
-    "the New issue group"
-  ).toHaveCount(1);
+  const newIssue = bar.getByRole("group", { name: "New issue" }).getByRole("option", {
+    name: /Make a new issue from .zebrafish./,
+  });
+  if (usesFakeModels) {
+    await expect(lineOnTop(page), "the line on top").toContainText("File as a new issue in CORE");
+    await expect(newIssue, "the New issue group").toHaveCount(0);
+  } else {
+    await expect(newIssue, "the New issue group").toHaveCount(1);
+  }
   await page.keyboard.press("Escape");
 
   // Tab narrows it to the block the writing cursor is in.
@@ -2668,10 +2686,11 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   await placeCaret(page, "after", "sextant");
   await expect(documentEditor(page)).toBeFocused();
   await page.keyboard.press(`${await modKey(page)}+k`);
-  await expect(scope).toHaveText(/Harbour notes/);
+  // Spec R2: the chip's title, as above.
+  await expect(scope).toHaveAttribute("title", /Harbour notes/);
   await expect(box).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(scope, "the Tab key").toHaveText(/The sextant sights the horizon/);
+  await expect(scope, "the Tab key").toHaveAttribute("title", /The sextant sights the horizon/);
   await page.keyboard.press("Escape");
 
   // The recent items, kept in the browser and listed again after a reload.

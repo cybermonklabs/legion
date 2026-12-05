@@ -122,9 +122,12 @@ const multiprocessProjects = [
 const readersPlaceRows =
   /a long message arriving above the reader|a reader who scrolls while a long body|Jump to latest keeps a newest long turn/;
 
-// Matches `visual.e2e.ts` so non-visual projects ignore it and avoid duplicate configurations
-// that `row-configurations.test.ts` refuses (e2e/README.md, "The Playwright configuration").
+// Matches `visual.e2e.ts` and `going-bar.visual.e2e.ts` so non-visual projects ignore them and
+// avoid duplicate configurations that `row-configurations.test.ts` refuses (e2e/README.md, "The
+// Playwright configuration").
 const visualSpecs = /visual\.e2e\.ts$/;
+const pageVisualSpec = /\/visual\.e2e\.ts$/;
+const barVisualSpec = /\/going-bar\.visual\.e2e\.ts$/;
 
 // Groups projects that scale across all `--workers` without conflicting with single-worker
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
@@ -299,7 +302,7 @@ const VISUAL_CAPTURE = { args: ["--disable-partial-raster"] };
 const visualProjects = [
   {
     name: "visual",
-    testMatch: visualSpecs,
+    testMatch: pageVisualSpec,
     grepInvert: phoneRowTagged,
     // Stores committed baselines under `e2e/__screenshots__/<project>` without `{platform}`
     // because all shots come from one Linux image (e2e/README.md, "The Playwright configuration").
@@ -314,13 +317,33 @@ const visualProjects = [
   },
   {
     name: "visual-phone",
-    testMatch: visualSpecs,
+    testMatch: pageVisualSpec,
     grep: phoneRowTagged,
     snapshotPathTemplate: "{testDir}/__screenshots__/{projectName}/{arg}{ext}",
     use: {
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
       launchOptions: VISUAL_CAPTURE,
+    },
+    workers: 1,
+    retries: 0,
+  },
+  // Last of the three, and it must stay last: its rows write the states they compare - a run, a
+  // plan applied and undone, a filed issue - into the one seed every visual row shares, with no
+  // guard on their pages, so every page row must draw before the first of them. The visual run's
+  // one worker takes the projects in this order; e2e/__tests__/visual-run-order.test.ts fails
+  // when this project is not the last it takes, or when the run has more than one worker.
+  {
+    name: "visual-bar",
+    testMatch: barVisualSpec,
+    snapshotPathTemplate: "{testDir}/__screenshots__/{projectName}/{arg}{ext}",
+    use: {
+      ...devices["Desktop Chrome"],
+      colorScheme: "light" as const,
+      locale: "en-US",
+      reducedMotion: "reduce" as const,
+      timezoneId: "UTC",
+      viewport: { height: 900, width: 1440 },
     },
     workers: 1,
     retries: 0,
@@ -422,7 +445,7 @@ export default defineConfig({
           ...parallelProjects,
           ...aloneProjects,
           ...busProjects,
-          // Declares both visual projects on every run so `row-configurations.test.ts` checks
+          // Declares the three visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,
           ...(stub.declared ? stubProjects : []),

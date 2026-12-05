@@ -514,6 +514,53 @@ export function setNewIssueSettings(
   );
 }
 
+/** `GET /api/v1/going/capability`: what the command bar can do on this stack - the answering
+ *  model, the deciding model, and the session and label a new issue is filed under. */
+export function getGoingCapability(options: ApiOptions = {}) {
+  return get("/api/v1/going/capability", {}, options);
+}
+
+/** `POST /api/v1/going/requests`, then `GET /api/v1/going/requests/{id}/stream` read to its end:
+ *  one short answer to `words`, asked as the bar's pause asks it. It resolves with the stream's
+ *  text once the server has written its end or error frame. */
+export async function askGoingAndRead(words: string, options: ApiOptions = {}): Promise<string> {
+  const asked = await post("/api/v1/going/requests", { body: { words } }, options);
+  const headers = await userHeaders(options.login, options.process);
+  if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
+  const response = await fetch(
+    new URL(
+      routeUrl("/api/v1/going/requests/{id}/stream", { id: asked.id }),
+      options.baseUrl ?? baseUrl
+    ),
+    { headers }
+  );
+  if (!response.ok) {
+    throw new Error(
+      `GET the stream of the going request ${asked.id} failed: ${response.status} ${await response.text()}`
+    );
+  }
+  return response.text();
+}
+
+/** `GET /api/v1/me/going-runs`: the caller's own command-bar runs, newest first, each with every
+ *  part its record keeps. */
+export function listMyGoingRuns(
+  query: Query<"/api/v1/me/going-runs", "get"> = {},
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/me/going-runs", { query }, options);
+}
+
+/** `GET /api/v1/me/going/settings`: the caller's own command-bar setting (`mode`). */
+export function getMyGoingSettings(options: ApiOptions = {}) {
+  return get("/api/v1/me/going/settings", {}, options);
+}
+
+/** `GET /api/v1/projects/{key}/artifacts`: the project's documents. */
+export function listProjectArtifacts(project: string, options: ApiOptions = {}) {
+  return get("/api/v1/projects/{key}/artifacts", { params: { key: project } }, options);
+}
+
 /** `GET /api/v1/issues/{key}/coverage`: what each requirement of the issue's spec lacks. */
 export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/coverage", { params: { key: issue } }, options);

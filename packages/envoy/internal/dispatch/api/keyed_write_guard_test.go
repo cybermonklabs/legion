@@ -54,6 +54,20 @@ var keyedWriteGuardStops = map[string]string{
 	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the
 	// same rows; a failure is only logged, and the result is never undone for it.
 	"api.server.readThroughPullRequests": "stores what GitHub says about a commit's pull requests, after the result marked its key",
+	// A command-bar run's call or undo calls the route table in-process (going_writes.go): each
+	// request it makes is served by a route of the table, which this guard holds to its own rule
+	// as it holds every route, and resolves its caller as every request does (optionalActor
+	// above). Its context carries no Idempotency-Key claim and no commit step of the request that
+	// called it; a request that carries a landing takes the step that records the landing in its
+	// route's own transaction (goingLandingStep).
+	"api.goingInProcess.Do": "serves one request of the route table in-process, each route of which this guard holds on its own",
+	// A command-bar run read back - the run a POST of /api/v1/going/runs records, or the one a
+	// stop reads after it - decides its calls' undo over the catalogue (scanGoingRun,
+	// goingRunCatalogue), which it builds once from the route table (server.routes). The table
+	// names each route's handler and keyed replay, replayComment among them, and runs none, so
+	// building it writes nothing: a replay runs only on a repeat under its own route's key
+	// (keyedWrites), never under the request that read the run.
+	"api.BuildGoingCatalogue": "builds the catalogue from the route table, which names each route's handler and replay and runs none",
 	// A document's newest version at a cut, read in one batch of one or two selects on the bare pool
 	// (versionAtTheCut), only where the context carries a cut: by the text read (documentText),
 	// which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2 uploads share through

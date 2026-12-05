@@ -95,6 +95,8 @@ function describe(
       return "kept a decision";
     case "priority.updated":
       return `${event.payload.change} priority ${event.payload.id}`;
+    case "going_plan.updated":
+      return "updated a command-bar plan";
     case "project.access_changed":
       return `changed access: ${event.payload.change.replace("_", " ")}`;
     case "project.controller_changed":

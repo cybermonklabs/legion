@@ -1,0 +1,67 @@
+package agentloop
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/agentloop/anthropicsdk"
+	"github.com/sjawhar/envoy/agentloop/responsessdk"
+)
+
+// init registers, for every test of the package, the SDKs agentloop/protocols registers for a
+// binary. The package's own tests cannot import agentloop/protocols, which imports agentloop, so
+// they register the two packages it registers, which import no part of agentloop.
+func init() {
+	UseAnthropic(anthropicsdk.SDK{})
+	UseResponses(responsessdk.SDK{})
+}
+
+// A request on a protocol whose SDK no package registered is an error naming the protocol and
+// agentloop/protocols, the package that registers it, and nothing reaches the endpoint: Run
+// refuses it before it converts a message. Control: openai-chat, which runs on neither SDK, runs
+// in the same binary, and its call reaches the endpoint.
+//
+// Not parallel, nor are its rows: it takes out the SDKs init registered and puts them back when
+// it ends, and every other row on anthropic-messages, azure-anthropic or openai-responses needs
+// them. go test starts the body of a test that calls t.Parallel only once every test that does
+// not has returned, so none of those rows runs beside it.
+func TestARequestOnAProtocolWhoseSDKNoPackageRegisteredIsRefused(t *testing.T) {
+	anthropic, responses := anthropicUsed.Load(), responsesUsed.Load()
+	t.Cleanup(func() {
+		anthropicUsed.Store(anthropic)
+		responsesUsed.Store(responses)
+	})
+	anthropicUsed.Store(nil)
+	responsesUsed.Store(nil)
+
+	s := newStandIn(t)
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic, OpenAIResponses} {
+		t.Run(string(kind), func(t *testing.T) {
+			f := newFixture(t, s, kind, 1)
+			result, err := Run(context.Background(), f.req)
+			if err == nil || !strings.Contains(err.Error(), "links no SDK for the "+string(kind)+" protocol") ||
+				!strings.Contains(err.Error(), "github.com/sjawhar/envoy/agentloop/protocols") {
+				t.Fatalf("Run answered %+v, %v; want the error naming %s and agentloop/protocols", result, err, kind)
+			}
+			if !reflect.DeepEqual(result, Result{}) {
+				t.Errorf("the result is %+v, want nothing", result)
+			}
+		})
+	}
+	if n := len(s.attempts()); n != 0 {
+		t.Errorf("%d requests reached the endpoint, want none", n)
+	}
+
+	t.Run("control: openai-chat", func(t *testing.T) {
+		chat := newStandIn(t)
+		f := newFixture(t, chat, OpenAIChat, 1)
+		if _, err := Run(context.Background(), f.req); err != nil {
+			t.Fatalf("the openai-chat run was refused: %v", err)
+		}
+		if n := len(chat.attempts()); n != 1 {
+			t.Errorf("%d requests reached the endpoint, want the run's one call", n)
+		}
+	})
+}

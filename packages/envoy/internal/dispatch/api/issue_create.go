@@ -71,7 +71,10 @@ type createIssueInput struct {
 	Components json.RawMessage `json:"components"`
 	Repo       json.RawMessage `json:"repo"`
 	DueDate    json.RawMessage `json:"due_date"`
-	Actor      *model.Actor    `json:"actor"`
+	// Route is the route the new issue takes, role:<name> or session:<id>, held to the rule an
+	// update's route is (checkIssueRoute); none, or one written empty, leaves it with none.
+	Route *string      `json:"route"`
+	Actor *model.Actor `json:"actor"`
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
@@ -263,6 +266,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	repo = s.renamedRepo(repo)
+	if err := checkIssueRoute(input.Route); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var route *string
+	if input.Route != nil && *input.Route != "" {
+		route = input.Route
+	}
 	dueDate, _, err := parseIssueDueDate(input.DueDate)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -573,9 +584,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
+			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, route, due_date)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, route, dueDate)
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -684,6 +695,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
+	// The issue this create made, handed to the command bar's landing of this request, which
+	// records it in this transaction (goingRecordAnswer).
+	goingRecordAnswer(r.Context(), http.StatusCreated, func() any { return issue })
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -848,8 +862,11 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds
-// with that issue. Nothing was created, so no related-item check is made, and the result says so
-// (and the check is recorded as not made, reason already_exists).
+// with that issue, 200 where a create that made its issue answers 201: before the create where the
+// reference already resolves, and from the create's own transaction where another create of the
+// reference committed first (its external link's unique violation). Nothing was created, so no
+// related-item check is made, and the result says so (and the check is recorded as not made,
+// reason already_exists).
 func (s *server) respondWithExistingExternalIssue(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -879,6 +896,9 @@ func (s *server) respondWithExistingExternalIssue(
 	advice := s.writeAdvice(
 		r.Context(), adviceReadTx, routeName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
+	// The issue the create names, which it made nothing of, handed to the command bar's landing of
+	// this request, which records it with whatever the request goes on to commit (goingRecordAnswer).
+	goingRecordAnswer(r.Context(), http.StatusOK, func() any { return existing })
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

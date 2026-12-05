@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1071,15 +1072,15 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 			t.Errorf("release advice lock: %v", err)
 		}
 	})
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey); err != nil {
 		t.Fatalf("hold advice lock: %v", err)
 	}
 	stopRelease := context.AfterFunc(ctx, release)
-	t.Cleanup(func() { stopRelease() })
+	testcleanup.Add(t, func() { stopRelease() })
 
 	var reached atomic.Bool
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if !reached.Load() {
 			t.Errorf("the %s advice read never reached the held lock", query)
 		}

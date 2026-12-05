@@ -222,7 +222,9 @@ export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
  * control, the last three of which also return focus to the anchor, or a dialog opening over it.
  * Opening moves focus to the panel's first control that takes it, by the rule its edges and every
  * dialog's trap follow (`focusableIn`), else to the panel itself, unless the host opens it
- * without (`focusOnOpen`).
+ * without (`focusOnOpen`). An anchor that stands in a taller row may name that row
+ * (`clearOf`): the panel then stands clear of the row above or below as well, so it covers
+ * nothing beside the anchor.
  *
  * A cut panel is never cut below its least height (`leastHeight`): the shared list's text box,
  * one option and its Clear foot. Where the roomier side has less room than that, the panel takes
@@ -272,6 +274,7 @@ export function AnchoredPanel({
   anchorRef,
   children,
   className,
+  clearOf,
   focusOnOpen = true,
   id,
   label,
@@ -290,6 +293,11 @@ export function AnchoredPanel({
   /** The panel's accessible name, for a panel that names itself. */
   label?: string;
   onDismiss: (how: PanelDismissal) => void;
+  /** The row around the anchor that the panel stands clear of too, above or below it, for an
+   *  anchor that stands in a taller row: the command bar's mode button, whose box beside it the
+   *  panel would otherwise cover at a corner. The panel still lines up with the anchor's own
+   *  left or right edge. */
+  clearOf?: () => Element | null;
   /** The browser's scroll anchoring of the panel box itself. Defaults to the browser's own. */
   overflowAnchor?: CSSProperties["overflowAnchor"];
   role?: "dialog";
@@ -390,11 +398,12 @@ export function AnchoredPanel({
         : 200;
       // Under the anchor where it fits, else over it where it fits there, else on the side with
       // more room and cut to that room, though never below `floor` - never over the anchor
-      // itself, so the control that opened a panel is always there to press again and close it:
-      // a list low in a filter panel, or a filter panel under a trigger low on a phone, goes up
-      // rather than over it. `short` is how far `floor` runs past that room: past the window's
-      // bottom margin as a count over 0, past its top margin as one under 0.
-      const placed = (at: DOMRect, floor: number): { short: number; spot: Placement } => {
+      // itself, nor over the row around it the host names (`clearOf`), so the control that opened
+      // a panel is always there to press again and close it: a list low in a filter panel, or a
+      // filter panel under a trigger low on a phone, goes up rather than over it. `short` is how
+      // far `floor` runs past that room: past the window's bottom margin as a count over 0, past
+      // its top margin as one under 0.
+      const placed = (at: Span, floor: number): { short: number; spot: Placement } => {
         const below = window.innerHeight - 8 - (at.bottom + 4);
         const above = at.top - 4 - 8;
         if (height <= below) return { short: 0, spot: { left, top: Math.max(8, at.bottom + 4) } };
@@ -408,7 +417,16 @@ export function AnchoredPanel({
         const maxHeight = Math.max(above, floor);
         return { short: above - maxHeight, spot: { left, maxHeight, top: at.top - 4 - maxHeight } };
       };
-      let next = placed(box, Number.NEGATIVE_INFINITY).spot;
+      // What the panel stands clear of above and below: the anchor, and the row around it where
+      // the host names one (`clearOf`).
+      const clearSpan = (at: DOMRect): Span => {
+        const row = clearOf?.()?.getBoundingClientRect();
+        return row === undefined
+          ? at
+          : { bottom: Math.max(at.bottom, row.bottom), top: Math.min(at.top, row.top) };
+      };
+      const around = clearSpan(box);
+      let next = placed(around, Number.NEGATIVE_INFINITY).spot;
       // A cut panel is cut no lower than its least height (`leastHeight`), or than all it holds
       // where it holds less. Where the room on its side is less than that, the page scrolls the
       // least that gives the panel that room (`moveAnchor`). Where it cannot scroll so far, the
@@ -419,10 +437,10 @@ export function AnchoredPanel({
       if (panel && next.maxHeight !== undefined && !scrolled.current) {
         const least = Math.min(leastHeight(panel), height);
         let short: number;
-        ({ short, spot: next } = placed(box, least));
+        ({ short, spot: next } = placed(around, least));
         if (short !== 0) {
           moveAnchor(anchor, short);
-          const moved = anchor.getBoundingClientRect();
+          const moved = clearSpan(anchor.getBoundingClientRect());
           ({ short, spot: next } = placed(moved, least));
           if (short !== 0) next = placed(moved, Number.NEGATIVE_INFINITY).spot;
         }

@@ -457,6 +457,12 @@ type routeRow struct {
 	// IDs is what the path's {id} and {block_id} name, which the prefix layer resolves
 	// (resolveIDPrefixes); every route whose pattern carries one names it, and nil means none.
 	IDs *idRoute
+	// DaemonWrites is a route only the Legion daemon writes, whose gate (refuseNonDaemon) answers
+	// every other caller 403 with the route's code before its handler runs (routeDecl.DaemonWrites):
+	// a /api/v1 route's declaration states it, and the /api/v2 row that answers for that route
+	// states the same, so both versions refuse the same callers with the same code. Nil for every
+	// other route.
+	DaemonWrites *daemonWrite
 	// Read is the read class of a GET route (readEntry), at every version it is served in, and the
 	// one the read-only and as_of gates read: a routeRow states it in its own row file, and v1Route
 	// copies a route file's routeDecl.Read into it. Being a field of the route's own declaration is
@@ -580,7 +586,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		IDs: declaration.ID, DaemonWrites: declaration.DaemonWrites, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

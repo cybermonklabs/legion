@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // writeAnswersFixture is a server whose stand-in Envoy listener knows no holder of
@@ -38,7 +39,7 @@ func newWriteAnswersFixture(t *testing.T) writeAnswersFixture {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	return writeAnswersFixture{handler: handler, database: database}
 }

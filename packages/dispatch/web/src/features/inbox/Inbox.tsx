@@ -69,6 +69,7 @@ import { AskHandOn } from "../ask-body/AskHandOn";
 import { declineRefusal } from "../ask-body/DeclineControl";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
+import { WaitingPlans } from "../going/WaitingPlans";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -3497,6 +3498,9 @@ function InboxBody({
       <div hidden={phonePage && bulkBarShown}>{listControls}</div>
       {markAllFailure}
       <CredentialRequestsSection credentials={credentials} />
+      {/* The plans of the person's runs that wait for them, which they approve here, from 768 px
+          up. */}
+      {phonePage ? null : <WaitingPlans />}
     </div>
   );
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back

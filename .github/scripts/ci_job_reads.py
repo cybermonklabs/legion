@@ -778,10 +778,16 @@ CISTORE_MEMORY_STEP = "Memory tests of the CI store"
 CISTORE_MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
 {gotestsum_prefix('dispatch-memory-cistore', verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
+# The memory-group test of c20 (ci-job-dispatch-memory.yaml's dispatch-memory-group job, which
+# its `.github/workflows/ci.yaml#uses:` sends there): one untagged test of ./cmd/dispatch, named
+# by an anchored -run, which is outside the simple form, so the step is pinned whole. envoy-go's
+# unit step compiles the same package and the test skips there.
+MEMORY_GROUP_STEP = "The server ends its agent before the kernel"
+MEMORY_GROUP_SCRIPT = f"{gotestsum_prefix('dispatch-memory-group', verbose=True)} -count=1 -timeout 15m -v -run '^TestTheServerEndsTheAgentBeforeTheKernel$' ./cmd/dispatch"
 DISPATCH_MP_STEP = "Two-process tests of the Dispatch server"
 DISPATCH_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/dispatch)
-{gotestsum_prefix('dispatch-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/dispatch"""
+{gotestsum_prefix('dispatch-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 45m -v -run "$pattern" ./cmd/dispatch"""
 # The two-build job's Go step, which runs only what the twobuild tag adds, as the two above do:
 # envoy-go's unit step runs ./cmd/dispatch's untagged tests, so a run of them here would be a
 # second one. The step is a gate of its own (dispatch_two_builds_go), so the TAG_RUNS entry of
@@ -2302,7 +2308,8 @@ TEXT_CHECK_TESTS = {
         "TestTheDecisionBlockGuardSeesWhatItGuards",
         "TestTheGuardReadsABodyStringOffARequestType"},
     f"{ENVOY}/internal/dispatch/api/event_insert_guard_test.go": {
-        "TestOnlyTheBrokerInsertsEvents"},
+        "TestOnlyTheBrokerInsertsEvents",
+        "TestTheEventInsertGuardSeesAPlantedInserter"},
     f"{ENVOY}/internal/dispatch/api/issue_route_writer_guard_test.go": {
         "TestNoServerPackageImportsTheFixtureWriters",
         "TestOnlyTheIssuePatchWritesTheRoute",
@@ -2735,6 +2742,8 @@ BROWSER_MP_RESOLVE = "Resolve the previous build's commit"
 BROWSER_MP_PREVIOUS = "Build the previous build"
 BROWSER_MP_RETENTION = "Find the retention pair the roll rows need"
 BROWSER_EMBEDDER_SPECS = "Browser-test the bar's two tiers against a counting embedder"
+BROWSER_MODELS_SPECS = "Browser-test the bar's answers and its agent against fake models"
+BROWSER_MODELS_FIREFOX_SPECS = "Browser-test the bar's side place in Firefox against fake models"
 BROWSER_MP_BUILD = "Build the Dispatch server"
 BROWSER_EMBEDDER_BUILD = "Build the Dispatch server for the embedder lane"
 BROWSER_MERGE_STEP = "Merge the legs' blob reports into one report"
@@ -2767,7 +2776,9 @@ BROWSER_SUITE_STEPS = (
     f"{at_browser(BROWSER_SHARD_SPECS)}, {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}, "
     f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)}, "
     f"{at_browser(BROWSER_MP_SPECS, BROWSER_MP)}, {at_browser(BROWSER_MP_SIGNIN, BROWSER_MP)}, "
-    f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)} and "
+    f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)}, "
+    f"{at_browser(BROWSER_MODELS_SPECS, BROWSER_EMBEDDER)}, "
+    f"{at_browser(BROWSER_MODELS_FIREFOX_SPECS, BROWSER_EMBEDDER)} and "
     f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}"
 )
 STALL = "envoy-session-stall"
@@ -3023,6 +3034,11 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} runs it for the retention build "
          f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} rolls over where the given pair lacks a witness"),
         ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/run-server.sh#held_port` holds each stack's server port through it"),
+        (f"{ENVOY}/going/decision_models.json",
+         f"{at_browser(BROWSER_MODELS_SPECS, BROWSER_EMBEDDER)}, {at_browser(BROWSER_MODELS_FIREFOX_SPECS, BROWSER_EMBEDDER)} and the visual-bar rows of "
+         f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)} read it: e2e/visual-run.sh starts its stack with "
+         "the fake models, `packages/dispatch/e2e/run-server.sh#decision_record` hands the server the model it marks chosen, and "
+         "`packages/dispatch/e2e/fake-models-helpers.ts#decisionRecord` reads that model for the rows"),
         (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/run-broker.sh#$e2e_dir/../../envoy/scripts/lib/pg-url.sh` sources it, and `packages/dispatch/e2e/harness-listeners.ts#realBrokerListeners` "
                                            f"starts that script in a one-process run on the fake broker: {at_browser(BROWSER_SHARD_SPECS)} and "
                                            f"{at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}"),

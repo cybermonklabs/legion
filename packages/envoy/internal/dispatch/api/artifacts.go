@@ -95,6 +95,15 @@ type artifactUploadInput struct {
 	// check of the token against the document, so a blank write is never told to name a token
 	// for a write the server would refuse whatever token it named.
 	blank bool
+	// expectNew, expectVersion and expectArtifact are the upload's condition, as the command bar's
+	// in-process caller carries it on the request's context (goingCondition.ExpectNew,
+	// ExpectVersion, ExpectArtifact): whether the upload is a create alone; the artifact the name
+	// must find at its latest version, nil for none; and the id of the document the name must
+	// find, "" for none, which an undo's write back names beside the token its read returned
+	// (precondition).
+	expectNew      bool
+	expectVersion  *goingArtifactVersion
+	expectArtifact string
 	// file reports a multipart upload, whose content is its file part's bytes: a markdown
 	// document's are checked as bytes for U+0000 and for a byte that is not UTF-8
 	// (documentTextRefusal), which a JSON body's content, read as a string, holds neither of.
@@ -122,6 +131,18 @@ func (target artifactTarget) refPrefix() string {
 		return *target.IssueKey
 	}
 	return target.Project
+}
+
+// artifactOwnerText names the owner of target as a refusal names it: issue DEMO-1, project DEMO,
+// or session <id>.
+func artifactOwnerText(target artifactTarget) string {
+	switch {
+	case target.Session != "":
+		return "session " + target.Session
+	case target.IssueKey != nil:
+		return "issue " + *target.IssueKey
+	}
+	return "project " + target.Project
 }
 
 type jsonArtifactUpload struct {
@@ -226,22 +247,26 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 
 // artifactUploadResponse is the body POST /api/v1/issues/{key}/artifacts,
 // POST /api/v1/projects/{key}/artifacts and POST /api/v1/agents/{session_id}/artifacts answer.
+// PreviousVersion is the number of the newest version the upload wrote its next version over, as
+// its transaction found it under the owner's lock - 0 for a document that held none yet - and null
+// where the upload made the artifact.
 type artifactUploadResponse struct {
-	Artifact model.Artifact `json:"artifact"`
-	Version  model.Version  `json:"version"`
+	Artifact        model.Artifact `json:"artifact"`
+	PreviousVersion *int           `json:"previous_version"`
+	Version         model.Version  `json:"version"`
 }
 
 // uploadAnswer is the body an upload answers, built on q - the upload's own transaction - once
 // every write of the upload is made and before it commits (storeArtifact), given the artifact and
-// the version as the upload wrote them: /api/v1's (answerUploadV1) or /api/v2's
-// (uploadArtifactV2). An error it returns rolls the upload back and is answered in place of the
-// body.
-type uploadAnswer func(ctx context.Context, q queryer, artifact model.Artifact, version model.Version) (any, error)
+// the version as the upload wrote them, and the number of the version it wrote that one over (nil
+// where it made the artifact): /api/v1's (answerUploadV1) or /api/v2's (uploadArtifactV2). An
+// error it returns rolls the upload back and is answered in place of the body.
+type uploadAnswer func(ctx context.Context, q queryer, artifact model.Artifact, version model.Version, previousVersion *int) (any, error)
 
 // answerUploadV1 is the body the /api/v1 uploads answer: the artifact with the versions the
-// upload read it with, and the version it wrote. It reads nothing.
-func answerUploadV1(_ context.Context, _ queryer, artifact model.Artifact, version model.Version) (any, error) {
-	return artifactUploadResponse{Artifact: artifact, Version: version}, nil
+// upload read it with, the version it wrote and the one it wrote that over. It reads nothing.
+func answerUploadV1(_ context.Context, _ queryer, artifact model.Artifact, version model.Version, previousVersion *int) (any, error) {
+	return artifactUploadResponse{Artifact: artifact, PreviousVersion: previousVersion, Version: version}, nil
 }
 
 // errMarkdownDocumentTooLarge is the refusal of text longer than maxDocumentMarkdownBytes that an
@@ -325,8 +350,39 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 // of POST /api/v1/{issues,projects}/{key}/artifacts and
 // /api/v1/agents/{session_id}/artifacts (uploadArtifactFor) and their /api/v2 routes
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
-// in the body answer gives.
+// in the body answer gives. It reads the condition the command bar's in-process caller carries
+// first, so the condition holds at whichever version's route the upload was sent to.
 func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
+	// The upload's condition, which the command bar's in-process caller carries on the request's
+	// context (going_conditions.go): a write back of a document's content names that very document,
+	// beside the token its read returned as the upload's precondition, a row of a plan whose read
+	// before found the document or file of its name expects that artifact at the version the read
+	// found (AgentListener.rowUpload), and every other upload of the bar is a create alone.
+	condition := goingConditionOf(r)
+	input.expectNew, input.expectVersion = condition.ExpectNew, condition.ExpectVersion
+	input.expectArtifact = strings.TrimSpace(condition.ExpectArtifact)
+	named := 0
+	for _, set := range []bool{input.expectNew, input.expectArtifact != "", input.expectVersion != nil} {
+		if set {
+			named++
+		}
+	}
+	if named > 1 {
+		writeError(w, r, apicode.ArtifactInput,
+			"a create alone, an expected document and an expected version each say what the name must find: the condition names one of them")
+		return
+	}
+	if input.expectArtifact != "" && input.precondition == nil {
+		writeError(w, r, apicode.ArtifactInput,
+			"an expected document is the one whose token the upload names: the condition names it beside the upload's precondition")
+		return
+	}
+	// A write back is decided by the token it names, as any upload's is, or by the condition on
+	// its context.
+	if refusal := condition.writeBackRefusal(input.expectNew || input.precondition != nil || input.expectVersion != nil, "token or version of what it replaces"); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
 	actor, ok := s.requireActor(w, r, input.supplied)
 	if !ok {
 		return
@@ -390,7 +446,8 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
-// jsonArtifactUpload does not declare and logs it at debug with the route; it keeps its own size
+// jsonArtifactUpload does not declare and logs it at debug with the route, and refuses it by name
+// in a request the command bar sends in-process (judgeUndeclaredMembers); it keeps its own size
 // refusal for the artifact cap.
 func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (artifactUploadInput, bool) {
 	var body jsonArtifactUpload
@@ -413,7 +470,10 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		s.writeHandlerError(w, r, refusal)
 		return artifactUploadInput{}, false
 	}
-	logUndeclaredMembers(r, &body, read.Bytes())
+	if refusal := judgeUndeclaredMembers(r, &body, read.Bytes()); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return artifactUploadInput{}, false
+	}
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -523,6 +583,14 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, apicode.ArtifactInput, "primary is fixed at issue creation")
 		return artifactUploadInput{}, false
 	}
+	// A field or part the upload does not read is ignored, as decodeJSON ignores a member, and
+	// refused by name in a request the command bar sends in-process, whose sender is this build.
+	if goingServedInProcess(r.Context()) {
+		if refusal := refuseUndeclared(undeclaredUploadFields(r.MultipartForm)); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return artifactUploadInput{}, false
+		}
+	}
 	// A multipart upload names the token of the version it replaces in the form field
 	// `precondition`, holding the same JSON object the JSON body's `precondition` holds.
 	precondition, read := multipartJSONField[model.EditPrecondition](s, w, r, "precondition")
@@ -560,6 +628,27 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		file:         true,
 		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
 	}, true
+}
+
+// undeclaredUploadFields is the fields and parts of a multipart upload that the upload neither
+// reads nor refuses by name, sorted: every name but those openAPIMultipartSchema declares and
+// `primary` and `content`, each of which the upload refuses by name.
+func undeclaredUploadFields(form *multipart.Form) []string {
+	declared, _ := openAPIMultipartSchema["properties"].(map[string]any)
+	var undeclared []string
+	note := func(name string) {
+		if _, reads := declared[name]; !reads && name != "primary" && name != "content" && !slices.Contains(undeclared, name) {
+			undeclared = append(undeclared, name)
+		}
+	}
+	for name := range form.Value {
+		note(name)
+	}
+	for name := range form.File {
+		note(name)
+	}
+	slices.Sort(undeclared)
+	return undeclared
 }
 
 // uploadContentType is the type a multipart upload's file is read as: the type its part declares,
@@ -835,6 +924,11 @@ func (s *server) storeArtifact(
 	var documentNode graphstore.Uncaused
 	artifact, err = s.findArtifactByNameOrSlug(r.Context(), tx, target, input.name)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if input.expectArtifact != "" || input.expectVersion != nil {
+			s.writeHandlerError(w, r, errorf(apicode.DocumentChanged,
+				"no document is named %q, so none is the document or holds the version the upload expected, and nothing was written", input.name))
+			return
+		}
 		created = true
 		if refusal := newArtifactNameRefusal(input.name); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
@@ -874,6 +968,21 @@ func (s *server) storeArtifact(
 		return
 	} else if err := refuseFileUnderRoleName(r.Context(), tx, writer, target, kind, input.name, &artifact, ""); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	} else if input.expectNew {
+		// Decided after the lock above, which every upload to this owner takes before it makes an
+		// artifact, as the expected document is: an artifact of the name made by another writer
+		// before this upload took that lock is never written over.
+		s.writeHandlerError(w, r, errorf(apicode.DocumentExists,
+			"%s already holds %s (slug %s), and this upload makes a new document alone, so nothing was written",
+			artifactOwnerText(target), artifact.Name, artifact.Slug))
+		return
+	} else if input.expectArtifact != "" && artifact.ID != input.expectArtifact {
+		// Decided under the lock above, before the write checks the token the upload names: a
+		// document removed and another made under its slug since the write back's read is never
+		// written over, even where it carries the very token named.
+		s.writeHandlerError(w, r, errorf(apicode.DocumentChanged,
+			"%q finds another document than the one this upload was to write over, so nothing was written", input.name))
 		return
 	} else if artifact.Kind != kind {
 		// A Markdown upload under the name of an issue's role document that an earlier upload
@@ -952,6 +1061,31 @@ func (s *server) storeArtifact(
 			return
 		}
 	}
+	// The version an upload over an artifact expects (expectVersion) is decided under the lock of
+	// that artifact's owner, which every writer of its versions holds while it writes one - this
+	// route, and the document service's named versions, settlements and rebuilds
+	// (docs.lockArtifactOwner): an issue's artifact was read under its issue's lock above, and a
+	// conversation's file under the conversation's lock, which every writer of a file takes; a
+	// project's artifact is its own owner, whose lock is taken only just above, after the read, so
+	// its versions are read again under it. A version another writer wrote after the command
+	// bar's read is never written over.
+	if expected := input.expectVersion; expected != nil && !created {
+		latest := latestArtifactVersion(artifact)
+		if target.IssueKey == nil && target.Session == "" {
+			if err := tx.QueryRow(r.Context(), `
+				select coalesce(max(number), 0) from artifact_versions where artifact_id = $1
+			`, artifact.ID).Scan(&latest); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		if artifact.ID != expected.Artifact || latest != expected.Version {
+			s.writeHandlerError(w, r, errorf(apicode.DocumentChanged,
+				"%s was written again after the version this upload was to replace was read, so nothing was written over it",
+				artifact.Name))
+			return
+		}
+	}
 
 	var version model.Version
 	var documentSummary *string
@@ -1015,6 +1149,12 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+	}
+	// The version this upload writes its next version over, as its own transaction numbered it:
+	// none where it made the artifact.
+	var previousVersion *int
+	if !created {
+		previousVersion = new(version.Number - 1)
 	}
 	var diff *string
 	if !created && kind == "doc" {
@@ -1118,6 +1258,12 @@ func (s *server) storeArtifact(
 			r.Context(), tx, routeName(r.Context()), *target.IssueKey, actor, adviceAsks{}, *issueStatus, "", false,
 		)
 	}
+	// What the upload answers it wrote and wrote over, handed to the command bar's landing of this
+	// request, which records it in this transaction (goingRecordAnswer): the body /api/v1 answers,
+	// whichever version's route the upload came in on.
+	goingRecordAnswer(r.Context(), http.StatusCreated, func() any {
+		return artifactUploadResponse{Artifact: artifact, Version: version, PreviousVersion: previousVersion}
+	})
 	// The answer is built on this transaction once the upload's writes are made and before they
 	// commit, between the write phase and the commit (docs.Ledger.CommitReading), and not after the
 	// commit: a read it makes that fails then rolls the upload back, so its 500 is true of what is
@@ -1130,7 +1276,7 @@ func (s *server) storeArtifact(
 	// (settleRequestKey), so the body a key keeps is the one this commit made.
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		responsePayload, err = answer(ctx, tx, artifact, version)
+		responsePayload, err = answer(ctx, tx, artifact, version, previousVersion)
 		return err
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1139,8 +1285,10 @@ func (s *server) storeArtifact(
 	if input.filePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
 	}
-	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
-	if !created && !converted && input.precondition == nil {
+	// A conversion seeds a live tree instead of replacing either kind of content unchecked, and
+	// the command bar's upload over a document or a file names the version it replaces
+	// (expectVersion), which guards it as a token does, so neither is an unguarded replacement.
+	if !created && !converted && input.precondition == nil && input.expectVersion == nil {
 		if kind == "doc" {
 			s.noteUnguardedReplacement(artifact)
 		} else {
@@ -1920,10 +2068,15 @@ type editArtifactResponse struct {
 	// past undoing, so the edit reports it rather than refusing (LEGION-269). null means the
 	// check reached no verdict - the publish failed and the room is reloading, or the room
 	// holds a tree too deep to read - which is not the same statement as the empty list.
-	LostOps      []int          `json:"lost_ops"`
-	Token        string         `json:"token"`
-	UnchangedOps []int          `json:"unchanged_ops"`
-	Version      *model.Version `json:"version"`
+	LostOps []int `json:"lost_ops"`
+	// PreviousToken is the document's token as the edit found it, and Token as the edit left it,
+	// both read in the edit's own transaction (docs.EditOutcome): a caller that undoes the edit
+	// tells by them whether what it read of the document before and after the edit is what the
+	// edit replaced and what it left.
+	PreviousToken string         `json:"previous_token"`
+	Token         string         `json:"token"`
+	UnchangedOps  []int          `json:"unchanged_ops"`
+	Version       *model.Version `json:"version"`
 	// Written is the markdown the batch wrote, read back off the tree it wrote
 	// (docs.EditOutcome.Written): each of the document's own blocks the write added, changed or
 	// moved, in document order, and a line for each one it removed or emptied. It is empty for a
@@ -2079,6 +2232,11 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			r.Context(), tx, routeName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
 		)
 	}
+	// The tokens of the document the edit found and left, read in this transaction, handed to the
+	// command bar's landing of this request, which records them in it (goingRecordAnswer).
+	goingRecordAnswer(r.Context(), http.StatusOK, func() any {
+		return editArtifactResponse{Applied: edit.Applied, Changed: edit.Changed, Token: edit.Token, PreviousToken: edit.PreviousToken}
+	})
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2097,13 +2255,14 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		unchanged = []int{}
 	}
 	responsePayload := editArtifactResponse{
-		Applied:      edit.Applied,
-		Changed:      edit.Changed,
-		LostOps:      lostOps(ledger, artifact.ID),
-		Token:        edit.Token,
-		UnchangedOps: unchanged,
-		Version:      version,
-		Written:      edit.Written,
+		Applied:       edit.Applied,
+		Changed:       edit.Changed,
+		LostOps:       lostOps(ledger, artifact.ID),
+		Token:         edit.Token,
+		PreviousToken: edit.PreviousToken,
+		UnchangedOps:  unchanged,
+		Version:       version,
+		Written:       edit.Written,
 	}
 	// The ask blocks the edit added, read from the documents the batch was applied to: whether an
 	// operation's markdown makes a block depends on where it lands and on the parser's reading of
@@ -2870,6 +3029,16 @@ var verificationRolePredicate = documentRolePredicate("", model.ArtifactRoleVeri
 var aliasedVerificationRole = documentRolePredicate("a", model.ArtifactRoleVerification)
 var aliasedPlanRole = documentRolePredicate("a", model.ArtifactRolePlan)
 var aliasedDecisionsRole = documentRolePredicate("a", model.ArtifactRoleDecisions)
+
+// latestArtifactVersion is the number of artifact's latest version, as its read loaded its
+// versions (findArtifactByNameOrSlug), 0 for an artifact read with none.
+func latestArtifactVersion(artifact model.Artifact) int {
+	latest := 0
+	for _, version := range artifact.Versions {
+		latest = max(latest, version.Number)
+	}
+	return latest
+}
 
 // artifactKindMismatch is the 400 refusing an upload under name, of kind, as the next version of
 // artifact, the one the name or slug finds, whose kind is another.

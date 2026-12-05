@@ -64,9 +64,16 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 		t.Fatalf("connect as the admin: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	watch, err := admin.SubscribeSync(">")
-	if err != nil {
-		t.Fatalf("the admin's subscription: %v", err)
+	// The admin watches the two subject trees the clients publish to, and not every subject: the
+	// server publishes system events too, such as $SYS.ACCOUNT.CLIENT.AUTH.ERR for the refused
+	// connect above, and they reach a subscriber to ">" whenever the server sends them, before or
+	// after the subscription. One channel takes both subscriptions, so the admin reads what
+	// reaches it in the order the server sent it, and a refused.one let through still fails.
+	seen := make(chan *natsgo.Msg, 8)
+	for _, subject := range []string{"allowed.>", "refused.>"} {
+		if _, err := admin.ChanSubscribe(subject, seen); err != nil {
+			t.Fatalf("the admin's subscription to %s: %v", subject, err)
+		}
 	}
 	if err := admin.Flush(); err != nil {
 		t.Fatalf("flush the admin: %v", err)
@@ -89,11 +96,7 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	}
 	var got []string
 	for range 2 {
-		msg, err := watch.NextMsgWithContext(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("the admin received %q, then: %v", got, err)
-		}
-		got = append(got, msg.Subject)
+		got = append(got, testwait.Receive(t, "the admin's next message", seen).Subject)
 	}
 	if want := []string{"allowed.one", "refused.admin"}; !slices.Equal(got, want) {
 		t.Fatalf("the admin received %q, want %q", got, want)

@@ -28,7 +28,10 @@ const Prefix = "/api/github/rest/"
 // pull request or an issue (the group named reference; an issue also answers for a pull request),
 // the check runs of a commit (checks, which holds the commit), and the workflow runs of one commit
 // (runs). Each kind takes only the query reads names for it. The App can read more of a
-// repository than that, and none of the rest is shown anywhere.
+// repository than that. For a person, the command bar's agent reads some of the rest through the
+// server, with its github_read (api/going_agent_reads.go, goingGitHubReadable): a pull request,
+// its reviews, files and commits; a commit, its checks and statuses; a compare; and contents.
+// Neither this proxy nor github_read reads any other part of a repository.
 var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9A-Fa-f]{7,64})/check-runs|(?<runs>actions/runs))$`)
 
 // The indexes of readable's groups, one for each kind of read.

@@ -216,7 +216,7 @@ function availableFocus(node: HTMLElement | null): HTMLElement | null {
 
 type ColumnProps = Pick<
   ComponentProps<typeof OpenAgentsColumn>,
-  "compact" | "onCollapsedChange" | "onSheetClose" | "onWidthChange" | "width"
+  "compact" | "onCollapsedChange" | "onSheetClose" | "onWidthChange" | "railCovered" | "width"
 >;
 
 /** Every session keeps the same React parent and key when it changes panes. */
@@ -288,7 +288,20 @@ export function MountedLiveViews({
       if (!shown || compact) columnToggleFocus.current = null;
       else if (toggle !== rowsShown) {
         columnToggleFocus.current = null;
-        if (focusLostFrom()) availableFocus(columnToggle.current)?.focus();
+        // The focus follows the toggle into its new form: the column's collapse control, or the
+        // rail's expand control. While the side panel covers the window's right edge
+        // (`railCovered`), a collapse draws no rail and nothing else on the page opens the
+        // column, and a disabled expand control takes no focus either. The focus then goes to
+        // the active pane: the view the pane keys act on (`w` closes it, Shift+H and Shift+L
+        // move it), which draws a focus ring where the pane area draws none. While no pane is
+        // open it goes to the pane area.
+        if (focusLostFrom()) {
+          (
+            availableFocus(columnToggle.current) ??
+            availableFocus(paneElement(area.current, workspace.active)) ??
+            area.current
+          )?.focus();
+        }
       }
     }
 

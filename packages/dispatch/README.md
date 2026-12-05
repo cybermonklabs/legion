@@ -171,8 +171,11 @@ docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
 `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
 `e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
-A baseline comes only from the pinned container, through
-`e2e/visual-run.sh --update-snapshots`; the script's header says how to take one from CI on a
+The same lane's `visual-bar` project compares each state of the command bar's design,
+reached through runs of the fake models, against its baseline at
+`e2e/__screenshots__/visual-bar/<state>-<shot>.png` (`e2e/going-bar.visual.e2e.ts`, whose
+header says how its rows hold still). A baseline comes only from the pinned container, through
+`e2e/visual-run.sh --update-snapshots`, which starts its stack with the fake models; the script's header says how to take one from CI on a
 machine with no container.
 
 A third layer holds every page to the layout rule of `web/src/AGENTS.md` ("Layout"), and

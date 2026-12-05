@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A command-bar run, and a short answer, that waits on a 429 the model service answered says so,
+  and until when. `agentloop.Request.OnWait` is told of each wait the transport makes itself on a
+  429 before it makes a model call again: the moment the wait ends, as it begins, and the zero time
+  once it ended or the run's context cut it short; a wait of none, a wait on another outage status
+  and a 429 the run hands back (`Result.RetryAfter`) tell it nothing. The agent's run sends a
+  `wait` frame, `{"until": "<RFC 3339 UTC time>"}` as the wait begins and `{}` once it ended, for a
+  wait the transport makes and for the named wait the run's loop makes between its steps, and
+  sends no `{}` once its context ended; the short answer's stream
+  (`GET /api/v1/going/requests/{id}/stream`) carries a `wait` event of the same shape
+  (`going.Wait`), which `GET /api/v2/going-requests/{id}/stream` does not write. No wait sets a new
+  bound or spends a model call, and Stop still ends a run at any time.

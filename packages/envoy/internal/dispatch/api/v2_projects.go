@@ -270,7 +270,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	// the project row again under its owner lock, so its event carries the setting this patch
 	// wrote.
 	if body.ProvenSessions != nil {
-		event, err := s.writeProjectProvenSessions(r.Context(), tx, actor, &project, *body.ProvenSessions)
+		event, err := s.writeProjectProvenSessions(r.Context(), tx, actor, &project, *body.ProvenSessions, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

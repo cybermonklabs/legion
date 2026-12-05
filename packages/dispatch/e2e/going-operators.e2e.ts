@@ -1,7 +1,6 @@
 /** @stack real each operator form and each chip narrows a list the server answers */
 import { createComment, createIssue, createProject, patchIssue } from "./api";
 import { controlRow, openFilterPanel } from "./filters";
-import { usesFakeEmbedder } from "./harness-embedder";
 import { sql } from "./psql";
 import { REMOVE_CHIP } from "./table-controls";
 import { expect, type Page, test } from "./test";
@@ -69,14 +68,17 @@ test("the operator forms are offered as the words are typed, and each narrows th
     const dialog = page.getByRole("dialog", { name: "Search" });
     const search = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
-    const forms = dialog.getByTestId("search-operators");
-    const inUse = (name: string) => forms.locator(`[data-operator="${name}"][data-in-use="true"]`);
 
     // What the bar shows is checked with `expect.soft` and the rows with a plain `expect`, so
     // a run where the query reads an operator the bar never shows reports both halves.
 
-    // All three are offered from the first keystroke, so a person who knows none of them is
-    // told what the box can do while they are using it.
+    // All three are offered under Filter from the first keystroke, so a person who knows none
+    // of them is told what the box can do while they are using it. They sit in the panel the
+    // Filter trigger opens, which stands after the box in the bar's row of controls, and show
+    // nowhere else (design v3, state 1); `AnchoredPanel` portals that panel to the body rather
+    // than into the dialog.
+    const forms = (await openFilterPanel(page, dialog)).getByTestId("search-operators");
+    const inUse = (name: string) => forms.locator(`[data-operator="${name}"][data-in-use="true"]`);
     await search.fill("brass");
     await expect
       .soft(forms.getByRole("listitem"), "the three forms are offered")
@@ -103,18 +105,6 @@ test("the operator forms are offered as the words are typed, and each narrows th
     await expect(options).toHaveCount(1);
     await expect.soft(inUse("exclude")).toHaveCount(1);
     await expect(options.first()).toContainText("sextant case");
-
-    // Under the switch nearly every spec runs with, the server embeds nowhere, so every search
-    // here is the keyword half alone and the bar says so above the hits it still shows
-    // (`e2e/harness-embedder.ts`). A run that gives the server an embedder is not degraded and
-    // draws no such line, and that is this row's own claim: the banner follows the deployment,
-    // not the operators, which the rows above it have already judged.
-    const degraded = dialog.getByTestId("search-degraded");
-    if (usesFakeEmbedder) {
-      await expect.soft(degraded).toHaveCount(0);
-    } else {
-      await expect.soft(degraded).toContainText("Searching words only");
-    }
   } finally {
     await context.close();
   }

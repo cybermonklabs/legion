@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -812,7 +813,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
-	t.Cleanup(azure.Close)
+	testcleanup.Add(t, azure.Close)
 	client, err := embed.NewAzure(embed.AzureConfig{
 		Endpoint: azure.URL + "/models", Deployment: "embed-v-4-0", TokensPerMinute: 300_000,
 		APIKey: "test-key", HTTPClient: azure.Client(),

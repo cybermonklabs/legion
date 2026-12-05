@@ -58,8 +58,11 @@ import (
 // seconds over 2,675 s, the whole suite pinned to 4 CPUs of a dev box). The two tests that
 // measure this test process's own allocations (TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound
 // and TestTableRowsOfSpannedTablesShareOneSpanBudget) do not call t.Parallel, so go test runs
-// them before any parallel test starts. At most testlimits.MaxProcessesAtOnce servers run at once
-// (dispatchSlots), the count the lane's Postgres is sized for, and a test that runs two at once
+// them before any parallel test starts; nor do the agent's load checks in agent_load_test.go
+// (TestTheServerHeapUnderEightDeepRuns and TestTheAgentLeavesTheServerItsCPU), which hold one
+// server's heap and CPU to bounds other servers' load would move. At most
+// testlimits.MaxProcessesAtOnce servers run at once (dispatchSlots), the count the lane's Postgres
+// is sized for, and a test that runs two at once
 // reserves both before its first start (dispatchSlots.reserve).
 
 const memoryTestToken = "memory-test-token"
@@ -824,18 +827,66 @@ func requireAnswered(t *testing.T, upload uploadResult) {
 	}
 }
 
-// loadOverWebsocket opens the document's room as a browser does - it connects and asks for the
-// whole document - closes once the room has sent it, and returns once the server has ended the
-// socket, the settlement attempt its departure makes included.
+// loadOverWebsocket opens the document's room as a browser does (openRoom), closes the connection
+// once the room has sent the document, and returns once the server has ended the socket, the
+// settlement attempt its departure makes included.
 func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 	t.Helper()
 	written := p.output.Len()
+	connection := p.openRoom(t, artifactID)
+	if err := connection.Close(); err != nil {
+		t.Fatalf("close the connection: %v", err)
+	}
+	// The room's last peer leaving runs the settlement it owes on the socket's own handler: ygo's
+	// ServeHTTP runs the departure (handleDisconnect, which calls OnLastPeer, the service's
+	// settleLastPeer, and waits for it) before it returns, and the access log writes the request's
+	// line once the handler has returned (accesslog.Handler). So the socket's line is the moment
+	// the departure, and the settlement attempt it made, have ended, and the peak read after it
+	// counts them. A settlement whose timer fired before the departure, or one that attempt arms
+	// again, runs on its own and can end after the line; this load sends no update, and the
+	// server it meets started owing nothing (drainBeforeStart), so it leaves neither.
+	p.waitForRequestLine(t, written, "route=/ws/doc/{room}", "path=/ws/doc/"+artifactID)
+}
+
+// waitForRequestLine waits until the server's output past offset holds the access log line of a
+// request whose line carries every one of fields, and fails the test if the server exits first.
+// The shared wait (testwait.Until) is its one bound, and a give-up prints the last 4,000 bytes the
+// server wrote past offset.
+func (p *memoryServer) waitForRequestLine(t *testing.T, offset int, fields ...string) {
+	t.Helper()
+	want := append([]string{`msg="` + accesslog.Message + `"`}, fields...)
+	testwait.Until(t, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool) {
+		logged := p.outputFrom(offset)
+		for line := range strings.Lines(logged) {
+			if !slices.ContainsFunc(want, func(field string) bool { return !strings.Contains(line, field) }) {
+				return line, true
+			}
+		}
+		select {
+		case <-p.exited:
+			t.Fatalf("the server exited before it logged the request %q:\n%s", fields, p.outputTail())
+		default:
+		}
+		return "what the server wrote since the request began: " + tailOf(logged), false
+	})
+}
+
+// openRoom opens the document's room as a browser does - it connects and asks for the whole
+// document - and returns the connection, with no read deadline left on it, once the room has
+// sent the document.
+func (p *memoryServer) openRoom(t *testing.T, artifactID string) *gws.Conn {
+	t.Helper()
 	address := "ws" + strings.TrimPrefix(p.base, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 	connection, answer, err := gws.DefaultDialer.Dial(address, http.Header{"X-Dispatch-User": {"alice"}})
 	if err != nil {
 		t.Fatalf("connect to the document's room: %v (%#v)", err, answer)
 	}
-	defer connection.Close()
+	opened := false
+	defer func() {
+		if !opened {
+			_ = connection.Close()
+		}
+	}()
 	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(artifactID)
 		encoder.WriteVarUint(0)
@@ -865,43 +916,51 @@ func (p *memoryServer) loadOverWebsocket(t *testing.T, artifactID string) {
 			break
 		}
 	}
-	if err := connection.Close(); err != nil {
-		t.Fatalf("close the connection: %v", err)
+	if err := connection.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatalf("clear the read deadline: %v", err)
 	}
-	// The room's last peer leaving runs the settlement it owes on the socket's own handler: ygo's
-	// ServeHTTP runs the departure (handleDisconnect, which calls OnLastPeer, the service's
-	// settleLastPeer, and waits for it) before it returns, and the access log writes the request's
-	// line once the handler has returned (accesslog.Handler). So the socket's line is the moment
-	// the departure, and the settlement attempt it made, have ended, and the peak read after it
-	// counts them. A settlement whose timer fired before the departure, or one that attempt arms
-	// again, runs on its own and can end after the line; this load sends no update, and the
-	// server it meets started owing nothing (drainBeforeStart), so it leaves neither.
-	// A fixed 3 s stood here before, which counted no settlement that ran past it: across nine
-	// cold loads of heavy documents the server spent at most 40 ms of CPU in those 3 s.
-	p.waitForRequestLine(t, written, "route=/ws/doc/{room}", "path=/ws/doc/"+artifactID)
+	opened = true
+	return connection
 }
 
-// waitForRequestLine waits until the server's output past offset holds the access log line of a
-// request whose line carries every one of fields, and fails the test if the server exits first.
-// The shared wait (testwait.Until) is its one bound, and a give-up prints the last 4,000 bytes the
-// server wrote past offset.
-func (p *memoryServer) waitForRequestLine(t *testing.T, offset int, fields ...string) {
+// profiler is the address of the server's profiler, for a server started with
+// DISPATCH_PPROF_PORT=0, which takes a port the kernel chooses and logs it (pprofListening). The
+// server logs it before it serves, but its output reaches this test through a pipe the test
+// copies on its own goroutine, so the line is waited for, until the server exits.
+func (p *memoryServer) profiler(t *testing.T) string {
 	t.Helper()
-	want := append([]string{`msg="` + accesslog.Message + `"`}, fields...)
-	testwait.Until(t, fmt.Sprintf("the server to log the request %q", fields), func() (string, bool) {
-		logged := p.outputFrom(offset)
-		for line := range strings.Lines(logged) {
-			if !slices.ContainsFunc(want, func(field string) bool { return !strings.Contains(line, field) }) {
-				return line, true
-			}
-		}
+	var listening []string
+	testwait.Eventually(t, "the server's line naming its profiler's address, or its exit", func() bool {
+		listening = pprofListening.FindStringSubmatch(p.output.String())
 		select {
 		case <-p.exited:
-			t.Fatalf("the server exited before it logged the request %q:\n%s", fields, p.outputTail())
+			return true
 		default:
+			return listening != nil
 		}
-		return "what the server wrote since the request began: " + tailOf(logged), false
 	})
+	if listening == nil {
+		t.Fatalf("the server logged no line naming its profiler's address:\n%s", p.outputTail())
+	}
+	return listening[1]
+}
+
+// roomFigures reads dispatch_rooms, the document rooms' figures, from /debug/vars on the server's
+// profiler, whose address is profiler (memoryServer.profiler).
+func roomFigures(t *testing.T, profiler string) docs.RoomFigures {
+	t.Helper()
+	response, err := http.Get("http://" + profiler + "/debug/vars")
+	if err != nil {
+		t.Fatalf("GET /debug/vars on the server's profiler: %v", err)
+	}
+	defer response.Body.Close()
+	var vars struct {
+		Rooms *docs.RoomFigures `json:"dispatch_rooms"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&vars); err != nil || response.StatusCode != http.StatusOK || vars.Rooms == nil {
+		t.Fatalf("GET /debug/vars on the server's profiler = %d (%v), want the process's expvar variables with dispatch_rooms", response.StatusCode, err)
+	}
+	return *vars.Rooms
 }
 
 // outputTail is the last 4,000 bytes the server has written, for a failure to show.

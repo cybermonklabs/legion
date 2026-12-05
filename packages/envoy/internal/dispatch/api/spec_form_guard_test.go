@@ -161,6 +161,7 @@ var askOpeningWriterCensus = map[string]string{
 	"openAsk":         "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+	"writeEvalAsks":   "going/eval/write.go",
 }
 
 // askOpeningChangeCensus is every function that builds a change of an ask's answer state that can
@@ -428,13 +429,13 @@ func plantedSource(t *testing.T, code string) moduleSource {
 	return moduleSource{path: planted, file: file, positions: positions}
 }
 
-// Every statement of the module that opens an ask is one of the five writers of the census, every
+// Every statement of the module that opens an ask is one of the six writers of the census, every
 // change of an ask's answer state that can leave it open, which the one writer of that state
 // writes, is built where the change census names, and only requestApproval, the work of both
 // versions' route, opens or hands back an approval request, only prepareRestoration writes a
 // withdrawn ask open again, and only queueApprovalReviews writes a person's review, each beside its
 // call of the form gate; a person's review and the carry judge the documents of an approval by one
-// function (approvalDocuments). A scan that read nothing names fewer than five and fails; each
+// function (approvalDocuments). A scan that read nothing names fewer than six and fails; each
 // control plants one writer the census must name, or one the patterns must leave out, or a second
 // builder of a reopen that the change census must name, or a second caller that the caller part
 // must refuse, or a plan review's write that it must leave out. The gate a carry asks is set in one

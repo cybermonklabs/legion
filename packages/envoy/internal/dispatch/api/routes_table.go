@@ -64,6 +64,12 @@ const (
 	//     `POST /api/v2/messages/{id}/replies`, take the session from the caller's own credential
 	//     or `actor` and refuse an attempt that is not that session's, `403 ACCEPT_FORBIDDEN`
 	//     and `403 REPLY_FORBIDDEN`.
+	//   - `POST /api/v1/going/requests/{id}/cancel` is the credential's that asked the answer
+	//     run, which the route holds it to (cancelGoingRequest), as the run's stream is. A
+	//     command-bar run, its stop, its plan and its undo are its author's alone
+	//     (createGoingRun, stopMyGoingRun, planRoute, undoGoingRun): what they write is the
+	//     author's own record, and each write the run performs in-process is held to its own
+	//     row's class, as the same write sent by hand is.
 	//   - The `me` token rows name no session at all: they are the calling person's, read and
 	//     written by a credential holding the `person` scope and keyed on that person.
 	//   - `POST /api/v1/search-records/{id}/opened-hits` and its /api/v2 path name a search,
@@ -269,14 +275,14 @@ type routeDecl struct {
 	// INFRA-1017, and two scopes decide them now: `person`, "this credential acts as its
 	// person", which every one of them needs, and `approve`, the right to settle what a person
 	// settles, which the routes that decide a credential, a sign-in, a review, a decision's
-	// Keep or a token need as well. A person's browser holds both and `p0` besides, which no
-	// route needs: a write that makes work P0 needs it, and the write itself checks it, since a
-	// route's declaration names a route and not what a request writes. Such a write names a
-	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
-	// moves an issue under another parent or clears its own priority so that it, or an issue under
-	// it that takes its priority from it, goes to P0 (decidePatchP0), or files a new issue with
-	// no priority under a parent that reads P0 from a session that is not that parent's architect
-	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
+	// Keep, a command-bar plan or a token need as well. A person's browser holds both and `p0`
+	// besides, which no route needs: a write that makes work P0 needs it, and the write itself
+	// checks it, since a route's declaration names a route and not what a request writes. Such a
+	// write names a priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or
+	// decidePatchP0), moves an issue under another parent or clears its own priority so that it, or
+	// an issue under it that takes its priority from it, goes to P0 (decidePatchP0), or files a new
+	// issue with no priority under a parent that reads P0 from a session that is not that parent's
+	// architect (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// names. A broker-issued token that acts for its person holds `person` alone
 	// (brokerTokenActor), except three: an approve-only token, which holds `person` and `approve`
 	// and calls only the routes that state ApproveOnly; a confirmed box sign-in's token, which
@@ -345,10 +351,14 @@ type routeDecl struct {
 	// it.
 	//
 	// The routes that state it are the routes whose OAuthScopes name approve, the routes that
-	// settle what a person settles, less two: the mint and the change of a personal token, since a
-	// token they made or widened would be an approve credential written to the box the session
-	// runs on, which is what the proxy exists to keep off it. The revoke of a personal token
-	// states it. Beside them is the answer of an ask, which checks approve in its handler for an
+	// settle what a person settles, less three. Two are the mint and the change of a personal
+	// token, since a token they made or widened would be an approve credential written to the box
+	// the session runs on, which is what the proxy exists to keep off it; the revoke of a personal
+	// token states it. The third is the approval of a command-bar run's plan (POST
+	// /api/v1/going/runs/{id}/plan/approve): an approval of a plan runs every write of the plan as
+	// its person, and an approve-only token approves a document, an ask or a credential, never a
+	// run of writes. That route keeps approve, which keeps a person-scoped token from approving a
+	// plan. Beside them is the answer of an ask, which checks approve in its handler for an
 	// approval request and refuses an approve-only token the answer of every other ask, 403
 	// APPROVE_ONLY_TOKEN, once the ask's kind is read (ask_transitions.go). Like Read, it is no
 	// scope: the route index and the OpenAPI document do not carry it, and only the
@@ -362,6 +372,31 @@ type routeDecl struct {
 	// ApproveApprovalAsks is, on the answer of an ask, that an approve-only token may answer an
 	// approval request alone, on both versions (gateApproveOnlyAskAnswer).
 	ApproveApprovalAsks bool
+
+	// DaemonWrites is a route only the Legion daemon writes: the check that tells the daemon
+	// apart from every other caller of the route and what the route writes (daemonWrite), nil
+	// for every other route. register mounts each route that states it behind refuseNonDaemon,
+	// which answers every caller that is not the daemon 403 with the route's code - STEP_WRITER
+	// for a record route, ROLE_HOLDER_FORBIDDEN for the role-holder publication - before its
+	// handler does anything with the write, so the declaration is what refuses, as ResultsScope
+	// is for a results token; on a path naming no issue the gate answers each writer its 403
+	// would refuse 404 itself, and the handler does not run (refuseNonDaemon). The daemon is told
+	// apart by the session its write names, the one fact every credential it may present
+	// carries, and by that credential, which must be the daemon's own broker token, which proves
+	// the session and holds legion-status, or act for no person (isIssueDaemon). So a bearer
+	// that proves no session of its own and acts for no person, such as the shared token, and
+	// names the daemon's session in its body is taken for it (daemonWrite), except on the
+	// role-holder publication with Deps.LegionStatusScope on, which passes only a credential
+	// that holds legion-status; a credential that acts for a person, a personal token among
+	// them, is refused whatever session it names.
+	//
+	// The routes that state it are the step record writes, the plan write and the role-holder
+	// publication. The design-gate and gated-step publications state none: their declarations
+	// name the deployment's daemon as their one writer, and the server refuses no other caller of
+	// them. The command bar's inventory holds both to that (goingExcludedDaemonUngated). Like
+	// ResultsScope, it is no scope: the route index and the OpenAPI document do not carry it, and
+	// only refuseNonDaemon reads it.
+	DaemonWrites *daemonWrite
 
 	// Shape is what the route takes and answers, in the Go types the OpenAPI document is
 	// reflected out of (routeShape, routes_shapes.go). Every route states one, which
@@ -487,7 +522,7 @@ func searchRefusalDescription() string {
 // and every generated client. The rows differ in one paragraph alone, `declares`, which says
 // which of the ten members that route declares and why there are two routes.
 func searchDescription(declares string) string {
-	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, one page of ?limit= (1-50, default 20) from ?offset=, with the total match count and how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, the actor that wrote it. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q is searched as typed, websearch_to_tsquery's AND of its words, whatever its length; only a q that matches nothing at all is searched a second time for its %d rarest words ORed, rarest by the document frequency the project's own term statistics hold. The \"phrase\", OR and -word forms are read as always, and the answer's query {operators, broadened} names the forms it read and whether that second search is what answered. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches as it always did, by meaning too wherever an embedder is configured. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
+	return fmt.Sprintf("Full-text search ?q= across issues, documents, asks, comments, and messages, within ?project= when given: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised rank and the meaning leg's cosine weighted onto one scale and summed, one page of ?limit= (1-50, default 20) from ?offset=, with the total match count and how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, the actor that wrote it. A hit an issue owns - the issue itself, or its document, comment, ask or message - carries the issue's project in owner.project, as a project document's hit carries the document's. ?kind= names one of issue, document, comment, ask and message and is repeated for each kind wanted: those kinds alone are ranked, counted and paged, and with no kind named every kind is. A q that is one issue key in any form a person writes it - CORE-1042, core-1042, CORE 1042, CORE1042, or the number alone, which names that issue of the project the number is read in, or of every project at once, all of them then heading the list in project order - puts that issue first. The number is read in ?project= when the search is narrowed to one, and otherwise in ?number_project=, the project of the page the search was made from: that parameter narrows nothing at all, so a search carrying it answers every project's rows, and a request naming both reads the number in the ?project= it filters by. A q is searched as typed, websearch_to_tsquery's AND of its words, whatever its length; only a q that matches nothing at all is searched a second time for its %d rarest words ORed, rarest by the document frequency the project's own term statistics hold. The \"phrase\", OR and -word forms are read as always, and the answer's query {operators, broadened} names the forms it read and whether that second search is what answered. ?status=, ?author= and ?updated_since= narrow every leg of the search beside ?project=: the status of the issue a row belongs to (a row with no issue, such as a project document, matches none), the actor id that wrote the item a row names (a person's login or a session id; an issue's and a document's is their creator), and the RFC3339 time at or after which that item was last written. The answer's filters echoes those four and never ?number_project=, which narrowed nothing. ?keywords_only=true runs the keyword leg alone and makes no embedding call, whatever embedder the deployment configured; its answer is not stamped degraded, because nothing is unavailable - the caller asked for the words alone. The command bar sends it on every keystroke, so a person typing waits on no model call and no reader of this route should take the bar's type-ahead for the hybrid path. A request leaving it out searches as it always did, by meaning too wherever an embedder is configured. %s A q under 2 characters that is not a single ASCII digit, or a kind outside those five, is 400 INVALID_QUERY. A q over %d characters is 400 CAP_EXCEEDED, a project or number_project that is not a project key 400 INVALID_PROJECT or INVALID_NUMBER_PROJECT, a repeated, blank or unreadable status, author or updated_since 400 INVALID_STATUS, INVALID_AUTHOR or INVALID_UPDATED_SINCE, and a keywords_only that is neither true nor false 400 INVALID_KEYWORDS_ONLY. %s",
 		contracts.SearchKindDepth, searchBroadenWords, declares, contracts.SearchQueryMax, searchRefusalDescription())
 }
 
@@ -514,12 +549,21 @@ const unsettledText = "unsettled is true when the markdown answered equals no st
 
 // goingCatalogueDescription is the description GET /api/v1/going/catalogue serves. It names no
 // count of the tool specs: the description is committed in the OpenAPI documents, where a count
-// would change with every tool spec added. The answer's own rows are the count. The tools it
-// leaves out, and why, are read from goingToolsLeftOut, so a tool added there changes this text
-// and no prose copy of the list is left behind.
-func goingCatalogueDescription() string {
-	return fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but %s, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: %s. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it.",
-		goingToolsLeftOutNames(), goingToolsLeftOutReasons())
+// would change with every tool spec added. The answer's own rows are the count.
+const goingCatalogueDescription = "The catalogue of operations an agent may propose on Dispatch's graph: the dispatch tools that write and that the command bar's decision offers, of the tool specs agents operate Dispatch with, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, each with how a write of it is undone (undo {kind, routes}: kind reverse, write_back, close_created or not_undone, routes the rows of this table the undo writes through), and the graph relations its verbs write. dispatch_review, dispatch_answer and dispatch_project_update are not among them, on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_project_update turns a check of a project on or off, and the decision that chooses from this catalogue must never name any of them; a command-bar run proposes each only as a row of its plan, which waits for the person in every mode. Nor are dispatch_follow and dispatch_unfollow: every row of each binds the calling session, and a command-bar run acts as a person with no session, so its plan refuses them; both stay tools a session calls. A command-bar run's own tools are another set, whose rows hold every route a person may call but the ones it leaves out, each with its reason. The /api/v2 successor, GET /api/v2/going-actions, serves another set again, the tools that write of /api/v2's freeze. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it."
+
+// goingCapabilityDescription is the description GET /api/v1/going/capability serves.
+const goingCapabilityDescription = "What the command bar can do on this deployment, each part apart: {model_configured, answer: {configured, model, blocks}, decision: {configured, model, reachable}, session: {configured}, label: {configured}}. model_configured is whether a model that answers is configured, what answer.configured also says; answer is the model that answers, named as configured, its blocks true once it accepted a structured reply, false once its service refused the structured output itself (a refusal for another cause, such as a content filter, is that run's alone), \"unknown\" before either; decision is the measured decision model, a name the committed record does not hold reading unset, and reachable whether its token file reads now; session and label are the two new-issue settings. It calls no model, and names no endpoint and no credential. Any caller Dispatch admits reads it, a pod's own agent token included."
+
+// goingStreamDescription is the description GET /api/v1/going/requests/{id}/stream serves.
+func goingStreamDescription() string {
+	return fmt.Sprintf("One run's answer as server-sent events: each frame is `id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that frame carries, flushed as it is written, and the stream ends on %s or %s. With a measured decision model the first frame is %s, what it chose before the answer was written. After the answer's text frames come %s, the one typed block the words asked for, filled from the read its spec names, and %s, {age_ms, source: live or stored}, when the run read the roster. Where the server's check refuses an answer some of whose words had already streamed, and where the model begins its answer again after words an earlier model call of the run wrote, such as words written beside a read it called, the run writes %s, which voids every %s, %s, %s, %s and %s frame before it, and the answer follows from its first word. While a model call of the run waits out a 429 the model service answered, before it makes the call again, the run writes %s {until}, the RFC 3339 UTC time the wait ends, as the wait begins, and %s {} once it ended; neither changes what any other frame means. Last-Event-ID resumes after that sequence, so a reader that drops rereads nothing. Any pod serves it, since the frames are rows and not the memory of the process that took the POST: a run whose server died, past its ends_at with no ending stored, is ended by the reader itself with the error %s, which is how a stream ends when the pod that took the POST is gone, as a run still answering when the server answering it shuts down is ended by that server with the same error, after the frames it stored. A run whose window ends while a model call waits on its reply ends with the error %s, and one whose window ends while no model call waits on a reply, such as one that waited all of it for one of the server's model-call slots, or whose call the model's capacity could not fit into the time left (the quota's pacer, or a 429 the model service answered that the run could not wait out), with the error %s, Dispatch too busy to finish it. A run its author stops (POST /api/v1/going/requests/{id}/cancel) ends with the error %s, and one a newer question of the same person replaces, or whose cancel names a newer question as its reason, with the error %s, each stored as the stop is made, so the stream ends at once, after the frames the run stored. Once a comment or an issue message whose text the run gave its model is deleted, every read of the stream gives none of the run's frames and only the error %s, under the id of the run's ending, and nothing to a reader that already holds that id. One process serves at most %d streams of one run and %d of one person's runs, and refuses the next 429 %s. A run the record does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 %s, so an id tells a caller nothing it did not already know.",
+		contracts.GoingEventDecision, contracts.GoingEventText, contracts.GoingEventItem, contracts.GoingEventCut, contracts.GoingEventChanged, contracts.GoingEventNone, contracts.GoingEventReplace, contracts.GoingEventWait, contracts.GoingEventBlock, contracts.GoingEventRoster, contracts.GoingEventEnd, contracts.GoingEventError,
+		contracts.GoingEventEnd, contracts.GoingEventError, contracts.GoingEventDecision, contracts.GoingEventBlock, contracts.GoingEventRoster,
+		contracts.GoingEventReplace, contracts.GoingEventText, contracts.GoingEventItem, contracts.GoingEventCut, contracts.GoingEventChanged, contracts.GoingEventNone,
+		contracts.GoingEventWait, contracts.GoingEventWait,
+		contracts.GoingErrorServerRestarted, contracts.GoingErrorAnswerDidNotArrive, contracts.GoingErrorServerBusy, contracts.GoingErrorAnswerStopped, contracts.GoingErrorAnswerSuperseded,
+		contracts.GoingErrorAnswerWithdrawn, goingReadersPerRun, goingReadersPerPerson, apicode.GoingRunReadersFull.V1Name(), apicode.GoingRequestNotFound.Name())
 }
 
 // replyQuoteDescription is what each of the six rows that write a reply to a block says of the

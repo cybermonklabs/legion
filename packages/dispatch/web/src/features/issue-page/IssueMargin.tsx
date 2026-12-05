@@ -81,7 +81,7 @@ import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
   DUE_DATE_REFUSALS,
@@ -89,6 +89,7 @@ import {
   issueStatusWord,
   PROGRESS_NOUNS,
 } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";

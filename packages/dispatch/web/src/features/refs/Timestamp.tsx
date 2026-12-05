@@ -69,6 +69,12 @@ export function exactTimeLabel(at: Date): string {
   return at.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
+/** The instant whole, as the tooltip of a time the page draws in words ("4 minutes ago") shows
+ *  it: its full date and time in the reader's locale. */
+export function timeTitle(at: Date): string {
+  return at.toLocaleString();
+}
+
 /** The containers a `<Timestamp>` can draw its short form under (`TimestampProps.shortUnder`),
  *  each with the classes that show one form and take the other out of the page - `hidden` is
  *  `display: none`, so a screen reader reads the drawn form alone. Written whole, since Tailwind
@@ -137,7 +143,7 @@ export function Timestamp({
     <time
       className={shownClassName}
       dateTime={at}
-      title={tooltips ? date.toLocaleString() : undefined}
+      title={tooltips ? timeTitle(date) : undefined}
       {...page?.authorText}
     >
       {shortUnder === undefined || short === long ? (

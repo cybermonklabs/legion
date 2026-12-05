@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"net/url"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An openai-chat run reaches the Chat Completions path under the endpoint's base URL, carries
@@ -58,6 +63,52 @@ func TestOpenAIChatSendsTheEndpointsQueryAndTheBearerToken(t *testing.T) {
 		got.CacheRead != want.CacheRead || got.Reasoning != want.Reasoning || !got.Metered ||
 		math.Abs(got.CostUSD-want.CostUSD) > 1e-12 {
 		t.Errorf("usage %+v, want the stream's usage chunk metered as %+v", got, want)
+	}
+}
+
+// A Chat Completions provider that counts a reply's reasoning apart from its completion tokens,
+// as grok-4.7 does (its total_tokens is prompt + completion + reasoning), has the reasoning
+// counted in the call's output, priced and summed with it: those are tokens it generated and
+// bills. OpenAI's own usage counts the reasoning among the completion tokens (its total is prompt
+// + completion), and the output stays the completion tokens; so does a usage with no total.
+func TestOpenAIChatCountsReasoningTheProviderReportsApart(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name              string
+		usage             string
+		output, reasoning int
+	}{
+		{
+			name:   "reasoning counted apart from the completion tokens",
+			usage:  `{"prompt_tokens":120,"completion_tokens":222,"total_tokens":1326,"completion_tokens_details":{"reasoning_tokens":984}}`,
+			output: 222 + 984, reasoning: 984,
+		},
+		{
+			name:   "reasoning counted among the completion tokens, OpenAI's convention",
+			usage:  `{"prompt_tokens":120,"completion_tokens":222,"total_tokens":342,"completion_tokens_details":{"reasoning_tokens":184}}`,
+			output: 222, reasoning: 184,
+		},
+		{
+			name:   "a usage with no total",
+			usage:  `{"prompt_tokens":120,"completion_tokens":222,"completion_tokens_details":{"reasoning_tokens":984}}`,
+			output: 222, reasoning: 984,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, chatStreamOf("stop", json.RawMessage(c.usage), "The note says plum."))
+			result, err := Run(context.Background(), newFixture(t, s, OpenAIChat, 1).req)
+			if err != nil || result.Fault != "" || len(result.Steps) != 1 {
+				t.Fatalf("result %+v, %v; want one answered call", result, err)
+			}
+			cost := (120*anthropicPrice.Input + float64(c.output)*anthropicPrice.Output) / 1e6
+			for name, got := range map[string]Usage{"the step's": result.Steps[0].Usage, "the run's": result.Usage} {
+				if got.Input != 120 || got.Output != c.output || got.Reasoning != c.reasoning || math.Abs(got.CostUSD-cost) > 1e-12 {
+					t.Errorf("%s usage is %+v, want 120 input, %d output with %d of it reasoning, costing %v",
+						name, got, c.output, c.reasoning, cost)
+				}
+			}
+		})
 	}
 }
 
@@ -269,8 +320,9 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 
 // A run's callbacks see it as it happens: the reply's prose reaches OnText in the order it
 // streams and in full, the Final object reaches OnPartial as it is built, the last snapshot being
-// the value the run answers with and an earlier one already carrying part of the prose, and
-// OnStep is given each model call as it finishes, with that call's own usage and finish reason.
+// the value the run answers with and an earlier one already carrying part of the prose, each told
+// it is of the run's second call, the one that wrote it, and OnStep is given each model call as it
+// finishes, with that call's own usage and finish reason.
 func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t,
@@ -281,6 +333,7 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	f.req.Final = json.RawMessage(proseSchema)
 	var mu sync.Mutex
 	var texts, partials []string
+	var calls []int
 	var steps []Step
 	f.req.OnText = func(delta string) error {
 		mu.Lock()
@@ -288,10 +341,10 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 		texts = append(texts, delta)
 		return nil
 	}
-	f.req.OnPartial = func(snapshot json.RawMessage) error {
+	f.req.OnPartial = func(call int, snapshot json.RawMessage) error {
 		mu.Lock()
 		defer mu.Unlock()
-		partials = append(partials, string(snapshot))
+		partials, calls = append(partials, string(snapshot)), append(calls, call)
 		return nil
 	}
 	f.req.OnStep = func(step Step) error {
@@ -327,6 +380,9 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 	}
 	if first := partials[0]; !strings.Contains(first, "The note") || sameJSON(t, []byte(first), result.Value) {
 		t.Errorf("the first snapshot is %s, want part of the prose before the object is whole", first)
+	}
+	if slices.ContainsFunc(calls, func(call int) bool { return call != 1 }) {
+		t.Errorf("OnPartial was told the snapshots are of the calls %v, want each of the second call, 1", calls)
 	}
 
 	if !reflect.DeepEqual(steps, result.Steps) {
@@ -390,7 +446,7 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 		exact bool
 	}{
 		{name: "OnText", set: func(r *Request) { r.OnText = func(string) error { return stopped } }, bound: 3},
-		{name: "OnPartial", set: func(r *Request) { r.OnPartial = func(json.RawMessage) error { return stopped } }, bound: 3},
+		{name: "OnPartial", set: func(r *Request) { r.OnPartial = func(int, json.RawMessage) error { return stopped } }, bound: 3},
 		{name: "OnStep", set: func(r *Request) { r.OnStep = func(Step) error { return stopped } }, bound: 1, exact: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -432,6 +488,59 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 	}
 }
 
+// OnPartial is told the model call each snapshot is of, counted from the run's first call as
+// Result.Steps counts them, across a call that calls a tool and an ask again, and is given every
+// snapshot of a call before any of the next, the last of each being that call's whole reply.
+func TestOnPartialIsToldTheCallEachSnapshotIsOf(t *testing.T) {
+	t.Parallel()
+	replies := []string{`{"prose":"Reading the note."}`, `{"prose":"The note says plum."}`, strings.Join(proseDeltas, "")}
+	s := newStandIn(t,
+		anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 5},
+			anthropicTexts(`{"prose":"Reading `, `the note."}`), anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
+		anthropicStream("end_turn", anthropicUsage{Input: 20, Output: 9}, anthropicTexts(`{"prose":"The note `, `says plum."}`)),
+		anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 7}, anthropicTexts(proseDeltas...)),
+	)
+	f := newFixture(t, s, AnthropicMessages, 3)
+	asked := false
+	f.req.Final, f.req.AskAgain = json.RawMessage(proseSchema), 1
+	f.req.Check = func(json.RawMessage) error {
+		if asked {
+			return nil
+		}
+		asked = true
+		return errors.New(askAgainSentence)
+	}
+	// OnPartial is given the snapshots one at a time, and Run returns once every one was given.
+	var calls []int
+	var partials []json.RawMessage
+	f.req.OnPartial = func(call int, snapshot json.RawMessage) error {
+		calls, partials = append(calls, call), append(partials, snapshot)
+		return nil
+	}
+	result, err := Run(context.Background(), f.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Fault != "" || len(result.Steps) != 3 || result.Steps[1].AskedAgain != askAgainSentence {
+		t.Fatalf("result %+v (%s), want three calls, the second asked again, and no fault", result, result.Detail)
+	}
+	if !slices.IsSorted(calls) || !slices.Equal(slices.Compact(slices.Clone(calls)), []int{0, 1, 2}) {
+		t.Fatalf("OnPartial was told the snapshots are of the calls %v, want each call's, 0, 1 and 2, in order", calls)
+	}
+	lasts := make([]json.RawMessage, len(replies))
+	for i, call := range calls {
+		lasts[call] = partials[i]
+	}
+	for call, reply := range replies {
+		if !sameJSON(t, lasts[call], []byte(reply)) {
+			t.Errorf("call %d's last snapshot is %s, want its whole reply %s", call, lasts[call], reply)
+		}
+	}
+	if !sameJSON(t, lasts[2], result.Value) {
+		t.Errorf("the last snapshot is %s, want the run's value %s", lasts[2], result.Value)
+	}
+}
+
 // The tools of one step are numbered in the order the model asked for them, counting on from the
 // request's FirstToolIndex, however long each tool takes to answer.
 func TestToolCallsAreNumberedInTheModelsOrderFromFirstToolIndex(t *testing.T) {
@@ -461,6 +570,190 @@ func TestToolCallsAreNumberedInTheModelsOrderFromFirstToolIndex(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("round %d numbered the calls %v, want the model's order from %d: %v", round+1, got, first, want)
 		}
+	}
+}
+
+// The tool calls of one step run one at a time in the order the model asked for them. The SDK
+// starts a goroutine for each call at once, and the Go scheduler runs the one started last first
+// on a quiet processor, so calls that only took a lock in turn ran the last the model asked for
+// first. Each call yields while it holds its turn, so the calls still waiting run then.
+func TestAStepsToolCallsRunInTheModelsOrder(t *testing.T) {
+	t.Parallel()
+	const calls = 8
+	uses := make([]map[string]any, calls)
+	want := make([]ToolCall, calls)
+	for i := range calls {
+		id := fmt.Sprintf("toolu_%d", i+1)
+		uses[i] = anthropicToolUse(id, toolName, map[string]any{"path": fmt.Sprintf("%d.txt", i+1)})
+		want[i] = ToolCall{Index: i + 1, ID: id}
+	}
+	// Run the body often enough that an order the scheduler chose, on a machine of many
+	// processors or under the race detector's shuffled scheduling, would show.
+	for round := range 20 {
+		s := newStandIn(t,
+			anthropicStream("tool_use", anthropicUsage{Output: 3}, uses...),
+			anthropicStream("end_turn", anthropicUsage{Output: 2}, anthropicText("All eight read.")),
+		)
+		f := newFixture(t, s, AnthropicMessages, 2)
+		f.tool.onCall = func(ToolCall) { runtime.Gosched() }
+		if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+			t.Fatalf("round %d: result %+v, %v", round+1, result, err)
+		}
+		got := make([]ToolCall, 0, calls)
+		for _, call := range f.tool.made() {
+			got = append(got, ToolCall{Index: call.Index, ID: call.ID})
+		}
+		if !slices.EqualFunc(got, want, func(a, b ToolCall) bool { return a.Index == b.Index && a.ID == b.ID }) {
+			t.Fatalf("round %d ran the calls %+v, want the model's order %+v", round+1, got, want)
+		}
+	}
+}
+
+// takeTurn makes one call through o on a goroutine of its own: it takes its turn under ctx, sends
+// its id on ran, holds the turn until release is closed and gives it back.
+func takeTurn(ctx context.Context, o *callOrder, id string, ran chan<- string, release <-chan struct{}) {
+	go func() {
+		o.take(ctx, id)
+		ran <- id
+		<-release
+		o.give(id)
+	}()
+}
+
+// requireWaiting waits until the calls that wait for their turn in o are want, in the order they
+// came, and fails t if a call takes a turn and says so on ran first: none of them may run yet.
+func requireWaiting(t *testing.T, o *callOrder, ran chan string, want ...string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the calls %v to wait for their turns", want), func() ([]string, bool) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		ids := make([]string, len(o.waiting))
+		for i, w := range o.waiting {
+			ids[i] = w.id
+		}
+		return ids, slices.Equal(ids, want) || len(ran) > 0
+	})
+	if len(ran) > 0 {
+		t.Fatalf("%s took its turn, want %v all waiting", <-ran, want)
+	}
+}
+
+// The calls of a step take their turns in the order the model asked for them, however late each
+// comes: here they come last first, each once the one before it waits, while a call the step never
+// announced holds the turn, so all of them wait when it is given back. A lock that served the
+// calls in the order they came would run them last first.
+func TestCallOrderRunsAStepsCallsInTheModelsOrderWhateverOrderTheyCome(t *testing.T) {
+	t.Parallel()
+	var o callOrder
+	ids := []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"}
+	for _, id := range ids {
+		o.announce(id)
+	}
+	o.take(context.Background(), "unannounced")
+	ran := make(chan string, len(ids))
+	release := make(chan struct{})
+	close(release)
+	var came []string
+	for _, id := range slices.Backward(ids) {
+		takeTurn(context.Background(), &o, id, ran, release)
+		came = append(came, id)
+		requireWaiting(t, &o, ran, came...)
+	}
+	o.give("unannounced")
+	var order []string
+	for range ids {
+		order = append(order, testwait.Receive(t, "the next call of the step to take its turn", ran))
+	}
+	if !slices.Equal(order, ids) {
+		t.Fatalf("the calls ran in the order %v, having come in the order %v; want the model's order %v", order, came, ids)
+	}
+}
+
+// The calls a step announced and never ran, as a step whose finish reason runs no tool leaves
+// them, are forgotten as the next step is prepared: that step's first call runs, where it would
+// otherwise wait for calls that will never come, and its second still waits for its first.
+func TestCallOrderForgetsTheCallsAnEarlierStepNeverRan(t *testing.T) {
+	t.Parallel()
+	var o callOrder
+	o.announce("a1")
+	o.announce("a2")
+	o.forget()
+	o.announce("b1")
+	o.announce("b2")
+	ran := make(chan string, 2)
+	release := make(chan struct{})
+	takeTurn(context.Background(), &o, "b2", ran, release)
+	requireWaiting(t, &o, ran, "b2")
+	takeTurn(context.Background(), &o, "b1", ran, release)
+	if first := testwait.Receive(t, "b1 to take its turn, which the earlier step's a1 and a2 must not hold", ran); first != "b1" {
+		t.Fatalf("%s took the first turn of the step, want b1", first)
+	}
+	close(release)
+	if second := testwait.Receive(t, "b2 to take its turn once b1 gave it back", ran); second != "b2" {
+		t.Fatalf("%s took the second turn of the step, want b2", second)
+	}
+}
+
+// A call whose context ended, as a stopped run's or one past its time bound, stops waiting for
+// the calls announced before it, which may never come, and takes its turn once the call that runs
+// gives it back, never beside it.
+func TestCallOrderRunsACallWhoseContextEndedOnceNoCallRuns(t *testing.T) {
+	t.Parallel()
+	var o callOrder
+	for _, id := range []string{"c1", "c2", "c3"} {
+		o.announce(id)
+	}
+	ran := make(chan string, 2)
+	release := make(chan struct{})
+	takeTurn(context.Background(), &o, "c1", ran, release)
+	if first := testwait.Receive(t, "c1 to take its turn", ran); first != "c1" {
+		t.Fatalf("%s took the first turn of the step, want c1", first)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// c2 never comes, so c3 waits for it.
+	takeTurn(ctx, &o, "c3", ran, release)
+	requireWaiting(t, &o, ran, "c3")
+	cancel()
+	seen := testwait.Until(t, "c3 to see its context end", func() (string, bool) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		switch {
+		case len(o.waiting) == 0:
+			return "c3 took the turn", true
+		case o.waiting[0].late:
+			return "c3 waits for c1 alone", true
+		}
+		return "c3 waits for c2", false
+	})
+	if seen != "c3 waits for c1 alone" {
+		t.Fatalf("%s while c1 held it, want it to wait for c1 to give it back", seen)
+	}
+	close(release)
+	if next := testwait.Receive(t, "c3 to take its turn once c1 gave it back, though c2 never came", ran); next != "c3" {
+		t.Fatalf("%s took the turn after c1, want c3", next)
+	}
+}
+
+// A call the SDK ran without announcing it takes its turn whenever no call runs, whatever the step
+// announced: here the step's calls have not come, and it runs at once. It still never runs beside
+// another call: the step's first call, coming while it runs, waits for it to end.
+func TestCallOrderRunsACallNeverAnnouncedOnceNoCallRuns(t *testing.T) {
+	t.Parallel()
+	var o callOrder
+	o.announce("a1")
+	o.announce("a2")
+	ran := make(chan string, 2)
+	release := make(chan struct{})
+	takeTurn(context.Background(), &o, "unannounced", ran, release)
+	if first := testwait.Receive(t, "the call never announced to take its turn, which a1 and a2 must not hold", ran); first != "unannounced" {
+		t.Fatalf("%s took the first turn, want the call never announced", first)
+	}
+	takeTurn(context.Background(), &o, "a1", ran, release)
+	requireWaiting(t, &o, ran, "a1")
+	close(release)
+	if next := testwait.Receive(t, "a1 to take its turn once the call never announced gave it back", ran); next != "a1" {
+		t.Fatalf("%s took the turn after the call never announced, want a1", next)
 	}
 }
 

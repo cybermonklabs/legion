@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -229,6 +230,8 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
+		"/api/v1/me/going-plans":                      "/api/v1/me/going-plans",
+		"/api/v1/me/going/settings":                   "/api/v1/me/going/settings",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
 		"/api/v1/people/{login}/nodes":                "/api/v1/people/" + shotPerson + "/nodes?limit=50&offset=0",
@@ -613,7 +616,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	seedPipelineFixture(t, database, pipelineSettings())
 	upsertPR(t, database, hubPR(1, pipelineFixtureTime(32, 10, 0)))
 	socketServer := httptest.NewServer(handler)
-	t.Cleanup(socketServer.Close)
+	testcleanup.Add(t, socketServer.Close)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(socketServer.URL, "http")+"/ws/live", http.Header{"Cookie": {cookie.String()}}).servedBy(database).read()
 	runsRead := false
 	for _, kind := range listed.Live {
@@ -645,10 +648,10 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// pool, by a document service of the test's own: the test server's names no identity for its
 	// sockets.
 	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: 20 * time.Millisecond})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))
-	t.Cleanup(roomServer.Close)
+	testcleanup.Add(t, roomServer.Close)
 	statements.watch()
 	page := &syncedPeer{
 		wsURL: "ws" + strings.TrimPrefix(roomServer.URL, "http") + "/ws/doc/" + corpus.spec, sockets: sockets,

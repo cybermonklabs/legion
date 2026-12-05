@@ -100,6 +100,43 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
+`DISPATCH_E2E_MODELS=fake` is the models lane: the harness makes a certificate for 127.0.0.1 and
+a bearer token per fake in a directory of each stack's own (`DISPATCH_E2E_MODELS_DIR`), starts
+`e2e/fake-chat-model.ts` and `e2e/fake-decision-model.ts` over https with it, and points the
+server at them as a deployment configures its writing model (`DISPATCH_ANSWERER=endpoint`) and
+its decision model (the model `packages/envoy/going/decision_models.json` marks chosen), with
+`SSL_CERT_FILE` naming that certificate (`e2e/harness-models.ts`, `e2e/run-server.sh`); the server
+hands the same settings to its agent process, whose runs call the same fake. A row scripts what
+each fake answers and reads back what the server asked of it through `e2e/fake-models-helpers.ts`,
+which skips the row outside the lane and reads the chosen decision model from the record rather
+than naming it. The fake writing model answers an agent run turn by turn, from a script keyed by the
+person's words (`scriptChat({ runs })`, with `findTools`, `callTool`, `proposePlan`, `say`,
+`endlessStream` and `refusedWith`), and records each call with the run's page and the tool results
+it gave the model (`runCalls`); the fake decision model can hold its answer until the row
+releases it (`hold`, `releaseDecisions`). `bun run e2e:models` runs the lane's specs on chromium
+(`going-agent-*`, `going-answer*` and `going-blocks`), and `bun run e2e:models:firefox` runs
+`going-agent-place`'s `@firefox` rows on Firefox, locally or on a build farm. The `embedder` job of
+`.github/workflows/dispatch-browser.yaml` runs both after the step that runs
+`bun run e2e:embedder:run`, each in a step of its own with the same project and filters, but through
+`bunx playwright test`, since the two scripts first build the contracts and the dashboard, and the
+job already holds the contracts its "Build contracts for dispatch e2e" step built and the dashboard
+it downloaded and placed.
+
+`DISPATCH_E2E_MODELS=real` serves the command bar with a deployment's models, as a preview of a
+commit does: the server calls the chat model and the decision model the caller's own settings
+name (`DISPATCH_ANSWERER` and its place's settings, `DISPATCH_DECISION_MODEL` with its endpoint
+and token file), runs with `GOMEMLIMIT=3GiB`, and starts nothing, naming each setting, when one is
+missing. The harness writes the eval's seed (`packages/envoy/going/eval/seed.json`, through `go run
+./cmd/going-eval seed`) into the stack's database before the server starts, and hands the seed's
+agent sessions to the fake Envoy (`e2e/harness-eval-seed.ts`). `bun run dispatch:local` empties
+the database and seeds its own workspace after the harness starts, so a preview starts the
+harness itself (`startHarness`) and seeds nothing more.
+
+`DISPATCH_E2E_BASE_BUILD=1` tells the scenario reset (`e2e/seed.ts`) that the server is an older
+commit's (`DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_SERVER_WEB_DIST`), so the tables this checkout
+adds may be missing from the database it migrated: the reset leaves out, and prints once, each
+listed table the database does not hold. Without it a missing table fails the reset.
+
 Run the local harness with its isolated database available:
 
 ```bash
@@ -363,7 +400,7 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
+The suite has seventeen projects. `chromium` runs every spec except the two plain-HTTP specs,
 the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
 takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
 last two projects of the list run.
@@ -655,14 +692,17 @@ differently, and those are the two engines it was ever measured on, so `firefox-
 inverts them. Each fragment names one row of that file and no other.
 
 `visualSpecs`:
-The one spec of the containerised visual review (`visual.e2e.ts`), which runs in the `visual`
-and `visual-phone` projects of `visualProjects` in `e2e/playwright.config.ts` and in no other project: a project
+The two specs of the containerised visual review, which run in the `visual`, `visual-phone`
+and `visual-bar` projects of `visualProjects` in `e2e/playwright.config.ts` and in no other project:
+`visual.e2e.ts`, the pages, and `going-bar.visual.e2e.ts`, the command bar's states. A project
 whose configuration key equals one of theirs - the same engine, viewport, origin and
 server-process count - would run the same row twice, which
 e2e/__tests__/row-configurations.test.ts refuses. `iphone` is that project for `visual-phone`,
 which spreads the same device, and the three other projects that name a `testIgnore` name
-this one too for the reason given in the paragraph of `webkit`: without a `testMatch` a project sees every
-spec in this directory, so the ignore is what keeps this file to its own two projects.
+`visualSpecs` too for the reason given in the paragraph of `webkit`: without a `testMatch` a project sees every
+spec in this directory, so the ignore is what keeps both files to their own three projects.
+`visualSpecs` matches both files, and each of the three projects matches its own file alone, by
+the whole file name, since `going-bar.visual.e2e.ts` ends in `visual.e2e.ts` too.
 
 `parallelProjects`:
 Every project that runs as wide as the run's own workers.
@@ -1056,7 +1096,7 @@ once and present on a second attempt is a copy the outbox lost or sent late, whi
 defect they exist to find, and a retry would report it `flaky` and leave the run green.
 
 `VISUAL_CAPTURE`:
-`--disable-partial-raster`, on both visual projects: Chromium then draws every tile it redraws
+`--disable-partial-raster`, on the `visual` and `visual-phone` projects: Chromium then draws every tile it redraws
 whole, rather than only the part of it a later paint invalidated. A tile drawn once and then
 partly redrawn differs at the edges of what was redrawn from the same tile drawn whole, so with
 partial raster on, one page at one layout came out in more than one rendering, depending on the
@@ -1072,19 +1112,26 @@ tolerance are as before.
 `visualProjects`:
 The containerised visual review: one row per page of `e2e/review-routes.ts`'s shot set, each
 comparing that page against a committed baseline in light and in dark, and the pages a phone
-width rearranges once more in that viewport (e2e/visual.e2e.ts).
-Both projects run that one spec and split its rows by the ` @phone` tag its phone rows carry,
-the tag the suite already selects phone rows by (`phoneTagged` in `e2e/playwright.config.ts`): `visual-phone` greps
-it and `visual` inverts it, so every row runs under exactly one project and reads the
-baseline directory of that project alone. Each also names ` @phone-only` on its own side of
-that split, so a phone row written here with that tag alone lands in `visual-phone` rather
-than in both projects at once; no row of this spec carries it today.
-A baseline a person takes and a baseline CI compares must be the same rendering, so both
+width rearranges once more in that viewport (e2e/visual.e2e.ts); and one row per state of the
+command bar, which drives the bar through a run of the fake models and compares each state it
+reaches against its baseline (e2e/going-bar.visual.e2e.ts).
+`visual` and `visual-phone` run the pages' spec and split its rows by the ` @phone` tag its
+phone rows carry, the tag the suite already selects phone rows by (`phoneTagged` in `e2e/playwright.config.ts`):
+`visual-phone` greps it and `visual` inverts it, so every row runs under exactly one project
+and reads the baseline directory of that project alone. Each also names ` @phone-only` on its
+own side of that split, so a phone row written here with that tag alone lands in
+`visual-phone` rather than in both projects at once; no row of this spec carries it today.
+`visual-bar` runs the bar's spec alone, at the 1440 x 900 its design is judged at, with the
+motion a person can ask the page to leave out left out (`reducedMotion`), in light, in one
+locale and one time zone, since a row of it draws a time of day ("as of 4:40 PM") that the
+page writes in both. Its rows type, press keys and click, unlike the pages' rows: that spec's
+header says why each of its rows can still be compared to a baseline.
+A baseline a person takes and a baseline CI compares must be the same rendering, so the three
 projects run inside the pinned Playwright image and nowhere else: `e2e/visual-run.sh` seeds on
-the host, starts that container and runs exactly these two projects in it. A run outside the
+the host, starts that container and runs exactly these three projects in it. A run outside the
 container reaches the rows, and every one of them skips itself, because the host's browser
 builds, fonts and GPU stack are not the image's and its shots would be a different rendering
-of the same page (the skip and its message are in the spec).
+of the same page (the skip and its message are in each spec).
 They are declared unconditionally, never behind the variable that turns the rows on.
 `e2e/__tests__/row-configurations.test.ts` lists `e2e/playwright.config.ts` in a subprocess whose environment
 is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`, so a project declared only when a
@@ -1102,8 +1149,9 @@ as a failure rather than as a flake.
 
 `snapshotPathTemplate`:
 A baseline is an input a person reads in a review, not an output of a row, so these files
-live beside the suite at `e2e/__screenshots__/<project>/<route>-<scheme>.png` and are
-committed - the one place in this suite a spec's file is not under `testInfo.outputPath()`.
+live beside the suite at `e2e/__screenshots__/<project>/<route>-<scheme>.png` (a bar row's
+at `<state>-<shot>.png`) and are committed - the one place in this suite a spec's file is
+not under `testInfo.outputPath()`.
 The template carries no `{platform}` segment, which the
 default template adds: every shot is taken in the one pinned Linux image, so the segment
 would say the same thing on every file and in the name of each the route and the scheme
@@ -1164,14 +1212,16 @@ One worker by default, where Playwright's own default is half the machine's core
 costs a whole stack - a Postgres, a Go server and three to six fake listeners
 (e2e/harness-pool.ts) - so a 16-core workstation would otherwise start eight of them before
 its first row. CI names its own `--workers`, which `globalSetup` reads as `config.workers`
-and starts that many stacks for.
+and starts that many stacks for. The visual run gives none, and its order rests on this one
+worker: the command bar's rows write, and run after the page rows only because one worker
+takes the visual projects one after another (`visualProjects`).
 
 `retries`:
 One retry on CI, none locally. A row that fails once and passes on the retry is reported
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the two
+none of its own: the three `-alone` projects, `chromium-bus`, the three `visual` ones, the two
 stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
 paragraph gives.
 
@@ -1239,4 +1289,4 @@ a deployed server it would prove nothing about either, and `e2e:deployed` names 
 and builds no `web/dist` to serve. `stub.declared` is that answer, and `holdsStubRow`
 in `webServer` (`e2e/playwright.config.ts`) is built on the same one, so a server can never start for a project this list leaves
 out, nor a project be declared with no server to answer it.
-Both visual projects (`visualProjects`) are declared in every run, as the paragraph of `visualProjects` says.
+All three visual projects (`visualProjects`) are declared in every run, as the paragraph of `visualProjects` says, and the bar's project last of them, for the reason its paragraph gives.

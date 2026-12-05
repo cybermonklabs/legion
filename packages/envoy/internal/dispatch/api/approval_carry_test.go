@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A human's approval is what a request to approve again follows. A request opened on a document
@@ -58,7 +59,7 @@ func settlingCarryDocuments(t *testing.T, settle time.Duration) (http.Handler, *
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
-		t.Cleanup(func() { _ = service.Shutdown(context.Background()) })
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		documentService = service
 		return service
 	})
@@ -761,7 +762,7 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, blockID string, attributes map[string]any) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documents, artifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		var block *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

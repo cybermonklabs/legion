@@ -13,6 +13,10 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).putIssueRoleHolders,
 	Successor:   successorIs(http.MethodPut, "/issues/{key}/role-holder-set"),
 	WriteClass:  scopeProject,
+
+	// Only a Legion daemon publishes an issue's role holders, 403 ROLE_HOLDER_FORBIDDEN for every
+	// other caller.
+	DaemonWrites: &daemonWrite{Check: daemonRoleHolderPublisher},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueRoleHolders{}, Request: issueRoleHoldersInput{},
 	},

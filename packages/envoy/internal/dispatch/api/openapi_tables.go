@@ -41,6 +41,11 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
+	// GET /api/v2/settings/text-model's answer, {model_configured}, which the /api/v2 document
+	// and its TypeScript export name GoingCapability. The /api/v1 document gives that name to the
+	// command bar's goingCapability; no /api/v2 row answers that type, so each document declares
+	// the name once.
+	reflect.TypeOf(textModelSetting{}): "GoingCapability",
 
 	// This package's own shapes, whose Go names say what the handler called them and whose
 	// TypeScript names say what a client reads.
@@ -305,8 +310,10 @@ var (
 	}
 )
 
-// openAPIMultipartSchema is shared by the v1 and v2 upload routes. The file is the only
-// required part. Multipart uploads refuse primary and content, so neither is here.
+// openAPIMultipartSchema is shared by the v1 and v2 upload routes: the fields
+// multipartArtifactUpload reads (artifacts.go, around the content-type switch), which are also the
+// fields a request the command bar sends in-process may name (undeclaredUploadFields). The file is
+// the only required part. Multipart uploads refuse primary and content, so neither is here.
 var openAPIMultipartSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{

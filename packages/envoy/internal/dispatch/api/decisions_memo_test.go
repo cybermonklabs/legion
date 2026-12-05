@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // heldKeys is the keys memo keeps, the most recently used first: each stored version by its
@@ -109,7 +111,7 @@ func TestTheDocumentCutMemoKeepsTheMostRecentlyUsedCutsWithinItsBound(t *testing
 	}
 	parsed := 0
 	decisionCutsObserver = func(string) { parsed++ }
-	t.Cleanup(func() { decisionCutsObserver = nil })
+	testcleanup.Add(t, func() { decisionCutsObserver = nil })
 	for range 2 {
 		if cut := memo.cut(key(8), refused); cut.read || len(cut.cuts) != 0 || cut.markdown != refused {
 			t.Fatalf("the cut of the refused version 8 = %#v, want it refused, with no cuts", cut)

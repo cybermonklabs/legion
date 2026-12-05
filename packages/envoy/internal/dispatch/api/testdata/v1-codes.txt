@@ -284,6 +284,7 @@ ARTIFACT_MISSING 409 # Dispatch reads a CI-results run with its own App, and rec
 ARTIFACT_NOT_ITS_DIGEST 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ARTIFACT_NOT_THE_RUNS 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ARTIFACT_SHAPE_REFUSED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
+ASK_CHANGED 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
 ASK_THREAD 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
 AS_OF_SEARCH_NOT_FILLED 409 # #4639, read routes answer as they stood at a past time
@@ -297,15 +298,33 @@ CHECK_NOT_THIS_JOBS 409 # #4184, a CI run's token writes its project's results a
 CHECK_RUN_NOT_SHOWN 403 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
+CLAIM_HOLDER_CHANGED 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+COMMENT_CHANGED 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
+DOCUMENT_CHANGED 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+DOCUMENT_EXISTS 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
+GOING_CONDITION_MISSING 500 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_PLAN_CHANGED 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_PLAN_INPUT 400 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_PLAN_NOT_CURRENT 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_PLAN_NOT_FOUND 404 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_PLAN_NOT_WAITING 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_PLAN_VALUES 400 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_ROUTE_FAILED 500 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_RUN_NOT_ENDED 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_RUN_NOT_FOUND 404 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_RUN_NOT_LATEST 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_RUN_QUEUE_FULL 429 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_RUN_READERS_FULL 429 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
+GOING_RUN_WITHDRAWN 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
@@ -313,6 +332,7 @@ INVALID_ROLE_HOLDER 400 # #4228, the Legion daemon publishes the session of each
 LEGION_NOT_CONFIGURED 404 # #2731, a project's Legion board from its daemon's recorded state
 LEGION_SETTING_INPUT 400 # #2731, the Legion daemon a project's state is read from
 LEGION_STATUS_SCOPE_REQUIRED 403 # #4601, only the Legion daemon and a person write a Legion issue's status (R26)
+MESSAGE_CHANGED 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
 NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control
@@ -323,6 +343,7 @@ PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
+PROJECT_CHANGED 409 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
@@ -332,6 +353,7 @@ RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results an
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
 ROLE_HOLDER_FORBIDDEN 403 # #4228, the Legion daemon publishes the session of each role of an issue
 ROLE_HOLDER_NOT_PROVEN 403 # #4725, a project's proven-sessions setting takes a role-holder publication only on a credential that proves the daemon's session
+RUN_NEEDS_PERSON_CREDENTIAL 403 # #3924, the command bar: an agent in Dispatch that finds, answers and changes anything a person can, with a plan the person approves
 RUN_NOT_THE_PAIRS 403 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 SEARCH_BUSY 503 # #6358, meaning search refuses work above its concurrent request limit
 SEARCH_COVERAGE_FOLD_BEHIND 503 # #5293, the coverage route reads kept counts

@@ -96,6 +96,7 @@ test("Composer uploads dropped files and inserts their references", async () => 
       slug: "notes-md",
       versions: [],
     },
+    previous_version: null,
     version: {
       authors: [{ id: "alice", kind: "user" }],
       created_at: "2026-09-09T00:00:00Z",

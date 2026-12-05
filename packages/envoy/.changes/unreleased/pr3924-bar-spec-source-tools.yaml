@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The command bar offers the spec sources of a project through one tool for each route:
+  `dispatch_list_project_spec_sources` reads them, and `dispatch_save_spec_source` and
+  `dispatch_remove_spec_source` are rows of a run's plan that change a setting of Dispatch, so
+  each waits for the person in Ask and in Auto-review, and Undo does not change it back.
+  `going.UnofferedTools` leaves out `dispatch_spec_source`, which names, lists or removes a
+  project's spec sources by an action, with that reason.

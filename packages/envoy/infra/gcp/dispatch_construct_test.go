@@ -531,7 +531,7 @@ var answererConstructForms = []struct {
 	{
 		"chat endpoint",
 		map[string]string{"chatEndpoint": chatEndpointURL, "chatTokenSecret": chatTokenSecret},
-		map[string]property.Value{"chatModel": property.New("example-chat-model")},
+		map[string]property.Value{"chatModel": property.New("example-chat-model"), "chatTokensPerMinute": property.New(120000.0)},
 	},
 }
 
@@ -565,6 +565,7 @@ func TestConstructTakesAnswererInputsFromAnotherResource(t *testing.T) {
 			require.Equal(t, "endpoint", env["DISPATCH_ANSWERER"])
 			require.Equal(t, chatEndpointURL, env["DISPATCH_CHAT_ENDPOINT"])
 			require.Equal(t, "example-chat-model", env["DISPATCH_CHAT_MODEL"])
+			require.Equal(t, "120000", env["DISPATCH_CHAT_TOKENS_PER_MINUTE"])
 			require.Equal(t, "/var/run/secrets/chat-token/token", env["DISPATCH_CHAT_TOKEN_FILE"])
 			require.Equal(t, chatTokenSecret, m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-chat-token-accessor").Inputs.Mappable()["secretId"])
 		})
@@ -730,7 +731,7 @@ func TestConstructOutputsTheServiceAccountUid(t *testing.T) {
 // the component and the input, before anything registers, and never quotes a secret one
 // (provider's TestConstructRefusesAFractionInEveryIntegerInput covers every component's).
 func TestConstructRefusesAFractionalDispatchInteger(t *testing.T) {
-	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "azureChatTokensPerMinute", "preStopSeconds", "terminationGracePeriodSeconds"} {
+	for _, input := range []string{"replicas", "pprofPort", "azureEmbedTokensPerMinute", "azureChatTokensPerMinute", "chatTokensPerMinute", "preStopSeconds", "terminationGracePeriodSeconds"} {
 		for _, row := range []struct {
 			value property.Value
 			want  string

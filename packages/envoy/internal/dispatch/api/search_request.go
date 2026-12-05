@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -90,6 +91,9 @@ type searchParameters struct {
 	versions       *store.TextVersions
 	who            model.Actor
 	logKey         string
+	// goingScope is set only for a project-scoped short answer. It searches all indexed
+	// kinds, but only in projects that the author may read.
+	goingScope string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of
@@ -287,18 +291,25 @@ func searchKeyForms(q string) (keys []string, number int) {
 	return keys, 0
 }
 
-// searchOwnIssueKeys resolves bare numbers in project order. The issue arm matches explicit
-// and compact key candidates directly, so neither form needs a separate database read.
-func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {
-	keys, number := searchKeyForms(q)
+// searchOwnIssueKeys is the issues the query names by key, which lead the page
+// (searchOwnKeyLead). The issue arm matches explicit and compact key candidates directly, so
+// neither form needs a read of its own, and a candidate no issue holds matches nothing. A number
+// alone names the issue of that number in each project, in project order, which only this one
+// read can answer, and only a query that is a bare number ever pays for it. The search's
+// numberScope narrows the lookup to the selected project when there is one. A scoped run only
+// looks up keys it may read.
+func (s *server) searchOwnIssueKeys(ctx context.Context, parameters searchParameters) ([]string, error) {
+	keys, number := searchKeyForms(parameters.text)
 	if len(keys) != 0 {
 		return keys, nil
 	}
 	if number == 0 {
 		return []string{}, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx,
-		`select key from issues where number = $1 and ($2 = '' or project_key = $2) order by project_key`, number, scope)
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select i.key from issues i where i.number = $1 and ($2 = '' or i.project_key = $2)
+		and `+access.ScopeCoversSQL("i.project_key", "$3")+` order by i.project_key`,
+		number, parameters.numberScope(), parameters.goingScope)
 	if err != nil {
 		return nil, err
 	}
@@ -368,6 +379,8 @@ func searchMeaningQueryArguments(parameters searchParameters, vector []float32, 
 // each (distinct on), and the df is summed over the projects in scope - one when the search names
 // a project ($2), every project when it names none, and the several of
 // searchRarestWordsSeveralSQL, the same statement over the list a search of several names ($2).
+// A short answer's search (goingCoveredRarestWordsSQL) sums it over those of them its author may
+// read ($4) alone.
 //
 // The statistics are search_term_stats, the per-project document frequencies the related-terms
 // refresh keeps up to date through search_term_queue and the snapshot beside its totals
@@ -385,12 +398,14 @@ func searchMeaningQueryArguments(parameters searchParameters, vector []float32, 
 // built: every word unknown, the order is the query's own and the bound is all that is left of
 // the pick.
 var (
-	searchRarestWordsSQL        = searchRarestWordsIn(searchOneProject)
-	searchRarestWordsSeveralSQL = searchRarestWordsIn(searchSeveralProjects)
+	searchRarestWordsSQL        = searchRarestWordsIn(searchOneProject, "")
+	searchRarestWordsSeveralSQL = searchRarestWordsIn(searchSeveralProjects, "")
+	goingCoveredRarestWordsSQL  = searchRarestWordsIn(searchOneProject, " and "+access.ScopeCoversSQL("s.project_key", "$4"))
 )
 
-// searchRarestWordsIn is searchRarestWordsSQL with its statistics narrowed by projects.
-func searchRarestWordsIn(projects searchProjectScope) string {
+// searchRarestWordsIn is searchRarestWordsSQL with its statistics narrowed by projects, and by
+// coverage, an `and` clause or nothing.
+func searchRarestWordsIn(projects searchProjectScope, coverage string) string {
 	return `
 with words as (
   select distinct on (w.lexeme) w.word, w.at, w.lexeme
@@ -403,7 +418,7 @@ with words as (
 df as (
   select s.lexeme, sum(s.ndoc) as ndoc
     from search_term_stats s
-   where s.lexeme in (select lexeme from words) and ` + projects.of("s.project_key") + `
+   where s.lexeme in (select lexeme from words) and ` + projects.of("s.project_key") + coverage + `
    group by s.lexeme
 )
 select w.word from words w left join df on df.lexeme = w.lexeme
@@ -423,10 +438,15 @@ func (s *server) searchRarestWords(ctx context.Context, parameters searchParamet
 		return nil, nil
 	}
 	statement := searchRarestWordsSQL
-	if parameters.projectScope() == searchSeveralProjects {
+	arguments := []any{words, parameters.projectArgument(), searchBroadenWords}
+	switch {
+	case parameters.goingScope != "":
+		statement = goingCoveredRarestWordsSQL
+		arguments = append(arguments, parameters.goingScope)
+	case parameters.projectScope() == searchSeveralProjects:
 		statement = searchRarestWordsSeveralSQL
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, words, parameters.projectArgument(), searchBroadenWords)
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, arguments...)
 	if err != nil {
 		return nil, err
 	}

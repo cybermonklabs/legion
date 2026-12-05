@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -343,7 +344,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createTestIssue(t, handler, "ACTN", "Conversation action logs")
 	const body = "private reply body"
@@ -495,7 +496,7 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 		testwait.Pause(late)
 		_, _ = w.Write([]byte(`[{"session_id":"ses-sre","title":"worker","roles":["sre"]}]`))
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	// The listener client's window and the roster read's timeout run on the wall clock, and the row
 	// needs neither to end it: both are set past the run, out of reach on any machine.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun})
@@ -695,7 +696,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		endSearchStatementsAt(t, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		testcleanup.Add(t, func() { searchKeywordScan = settings })
 		release := holdMeaningStatements(t, database)
 		defer release()
 		before := len(accessLines(t, logged))
@@ -721,7 +722,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		endSearchStatementsAt(t, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
-		t.Cleanup(func() { searchKeywordScan = settings })
+		testcleanup.Add(t, func() { searchKeywordScan = settings })
 		release := holdMeaningStatements(t, w.database)
 		defer release()
 		before := len(accessLines(t, logged))

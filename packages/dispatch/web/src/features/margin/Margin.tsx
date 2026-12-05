@@ -33,6 +33,11 @@ export interface MarginProps {
   collapsed?: boolean;
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
+  /** Whether the command bar's side panel stands at the window's right edge, docked or widened,
+   *  over the collapsed rail: the rail is not drawn while it does, so Tab never reaches its button
+   *  under the panel, and it is drawn again once the panel leaves the side. The margin still opens
+   *  beside the panel, by its toggle key or for a compose, and its Hide folds it to no rail. */
+  railCovered?: boolean;
   width?: number;
 }
 
@@ -40,6 +45,7 @@ export function Margin({
   collapsed,
   onCollapsedChange,
   onWidthChange,
+  railCovered = false,
   width,
 }: MarginProps): ReactNode {
   const model = useMarginSheet();
@@ -122,7 +128,7 @@ export function Margin({
   // pads the rail's gutter.
   return (
     <>
-      {railShown ? (
+      {railShown && !railCovered ? (
         <aside
           aria-label="Collapsed margin"
           className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}

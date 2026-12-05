@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
 import { pageHeaderControl } from "../../theme/classes";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { ShellNavigationButton } from "../shell/shell-navigation";
+import { ShellNavigationButton, ShellNavigationContext } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { authorText, pageChrome } from "./page-structure";
@@ -33,11 +33,15 @@ export function IssueIdentityRow({
   parent: string | null;
   project: string;
 }): ReactNode {
+  const topBarRef = useContext(ShellNavigationContext)?.topBarRef;
   const details = useMarginDrawer();
   return (
     // The row wraps rather than cutting a key: at 320 px the Details control takes a second
     // line, and nothing on the row is ever drawn short.
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+    <div
+      className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1"
+      ref={topBarRef}
+    >
       <ShellNavigationButton className={pageHeaderControl} />
       <div
         className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}

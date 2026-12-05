@@ -1136,7 +1136,7 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
+	s.storeUpload(w, r, input, target, func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version, _ *int) (any, error) {
 		artifact, err := s.loadArtifact(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err

@@ -116,6 +116,11 @@ type editLostError struct {
 	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
+// codePostDeleted is the name apicode.PostDeleted answers under, the refusal deletedPostError
+// writes, which the command bar's undo of an edit reads as the post deleted since its read
+// (goingUndoer.postBody).
+const codePostDeleted = "POST_DELETED"
+
 // deletedPostError is the 409 every write that would put text on a post its author withdrew
 // answers, and the one place that names that refusal's code and its words: a reply under the
 // post, an edit or a delete of it, an accept or a reject of its suggestion, a send or a reply

@@ -1,20 +1,21 @@
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useContext, useRef } from "react";
 import { flushSync } from "react-dom";
 
 import { badged } from "../../components/bar-look";
 import type { PhoneRowParts } from "../../components/ControlRow";
-import { ShellNavigationButton } from "../shell/shell-navigation";
+import { ShellNavigationButton, ShellNavigationContext } from "../shell/shell-navigation";
 import { InboxCountBadge } from "./InboxCountBadge";
 import { PhoneShape, phoneControl } from "./phone-controls";
 
 /**
- * The Inbox page's one bar on a phone, one line of 44 px that scrolls away with the list. In
- * this order: the shell's navigation (`ShellNavigationButton`, where the shell draws no bar of its
- * own), the page's name with its count in the navigation's own badge (`InboxCountBadge`), Inbox
- * search, Inbox options, and the main action as a filled icon. Inbox search opens the search box
- * in the name's place with the focus in it, and its close control empties the box, puts the name
- * back and gives the focus back to Inbox search. Whether the box is open is the Inbox's
- * (`searching`): its `f` opens it too.
+ * The Inbox page's one bar on a phone, one line of 44 px that scrolls away with the list and
+ * publishes its bottom edge for the widened side panel (`topBarRef`). In this order: the shell's
+ * navigation (`ShellNavigationButton`, where the shell draws no bar of its own), the page's name
+ * with its count in the navigation's own badge (`InboxCountBadge`), Inbox search, Inbox options,
+ * and the main action as a filled icon. Inbox search opens the search box in the name's place
+ * with the focus in it, and its close control empties the box, puts the name back and gives the
+ * focus back to Inbox search. Whether the box is open is the Inbox's (`searching`): its `f` opens
+ * it too.
  *
  * The bar is the Inbox's control row's head on a phone (`ControlRow`'s `phone`): the row hands it
  * its search box (`searchBox`) and the props of Inbox options (`options`), which opens the row's
@@ -47,8 +48,13 @@ export function PhoneInboxBar({
   searching: boolean;
 }): ReactNode {
   const searchButton = useRef<HTMLButtonElement>(null);
+  const topBarRef = useContext(ShellNavigationContext)?.topBarRef;
   return (
-    <header className="flex h-11 min-w-0 items-center gap-1" data-inbox-phone-bar="">
+    <header
+      className="flex h-11 min-w-0 items-center gap-1"
+      data-inbox-phone-bar=""
+      ref={topBarRef}
+    >
       <ShellNavigationButton className={`-ml-2.5 ${phoneControl}`} />
       {searching ? (
         <>

@@ -3,7 +3,7 @@ import type { AgentStreamFrame } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import {
@@ -187,9 +187,11 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
   return putAgentState;
 }
 
-/** The same layout as app.tsx: the route keeps the address and the host owns its live children. */
-function Shell({ login }: { login: string }): ReactNode {
+/** The same layout as app.tsx: the route keeps the address and the host owns its live children,
+ *  and the column collapses and expands as the shell's own state does. */
+function Shell({ login, panelAtSide }: { login: string; panelAtSide: boolean }): ReactNode {
   const workspace = useAgentWorkspace(login, false);
+  const [collapsed, setCollapsed] = useState(false);
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
   return (
@@ -213,11 +215,12 @@ function Shell({ login }: { login: string }): ReactNode {
         <Route element={<LiveViewRoute />} path="/agents/workspace" />
       </Routes>
       <MountedLiveViews
-        collapsed={false}
+        collapsed={collapsed}
         compact={false}
-        onCollapsedChange={() => {}}
+        onCollapsedChange={setCollapsed}
         onSheetClose={() => {}}
         onWidthChange={() => {}}
+        railCovered={panelAtSide}
         sheetOpen={false}
         width={240}
         workspace={workspace}
@@ -226,7 +229,15 @@ function Shell({ login }: { login: string }): ReactNode {
   );
 }
 
-function renderShell(at: string, prepare?: (client: QueryClient) => void) {
+/** `panelAtSide` stands for the command bar's side panel at the window's right edge, as
+ *  app.tsx's does. */
+function renderShell(
+  at: string,
+  {
+    panelAtSide = false,
+    prepare,
+  }: { panelAtSide?: boolean; prepare?: (client: QueryClient) => void } = {}
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
@@ -236,7 +247,7 @@ function renderShell(at: string, prepare?: (client: QueryClient) => void) {
     <MemoryRouter initialEntries={["/agents", at]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <Shell login={login} />
+          <Shell login={login} panelAtSide={panelAtSide} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -469,6 +480,24 @@ test("a view that throws takes itself down and leaves the other view and the she
 
 const column = () => within(screen.getByTestId("open-agents-column"));
 
+// While the command bar's side panel stands at the window's right edge, a collapsed column draws
+// no rail (`railCovered`), so the column's toggle has no collapsed form to take the focus and
+// nothing else on the page opens the column. A collapse from the keyboard hands the focus to the
+// active pane, which the pane keys act on and which draws a focus ring, and not to the pane area
+// around it, which draws none.
+test("collapsing the column from the keyboard while the side panel covers its rail focuses the active pane", async () => {
+  const user = userEvent.setup();
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live`, { panelAtSide: true });
+  await screen.findByTestId("agent-conversation");
+  const collapse = column().getByRole("button", { name: "Collapse open agents" });
+  act(() => collapse.focus());
+  await user.keyboard("{Enter}");
+  expect(screen.queryByTestId("open-agents-column")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("open-agents-rail")).not.toBeInTheDocument();
+  expect(viewOf(PLANNER)).toHaveFocus();
+});
+
 test("a split marks both conversations read and gives the tab title to the keyboard's pane", async () => {
   const user = userEvent.setup();
   threads[PLANNER] = [exchange(PLANNER, "2026-09-27T21:20:28Z")];
@@ -613,10 +642,12 @@ test("the workspace address opens the first row when this tab has no last assign
 test("the workspace address does not carry another login's last pane into this login", async () => {
   mockDispatch();
   window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER]));
-  renderShell("/agents/workspace", (client) => {
-    const views = liveViewsOf(client);
-    views.restore(OTHER_LOGIN);
-    views.show(PLANNER);
+  renderShell("/agents/workspace", {
+    prepare: (client) => {
+      const views = liveViewsOf(client);
+      views.restore(OTHER_LOGIN);
+      views.show(PLANNER);
+    },
   });
   await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
   expect(mountedSessions()).toEqual([REVIEWER]);

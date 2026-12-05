@@ -5,11 +5,12 @@ type Words<Key extends string> = { readonly [key in Key]: string };
 
 /**
  * The words and marks a shared control draws on a surface with no tooltips: the tables of the
- * issue page's word list (`features/issue-page/page-words.ts` and `page-structure.ts`) by the
- * keys the controls read, and the two marks that divide the page's own words from what a person
- * or an agent wrote. This module names the keys and imports nothing of that list, so the list
- * loads with the issue page alone; `features/issue-page/NoTooltips.tsx` fills it, and a key the
- * list lacks fails the type check there.
+ * issue page's word list (`features/issue-page/page-words.ts` and `page-structure.ts`) and its
+ * property labels (`features/issue-page/property-labels.ts`) by the keys the controls read, and
+ * the two marks that divide the page's own words from what a person or an agent wrote. This
+ * module names the keys and imports nothing of those tables, so the word list loads with the
+ * issue page alone; `features/issue-page/NoTooltips.tsx` fills it, and a key the tables lack
+ * fails the type check there.
  */
 export interface PageWords {
   readonly ANSWER_LINES: Words<

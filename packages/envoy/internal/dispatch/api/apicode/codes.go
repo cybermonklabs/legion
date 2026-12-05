@@ -160,6 +160,7 @@ var (
 	AskAnswered                        = both("ASK_ANSWERED", http.StatusConflict)
 	AskApprovalReview                  = both("ASK_APPROVAL_REVIEW", http.StatusConflict)
 	AskBlockText                       = both("ASK_BLOCK_TEXT", http.StatusBadRequest)
+	AskChanged                         = both("ASK_CHANGED", http.StatusConflict)
 	AskEdited                          = both("ASK_EDITED", http.StatusConflict)
 	AskIDInput                         = both("ASK_ID_INPUT", http.StatusBadRequest)
 	AskKindFixed                       = both("ASK_KIND_FIXED", http.StatusConflict)
@@ -186,6 +187,8 @@ var (
 	CheckContended                     = both("CHECK_CONTENDED", http.StatusConflict)
 	CheckProvedByCI                    = both("CHECK_PROVED_BY_CI", http.StatusConflict)
 	ClaimContended                     = both("CLAIM_CONTENDED", http.StatusConflict)
+	ClaimHolderChanged                 = both("CLAIM_HOLDER_CHANGED", http.StatusConflict)
+	CommentChanged                     = both("COMMENT_CHANGED", http.StatusConflict)
 	CommentIDInput                     = both("COMMENT_ID_INPUT", http.StatusBadRequest)
 	CommentNotFound                    = both("COMMENT_NOT_FOUND", http.StatusNotFound)
 	ComponentsInput                    = both("COMPONENTS_INPUT", http.StatusBadRequest)
@@ -201,6 +204,8 @@ var (
 	DeployNotNewest                    = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
 	DocNewerContent                    = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	DocServiceUnavailable              = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DocumentChanged                    = both("DOCUMENT_CHANGED", http.StatusConflict)
+	DocumentExists                     = both("DOCUMENT_EXISTS", http.StatusConflict)
 	DocumentLive                       = both("DOCUMENT_LIVE", http.StatusConflict)
 	DocumentLoads                      = both("DOCUMENT_LOADS", http.StatusConflict)
 	DocumentUnloadable                 = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
@@ -231,12 +236,26 @@ var (
 	// the deployment's paced quota spent, and every reader of it answered 404. It is refused
 	// where that is cheap and plain, before anything is recorded.
 	GoingAskerNamesNobody = both("GOING_ASKER_NAMES_NOBODY", http.StatusForbidden)
+	GoingConditionMissing = both("GOING_CONDITION_MISSING", http.StatusInternalServerError)
 	GoingInput            = both("GOING_INPUT", http.StatusBadRequest)
+	GoingPlanChanged      = both("GOING_PLAN_CHANGED", http.StatusConflict)
+	GoingPlanInput        = both("GOING_PLAN_INPUT", http.StatusBadRequest)
+	GoingPlanNotCurrent   = both("GOING_PLAN_NOT_CURRENT", http.StatusConflict)
+	GoingPlanNotFound     = both("GOING_PLAN_NOT_FOUND", http.StatusNotFound)
+	GoingPlanNotWaiting   = both("GOING_PLAN_NOT_WAITING", http.StatusConflict)
+	GoingPlanValues       = both("GOING_PLAN_VALUES", http.StatusBadRequest)
 	// GoingRequestNotFound is the one answer an answer run's stream gives for every run a caller
 	// may not read: a run the record does not hold, an id that is not a uuid, and a run that is
 	// somebody else's. One answer for all three is what keeps an id from telling a caller
 	// anything it did not already know - whether that run exists, and whether it is anyone's.
 	GoingRequestNotFound = both("GOING_REQUEST_NOT_FOUND", http.StatusNotFound)
+	GoingRouteFailed     = both("GOING_ROUTE_FAILED", http.StatusInternalServerError)
+	GoingRunNotEnded     = both("GOING_RUN_NOT_ENDED", http.StatusConflict)
+	GoingRunNotFound     = both("GOING_RUN_NOT_FOUND", http.StatusNotFound)
+	GoingRunNotLatest    = both("GOING_RUN_NOT_LATEST", http.StatusConflict)
+	GoingRunQueueFull    = both("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
+	GoingRunReadersFull  = both("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
+	GoingRunWithdrawn    = both("GOING_RUN_WITHDRAWN", http.StatusConflict)
 	HandoffForbidden     = both("HANDOFF_FORBIDDEN", http.StatusForbidden)
 	HandoffIDInput       = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
 	HandoffInput         = both("HANDOFF_INPUT", http.StatusBadRequest)
@@ -306,6 +325,7 @@ var (
 	// legion-status.
 	LegionStatusScopeRequired = both("LEGION_STATUS_SCOPE_REQUIRED", http.StatusForbidden)
 	MentionInput              = both("MENTION_INPUT", http.StatusBadRequest)
+	MessageChanged            = both("MESSAGE_CHANGED", http.StatusConflict)
 	MessageIDInput            = both("MESSAGE_ID_INPUT", http.StatusBadRequest)
 	MessageInput              = both("MESSAGE_INPUT", http.StatusBadRequest)
 	MessageNotFound           = both("MESSAGE_NOT_FOUND", http.StatusNotFound)
@@ -337,17 +357,19 @@ var (
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: no mechanism shares a value between the two
 	// Go modules.
-	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
-	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
-	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
-	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
-	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
-	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
-	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
-	PostDeleted           = both("POST_DELETED", http.StatusConflict)
-	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict)
+	ParentContended          = both("PARENT_CONTENDED", http.StatusConflict)
+	ParentStatusConflict     = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
+	ProjectChanged           = both("PROJECT_CHANGED", http.StatusConflict)
+	RunNeedsPersonCredential = both("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
+	StatusChangeInput        = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	BrowserSignInRequired    = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
+	PauseArmed               = both("PAUSE_ARMED", http.StatusConflict)
+	PauseNotArmed            = both("PAUSE_NOT_ARMED", http.StatusNotFound)
+	PausePointInput          = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
+	PlanApprovedByReview     = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
+	PossibleDuplicate        = both("POSSIBLE_DUPLICATE", http.StatusConflict)
+	PostDeleted              = both("POST_DELETED", http.StatusConflict)
+	PreconditionFailed       = both("PRECONDITION_FAILED", http.StatusConflict)
 	// PriorityChanged refuses a patch whose expected title or description is not the one the
 	// priority stores now: somebody else wrote it after the writer's edit began, and the patch
 	// would write over that change unseen (the api package's priorityChangedRefusal).

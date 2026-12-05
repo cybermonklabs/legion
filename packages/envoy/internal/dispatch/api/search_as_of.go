@@ -474,7 +474,9 @@ func searchAsOfDocumentLegs(cut string) string {
 // table at the cut, the text its arm matched. The keyword table's version of an ask holds the
 // answer of the event that wrote it, and a resolution writes no version, so that version shows the
 // answer of an ask resolved after it was answered. It is a var, not a const, because
-// askSearchTextOf builds it, as it builds searchPresentTexts.
+// askSearchTextOf builds it, as it builds searchPresentTexts. It ends in `offset 0`, as
+// searchPresentTexts does, so the page reads each hit's text once however many of its columns
+// read it (searchPageAndTailSQL).
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
   -- the keyword table, which its arm matched.
@@ -484,6 +486,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
+    offset 0
   ) txt on true
 `
 

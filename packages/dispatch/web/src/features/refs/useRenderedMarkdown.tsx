@@ -129,6 +129,12 @@ export interface RenderedMarkdown {
  *  element or add to it, and it leaves every anchor where the link pass put it. */
 export type DecorateMarkdown = (element: HTMLElement) => void;
 
+/** Takes anchors a surface will draw itself, and returns those still drawn by RefLink. */
+export type TransformReferenceAnchors = (
+  element: HTMLElement,
+  anchors: readonly ReferenceAnchor[]
+) => readonly ReferenceAnchor[];
+
 /** Replaces a live body in slices, restoring the previous body if interrupted during attachment. */
 export type PaintMarkdownInSlices = (
   element: HTMLElement,
@@ -244,6 +250,8 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
+  /** The surface's own reference drawing, after the host has decided whether links are live. */
+  transformReferences?: TransformReferenceAnchors;
   /** Called after each render lands; none by default. */
   onRendered?: () => void;
   /** The soft-break parse policy (`SoftBreaks`): `space`, the default, or `line`. */
@@ -311,22 +319,24 @@ function inertLinks(
   });
 }
 
-/** Runs the link pass, the host's own pass over what it linked, `decorate` and the picture pass
- *  over a freshly painted element, in that order, and answers what the portals mount into. */
+/** Runs linking, the host's link policy, the surface's anchor transform and decoration, then
+ * finds picture placeholders as the paint left them. */
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
+  transformReferences: TransformReferenceAnchors | undefined,
   references: ReferenceLinking,
   host: ReferenceHost
 ): PortalAnchors {
   linkifyDispatchRefs(element, references);
   const found = collectReferenceAnchors(element);
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
+  const drawn = transformReferences?.(element, live) ?? live;
   decorate?.(element);
   const placeholders = collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
-    references: live.length === 0 ? NO_ANCHORS : live,
+    references: drawn.length === 0 ? NO_ANCHORS : drawn,
   };
 }
 
@@ -613,6 +623,7 @@ export function useRenderedMarkdown(
     rawHtml = "refuse",
     references,
     softBreaks = "space",
+    transformReferences,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
@@ -699,7 +710,7 @@ export function useRenderedMarkdown(
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host));
+      setAnchors(portalAnchors(element, decorate, transformReferences, references, host));
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -750,7 +761,9 @@ export function useRenderedMarkdown(
           prepared?.asks ??
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
-        setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
+        setAnchors(
+          prepared ?? portalAnchors(element, decorate, transformReferences, references, host)
+        );
         drawing.current = drawMermaidDiagrams(
           element,
           parsed,
@@ -819,7 +832,7 @@ export function useRenderedMarkdown(
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
-          ...portalAnchors(draft, decorate, references, host),
+          ...portalAnchors(draft, decorate, transformReferences, references, host),
         };
         const outlets = paintOutlets(prepared);
         yield;
@@ -910,6 +923,7 @@ export function useRenderedMarkdown(
     references,
     root,
     softBreaks,
+    transformReferences,
     tree,
   ]);
 

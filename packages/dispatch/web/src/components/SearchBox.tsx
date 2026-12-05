@@ -42,12 +42,18 @@ export interface SearchBoxProps {
    *  bar's author filter, which no half-typed login may search on. */
   readonly onBlur?: () => void;
   readonly onChange: (value: string) => void;
+  /** For a host that marks where the focus is, such as the command bar's History, whose first
+   *  row is drawn selected while the focus is in its filter box. */
+  readonly onFocus?: () => void;
   /** For a host that answers a key in the box, such as the reference picker taking Enter. */
   readonly onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void;
   readonly placeholder?: string;
   /** The input itself, for a page whose shortcut puts the reader in it (the Inbox's `f`). */
   readonly ref?: Ref<HTMLInputElement>;
   readonly size?: ControlSize;
+  /** `"text"` for the command bar's box while it holds a conversation: the same input, then no
+   *  search. Every other box is a search box. */
+  readonly type?: "search" | "text";
   readonly value: string;
 }
 
@@ -75,10 +81,12 @@ export function SearchBox({
   maxLength = SEARCH_QUERY_MAX,
   onBlur,
   onChange,
+  onFocus,
   onKeyDown,
   placeholder,
   ref,
   size = "comfortable",
+  type = "search",
   value,
 }: SearchBoxProps): ReactNode {
   const tooltips = useTooltips();
@@ -118,11 +126,12 @@ export function SearchBox({
       maxLength={maxLength === null ? undefined : maxLength}
       onBlur={onBlur}
       onChange={(event) => onChange(event.target.value)}
+      onFocus={onFocus}
       onKeyDown={onKeyDown}
       placeholder={placeholder}
       ref={ref}
       title={title}
-      type="search"
+      type={type}
       value={value}
       {...drives}
     />

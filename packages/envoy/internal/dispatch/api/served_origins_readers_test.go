@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The addresses of the server these rows drive: its canonical origin (DISPATCH_SERVER_URL), a
@@ -69,7 +70,7 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 		// No settlement runs while a row reads what a write indexed.
 		Settle: time.Hour,
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -85,7 +86,7 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 	}
 	mux := http.NewServeMux()
 	registered := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, registered) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, registered) })
 
 	rig := &servedOriginsRig{handler: mux, database: database, deps: deps, documents: documents}
 	createReferenceAPIProject(t, mux, "CORE")

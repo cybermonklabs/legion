@@ -18,7 +18,7 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "./badge-select";
-import { useIssueAssignee } from "./useIssueAssignee";
+import { type IssueAssigneeWrite, useIssueAssignee } from "./useIssueAssignee";
 
 /** The option that stands for nobody: the issue goes back to having no assignee. */
 const UNASSIGNED = "";
@@ -29,6 +29,25 @@ const UNASSIGNED = "";
  *  one, so a word changed here changes both sides at once. */
 export function assigneeControlName(issueKey: string): string {
   return `Assignee of ${issueKey}`;
+}
+
+/**
+ * The assignee editor of a surface that owns no write of its own - the issue page's header, the
+ * new issue page - where this control writes the issue's assignee (`useIssueAssignee`).
+ */
+export function AssigneeControl({
+  assignee: host,
+  disabled = false,
+  issueKey,
+  variant = "badge",
+}: {
+  assignee: string | null;
+  disabled?: boolean;
+  issueKey: string;
+  variant?: "badge" | "header";
+}): ReactNode {
+  const write = useIssueAssignee(issueKey, host);
+  return <AssigneeEditor disabled={disabled} issueKey={issueKey} variant={variant} write={write} />;
 }
 
 /**
@@ -43,32 +62,32 @@ export function assigneeControlName(issueKey: string): string {
  * where a typed word leaves nothing, and says so where the read failed. Anyone signed in may
  * reassign: a pick writes at once, and a pick of the person the issue already names writes
  * nothing, as a `<select>` set to the value it holds fires nothing. The write goes through
- * `useIssueAssignee`, so the issue detail, the project lists and the inbox's partitions update
- * at once and roll back together; a refused person shows the server's reason. Like
- * `PriorityControl`, the control stays enabled while a save is in flight - a disabled control
- * drops the focus it holds and leaves the tab order - and a pick made meanwhile is queued behind
- * the save. Named by `assigneeControlName` and then the badge's words.
+ * `write`: `useIssueAssignee` for the issue itself, so the issue detail, the project lists and
+ * the inbox's partitions update at once and roll back together, and a refused person shows the
+ * server's reason; or a host's own, such as a command-bar plan row's edit of the value it
+ * writes. Like `PriorityControl`, the control stays enabled while a save is in flight - a
+ * disabled control drops the focus it holds and leaves the tab order - and a pick made meanwhile
+ * is queued behind the save. Named by `assigneeControlName` and then the badge's words.
  *
  * `variant="header"` draws the new issue page header's shape (the prototype's `.person`): the
  * person's initial in a filled circle beside their name in the ink, or Unassigned in the quiet
  * grey. The list under it is the same either way.
  */
-export function AssigneeControl({
-  assignee: host,
+export function AssigneeEditor({
   disabled = false,
   issueKey,
   variant = "badge",
+  write,
 }: {
-  assignee: string | null;
   disabled?: boolean;
   issueKey: string;
   variant?: "badge" | "header";
+  write: IssueAssigneeWrite;
 }): ReactNode {
   const page = usePageWords();
   const [wanted, setWanted] = useState(false);
   const users = useQuery({ ...usersQuery(), enabled: wanted });
   const [open, setOpen] = useState(false);
-  const write = useIssueAssignee(issueKey, host);
   /** The assignee as the badge and the list draw it (`IssueFieldWrite.shown`). */
   const assignee = write.shown;
   const logins = (users.data ?? []).map((user) => user.login);

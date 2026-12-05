@@ -14,6 +14,8 @@ package api
 import (
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // personalTokenActorBody is the body a person's own token sends on a route that takes an actor:
@@ -114,7 +116,7 @@ func TestAPersonsTokenReadsTheirOwnDirectConversation(t *testing.T) {
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _ := newTargetedMessageHandler(t, listener.URL)
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 

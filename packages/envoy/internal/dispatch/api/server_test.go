@@ -16,17 +16,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
+	"go.uber.org/goleak"
 
+	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -44,11 +48,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -74,16 +80,28 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
 // The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
-// test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
-// test binary that the walks of the list of terms share (removeCountedWalkBuild).
+// test's cleanup, so no broker harness wraps the run; once the tests end it closes the admin pool
+// the broker harness made those databases through (brokerstoretest.CloseAdminPool), whose health
+// check goroutine would otherwise outlive the run. It then removes the counted test binary that
+// the walks of the list of terms share (removeCountedWalkBuild). Then it fails the run where a
+// goroutine a test started outlives it (goleak): the agent's loop, which the background-run
+// checks of this package run in the test process, among them.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
-	removeCountedWalkBuild()
-	os.Exit(code)
+	goleak.VerifyTestMain(testRun(func() int {
+		code := storetest.Main(m)
+		brokerstoretest.CloseAdminPool()
+		removeCountedWalkBuild()
+		return code
+	}))
 }
+
+// testRun is a run of the package's tests as goleak.VerifyTestMain makes one.
+type testRun func() int
+
+func (run testRun) Run() int { return run() }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
 func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
@@ -107,7 +125,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
@@ -229,6 +247,13 @@ type testServerOptions struct {
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
 	answerer Answerer
+	// answerModel is the model the answerer was configured with, as the capability route names
+	// it; decider is the decision model, nil (every test but the capability's own) for none.
+	answerModel string
+	decider     *Decider
+	// goingRunWindow is the window of a short answer (Deps.GoingRunWindow); zero keeps
+	// contracts.GoingRunWindow, and a test of a run that reaches its window sets a short one.
+	goingRunWindow time.Duration
 	// files is the uploaded-file store; nil keeps every upload's bytes in Postgres, as a
 	// deployment with no bucket does.
 	files files.Store
@@ -432,7 +457,7 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
-	return buildTestServer(t, options, t.Cleanup)
+	return buildTestServer(t, options, func(step func()) { testcleanup.Add(t, step) })
 }
 
 // newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
@@ -467,7 +492,7 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 
 // buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
 // handing each step that has to run once the server is done to atEnd, in the order they register:
-// t.Cleanup for newRegisteredTestServer, which runs them last first.
+// testcleanup.Add for newRegisteredTestServer, which runs them last first.
 func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
@@ -569,6 +594,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentPublisher:         agentPublisher,
 		Embedder:               options.embedder,
 		Answerer:               options.answerer,
+		AnswerModel:            options.answerModel,
+		Decider:                options.decider,
+		GoingRunWindow:         options.goingRunWindow,
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		BuildCommit:            options.buildCommit,
@@ -580,6 +608,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,
+		// The command bar's plan reads each row by the outbox's own delivery rule, as every
+		// process that serves Dispatch does (routes.BuildAppContext).
+		WouldDeliver: outbox.WouldDeliver,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -609,6 +640,38 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
 	return mux, database, deps, served
+}
+
+// TestATestServerIsFreedAtItsTestsEnd: newRegisteredTestServer's cleanups let go of the server and
+// its document service once they have run, so a test server is freed at its test's end while the
+// test's *testing.T lives on, as a parallel test's does until the package's last test ends. The
+// subtest's T is held here as the run holds it. The control registers a cleanup that captures the
+// server with testcleanup.Keep, which testing keeps as it keeps any cleanup registered with
+// t.Cleanup, and that cleanup keeps the server.
+func TestATestServerIsFreedAtItsTestsEnd(t *testing.T) {
+	t.Parallel()
+	for _, captured := range []bool{false, true} {
+		name := "the helper's cleanups"
+		if captured {
+			name = "control: a cleanup that captures the server"
+		}
+		var kept *testing.T
+		var served weak.Pointer[server]
+		t.Run(name, func(t *testing.T) {
+			kept = t
+			_, _, _, made := newRegisteredTestServer(t, testServerOptions{})
+			served = weak.Make(made)
+			if captured {
+				testcleanup.Keep(t, func() { _ = made.lifetime })
+			}
+		})
+		runtime.GC()
+		runtime.GC()
+		if freed := served.Value() == nil; freed == captured {
+			t.Errorf("%s: the server is freed %t once its test ended, want %t", name, freed, !captured)
+		}
+		runtime.KeepAlive(kept)
+	}
 }
 
 // waitBackgroundOf waits out served's background work at a test's end. A handler may be held on a
@@ -1089,7 +1152,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -1100,7 +1163,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -2436,7 +2499,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
 	})
-	t.Cleanup(func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, StreamHeartbeat: heartbeat,
@@ -2447,7 +2510,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, heartbeat time.Durat
 	handler := http.NewServeMux()
 	// Every server mounts GET /ws/live, the event feed's socket, which a revoked cookie is refused
 	// too.
-	t.Cleanup(Register(handler, t.Context(), deps).Wait)
+	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2507,7 +2570,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 		t.Fatalf("revoked cookie issue read: status=%d body=%s", response.Code, response.Body.String())
 	}
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	for _, path := range []string{"/ws/doc/" + issue.PrimaryArtifactID, "/ws/live"} {
 		wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + path
 		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
@@ -2538,7 +2601,7 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
 	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
+	testcleanup.Add(t, httpServer.Close)
 	wsURL := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/doc/" + issue.PrimaryArtifactID
 
 	// The same token answers GET /api/v1/whoami as the shared agent, so the socket's refusal is
@@ -2833,7 +2896,7 @@ var quietServers = struct {
 // registerQuietServer records served, and documents, the document service it serves, as running
 // on database until t ends (registerQuietServerUntil).
 func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(t.Cleanup, database, served, documents)
+	registerQuietServerUntil(func(step func()) { testcleanup.Add(t, step) }, database, served, documents)
 }
 
 // registerQuietServerUntil records served, and documents, the document service it serves, as

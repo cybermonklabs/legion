@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // largeWriteRig is what a large write is made through: the server's routes, the issue the writes
@@ -97,7 +98,7 @@ var largeWrites = []largeWrite{
 	}},
 	{"an editor's update", func(t *testing.T, rig largeWriteRig) {
 		peer := connectBrowserPeer(t, rig.editor, rig.specID)
-		t.Cleanup(peer.close)
+		testcleanup.Add(t, peer.close)
 		stored := storedUpdateCount(t, rig.database, rig.specID)
 		peer.appendParagraph(t, largeMarkdown("A paragraph an editor typed."))
 		awaitStoredUpdates(t, rig.database, rig.specID, stored+1)
@@ -161,14 +162,14 @@ func TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount(t *testing.T) {
 	reader := storetest.NewLargeArguments()
 	// Registered before the server, so it runs after the server's own cleanups have shut its
 	// document services down, and reads a statement a write left running too.
-	t.Cleanup(func() { reader.RequireCounted(t) })
+	testcleanup.Add(t, func() { reader.RequireCounted(t) })
 	listener, _ := newBroadcastListener(t, broadcastSessions)
 	options := architectureAppOptions(t, largeNoteRepository())
 	options.tracer = reader
 	options.envoyURL = listener.URL
 	handler, database, _, srv := newRegisteredTestServer(t, options)
 	editor := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
-	t.Cleanup(func() { _ = editor.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = editor.Shutdown(context.Background()) })
 	issue := createInteractionIssue(t, handler, "LARGE", "Large writes", "A spec.")
 	rig := largeWriteRig{
 		handler: handler, database: database, issueKey: issue.Key, specID: issue.PrimaryArtifactID, editor: editor,

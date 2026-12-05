@@ -24,10 +24,12 @@ import (
 //
 // The window a run has belongs to the record: going_requests.ends_at, written by the POST. A pod
 // that dies mid-run stores no terminal frame, so a reader on another pod ends the stream itself
-// once the run is past that moment with nothing terminal stored (readGoingStream), and
-// sweepGoingRequests ends the runs nobody reads. At the deadline the running answer, a reader
-// and the sweep may each try to end one run, so which of them ends it is settled by the table
-// (the going_events_terminal index of migration 20261105152945) and never by whichever is first:
+// once the run is past that moment and goingStreamGrace, the bound of the run's own writes, with
+// nothing terminal stored (readGoingStream), and sweepGoingRequests ends the runs nobody reads;
+// either ends it with contracts.GoingErrorServerRestarted, since a run whose server lives has
+// stored its own ending by then. Past its ends_at the running answer, a reader and the sweep may
+// each try to end one run, so which of them ends it is settled by the table (the
+// going_events_terminal index of migration 20261105152945) and never by whichever is first:
 // every terminal write is an insert that does nothing on a conflict, and the writer that loses
 // reads the stored terminal frame and reports that one (endGoingRun).
 //
@@ -73,24 +75,25 @@ type goingEvent struct {
 }
 
 // goingRunState is what a reader needs to decide whether a stream is over: the sequence of the
-// run's one terminal frame, 0 while the run has stored none, whether it is past its ends_at,
-// after which a run that stored none is ended by whoever reads it, and whether it is withdrawn,
-// after which a reader is written goingWithdrawal's frame and nothing else. The terminal frame is
-// a sequence and not a bool because a reader ends its stream on having been written that frame
-// and not on the run having stored one: a terminal frame committed between a reader's read of
-// the frames and its read of this state would otherwise close a stream that never carried it.
-// The going_events_terminal index holds that there is at most one such frame, so one sequence
-// says all of it.
+// run's one terminal frame, 0 while the run has stored none, whether it is abandoned - past its
+// ends_at and goingStreamGrace, the bound of its own writes (startGoingRun), so a run that stored
+// no ending by then stored none because its server died, and whoever reads it ends it - and
+// whether it is withdrawn, after which a reader is written goingWithdrawal's frame and nothing
+// else. The terminal frame is a sequence and not a bool because a reader ends its stream on having
+// been written that frame and not on the run having stored one: a terminal frame committed between
+// a reader's read of the frames and its read of this state would otherwise close a stream that
+// never carried it. The going_events_terminal index holds that there is at most one such frame, so
+// one sequence says all of it.
 type goingRunState struct {
-	Terminal     int
-	PastDeadline bool
-	Withdrawn    bool
+	Terminal  int
+	Abandoned bool
+	Withdrawn bool
 }
 
 // recordGoingRequest records one question: the asking actor, the project it was asked under (the
 // empty string for every project, as search reads its own filter) and the words of the question,
-// and answers the stored row. ends_at is created_at plus contracts.GoingRunWindow: both come
-// from one now(), the transaction's own, so the window is exactly that long.
+// and answers the stored row. ends_at is created_at plus goingQuickTime (going_quick.go): both
+// come from one now(), the transaction's own, so the window is exactly that long.
 //
 // The insert is made in a transaction of the shared pool rather than as a bare statement, because
 // the POST that calls it is a keyed write: the commit step marks the request's Idempotency-Key
@@ -109,7 +112,7 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 	request, err := scanGoingRequest(tx.QueryRow(ctx, `
 		insert into going_requests (author, project, words, ends_at)
 		values ($1::jsonb, $2::text, $3::text, now() + make_interval(secs => $4))
-		returning `+goingRequestColumns, stored, project, words, contracts.GoingRunWindow.Seconds()))
+		returning `+goingRequestColumns, stored, project, words, s.goingQuickTime().Seconds()))
 	if err != nil {
 		return goingRequest{}, err
 	}
@@ -134,8 +137,8 @@ func (s *server) readGoingRequest(ctx context.Context, id string) (goingRequest,
 // a frame never takes a sequence the record already holds. Only the process running the answer
 // appends a frame that does not end the stream, and it appends them one after another; a
 // terminal frame goes through endGoingRun, which the table settles. A frame the record stores
-// none of - the run is already ended, or the sequence went to another writer - is pgx.ErrNoRows,
-// which tells an answer still writing that its run is over.
+// none of - the run is already ended or cancelled, or the sequence went to another writer - is
+// pgx.ErrNoRows, which tells an answer still writing that its run is over.
 func (s *server) appendGoingEvent(ctx context.Context, requestID string, event going.Event) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
@@ -144,6 +147,41 @@ func (s *server) appendGoingEvent(ctx context.Context, requestID string, event g
 	var sequence int
 	err = s.deps.Store.Pool.QueryRow(ctx, goingAppendEvent, requestID, event.Name, data, goingTerminalNames).Scan(&sequence)
 	return sequence, err
+}
+
+// cancelGoingRun marks the run cancelled and stores its ending, the error frame of code: the
+// author's stop (contracts.GoingErrorAnswerStopped) or a newer question of its person
+// (contracts.GoingErrorAnswerSuperseded). It answers when the run was cancelled, the first
+// cancel's moment for a run cancelled before; pgx.ErrNoRows for a run the record does not hold.
+// The mark and the ending commit together, with the terminal write every ending makes
+// (endGoingRunOn), so a reader of the run on any pod reads its frames and then that ending, and
+// its stream ends at once; from then on the run takes no frame that does not end its stream
+// (goingAppendEvent), whichever process answers it. A run that had already ended keeps its own
+// ending, which the terminal write loses to.
+//
+// In a transaction of the shared pool, as recordGoingRequest's insert is, because the POST that
+// calls it is a keyed write whose commit step marks the Idempotency-Key with the write itself.
+func (s *server) cancelGoingRun(ctx context.Context, requestID, code string) (time.Time, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer tx.Rollback(ctx)
+	var cancelled time.Time
+	if err := tx.QueryRow(ctx, `
+		update going_requests set cancelled_at = coalesce(cancelled_at, now())
+		where id = $1::uuid
+		returning cancelled_at
+	`, requestID).Scan(&cancelled); err != nil {
+		return time.Time{}, err
+	}
+	if _, err := endGoingRunOn(ctx, tx, requestID, going.Fault(code)); err != nil {
+		return time.Time{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return time.Time{}, err
+	}
+	return cancelled, nil
 }
 
 // goingNextEvent inserts one frame at the run's next sequence, read and written in the one
@@ -162,13 +200,15 @@ const goingNextEvent = `
 	from going_events where request_id = $1::uuid
 	having exists (select 1 from going_requests where id = $1::uuid)`
 
-// goingAppendEvent is that insert for a frame that does not end the stream: the condition added
-// here stores nothing once the run has a terminal frame, so an answer still writing when a
+// goingAppendEvent is that insert for a frame that does not end the stream: the conditions added
+// here store nothing once the run has a terminal frame, so an answer still writing when a
 // reader at the deadline or the sweep ended the run under it adds nothing after the frame a
-// reader stopped on. bool_or answers null over a run with no frames yet, which coalesce reads
-// as the run not having ended.
+// reader stopped on, and nothing once its author cancelled it (cancelGoingRequest), so an answer
+// another process is writing ends at its next frame. bool_or answers null over a run with no
+// frames yet, which coalesce reads as the run not having ended.
 const goingAppendEvent = goingNextEvent + `
 	and not coalesce(bool_or(name = any($4::text[])), false)
+	and not exists (select 1 from going_requests where id = $1::uuid and cancelled_at is not null)
 	on conflict do nothing
 	returning sequence`
 
@@ -187,6 +227,12 @@ const goingEndEvent = goingNextEvent + `
 // run. event must be terminal (going.Event.Terminal); anything else would end no run and is
 // refused here rather than stored as a frame no reader stops on.
 func (s *server) endGoingRun(ctx context.Context, requestID string, event going.Event) (goingEvent, error) {
+	return endGoingRunOn(ctx, s.deps.Store.Pool, requestID, event)
+}
+
+// endGoingRunOn is endGoingRun's terminal write on q, the pool or a transaction a write of the
+// run's record commits with (cancelGoingRun).
+func endGoingRunOn(ctx context.Context, q goingQuerier, requestID string, event going.Event) (goingEvent, error) {
 	if !event.Terminal() {
 		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
@@ -196,14 +242,14 @@ func (s *server) endGoingRun(ctx context.Context, requestID string, event going.
 	}
 	for range goingTerminalWrites {
 		var sequence int
-		err := s.deps.Store.Pool.QueryRow(ctx, goingEndEvent, requestID, event.Name, data).Scan(&sequence)
+		err := q.QueryRow(ctx, goingEndEvent, requestID, event.Name, data).Scan(&sequence)
 		if err == nil {
 			return goingEvent{Sequence: sequence, Event: event}, nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return goingEvent{}, err
 		}
-		stored, err := s.readGoingTerminalEvent(ctx, requestID)
+		stored, err := readGoingTerminalEventOn(ctx, q, requestID)
 		if err == nil {
 			return stored, nil
 		}
@@ -219,7 +265,12 @@ func (s *server) endGoingRun(ctx context.Context, requestID string, event going.
 // readGoingTerminalEvent is the one terminal frame a run stored, pgx.ErrNoRows while it has
 // stored none. The going_events_terminal index holds that there is at most one.
 func (s *server) readGoingTerminalEvent(ctx context.Context, requestID string) (goingEvent, error) {
-	return scanGoingEvent(s.deps.Store.Pool.QueryRow(ctx, `
+	return readGoingTerminalEventOn(ctx, s.deps.Store.Pool, requestID)
+}
+
+// readGoingTerminalEventOn is readGoingTerminalEvent's read on q, the pool or a transaction.
+func readGoingTerminalEventOn(ctx context.Context, q goingQuerier, requestID string) (goingEvent, error) {
+	return scanGoingEvent(q.QueryRow(ctx, `
 		select `+goingEventColumns+`
 		from going_events
 		where request_id = $1::uuid and name = any($2::text[])
@@ -235,11 +286,12 @@ const goingEventsAfter = `
 	where request_id = $1::uuid and sequence > $2
 	order by sequence`
 
-// goingRunStateOf reads one run's state, $1 the run, $2 the terminal frame names and $3 the cut:
-// the sequence of its terminal frame, 0 while it has stored none, whether its ends_at is at or
-// before the cut, and whether a post the run gave its model no longer stands (goingWithdrawal): a
-// recorded comment or message that no row answers with deleted_at unset, which is a deleted post
-// and a post whose row is gone alike. Queued beside goingEventsAfter, for the reason it is named.
+// goingRunStateOf reads one run's state, $1 the run, $2 the terminal frame names, $3
+// goingStreamGrace in seconds and $4 the cut: the sequence of its terminal frame, 0 while it has
+// stored none, whether the cut is past its ends_at and that grace (goingRunState.Abandoned), and
+// whether a post the run gave its model no longer stands (goingWithdrawal): a recorded comment or
+// message that no row answers with deleted_at unset, which is a deleted post and a post whose row
+// is gone alike. Queued beside goingEventsAfter, for the reason it is named.
 //
 // The cut is the moment the deadline is judged against, as sweepGoingRequests's is. Production
 // passes none (nil), so the database's own now(), the clock that writes ends_at, judges; a test
@@ -250,7 +302,7 @@ const goingRunStateOf = `
 	         (select e.sequence from going_events e where e.request_id = r.id and e.name = any($2::text[])),
 	         0
 	       ),
-	       coalesce($3::timestamptz, now()) >= r.ends_at,
+	       coalesce($4::timestamptz, now()) >= r.ends_at + make_interval(secs => $3),
 	       exists (
 	         select 1
 	         from going_request_posts p
@@ -266,21 +318,21 @@ const goingRunStateOf = `
 // statement failing is the whole read's failure, which ends the stream, and pgx.ErrNoRows is the
 // sweep having deleted the run under its reader. It is readGoingStreamAt with no cut (nil), so
 // the database's own now() judges the run's deadline.
+//
+// The two statements take their own snapshots, each at its own moment, so a frame committed
+// between them is in one answer and not the other. For the run's ending that order settles
+// nothing: a terminal frame in the frames ends the stream on being written, and a terminal
+// sequence in the state ends it only once the reader has reached that sequence
+// (streamGoingFrames), so neither order can close a stream that never carried its ending. For
+// the withdrawal it does, which is why the state is queued second: the verdict is then never
+// older than the frames it is read beside, so a poll whose frames were read after a delete
+// committed is answered withdrawn, and the stream writes none of them (goingWithdrawal).
 func (s *server) readGoingStream(ctx context.Context, requestID string, after int) ([]goingEvent, goingRunState, error) {
 	return s.readGoingStreamAt(ctx, requestID, after, nil)
 }
 
 // readGoingStreamAt is readGoingStream with the run's deadline judged against cut
 // (goingRunStateOf): nil is the database's now() at the read, which is what production reads.
-//
-// The two statements take their own snapshots, each at its own moment, so a frame committed
-// between them is in one answer and not the other. For the run's ending that order settles
-// nothing: a terminal frame in the frames ends the stream on being written, and a terminal
-// sequence in the state ends it only once the reader has reached that sequence
-// (streamGoingAnswer), so neither order can close a stream that never carried its ending. For
-// the withdrawal it does, which is why the state is queued second: the verdict is then never
-// older than the frames it is read beside, so a poll whose frames were read after a delete
-// committed is answered withdrawn, and the stream writes none of them (goingWithdrawal).
 func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
 	var frames []goingEvent
 	var state goingRunState
@@ -292,8 +344,8 @@ func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after 
 		frames = collected
 		return err
 	})
-	batch.Queue(goingRunStateOf, requestID, goingTerminalNames, cut).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&state.Terminal, &state.PastDeadline, &state.Withdrawn)
+	batch.Queue(goingRunStateOf, requestID, goingTerminalNames, goingStreamGrace.Seconds(), cut).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&state.Terminal, &state.Abandoned, &state.Withdrawn)
 	})
 	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, goingRunState{}, err
@@ -324,7 +376,7 @@ func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after 
 //
 // The frame takes the sequence of the run's one ending, the one stored or the one this call
 // stored, so a reader is written exactly one ending, in the ending's place: a reader that
-// already holds that sequence was written the run's ending, and streamGoingAnswer writes it
+// already holds that sequence was written the run's ending, and streamGoingFrames writes it
 // nothing more.
 func (s *server) goingWithdrawal(ctx context.Context, requestID string, state goingRunState) (goingEvent, error) {
 	withdrawal := going.Fault(contracts.GoingErrorAnswerWithdrawn)
@@ -399,11 +451,11 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 	return event, nil
 }
 
-// sweepGoingRequests ends every run that is past its ends_at with no terminal frame stored, with
-// the deadline's error (contracts.GoingErrorAnswerDidNotArrive), and then deletes every run
-// older than contracts.GoingRequestTTL, its frames going with it (on delete cascade). Ending
-// those runs is what nothing else does: the pod that was answering one may have died, and
-// nobody may be reading it.
+// sweepGoingRequests ends every run that is past its ends_at and goingStreamGrace with no terminal
+// frame stored, with contracts.GoingErrorServerRestarted, and then deletes every run older than
+// contracts.GoingRequestTTL, its frames going with it (on delete cascade). Ending those runs is
+// what nothing else does: the server that was answering one died, since one that lives stores the
+// run's ending within that grace of its ends_at (startGoingRun), and nobody may be reading it.
 //
 // Each overdue run is ended by goingEndEvent, the statement every other terminal write uses, so
 // the sweep holds no second copy of how a frame takes its next sequence: the ids are read
@@ -417,23 +469,23 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 // delete is why a reader that reconnects within the hour still finds its answer, and nothing
 // older is kept.
 //
-// cut is the moment the pass judges against: a run is overdue at an ends_at at or before it, and
-// past its TTL at a created_at more than contracts.GoingRequestTTL before it. Production passes
-// none (nil), so the database's own now(), the clock that writes ends_at, judges both; a test
-// passes a cut it read from the database, so where its runs sit against that cut decides what the
-// pass ends, and no span of wall-clock time does.
+// cut is the moment the pass judges against: a run is overdue at an ends_at and goingStreamGrace
+// at or before it, and past its TTL at a created_at more than contracts.GoingRequestTTL before
+// it. Production passes none (nil), so the database's own now(), the clock that writes ends_at,
+// judges both; a test passes a cut it read from the database, so where its runs sit against that
+// cut decides what the pass ends, and no span of wall-clock time does.
 func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) error {
-	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
-	data, err := json.Marshal(deadline.Data)
+	died := going.Fault(contracts.GoingErrorServerRestarted)
+	data, err := json.Marshal(died.Data)
 	if err != nil {
 		return err
 	}
 	rows, err := pool.Query(ctx, `
 		select r.id::text
 		from going_requests r
-		where r.ends_at <= coalesce($2::timestamptz, now())
+		where r.ends_at <= coalesce($3::timestamptz, now()) - make_interval(secs => $2)
 		  and not exists (select 1 from going_events e where e.request_id = r.id and e.name = any($1::text[]))
-	`, goingTerminalNames, cut)
+	`, goingTerminalNames, goingStreamGrace.Seconds(), cut)
 	if err != nil {
 		return err
 	}
@@ -444,7 +496,7 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 	if len(overdue) > 0 {
 		batch := &pgx.Batch{}
 		for _, id := range overdue {
-			batch.Queue(goingEndEvent, id, deadline.Name, data)
+			batch.Queue(goingEndEvent, id, died.Name, data)
 		}
 		if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 			return err

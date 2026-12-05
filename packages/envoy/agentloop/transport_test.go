@@ -10,15 +10,21 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestRetryableBoundsTheWaitTheEndpointNames: the one retry of a model call reads the wait the
@@ -71,6 +77,180 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	}
 	if driven < rowsToDrive {
 		t.Fatalf("the table drove %d rows, want %d", driven, rowsToDrive)
+	}
+}
+
+// TestA429IsLoggedOnceForTheAttemptItAnswered: a 429 the model service answers is logged at WARN
+// for the attempt it answered, once, with the deployment the request names, the attempt, the wait
+// before the retry, here the Retry-After of 1 the service gave, and that the call is made again;
+// the retry's answer is the call's. The run's OnWait is told of the wait the transport makes: the
+// moment it ends, the run's clock's now plus the 1 s, as it begins, and the zero time once it
+// ended, each before the retry is sent. The pause runs on a fake clock, which the test moves past
+// the 1 s once the pause is armed. The test runs alone, not in parallel, so the default logger it
+// reads holds no other test's lines.
+func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	limited := reply{
+		status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "1"},
+		body: []byte(`{"error":{"code":"429","message":"Requests to the deployment have exceeded its rate limit."}}`),
+	}
+	s := newStandIn(t, limited, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
+	f := newFixture(t, s, OpenAIChat, 1)
+	f.req.Model.ID = "chat-deployment-standin"
+	start := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	f.req.Clock = fake
+	// told is one call of OnWait: the moment it was given, and how many attempts the stand-in had
+	// heard by then.
+	type told struct {
+		until time.Time
+		heard int
+	}
+	var mu sync.Mutex
+	var tolds []told
+	f.req.OnWait = func(until time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		tolds = append(tolds, told{until: until, heard: len(s.attempts())})
+	}
+	type ran struct {
+		result Result
+		err    error
+	}
+	done := make(chan ran, 1)
+	go func() {
+		result, err := Run(context.Background(), f.req)
+		done <- ran{result, err}
+	}()
+	fake.AwaitArmedAt(t, "the retry's pause after the 429", start.Add(time.Second))
+	fake.Advance(time.Second)
+	got := testwait.Receive(t, "the run to return", done)
+	if got.err != nil || got.result.Fault != "" || got.result.Text != "The note says plum." {
+		t.Fatalf("after a 429: result %+v, %v; want the retry's answer", got.result, got.err)
+	}
+	if n := len(s.attempts()); n != 2 {
+		t.Errorf("a 429 then an answer took %d requests, want 2", n)
+	}
+	var warned []map[string]any
+	for _, record := range logs.Records() {
+		if record.Level != slog.LevelWarn {
+			continue
+		}
+		attrs := map[string]any{"msg": record.Message}
+		record.Attrs(func(attr slog.Attr) bool {
+			attrs[attr.Key] = attr.Value.Any()
+			return true
+		})
+		warned = append(warned, attrs)
+	}
+	want := []map[string]any{{
+		"msg":        "agentloop: the model service answered 429, its rate limit",
+		"deployment": "chat-deployment-standin", "attempt": int64(1), "wait": time.Second, "retry": true,
+	}}
+	if !reflect.DeepEqual(warned, want) {
+		t.Errorf("the run logged the warnings %v, want the one line of its 429 %v", warned, want)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []told{{until: start.Add(time.Second), heard: 1}, {heard: 1}}; !reflect.DeepEqual(tolds, want) {
+		t.Errorf("OnWait was told %+v, want the end of the 1 s wait as it began and the zero time once it ended, each before the retry: %+v", tolds, want)
+	}
+}
+
+// callsAt are the model calls this package makes, a run on each protocol the run fixture speaks
+// and a decision, each put to endpoint in place of its stand-in, which hears nothing: each returns
+// the fault the call ended on and its detail.
+func callsAt(endpoint string) map[string]func(*testing.T) (Fault, string) {
+	run := func(kind Kind) func(*testing.T) (Fault, string) {
+		return func(t *testing.T) (Fault, string) {
+			f := newFixture(t, newStandIn(t), kind, 1)
+			f.req.Model.Endpoint.BaseURL = endpoint
+			result, err := Run(context.Background(), f.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Fault, result.Detail
+		}
+	}
+	return map[string]func(*testing.T) (Fault, string){
+		"a run on " + string(AnthropicMessages): run(AnthropicMessages),
+		"a run on " + string(OpenAIResponses):   run(OpenAIResponses),
+		"a run on " + string(OpenAIChat):        run(OpenAIChat),
+		"a decision": func(t *testing.T) (Fault, string) {
+			req := newDecideFixture(t, newStandIn(t))
+			req.Model.Endpoint.BaseURL = endpoint
+			result, err := Decide(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Fault, result.Detail
+		},
+	}
+}
+
+// An endpoint that carries a made-up token as its user name, with nothing listening: each model
+// call is a provider error whose detail is the failed call's class alone and holds no part of the
+// token, though net/http's error quotes the request URL with only a password masked. The same
+// endpoint in front of a server that refuses every call with a 400 holds no part of it either,
+// though Anthropic's SDK quotes the request URL whole in its words for the status: there the URL
+// prints as redact.NotPrinted, which the Anthropic row requires, so the row reads the SDK's own
+// words. Dispatch's boot refuses such a DISPATCH_CHAT_ENDPOINT or DISPATCH_AZURE_CHAT_ENDPOINT
+// (and the client one with a query); a model call prints none of it all the same.
+func TestAModelCallPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpChatToken0123"
+	for name, call := range callsAt("http://" + token + "@" + testport.Refused(t) + "/v1") {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fault, detail := call(t)
+			if fault != FaultProviderError || detail != "connection refused" {
+				t.Fatalf("fault %q with detail %q, want %q with the failed call's class alone", fault, detail, FaultProviderError)
+			}
+			if strings.Contains(detail, token[:10]) {
+				t.Errorf("the detail %q holds part of the token", detail)
+			}
+		})
+	}
+	// A stand-in with no reply answers every call 400 (noMoreReplies).
+	refusing := newStandIn(t)
+	for name, call := range callsAt("http://" + token + "@" + strings.TrimPrefix(refusing.server.URL, "http://") + "/v1") {
+		t.Run(name+", refused 400", func(t *testing.T) {
+			t.Parallel()
+			fault, detail := call(t)
+			if fault != FaultProviderError || !strings.Contains(detail, "400") {
+				t.Fatalf("fault %q with detail %q, want %q naming the status", fault, detail, FaultProviderError)
+			}
+			if strings.Contains(detail, token[:10]) {
+				t.Errorf("the detail %q holds part of the token", detail)
+			}
+			if name == "a run on "+string(AnthropicMessages) && !strings.Contains(detail, redact.NotPrinted) {
+				t.Errorf("the detail %q does not withhold the request URL Anthropic's SDK quotes", detail)
+			}
+		})
+	}
+}
+
+// A clean endpoint's failed model call prints the failure itself, without net/http's quote of the
+// URL: a refused dial names the address it dialled, and a TLS failure the certificate's fault,
+// which the operator reads to fix it, where the class alone said "TLS failed".
+func TestAModelCallPrintsTheFailureOfACleanEndpoint(t *testing.T) {
+	t.Parallel()
+	refused := testport.Refused(t)
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(tlsServer.Close)
+	for _, row := range []struct{ name, endpoint, want string }{
+		{"a refused dial", "http://" + refused + "/v1", "dial tcp " + refused + ": connect: connection refused"},
+		{"a TLS failure", tlsServer.URL + "/v1", "tls: failed to verify certificate: x509: "},
+	} {
+		for name, call := range callsAt(row.endpoint) {
+			t.Run(row.name+", "+name, func(t *testing.T) {
+				t.Parallel()
+				if fault, detail := call(t); fault != FaultProviderError || !strings.HasPrefix(detail, row.want) {
+					t.Errorf("fault %q with detail %q at %s, want %q starting %q", fault, detail, row.endpoint, FaultProviderError, row.want)
+				}
+			})
+		}
 	}
 }
 

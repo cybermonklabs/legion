@@ -11,6 +11,8 @@ import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 import type { MarkdownEngine } from "./markdown-engine";
 import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
+import { timeTitle } from "./Timestamp";
+import { instantOf, isTimeAddress, TIME_LINK_ATTRIBUTE } from "./time-link";
 
 /**
  * The half of the Markdown engine written against ProseMirror's own classes, behind the same
@@ -73,6 +75,44 @@ function pictureSerializer(schema: Schema): DOMSerializer {
   );
 }
 
+/**
+ * `base`, except for a link to a time the command bar's agent wrote
+ * (`[5 days ago](dispatch-time:2026-11-18T11:35:00Z)`, `dispatch-time.tsx`): a `<time>` of the
+ * instant its address names, showing the link's words, with the instant whole on hover as every
+ * other time the page draws in words has it (`Timestamp`). An address that names no instant draws
+ * the words alone. Either carries `TIME_LINK_ATTRIBUTE`, by which a body drawn with chips finds a
+ * time link whose words are an issue's key (`MarkdownBody`). Every other link is serialized as
+ * `base` serializes it: Proof's link sanitizer would draw a time's address as an empty link back
+ * to the page.
+ */
+function timeSerializer(base: DOMSerializer): DOMSerializer {
+  const link = base.marks.link;
+  if (link === undefined) {
+    return base;
+  }
+  return new DOMSerializer(base.nodes, {
+    ...base.marks,
+    link: (mark, inline) => {
+      const href: unknown = mark.attrs.href;
+      if (!isTimeAddress(href)) {
+        return link(mark, inline);
+      }
+      const instant = instantOf(href);
+      return instant === undefined
+        ? ["span", { [TIME_LINK_ATTRIBUTE]: "" }, 0]
+        : [
+            "time",
+            {
+              [TIME_LINK_ATTRIBUTE]: "",
+              datetime: instant,
+              title: timeTitle(new Date(instant)),
+            },
+            0,
+          ];
+    },
+  });
+}
+
 /** Proof's schema with the search highlight beside its own marks, which is what a tree the
  *  server sent is drawn into: a snippet's tree carries that mark over every run the search
  *  matched, and `Node.fromJSON` refuses a mark its schema does not know. It draws as a `<mark>`
@@ -95,7 +135,7 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
     displaySchema,
     schema: proof.schema,
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
-    serializer: pictureSerializer(displaySchema),
+    serializer: timeSerializer(pictureSerializer(displaySchema)),
     draw(tree) {
       try {
         // Built node by node rather than through `Node.fromJSON`, for the reason

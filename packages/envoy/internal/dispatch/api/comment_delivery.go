@@ -1471,7 +1471,7 @@ func (s *server) planCommentReply(
 }
 
 func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+	if !presentsBearer(r) {
 		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
 		return
 	}

@@ -307,7 +307,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	// The Azure chat form takes no key at all.
 	for _, input := range []string{
 		"azureChatEndpoint", "azureChatDeployment", "azureChatApiVersion", "azureChatScope",
-		"azureChatTokensPerMinute", "chatEndpoint", "chatModel",
+		"azureChatTokensPerMinute", "chatEndpoint", "chatModel", "chatTokensPerMinute",
 	} {
 		require.Contains(t, dispatch.InputProperties, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)

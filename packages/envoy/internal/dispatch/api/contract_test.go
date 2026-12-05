@@ -59,6 +59,7 @@ import (
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // contractOther is a second allowed Dispatch login, neither any record's approver nor any
@@ -125,7 +126,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 
 	brokerMux := http.NewServeMux()
 	brokerServer := httptest.NewServer(brokerMux)
-	t.Cleanup(brokerServer.Close)
+	testcleanup.Add(t, brokerServer.Close)
 
 	issuer := oidctest.New(t)
 	issuerKey := contractIssuerKey(t)
@@ -197,7 +198,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	documentService := docs.New(docs.Deps{
 		Store: dispatchDB, Events: events.NewBroker(), Origins: testOrigins, Clock: clocktest.Held(),
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -217,7 +218,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	}
 	dispatchMux := http.NewServeMux()
 	served := register(dispatchMux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 
 	return &contractRig{
 		Dispatch: dispatchMux, BrokerURL: brokerServer.URL, brokerStore: brokerStore, issuer: issuer, issuerKey: issuerKey,

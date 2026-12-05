@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -28,8 +29,9 @@ const (
 )
 
 // answererConfig is where Dispatch's server generates text, as resolveAnswerer checked it. Place
-// is "" (no model configured), placeAnswererAzure or placeAnswererEndpoint; the rest belongs to
-// one place and is empty under the other.
+// is "" (no model configured), placeAnswererAzure or placeAnswererEndpoint; Endpoint, Model and
+// TokensPerMinute belong to both places, and the rest belongs to one place and is empty under the
+// other.
 type answererConfig struct {
 	Place           string
 	Endpoint        string
@@ -87,28 +89,81 @@ func resolveAnswerer(env settingValues, embedderPlace string) (answererConfig, e
 }
 
 // chatEndpoint is the base URL /chat/completions is appended to, as the row name names it: it is
-// required, and an absolute https URL with a host and no query or fragment, since the client
-// builds the route and the query itself.
-func chatEndpoint(env settingValues, name, place string) (string, error) {
+// required, and refuse is the shape its caller takes: httpsBaseURL, an absolute https URL with a
+// host and no query or fragment, since the client builds the route and the query itself, for the
+// Azure form; clusterHTTPBaseURL, which also takes an http URL on a cluster-local host, as a model
+// gateway that answers plain HTTP inside the cluster alone needs, for the endpoint form's
+// DISPATCH_CHAT_ENDPOINT.
+func chatEndpoint(env settingValues, name, place string, refuse func(name, endpoint, route string) error) (string, error) {
 	endpoint := strings.TrimSpace(env.get(name))
 	if endpoint == "" {
 		return "", fmt.Errorf("%s is required when DISPATCH_ANSWERER is %s", name, place)
 	}
-	if err := credentialURLRefusal(name, "an endpoint's URL", endpoint); err != nil {
+	if err := refuse(name, endpoint, "chat completions route"); err != nil {
 		return "", err
 	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || strings.ContainsAny(endpoint, "?#") {
-		return "", fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the chat completions route is appended to)", name, redact.URL(endpoint))
-	}
 	return endpoint, nil
+}
+
+// httpsBaseURL refuses an endpoint setting that can carry a credential (a user name, a password,
+// an "@" past the host, a query or a fragment), named by the setting alone (credentialURLRefusal),
+// and then one that is not an absolute https URL with a host, naming the setting and the route its
+// client appends to it. That refusal quotes the endpoint through redact.URL, so it prints no
+// credential the URL holds. The Azure chat endpoint, the decision model's endpoint and the Azure
+// embedder's endpoint each refuse through it, and the endpoint form's chat endpoint through
+// clusterHTTPBaseURL, so the four refuse a credential alike.
+func httpsBaseURL(name, endpoint, route string) error {
+	if err := credentialURLRefusal(name, "an endpoint's URL", endpoint); err != nil {
+		return err
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the %s is appended to)", name, redact.URL(endpoint), route)
+	}
+	return nil
+}
+
+// clusterHTTPBaseURL is httpsBaseURL that also takes an http URL whose host is cluster-local
+// (embed.ClusterLocalHost: localhost, a loopback address, or a name ending .svc or
+// .cluster.local), where a bearer sent over plain http stays inside the machine or the cluster.
+// It refuses a credential in the URL first, as httpsBaseURL does, and then an http URL on any
+// other host, naming the setting and quoting the endpoint through redact.URL. Every other shape
+// is httpsBaseURL's to refuse.
+func clusterHTTPBaseURL(name, endpoint, route string) error {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "http" || parsed.Host == "" {
+		return httpsBaseURL(name, endpoint, route)
+	}
+	if err := credentialURLRefusal(name, "an endpoint's URL", endpoint); err != nil {
+		return err
+	}
+	if !embed.ClusterLocalHost(parsed.Hostname()) {
+		return fmt.Errorf("%s=%q (an http URL is taken only on a cluster-local host: localhost, a loopback address, or a name ending .svc or .cluster.local)", name, redact.URL(endpoint))
+	}
+	return nil
+}
+
+// chatQuota is the chat model's tokens-per-minute quota the setting name holds, required when
+// DISPATCH_ANSWERER is place and a positive integer: the agent process paces its runs' calls to
+// 75% of it (going/agent's quotaShare) and the server its short answers' calls to the other 25%
+// (going's answerQuotaShare). what is the quota as the refusals name it.
+func chatQuota(env settingValues, name, place, what string) (int, error) {
+	quota := strings.TrimSpace(env.get(name))
+	if quota == "" {
+		return 0, fmt.Errorf("%s is required when DISPATCH_ANSWERER is %s: %s", name, place, what)
+	}
+	tokens, err := strconv.Atoi(quota)
+	if err != nil || tokens <= 0 {
+		return 0, fmt.Errorf("%s=%q (expected a positive integer, %s)", name, quota, what)
+	}
+	return tokens, nil
 }
 
 // resolveAzureAnswerer is resolveAnswerer for DISPATCH_ANSWERER=azure. The Azure chat form takes
 // one credential, the federated sign-in: there is no chat API key.
 func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 	cfg := answererConfig{Place: placeAnswererAzure}
-	endpoint, err := chatEndpoint(env, "DISPATCH_AZURE_CHAT_ENDPOINT", placeAnswererAzure)
+	endpoint, err := chatEndpoint(env, "DISPATCH_AZURE_CHAT_ENDPOINT", placeAnswererAzure, httpsBaseURL)
 	if err != nil {
 		return answererConfig{}, err
 	}
@@ -119,13 +174,9 @@ func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 	}
 	cfg.APIVersion = strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_API_VERSION"))
 	cfg.Scope = cmp.Or(strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_SCOPE")), embed.DefaultEntraScope)
-	quota := strings.TrimSpace(env.get("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"))
-	if quota == "" {
-		return answererConfig{}, errors.New("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure: the deployment's tokens-per-minute quota")
-	}
-	cfg.TokensPerMinute, err = strconv.Atoi(quota)
-	if err != nil || cfg.TokensPerMinute <= 0 {
-		return answererConfig{}, fmt.Errorf("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=%q (expected a positive integer, the deployment's tokens-per-minute quota)", quota)
+	cfg.TokensPerMinute, err = chatQuota(env, "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", placeAnswererAzure, "the deployment's tokens-per-minute quota")
+	if err != nil {
+		return answererConfig{}, err
 	}
 	signIn := readAzureSignIn(env)
 	cfg.TenantID, cfg.ClientID, cfg.FederatedToken = signIn.TenantID, signIn.ClientID, signIn.TokenFile
@@ -139,10 +190,11 @@ func resolveAzureAnswerer(env settingValues) (answererConfig, error) {
 }
 
 // resolveEndpointAnswerer is resolveAnswerer for DISPATCH_ANSWERER=endpoint. The token file's
-// path is handed on unread, because the endpoint's bearer is read on every call.
+// path is handed on unread, because the endpoint's bearer is read on every call. The chat model's
+// quota, DISPATCH_CHAT_TOKENS_PER_MINUTE, is required, as the Azure form's is.
 func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 	cfg := answererConfig{Place: placeAnswererEndpoint}
-	endpoint, err := chatEndpoint(env, "DISPATCH_CHAT_ENDPOINT", placeAnswererEndpoint)
+	endpoint, err := chatEndpoint(env, "DISPATCH_CHAT_ENDPOINT", placeAnswererEndpoint, clusterHTTPBaseURL)
 	if err != nil {
 		return answererConfig{}, err
 	}
@@ -154,6 +206,10 @@ func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 	cfg.Model = strings.TrimSpace(env.get("DISPATCH_CHAT_MODEL"))
 	if cfg.Model == "" {
 		return answererConfig{}, errors.New("DISPATCH_CHAT_MODEL is required when DISPATCH_ANSWERER is endpoint: the model each request names")
+	}
+	cfg.TokensPerMinute, err = chatQuota(env, "DISPATCH_CHAT_TOKENS_PER_MINUTE", placeAnswererEndpoint, "the chat model's tokens-per-minute quota")
+	if err != nil {
+		return answererConfig{}, err
 	}
 	return cfg, nil
 }
@@ -171,11 +227,42 @@ func newAnswerer(cfg answererConfig) (*going.Answerer, error) {
 		slog.Warn("dispatch: no text model configured, so this server cannot answer questions", "setting", "DISPATCH_ANSWERER")
 		return nil, nil
 	}
-	chat := going.HTTPConfig{
-		Place:      cfg.Place,
-		Endpoint:   cfg.Endpoint,
-		APIVersion: cfg.APIVersion,
-		Model:      cfg.Model,
+	parsed, err := url.Parse(cfg.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("the chat endpoint: %w", err)
+	}
+	model, err := chatModel(cfg)
+	if err != nil {
+		return nil, err
+	}
+	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: model, TokensPerMinute: cfg.TokensPerMinute})
+	if err != nil {
+		return nil, err
+	}
+	// The identity is "<place>:<endpoint host>/<model>", as embed.AzureClient's is: the place
+	// belongs in it, so the line says which service of which resource answers questions here.
+	// It carries no credential.
+	identity := cfg.Place + ":" + strings.ToLower(parsed.Host) + "/" + cfg.Model
+	slog.Info("dispatch: answers questions with a configured text model", "place", cfg.Place, "identity", identity)
+	return answerer, nil
+}
+
+// chatModel is the chat model cfg names, as the server's answerer and its agent process each call
+// it: the zero model where the deployment configured none. It reads no token file and calls
+// nothing; its endpoint's Token does, at each call.
+func chatModel(cfg answererConfig) (agentloop.Model, error) {
+	if cfg.Place == "" {
+		return agentloop.Model{}, nil
+	}
+	// Both places speak the Chat Completions shape: agentloop's openai-chat provider appends
+	// /chat/completions to the endpoint, and its transport adds the endpoint's query to every
+	// call and puts the token on every attempt.
+	model := agentloop.Model{
+		Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: cfg.Endpoint},
+		ID:       cfg.Model,
+	}
+	if cfg.APIVersion != "" {
+		model.Endpoint.Query = url.Values{"api-version": {cfg.APIVersion}}
 	}
 	switch cfg.Place {
 	case placeAnswererAzure:
@@ -189,25 +276,14 @@ func newAnswerer(cfg answererConfig) (*going.Answerer, error) {
 			Scope:     cfg.Scope,
 		})
 		if err != nil {
-			return nil, err
+			return agentloop.Model{}, err
 		}
-		chat.Tokens = tokens
+		model.Endpoint.Token = tokens.Token
 	case placeAnswererEndpoint:
 		// The endpoint form's bearer is whatever DISPATCH_CHAT_TOKEN_FILE holds at the moment
 		// of the call: the source reads it then, so a token rewritten under this process is
 		// the one the next call presents.
-		chat.Tokens = going.FileTokenSource{Path: cfg.TokenFile}
+		model.Endpoint.Token = going.FileTokenSource{Path: cfg.TokenFile}.Token
 	}
-	client, err := going.NewHTTPClient(chat)
-	if err != nil {
-		return nil, err
-	}
-	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: client, TokensPerMinute: cfg.TokensPerMinute})
-	if err != nil {
-		return nil, err
-	}
-	// The identity is read from the client just built, which is the thing that knows it: the
-	// pacing an answerer wraps a client in says nothing about which model answers.
-	slog.Info("dispatch: answers questions with a configured text model", "place", cfg.Place, "identity", client.Identity())
-	return answerer, nil
+	return model, nil
 }

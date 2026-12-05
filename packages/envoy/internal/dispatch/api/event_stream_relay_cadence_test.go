@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,7 +76,11 @@ const cadenceXid = uint64(1) << 40
 // The test server writes no event (it seeds people alone), so nothing but the test's own commit
 // notifies the relay.
 func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
-	t.Parallel()
+	// Not parallel: settle takes 300 ms with no observation for the relay having connected and
+	// caught up, but the relay's listener dials and LISTENs on a goroutine of its own after
+	// subscribe returns, and its catch-up read follows that LISTEN. Among this package's parallel
+	// tests under the race detector that read can come after settle, inside the 600 ms the idle
+	// relay must observe nothing in.
 	_, database, deps := newTestServer(t, testServerOptions{})
 	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := subscribeRelay(t, relay)
@@ -230,7 +235,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 		case <-lifetime.Done():
 		}
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		testwait.Returns(t, "the cadence relay's generation goroutines (its listener and its run) to return once its lifetime ended", relay.wait)
 	})

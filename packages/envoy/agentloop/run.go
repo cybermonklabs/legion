@@ -6,30 +6,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
-	anthropicopt "github.com/anthropics/anthropic-sdk-go/option"
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/output"
 	"github.com/grafana/ai-sdk/provider"
-	"github.com/grafana/ai-sdk/providers/anthropic"
-	"github.com/grafana/ai-sdk/providers/azure"
-	"github.com/grafana/ai-sdk/providers/azure/foundry"
-	"github.com/grafana/ai-sdk/providers/openai"
 	openaicompatible "github.com/grafana/ai-sdk/providers/openai-compatible"
 	"github.com/grafana/ai-sdk/schema"
-	openaisdk "github.com/openai/openai-go/v3"
-	openaiopt "github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
 
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// placeholderKey is the key each vendor client is built with; the run's transport puts the
-// token it reads for the attempt in its place on every request.
+// placeholderKey is the key the openai-chat client is built with, as the SDKs of the other
+// protocols build theirs (agentloop/anthropicsdk, agentloop/responsessdk); the run's transport
+// puts the token it reads for the attempt in its place on every request.
 const placeholderKey = "read-per-call"
 
 // Run makes one run of the loop. Every outcome of the request is a Result: the model's reply,
@@ -62,6 +59,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	c := cmp.Or[Clock](req.Clock, clock.Real())
 	end := c.Now().Add(req.Bounds.Time)
 	transport := newModelTransport(req.Model.Endpoint, req.Final, req.Log, c, end)
+	transport.deployment, transport.streamLimit = deploymentOf(req.Model), req.StreamLimit
 	model, options, err := languageModel(req, transport.client())
 	if err != nil {
 		return Result{}, err
@@ -78,6 +76,16 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	r := &run{
 		req: req, kind: kind, history: len(history), bound: req.Bounds.Calls,
 		indexes: make(map[string]int, len(req.Tools)), next: req.FirstToolIndex + 1,
+	}
+	// The transport tells OnWait of a wait on a 429 on a goroutine of the SDK's own, under the
+	// recover every callback is called under.
+	if req.OnWait != nil {
+		transport.onWait = func(until time.Time) {
+			r.callback("OnWait", func() error {
+				req.OnWait(until)
+				return nil
+			})
+		}
 	}
 	opts := []aisdk.StreamOption{
 		aisdk.WithMaxOutputTokens(req.Bounds.OutputTokens),
@@ -98,6 +106,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			return Result{}, err
 		}
 		opts = append(opts, aisdk.WithOutput(final))
+		r.final = final
 	}
 	set, err := r.toolSet()
 	if err != nil {
@@ -117,14 +126,30 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		// each is given its call's own output items before the run decides whether to return.
 		r.native(&result)
 		switch failure := r.failure(); {
+		case transport.overLimit():
+			result.Fault, result.Detail = FaultTooLarge, fmt.Sprintf("a model call's response passed its limit of %d bytes", req.StreamLimit)
+		case r.replyOverLimit.Load():
+			result.Fault, result.Detail = FaultTooLarge, fmt.Sprintf("a model call's reply passed its limit of %d bytes", req.ReplyLimit)
 		case failure != nil:
 			return result, failure
 		case ctx.Err() != nil:
 			return result, fmt.Errorf("agentloop: %w", ctx.Err())
 		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
 			result.Fault, result.Detail = FaultTime, fmt.Sprintf("the run went past %s", req.Bounds.Time)
+		case transport.contentFiltered() && (stream.Err() != nil || len(result.Steps) == r.before):
+			// The provider's own words name the filter's verdict, such as the label it blocked
+			// the call for; the SDK's error says no more than the status, so it is the detail
+			// only where the body said nothing this package reads.
+			result.Fault, result.Status = FaultContentFilter, transport.failedStatus()
+			result.Detail = fmt.Sprintf("the provider's content filter refused the call with %d", result.Status)
+			if words := transport.contentFilterWords(); words != "" {
+				result.Detail += " (" + words + ")"
+			} else if err := stream.Err(); err != nil {
+				result.Detail += ": " + transport.failure(err).Error()
+			}
 		case stream.Err() != nil:
-			result.Fault, result.Detail = FaultProviderError, shownFailure(req.Model.Endpoint.BaseURL, stream.Err()).Error()
+			result.Fault, result.Detail = FaultProviderError, transport.failure(stream.Err()).Error()
+			result.Status, result.RetryAfter = transport.failedStatus(), transport.namedWait()
 		case len(result.Steps) == r.before:
 			result.Fault, result.Detail = FaultProviderError, "the model made no reply"
 		default:
@@ -172,22 +197,6 @@ func (r *run) ask(ctx context.Context, model provider.LanguageModel, opts []aisd
 	return stream
 }
 
-// refusal is the sentence the run asks the model again with, and whether it asks again at all:
-// it does where the last reply answered with a value, Request.Check refuses that value, and the
-// run has an ask, a model call and time left; the call after a dropped reply out of form is the
-// run's last, so it leaves none. A run that does not ask again returns its last reply as it
-// stands.
-func (r *run) refusal(ctx context.Context, result Result) (string, bool) {
-	if r.req.Check == nil || result.Fault != "" || result.Value == nil || r.asked >= r.req.AskAgain ||
-		len(result.Steps) >= r.bound || ctx.Err() != nil {
-		return "", false
-	}
-	if err := r.req.Check(result.Value); err != nil {
-		return err.Error(), true
-	}
-	return "", false
-}
-
 // callAgain is whether the run makes its last model call again: it does where the provider cut
 // that call's reply for length, the request makes a cut call again and has a call again left,
 // and the run has a model call and time left. A run that does not call again ends on the cut
@@ -227,18 +236,23 @@ func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
 	r.before = len(r.steps)
+	r.required = nil
 	r.mu.Unlock()
 }
 
 // validate is whether the request is one the loop can run at all: it has its bounds, an
-// endpoint that reads a token, a model, a Final object for any Check to read, and tools that are
-// each named, run something and are named once.
+// endpoint that reads a token, a model, the SDK its protocol runs on registered in this binary
+// (sdkLinked), a Final object for any Check to read, and tools that are each named, run
+// something and are named once.
 func (req Request) validate() error {
 	if req.Bounds.Time <= 0 || req.Bounds.Calls <= 0 || req.Bounds.OutputTokens <= 0 {
 		return errors.New("agentloop: the request has no time, call or output token bound")
 	}
 	if err := req.Model.validate(); err != nil {
 		return err
+	}
+	if kind := req.Model.Endpoint.Kind; !sdkLinked(kind) {
+		return fmt.Errorf("agentloop: this binary links no SDK for the %s protocol: a binary that runs it imports github.com/sjawhar/envoy/agentloop/protocols, which registers it", kind)
 	}
 	if req.Check != nil && req.Final == nil {
 		return errors.New("agentloop: the request checks a final object it does not ask for")
@@ -261,25 +275,18 @@ func (req Request) validate() error {
 // languageModel is the model the run calls and the provider options that call carries, for the
 // protocol the run's endpoint speaks: the endpoint's base URL, the run's own HTTP client, which
 // puts the token on every request, and the vendor client's own retries off, so the only retry is
-// the transport's. A protocol Run does not serve is a request it cannot make.
+// the transport's. anthropic-messages, azure-anthropic and openai-responses are built by the SDK
+// the binary registered (sdks.go), which validate has found. A protocol Run does not serve is a
+// request it cannot make.
 func languageModel(req Request, client *http.Client) (provider.LanguageModel, provider.ProviderOption, error) {
 	endpoint := req.Model.Endpoint
 	switch endpoint.Kind {
 	case AnthropicMessages:
-		model := anthropic.New(placeholderKey, req.Model.ID, anthropic.WithRequestOptions(
-			anthropicopt.WithHTTPClient(client), anthropicopt.WithMaxRetries(0), anthropicopt.WithBaseURL(endpoint.BaseURL)))
-		return model, anthropicOptions(req.Model.Effort), nil
+		sdk := anthropicSDK()
+		return sdk.Model(endpoint.BaseURL, req.Model.ID, client), sdk.Options(req.Model.Effort), nil
 	case OpenAIResponses:
-		// openai-go's own client reads a base URL, a key, an organization, a project and
-		// whatever headers OPENAI_CUSTOM_HEADERS names from the environment, and puts
-		// them on every call it makes. Its Responses service reads none of them: it is
-		// built from these options alone, so nothing the run sends comes from the
-		// environment and no header has to be taken off again.
-		service := responses.NewResponseService(
-			openaiopt.WithHTTPClient(client), openaiopt.WithMaxRetries(0),
-			openaiopt.WithBaseURL(endpoint.BaseURL), openaiopt.WithAPIKey(placeholderKey))
-		model := openai.NewResponsesWithClient(openaisdk.Client{Responses: service}, req.Model.ID)
-		return model, openaiOptions(req.Model.Effort), nil
+		sdk := responsesSDK()
+		return sdk.Model(endpoint.BaseURL, req.Model.ID, client), sdk.Options(openaiEffort(req.Model.Effort)), nil
 	case OpenAIChat:
 		// The run's own transport puts the token on every request and adds the
 		// endpoint's query parameters, so the client is given neither headers nor query
@@ -295,39 +302,31 @@ func languageModel(req Request, client *http.Client) (provider.LanguageModel, pr
 			openaicompatible.WithStructuredOutputs(true))
 		return model, chatOptions(req.Model.Effort), nil
 	case AzureAnthropic:
-		// The deployment name is given only where it differs from the model id, and the
-		// foundry config owns the base URL, which NewAnthropic applies itself. The run's
-		// client takes the place of the one that config builds, and refuses redirects as
-		// that one does.
+		// The deployment name is given only where it differs from the model id.
 		deployment := endpoint.Deployment
 		if deployment == "" {
 			deployment = req.Model.ID
 		}
-		config := foundry.Config{BaseURL: endpoint.BaseURL, Credential: func(ctx context.Context) (foundry.Credential, error) {
-			token, err := endpoint.Token(ctx)
-			if err != nil {
-				return foundry.Credential{}, err
-			}
-			return foundry.Credential{AuthToken: token}, nil
-		}}
-		model, err := azure.NewAnthropic(config, req.Model.ID, deployment, anthropic.WithRequestOptions(
-			anthropicopt.WithHTTPClient(client), anthropicopt.WithMaxRetries(0)))
+		sdk := anthropicSDK()
+		model, err := sdk.AzureModel(endpoint.BaseURL, req.Model.ID, deployment, endpoint.Token, client)
 		if err != nil {
 			return nil, nil, fmt.Errorf("agentloop: the %s endpoint: %w", endpoint.Kind, err)
 		}
-		return model, anthropicOptions(req.Model.Effort), nil
+		return model, sdk.Options(req.Model.Effort), nil
 	default:
 		return nil, nil, fmt.Errorf("agentloop: the loop makes no run on the %s protocol", endpoint.Kind)
 	}
 }
 
 // finalOutput is Request.Final as the SDK's output: the schema is held to the strict
-// structured-output subset both providers enforce (strict.go), and the last reply is validated
-// against it and read back as the object itself. A schema outside that subset, or one the SDK
-// refuses, is a request the loop cannot run: no model call is made. The check runs here, before
-// the run's first call, because the SDK sends a schema on as it is written and a provider that
-// cannot compile a constraint drops it silently.
-func finalOutput(final json.RawMessage) (aisdk.Output, error) {
+// structured-output subset both providers enforce (strict.go), the last reply is validated
+// against it and read back as the object itself, and its snapshots as it streams are parsed
+// within finalPartials' bounds, each tagged with its call. A schema outside that subset, or one
+// the SDK refuses, is a request the loop cannot run: no model call is made. The check runs here,
+// before the run's first call, because the SDK sends a schema on as it is written and a provider
+// that cannot compile a constraint drops it silently. Each Run builds its own, since
+// finalPartials keeps the state of the reply it is reading.
+func finalOutput(final json.RawMessage) (*finalPartials, error) {
 	if err := strictFinal(final); err != nil {
 		return nil, fmt.Errorf("agentloop: the request's final schema: %w", err)
 	}
@@ -339,7 +338,7 @@ func finalOutput(final json.RawMessage) (aisdk.Output, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's final schema: %w", err)
 	}
-	return out, nil
+	return &finalPartials{Output: out}, nil
 }
 
 // run is one Run's state across its model calls.
@@ -368,6 +367,14 @@ type run struct {
 	// until a dropped reply out of form makes the next call the last (outOfForm). All four
 	// change only between two asks, before the stream that reads them starts.
 	before, asked, cut, bound int
+	// required is the tools the first call of the ask that answers a CallOneOf refusal must
+	// call one of, of those the request offers: set by refusal between two asks, like the counts
+	// above, cleared by dropped, whose next ask answers no refusal, and read by prepareStep.
+	required []string
+	// final is the Final object's output, nil where the request asks for none: prepareStep tells
+	// it each model call the SDK makes (finalPartials.begin), on the goroutine the SDK parses
+	// the reply on.
+	final *finalPartials
 
 	mu sync.Mutex
 	// steps are the model calls that finished, in order; text and reason are the last of
@@ -377,14 +384,20 @@ type run struct {
 	reason provider.FinishReason
 	failed error
 
-	// tool holds one tool call at a time, so a step's calls run one after another.
-	tool sync.Mutex
+	// order runs a step's tool calls one at a time, in the order the model asked for them.
+	order callOrder
 
 	// numbering guards the tool call indexes: indexes is the index each call's id took
 	// when the model asked for it, and next is the index the next call takes.
 	numbering sync.Mutex
 	indexes   map[string]int
 	next      int
+
+	// replied is the bytes of the reply the model call in flight has built, which only drain
+	// counts; replyOverLimit is set once a call's reply passed Request.ReplyLimit, which ends
+	// the run.
+	replied        int
+	replyOverLimit atomic.Bool
 }
 
 // readsRawChunks is whether a protocol's reply is read back out of the provider's own chunks,
@@ -405,39 +418,68 @@ type rawCall struct {
 }
 
 // drain reads both of the run's streams to their end, which the SDK needs for the run to finish
-// at all: the Final object's snapshots in a goroutine, the stream's own parts here. Each is read
-// to the end whether or not the caller takes it, and after a callback has failed. The parts a
-// protocol reads its reply back out of are kept as they go by, because the stream is the only
-// place they are said.
+// at all: the Final object's snapshots in a goroutine, each given to OnPartial with the model
+// call whose reply it is, which it carries on that stream (finalPartials), and the stream's own
+// parts here. Each is read to the end whether or not the caller takes it, and after a callback
+// has failed. The parts a protocol reads its reply back out of are kept as they go by, because
+// the stream is the only place they are said. Each call's prose, reasoning and tool arguments
+// are counted as they go by, and a call whose reply passes Request.ReplyLimit ends the run.
 func (r *run) drain(stream *aisdk.StreamTextResult) {
 	partials := make(chan struct{})
 	go func() {
 		defer close(partials)
-		for snapshot := range stream.PartialOutputStream() {
+		for tagged := range stream.PartialOutputStream() {
 			if r.req.OnPartial == nil || r.failure() != nil {
 				continue
 			}
-			if err := r.req.OnPartial(snapshot); err != nil {
-				r.fail(err)
-			}
+			call, snapshot := untag(tagged)
+			r.callback("OnPartial", func() error { return r.req.OnPartial(call, snapshot) })
 		}
 	}()
 	for part := range stream.FullStream() {
 		switch part := part.(type) {
 		case aisdk.StreamStartStep:
 			r.calls = append(r.calls, rawCall{})
+			r.replied = 0
 		case aisdk.StreamRaw:
 			r.readRaw(part.RawValue)
+		case aisdk.StreamReasoningDelta:
+			r.reply(len(part.Text))
+		case aisdk.StreamToolInputDelta:
+			r.reply(len(part.Delta))
 		case aisdk.StreamTextDelta:
+			r.reply(len(part.Text))
 			if r.req.OnText == nil || r.failure() != nil {
 				continue
 			}
-			if err := r.req.OnText(part.Text); err != nil {
-				r.fail(err)
-			}
+			r.callback("OnText", func() error { return r.req.OnText(part.Text) })
 		}
 	}
 	<-partials
+}
+
+// reply counts bytes more of the reply of the model call in flight, and ends the run once they
+// pass Request.ReplyLimit.
+func (r *run) reply(bytes int) {
+	r.replied += bytes
+	if r.req.ReplyLimit > 0 && r.replied > r.req.ReplyLimit && !r.replyOverLimit.Swap(true) {
+		r.cancel()
+	}
+}
+
+// callback calls one of the caller's stream callbacks, which call wraps: an error it returns ends
+// the run, and so does a panic, recovered here, logged with its stack and returned as an error
+// naming it. The SDK calls OnStep on a goroutine of its own, where a panic would end the process.
+func (r *run) callback(name string, call func() error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("agentloop: a callback panicked", "callback", name, "panic", recovered, "stack", string(debug.Stack()))
+			r.fail(fmt.Errorf("agentloop: the %s callback panicked: %v", name, recovered))
+		}
+	}()
+	if err := call(); err != nil {
+		r.fail(err)
+	}
 }
 
 // readRaw reads one raw provider chunk of the model call the stream is in into that call's own
@@ -495,9 +537,10 @@ func (r *run) failure() error {
 	return r.failed
 }
 
-// prepareStep offers no tool on the last call of the whole run, the last Bounds.Calls allows or
-// the one after a dropped reply out of form, so that call must answer, and on the kinds Anthropic
-// serves, where the run places cache marks, moves the newest message's mark: the history keeps
+// prepareStep forgets the tool calls the step before announced and never ran (callOrder), offers
+// no tool on the last call of the whole run, the last Bounds.Calls allows or the one after a
+// dropped reply out of form, so that call must answer, and on the kinds Anthropic serves, where
+// the run places cache marks, moves the newest message's mark: the history keeps
 // the marks Run put in it, because the step takes a mark off no message of the history, the
 // newest message gets one, and the one an earlier step put on its newest message is taken off
 // (the SDK carries a step's message overrides into later steps; Anthropic allows four marks,
@@ -507,24 +550,48 @@ func (r *run) failure() error {
 // run's own messages, which carry the history's marks and no other, so its newest message, the
 // check's sentence, takes the fourth. A call after a dropped one, a cut call made again or the
 // call after a reply out of form, starts from the messages the dropped call was sent, so its
-// newest message is the dropped call's and takes the mark the dropped call put there.
+// newest message is the dropped call's and takes the mark the dropped call put there. The SDK
+// calls it in the stream's goroutine before each model call, once every tool of the step before
+// has returned; an ask's first call comes once the stream of the ask before has ended.
 //
 // The last call also carries Request.LastCall, after every other message and after the mark:
 // that call is the run's last, so nothing re-sends the sentence, a mark on it would pay for a
 // cache write nothing reads, and without one the call's marks and its cached prefix are the ones
 // it would have without the sentence. No later step takes the override on, and no Step holds it:
 // the SDK builds a step's response messages from the step's own output.
+//
+// The first call of the ask that answers a CallOneOf refusal (refusal), where it is not the run's
+// last, requires one of the tools that refusal named: one tool by its name, with every tool still
+// offered, so the call's prompt begins as the call before it did and the provider's cache serves
+// it; several by offering those tools alone and requiring a call of any. No other call is changed
+// by it, a later call of the same ask included.
+//
+// It also starts the Final object's read of the call's reply (finalPartials.begin), so each
+// snapshot of that reply carries the call's number, counted from the run's first call as
+// Result.Steps counts them.
 func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResult, error) {
+	r.order.forget()
+	if r.final != nil {
+		r.final.begin(r.before + state.StepNumber)
+	}
 	result := &aisdk.PrepareStepResult{}
 	last := r.before+state.StepNumber == r.bound-1
-	if last {
+	answering := state.StepNumber == 0 && len(r.required) > 0
+	switch {
+	case last:
 		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceNone}
+	case answering && len(r.required) == 1:
+		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: r.required[0]}
+	case answering && len(r.required) > 1:
+		result.ActiveTools = r.required
+		result.ToolChoice = &provider.ToolChoice{Type: provider.ToolChoiceRequired}
 	}
 	messages := state.Messages
 	if anthropicKind(r.kind) && !r.req.NoCache && len(messages) > 0 {
 		messages = slices.Clone(messages)
+		sdk := anthropicSDK()
 		for i := afterHistory(messages, r.history); i < len(messages); i++ {
-			if _, marked := messages[i].ProviderOptions["anthropic"].(anthropic.AnthropicCacheControl); marked {
+			if sdk.IsCacheMark(messages[i].ProviderOptions["anthropic"]) {
 				options := maps.Clone(messages[i].ProviderOptions)
 				delete(options, "anthropic")
 				messages[i].ProviderOptions = options
@@ -556,7 +623,8 @@ func afterHistory(messages []provider.Message, history int) int {
 
 // stepFinished keeps one model call that finished and gives it to the caller's OnStep. The
 // call's own output items are read once the run is over, so the step the callback is given
-// carries no Native.
+// carries no Native. A call whose reply passed Request.ReplyLimit ends the run instead, and is
+// given to no OnStep: the SDK can finish a step before drain has counted its parts.
 func (r *run) stepFinished(state aisdk.OnStepFinishState) {
 	step := Step{
 		Blocks: blocksOf(state.Content, r.kind),
@@ -567,12 +635,30 @@ func (r *run) stepFinished(state aisdk.OnStepFinishState) {
 	r.steps = append(r.steps, step)
 	r.text, r.reason = state.Text, state.FinishReason
 	r.mu.Unlock()
+	if r.req.ReplyLimit > 0 && replyBytes(step.Blocks) > r.req.ReplyLimit {
+		r.replyOverLimit.Store(true)
+		r.cancel()
+		return
+	}
 	if r.req.OnStep == nil || r.failure() != nil {
 		return
 	}
-	if err := r.req.OnStep(step); err != nil {
-		r.fail(err)
+	r.callback("OnStep", func() error { return r.req.OnStep(step) })
+}
+
+// replyBytes is the bytes of the reply blocks hold: its prose, its reasoning and its tool calls'
+// arguments.
+func replyBytes(blocks []Block) int {
+	bytes := 0
+	for _, block := range blocks {
+		switch block.Kind {
+		case TextBlock, ThinkingBlock, ReasoningBlock:
+			bytes += len(block.Text)
+		case ToolCallBlock:
+			bytes += len(block.Input)
+		}
 	}
+	return bytes
 }
 
 // result is the run's steps, their usage summed and the last reply's text, as they stand.
@@ -625,7 +711,13 @@ func (r *run) finish(result *Result, stream *aisdk.StreamTextResult) {
 			reason.Raw, r.req.Bounds.OutputTokens)
 		return
 	case provider.FinishReasonContentFilter:
-		result.Fault, result.Detail = FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
+		// The SDK reads Anthropic's refusal stop reason as content-filter too, and that is the
+		// model refusing; every other provider word for it is the provider's content filter.
+		if reason.Raw == "refusal" {
+			result.Fault, result.Detail = FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
+			return
+		}
+		result.Fault, result.Detail = FaultContentFilter, fmt.Sprintf("the provider's content filter stopped the last reply: %s", reason.Raw)
 		return
 	case provider.FinishReasonError:
 		result.Fault, result.Detail = FaultProviderError, fmt.Sprintf("the last reply ended in an error: %s", reason.Raw)
@@ -727,17 +819,6 @@ func toolText(output json.RawMessage) string {
 	return string(output)
 }
 
-// openaiMeta is the part options the OpenAI provider put in a part's own metadata, and the zero
-// options where it put none. The SDK's own type names every field, so a key is never spelled
-// out here.
-func openaiMeta(metadata provider.ProviderMetadata) openai.OpenAIPartOptions {
-	var meta openai.OpenAIPartOptions
-	if raw, ok := metadata["openai"]; ok {
-		_ = json.Unmarshal(raw, &meta)
-	}
-	return meta
-}
-
 // textPhase is the phase an openai-responses text part was produced in, which the provider puts
 // in its own metadata and Block.Phase keeps so the part goes back as it came. No other protocol
 // gives its text one.
@@ -745,7 +826,8 @@ func textPhase(part aisdk.TextContent, kind Kind) string {
 	if kind != OpenAIResponses {
 		return ""
 	}
-	return openaiMeta(part.ProviderMetadata).Phase
+	phase, _, _ := responsesSDK().Meta(part.ProviderMetadata)
+	return phase
 }
 
 // reasoningBlock is one reasoning part as the protocol's own block: an OpenAI reasoning item
@@ -753,10 +835,10 @@ func textPhase(part aisdk.TextContent, kind Kind) string {
 // with its signature, or redacted thinking's payload. Step.Native stays the authoritative copy.
 func reasoningBlock(part aisdk.ReasoningContent, kind Kind) Block {
 	if kind == OpenAIResponses {
-		meta := openaiMeta(part.ProviderMetadata)
-		block := Block{Kind: ReasoningBlock, Text: part.Text, ItemID: meta.ItemID}
-		if meta.ReasoningEncryptedContent != nil {
-			block.Encrypted = *meta.ReasoningEncryptedContent
+		_, itemID, encrypted := responsesSDK().Meta(part.ProviderMetadata)
+		block := Block{Kind: ReasoningBlock, Text: part.Text, ItemID: itemID}
+		if encrypted != nil {
+			block.Encrypted = *encrypted
 		}
 		return block
 	}
@@ -775,7 +857,10 @@ func reasoningBlock(part aisdk.ReasoningContent, kind Kind) Block {
 
 // priced is one model call's usage and its cost at price, USD per million tokens: input not
 // read from the cache, output with its reasoning counted in it, cache writes and cache reads.
-// A call the provider reported no count at all for is not metered.
+// The SDK reads a Chat Completions reply's output as its completion_tokens, which holds the
+// reasoning on OpenAI's own usage; where the provider counts the reasoning apart from them
+// (reasoningApart), the output adds it. A call the provider reported no count at all for is not
+// metered.
 func priced(usage provider.Usage, price Price) Usage {
 	value := func(n *int) int {
 		if n == nil {
@@ -788,18 +873,46 @@ func priced(usage provider.Usage, price Price) Usage {
 	if usage.InputTokens.NoCache == nil {
 		input = max(value(usage.InputTokens.Total)-read-write, 0)
 	}
+	reasoning := value(usage.OutputTokens.Reasoning)
 	output := value(usage.OutputTokens.Total)
+	if reasoning > 0 {
+		output += reasoningApart(usage.Raw)
+	}
 	counted := []*int{
 		usage.InputTokens.Total, usage.InputTokens.NoCache, usage.InputTokens.CacheRead, usage.InputTokens.CacheWrite,
 		usage.OutputTokens.Total, usage.OutputTokens.Text, usage.OutputTokens.Reasoning,
 	}
 	counts := Usage{
 		Input: input, Output: output, CacheWrite: write, CacheRead: read,
-		Reasoning: value(usage.OutputTokens.Reasoning),
+		Reasoning: reasoning,
 		Metered:   slices.ContainsFunc(counted, func(n *int) bool { return n != nil }),
 	}
 	counts.CostUSD = price.cost(counts)
 	return counts
+}
+
+// reasoningApart is the reasoning tokens a Chat Completions usage, raw as the provider sent it,
+// counts apart from its completion tokens, and 0 where it counts them among those. A usage whose
+// total_tokens is prompt_tokens + completion_tokens + completion_tokens_details.reasoning_tokens,
+// with reasoning above 0, counts them apart, as grok-4.7 does; one whose total is
+// prompt_tokens + completion_tokens counts them among the completion tokens, OpenAI's convention.
+// A usage with no total, or of another protocol's shape, is read as OpenAI's.
+func reasoningApart(raw json.RawMessage) int {
+	var usage struct {
+		Prompt     *int `json:"prompt_tokens"`
+		Completion *int `json:"completion_tokens"`
+		Total      *int `json:"total_tokens"`
+		Details    *struct {
+			Reasoning int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &usage) != nil || usage.Prompt == nil || usage.Completion == nil || usage.Total == nil || usage.Details == nil {
+		return 0
+	}
+	if reasoning := usage.Details.Reasoning; reasoning > 0 && *usage.Total == *usage.Prompt+*usage.Completion+reasoning {
+		return reasoning
+	}
+	return 0
 }
 
 // SumUsage is two usages added, their costs included; the sum is metered where either side is.
@@ -813,24 +926,6 @@ func SumUsage(a, b Usage) Usage {
 	}
 }
 
-// anthropicOptions is Anthropic's adaptive thinking with summarized display, at the model's
-// effort, and thinking off where the run asks for none. A Final reply's schema rides in
-// output_config.format rather than in a forced json tool, which would override the tool choice
-// the last call is made with.
-func anthropicOptions(effort string) anthropic.AnthropicOptions {
-	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
-	if effort == "off" {
-		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
-		return options
-	}
-	if effort == "minimal" {
-		effort = "low"
-	}
-	options.Effort = effort
-	options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingAdaptive, Display: anthropic.ThinkingDisplaySummarized}
-	return options
-}
-
 // openaiEffort is the loop's own effort words in OpenAI's: a model asked for no reasoning at all
 // is configured "off", which both of OpenAI's protocols name "none". Every other word is the
 // provider's own and rides as it is.
@@ -839,17 +934,6 @@ func openaiEffort(effort string) string {
 		return "none"
 	}
 	return effort
-}
-
-// openaiOptions is a stateless Responses call (store false, the reasoning's encrypted content
-// returned so the next call can carry it) at the model's reasoning effort.
-func openaiOptions(effort string) openai.OpenAIResponsesOptions {
-	store := false
-	return openai.OpenAIResponsesOptions{
-		ReasoningEffort: openaiEffort(effort),
-		Store:           &store,
-		Include:         []string{"reasoning.encrypted_content"},
-	}
 }
 
 // chatOptions is a Chat Completions call at the model's reasoning effort, with a Final reply's

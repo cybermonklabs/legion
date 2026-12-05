@@ -236,19 +236,20 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 	}
 }
 
-// A run past its ends_at with no terminal frame is ended by the sweep, since the pod that was
-// answering it may have died and nobody is reading it: exactly the deadline's error, at the next
-// sequence. A second pass stores nothing more, a run already ended is untouched, and a run still
-// inside its window is left to run.
+// A run past its ends_at and goingStreamGrace with no terminal frame is ended by the sweep, since
+// the server that was answering it died - one that lives stores the run's ending within that grace
+// - and nobody is reading it: exactly the error SERVER_RESTARTED, at the next sequence. A second
+// pass stores nothing more, a run already ended is untouched, a run past its ends_at but inside
+// the grace is left to its own writes, and a run still inside its window is left to run.
 //
 // Both passes and the state reads below judge against one cut, the database's now() read once
 // the runs are recorded, so where each run sits against that cut decides the test, and no span of
-// wall-clock time does. The abandoned run and the finished one end exactly at the cut, which the
-// sweep and the deadline verdict both count as past (ends_at <= cut).
+// wall-clock time does. The abandoned run and the finished one end exactly goingStreamGrace before
+// the cut, which the sweep and the abandoned verdict both count as past (ends_at + grace <= cut).
 //
-// The live run ends one microsecond after the cut, the database's resolution, so a sweep or a
-// deadline verdict that counted a run past its window one microsecond early would end it or call
-// it past its deadline.
+// The run still storing its ending ends one microsecond later than that, and the live run one
+// microsecond after the cut, the database's resolution, so a sweep or a verdict that counted a run
+// past its grace or its window one microsecond early would end it or call it abandoned.
 func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -261,24 +262,30 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	if _, err := rig.server.endGoingRun(ctx, ended.ID, going.End(4, 1)); err != nil {
 		t.Fatalf("end the finished run: %v", err)
 	}
+	writing := rig.record(t, "still storing its ending")
 	live := rig.record(t, "still thinking")
 
 	cut := databaseNow(t, rig.database.Pool)
-	rig.stage(t, abandoned.ID, cut.Add(-time.Minute), cut)
-	rig.stage(t, ended.ID, cut.Add(-time.Minute), cut)
+	past := cut.Add(-goingStreamGrace)
+	rig.stage(t, abandoned.ID, past.Add(-time.Minute), past)
+	rig.stage(t, ended.ID, past.Add(-time.Minute), past)
+	rig.stage(t, writing.ID, past.Add(-time.Minute), past.Add(time.Microsecond))
 	rig.stage(t, live.ID, live.CreatedAt, cut.Add(time.Microsecond))
 	endedFrames := rig.frames(t, ended.ID)
 
 	if err := sweepGoingRequests(ctx, rig.database.Pool, &cut); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
-	deadline := fmt.Sprintf(`2 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+	died := fmt.Sprintf(`2 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorServerRestarted)
 	swept := rig.frames(t, abandoned.ID)
-	if len(swept) != 2 || swept[1] != deadline {
-		t.Fatalf("the swept run holds %v, want its own frame and %s", swept, deadline)
+	if len(swept) != 2 || swept[1] != died {
+		t.Fatalf("the swept run holds %v, want its own frame and %s", swept, died)
 	}
 	if frames := rig.frames(t, ended.ID); !equalStrings(frames, endedFrames) {
 		t.Fatalf("the sweep left the finished run holding %v, want %v", frames, endedFrames)
+	}
+	if frames := rig.frames(t, writing.ID); len(frames) != 0 {
+		t.Fatalf("the sweep ended a run inside the grace of its own writes: %v", frames)
 	}
 	if frames := rig.frames(t, live.ID); len(frames) != 0 {
 		t.Fatalf("the sweep ended a run still inside its window: %v", frames)
@@ -295,11 +302,14 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the swept run's state: %v", err)
 	}
-	if state.Terminal != 2 || !state.PastDeadline {
-		t.Fatalf("the swept run reads %+v, want its ending at sequence 2 and past its deadline", state)
+	if state.Terminal != 2 || !state.Abandoned {
+		t.Fatalf("the swept run reads %+v, want its ending at sequence 2 and abandoned", state)
 	}
-	if _, state, err := rig.server.readGoingStreamAt(ctx, live.ID, 0, &cut); err != nil || state.Terminal != 0 || state.PastDeadline {
-		t.Fatalf("the live run reads %+v (%v), want no ending stored and not past its deadline", state, err)
+	if _, state, err := rig.server.readGoingStreamAt(ctx, writing.ID, 0, &cut); err != nil || state.Terminal != 0 || state.Abandoned {
+		t.Fatalf("the run inside the grace of its writes reads %+v (%v), want no ending stored and not abandoned", state, err)
+	}
+	if _, state, err := rig.server.readGoingStreamAt(ctx, live.ID, 0, &cut); err != nil || state.Terminal != 0 || state.Abandoned {
+		t.Fatalf("the live run reads %+v (%v), want no ending stored and not abandoned", state, err)
 	}
 }
 
@@ -342,14 +352,14 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	abandoned := rig.record(t, "nobody is answering this")
-	rig.age(t, abandoned.ID, time.Minute, time.Second)
+	rig.age(t, abandoned.ID, time.Minute, goingStreamGrace+time.Second)
 	maintenancePass(context.Background(), rig.database.Pool, nil)
 	if _, state, err := rig.server.readGoingStream(context.Background(), abandoned.ID, 0); err != nil || state.Terminal == 0 {
 		t.Fatalf("after a maintenance pass the abandoned run reads %+v (%v), want it ended", state, err)
 	}
-	deadline := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
-	if frames := rig.frames(t, abandoned.ID); len(frames) != 1 || frames[0] != deadline {
-		t.Fatalf("the maintenance pass left %v, want %s", frames, deadline)
+	died := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorServerRestarted)
+	if frames := rig.frames(t, abandoned.ID); len(frames) != 1 || frames[0] != died {
+		t.Fatalf("the maintenance pass left %v, want %s", frames, died)
 	}
 }
 
@@ -364,7 +374,7 @@ func TestAGoingTerminalWriteForAMissingRunLeavesItsBatchStanding(t *testing.T) {
 	rig := newGoingRig(t)
 	ctx := context.Background()
 	overdue := rig.record(t, "who ends this one?")
-	rig.age(t, overdue.ID, time.Minute, time.Second)
+	rig.age(t, overdue.ID, time.Minute, goingStreamGrace+time.Second)
 	deleted := rig.record(t, "and this one, which is gone by then?")
 	if _, err := rig.database.Pool.Exec(ctx, `delete from going_requests where id = $1::uuid`, deleted.ID); err != nil {
 		t.Fatalf("delete the run under the sweep: %v", err)
@@ -372,20 +382,20 @@ func TestAGoingTerminalWriteForAMissingRunLeavesItsBatchStanding(t *testing.T) {
 
 	// The batch the sweep sends, in the order it queues the ids it read: the deleted run first,
 	// so a failure of its write would take the live run's ending with it.
-	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
-	data, err := json.Marshal(deadline.Data)
+	died := going.Fault(contracts.GoingErrorServerRestarted)
+	data, err := json.Marshal(died.Data)
 	if err != nil {
-		t.Fatalf("marshal the deadline frame: %v", err)
+		t.Fatalf("marshal the sweep's ending frame: %v", err)
 	}
 	batch := &pgx.Batch{}
 	for _, id := range []string{deleted.ID, overdue.ID} {
-		batch.Queue(goingEndEvent, id, deadline.Name, data)
+		batch.Queue(goingEndEvent, id, died.Name, data)
 	}
 	if err := rig.database.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		t.Fatalf("the batch failed over one deleted run: %v", err)
 	}
 
-	ending := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+	ending := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorServerRestarted)
 	if frames := rig.frames(t, overdue.ID); len(frames) != 1 || frames[0] != ending {
 		t.Fatalf("the run queued behind the deleted one holds %v, want %s", frames, ending)
 	}

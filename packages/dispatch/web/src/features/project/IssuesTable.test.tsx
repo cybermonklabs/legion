@@ -25,6 +25,7 @@ import { SELECTION_BAR_TOP_PROPERTY } from "../../components/SelectionBar";
 import { useTableLayout } from "../../components/table-layout";
 import { readLayout } from "../../components/table-storage";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../hooks/useFootInset";
+import { issueProject } from "../../lib/issue-key";
 import { newSendKey } from "../../lib/send-key";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
@@ -49,6 +50,7 @@ beforeAll(async () => {
 function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   return {
     key,
+    project: issueProject(key),
     advances: [],
     advances_revision: 0,
     title: `Work ${key}`,
