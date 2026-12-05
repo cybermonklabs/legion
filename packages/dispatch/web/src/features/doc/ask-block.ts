@@ -9,6 +9,7 @@ import {
   type NodeView,
   type NodeViewConstructor,
   type ProseMirrorNode,
+  portalSlot,
   readingsInOpenAsksPlugin,
   SlottedBlockView,
   type ViewMutationRecord,
@@ -48,18 +49,6 @@ function inDocumentOrder<T>(hosts: Iterable<T>, at: (host: T) => Node): T[] {
   return [...hosts].sort((left, right) =>
     at(left).compareDocumentPosition(at(right)) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
   );
-}
-
-/** One portal slot a node view gives React: a `not-prose` box ProseMirror does not edit, stamped
- *  with one `data-*` attribute. */
-function portalSlot(document: Document, dataKey: string, value: string): HTMLElement {
-  const slot = document.createElement("div");
-  // `not-prose` keeps the editor's Typography off everything React renders into the slot, as the
-  // decision shell's own slots do.
-  slot.className = "not-prose";
-  slot.contentEditable = "false";
-  slot.dataset[dataKey] = value;
-  return slot;
 }
 
 /** A requirement block's two slots, which React portals the coverage marks into and which

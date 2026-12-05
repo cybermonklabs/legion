@@ -237,6 +237,7 @@ export {
   type AskStateOf,
   askBlockEditingPlugin,
   editingAskBlockPos,
+  portalSlot,
   readingsInOpenAsks,
   readingsInOpenAsksPlugin,
   SlottedBlockView,
