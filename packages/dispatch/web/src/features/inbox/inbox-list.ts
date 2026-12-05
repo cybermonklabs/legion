@@ -1,12 +1,13 @@
 /**
  * The Inbox's list as one rule over the two reads it is drawn from: the rows its address keeps,
- * narrowed, sorted and banded, and the rows of each band the page draws. The page draws its list
- * through these (`Inbox.tsx`) and its reading column opens a row of those bands
- * (`pane-selection.ts`), and the landing answers the row the Inbox opens by the same rule
- * (`inbox_pick.go` in `packages/envoy/internal/dispatch/api`), the two held to one table of
- * addresses and the rows they open (`inbox-open-row.test.ts`). Nothing here reads a clock, a
- * store or the page: the clock and the reader are the caller's, and a row a write of the reader's
- * keeps where they saw it is the page's own (`heldRow` in `Inbox.tsx`), which no landing holds.
+ * narrowed, sorted and banded, the rows of each band the page draws, and the row its reading
+ * column opens on them. The page draws its list through these (`Inbox.tsx`) and its reading
+ * column opens the row `inboxColumnPick` answers (`pane-selection.ts`), and the landing answers
+ * the row the Inbox opens by the same rule (`inbox_pick.go` in
+ * `packages/envoy/internal/dispatch/api`), the two held to one table of addresses and the rows
+ * they open (`inbox-open-row.test.ts`). Nothing here reads a clock, a store or the page: the
+ * clock and the reader are the caller's, and a row a write of the reader's keeps where they saw
+ * it is the page's own (`heldRow` in `Inbox.tsx`), which no landing holds.
  */
 
 import type { InboxRow } from "../../api/types";
@@ -16,7 +17,7 @@ import { ALL_GROUP_KEY, group, type InboxGroup, inFieldFilter, sortRows } from "
 import { GROUP_PAGE } from "./InboxGroups";
 import type { InboxRoute } from "./inbox-route";
 import { inboxWords, matchesInboxSearch } from "./inbox-search";
-import type { InboxListRow } from "./list-row";
+import { type InboxListRow, rowId } from "./list-row";
 import { inAssigneeFilter, sectionTitles } from "./sections";
 
 /** What the list is drawn from: the two reads the page holds. */
@@ -144,4 +145,65 @@ export function drawnRows(
   // more** reads the next 200 rather than revealing rows already here.
   if (view.dismissed) return rows;
   return rows.slice(0, (view.pages.get(key) ?? 1) * GROUP_PAGE);
+}
+
+/** A row of the list under the band it is drawn in. */
+export interface BandedRow {
+  /** The key of the band the row is drawn under. */
+  readonly group: string;
+  readonly row: InboxListRow;
+}
+
+/** The reading column's pick on the list (`inboxColumnPick`), each row by its `rowId`. */
+export interface InboxColumnPick {
+  /** The row the address names, where the list holds it and has not answered that address. */
+  readonly addressed: string | undefined;
+  /** The band opened for `addressed` where the reader cannot see that row: the band holding it. */
+  readonly opens: string | undefined;
+  /** The row the column shows: `addressed` where the reader can see it once `opens` is open,
+   *  else the first row they can see then, else none. */
+  readonly row: string | undefined;
+}
+
+/**
+ * The row the Inbox's reading column opens on the list, and the band it opens on the way: the
+ * page's own pick (`usePaneSelection`), which the landing's pick (`inboxColumnPick` in
+ * `inbox_pick.go`) is held to by one table (`inbox-open-row.test.ts`). `listed` is every row the
+ * bands hold, a folded band's included, each under its band and in the list's order; `view` the
+ * reader's hand over the bands, which says the rows they can see (`drawnRows`); `item` the
+ * address's `?item=`, and `answered` the `?item=` the list answered last, which names no row
+ * again. A row the address names out of the reader's sight has the band that holds it opened for
+ * this view - a link is what they asked to read - and is shown where they can see it then; any
+ * other address shows the first row they can see.
+ */
+export function inboxColumnPick(
+  listed: readonly BandedRow[],
+  view: InboxBandView,
+  item: string | undefined,
+  answered: string | undefined
+): InboxColumnPick {
+  const addressed =
+    item === answered ? undefined : listed.find((placed) => rowId(placed.row) === item);
+  if (addressed === undefined) {
+    return { addressed: undefined, opens: undefined, row: inSight(listed, view)[0] };
+  }
+  const id = rowId(addressed.row);
+  if (inSight(listed, view).includes(id)) return { addressed: id, opens: undefined, row: id };
+  const opens = addressed.group;
+  const folded = new Set(view.folded);
+  folded.delete(opens);
+  const then = inSight(listed, { ...view, folded });
+  return { addressed: id, opens, row: then.includes(id) ? id : then[0] };
+}
+
+/** The rows of `listed` the reader can see under `view`, by their `rowId`, in the order they see
+ *  them: what each band draws (`drawnRows`). */
+function inSight(listed: readonly BandedRow[], view: InboxBandView): string[] {
+  const bands = new Map<string, InboxListRow[]>();
+  for (const { group, row } of listed) {
+    const rows = bands.get(group);
+    if (rows === undefined) bands.set(group, [row]);
+    else rows.push(row);
+  }
+  return [...bands].flatMap(([key, rows]) => drawnRows(key, rows, view).map((row) => rowId(row)));
 }

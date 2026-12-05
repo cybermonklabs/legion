@@ -27,7 +27,7 @@ type inboxOpenRowEntry struct {
 }
 
 // The Inbox picks the row its reading column opens for itself, from the rows its two reads
-// answer (columnDefaultRow over the bands of features/inbox/inbox-list.ts), and the landing names
+// answer (inboxColumnPick over the bands of features/inbox/inbox-list.ts), and the landing names
 // that row before the page draws (inboxOpenRow), so the two are one rule written twice. Both are
 // held to the one table: the dashboard's test reads each entry's address and folds, and holds the
 // landing query it sends and the row its own pick opens to the entry; this one parses that query

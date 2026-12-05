@@ -430,7 +430,7 @@
     "opened": "ask-06"
   },
   {
-    "name": "item names a row in a band the reader folded: the column takes the first row they can see",
+    "name": "item names a row in a band the reader folded: that band opens for it, and the column takes it",
     "viewer": "ana@example.com",
     "now": "2026-12-03T12:00:00Z",
     "search": "?item=ask-02",
@@ -522,10 +522,10 @@
       }
     ],
     "query": { "page": "inbox", "item": "ask-02", "fold": ["ana@example.com:P0"], "column": "1" },
-    "opened": "reply:t-01"
+    "opened": "ask-02"
   },
   {
-    "name": "item names a row while every band is folded: Later opens for it, and the column takes Later's first row",
+    "name": "item names a row while every band is folded: its own band opens for it, and the column takes it",
     "viewer": "ana@example.com",
     "now": "2026-12-03T12:00:00Z",
     "search": "?item=ask-02",
@@ -599,7 +599,7 @@
       "fold": ["ana@example.com:P0", "ana@example.com:P1", "ana@example.com:later"],
       "column": "1"
     },
-    "opened": "ask-06"
+    "opened": "ask-02"
   },
   {
     "name": "item names a row the list does not hold, another person's: the first row the reader can see",

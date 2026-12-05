@@ -131,7 +131,7 @@ type inboxBand struct {
 // (readMyReplies in the state that list reads); the row answered points into them.
 //
 // The page makes this pick for itself, from the same rows, by the rule of features/inbox/
-// inbox-list.ts and features/inbox/pane-selection.ts's columnDefaultRow in the dashboard, so this
+// inbox-list.ts in the dashboard, whose inboxColumnPick its reading column reads, so this
 // is that rule written again, field for field: the candidates, the narrowing, the sort and its tie
 // on the row's id, the bands with Later last, the folds and the first page each band draws, and
 // the row ?item= names. Both are held to one table (testdata/inbox-open-row.json). Strings tie as
@@ -506,22 +506,25 @@ func inboxGroupRows(rows []inboxPickRow, by, viewer string, nowMilli int64, coll
 }
 
 // inboxColumnPick is the row the reading column opens on bands: the row item names where the
-// bands hold it, else the first row the reader can see, else none. An item the bands hold out of
-// the reader's sight is selected, and the page opens Later for it: a row deferred into a folded
-// Later is in sight then and stays open, and the column takes the first row the reader can see
-// then for any other.
+// bands hold it, else the first row the reader can see, else none. Where the reader cannot see
+// the item, the page opens the band that holds it, for that view alone, and the column opens the
+// item where they can see it then - on that band's first page - else the first row they can see
+// then. The page's own pick is inboxColumnPick in the dashboard's features/inbox/inbox-list.ts.
 func inboxColumnPick(bands []inboxBand, folded map[string]bool, dismissed bool, item string) string {
-	listed := item != "" && slices.ContainsFunc(bands, func(band inboxBand) bool {
-		return slices.ContainsFunc(band.rows, func(row inboxPickRow) bool { return row.id == item })
-	})
 	first, seen := inboxInSight(bands, folded, "", dismissed, item)
-	if !listed {
-		return first
-	}
 	if seen {
 		return item
 	}
-	first, seen = inboxInSight(bands, folded, inboxLaterBand, dismissed, item)
+	holder := -1
+	if item != "" {
+		holder = slices.IndexFunc(bands, func(band inboxBand) bool {
+			return slices.ContainsFunc(band.rows, func(row inboxPickRow) bool { return row.id == item })
+		})
+	}
+	if holder < 0 {
+		return first
+	}
+	first, seen = inboxInSight(bands, folded, bands[holder].key, dismissed, item)
 	if seen {
 		return item
 	}

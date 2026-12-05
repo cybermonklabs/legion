@@ -132,6 +132,7 @@ import { groupItems } from "./InboxGroups";
 import {
   askedBy,
   drawnRows,
+  type InboxBandView,
   inboxAsksOnly,
   inboxBands,
   inboxCandidates,
@@ -1582,10 +1583,12 @@ function InboxBody({
   const place = viewer === undefined ? undefined : Date.now();
   const bands =
     viewer === undefined || place === undefined ? [] : inboxBands(shown, filter, viewer, place);
-  // The rows of a band the page draws, one rule read by the selection here and by the render
-  // below (`drawnRows`).
+  // The reader's hand over the bands, and the rows of a band the page draws by it: one rule read
+  // by the selection here, by the render below (`drawnRows`) and by the column's own pick
+  // (`usePaneSelection`'s `bandView`).
+  const bandView: InboxBandView = { dismissed: showDismissed, folded, pages, snoozing };
   const drawnIn = (bandKey: string, rows: readonly InboxListRow[]): readonly InboxListRow[] =>
-    drawnRows(bandKey, rows, { dismissed: showDismissed, folded, pages, snoozing });
+    drawnRows(bandKey, rows, bandView);
   const drawnIds = new Set(
     bands.flatMap(({ key, rows }) => drawnIn(key, rows).map((row) => rowId(row)))
   );
@@ -1657,6 +1660,7 @@ function InboxBody({
     if (ended) setWritesEnded((count) => count + 1);
   });
   const paneSelection = usePaneSelection({
+    bandView,
     bulkSnoozing,
     candidates,
     columns,
