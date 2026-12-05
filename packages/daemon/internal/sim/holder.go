@@ -65,13 +65,20 @@ func (f holderFacts) state() (record.HolderState, time.Time) {
 }
 
 // holderFacts is what the run knows of the holder iss at the run's moment: the work it runs, the
-// wait that stands over it, the slot it holds and the end of the work it last ran.
+// wait that stands over it, the slot it holds and the end of the work it last ran. The wait is
+// the run's kept reading of it where the issue keeps its readings (run.heldOf).
 func (r *run) holderFacts(iss *issueRun) holderFacts {
 	facts := holderFacts{took: iss.slotSince, ended: iss.ended}
 	if iss.running {
 		facts.working = iss.since
 	}
-	kind, since := r.waitingOn(iss)
+	var kind string
+	var since time.Time
+	if iss.kept {
+		kind, since = r.heldOf(iss)
+	} else {
+		kind, since = r.waitingOn(iss)
+	}
 	switch kind {
 	case WaitHeld:
 		facts.held = since
@@ -85,15 +92,12 @@ func (r *run) holderFacts(iss *issueRun) holderFacts {
 
 // idleHolders is how many of the cap's slots the run's issues hold at its moment, and the moment
 // each holder standing idle became idle: what the idle signal is read from (signals.IdleAt). The
-// moments are kept in a slice of the run's own, so no pass allocates one.
+// moments are kept in a slice of the run's own, so no pass allocates one, and only the issues
+// that hold a slot are walked (run.holders).
 func (r *run) idleHolders() (int, []time.Time) {
 	holders := 0
 	r.idle = r.idle[:0]
-	for _, key := range r.keys {
-		iss := r.issues[key]
-		if !iss.slot {
-			continue
-		}
+	for iss := range r.each(r.holders) {
 		holders++
 		if state, since := r.holderFacts(iss).state(); state == record.HolderIdle {
 			r.idle = append(r.idle, since)

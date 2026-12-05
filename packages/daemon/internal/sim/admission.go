@@ -209,7 +209,7 @@ func (r slotRule) Pass(p Pass) Decision {
 	bound := r.bound(p)
 	var snapshot signals.Snapshot
 	if r.signals != signals.Off {
-		snapshot = r.snapshot(p)
+		snapshot = holdingOnly(r.snapshot(p))
 	}
 	for _, state := range p.Line {
 		takes := !state.Slot && r.keepsSlot(state.Phase)
@@ -329,6 +329,21 @@ func (r slotRule) snapshot(p Pass) signals.Snapshot {
 		snapshot.Readings[name] = signals.Reading{Value: p.Signals.Value(name), Limit: &limit}
 	}
 	return snapshot
+}
+
+// holdingOnly is s with only the readings of the signals that hold a start. What signals.Decide
+// reads of a snapshot is whether a signal holds one (Snapshot.Holding), so it decides the same
+// on this one, and a pass that offers each candidate of its line a slot works out which signals
+// hold once.
+func holdingOnly(s signals.Snapshot) signals.Snapshot {
+	held := signals.Snapshot{Mode: s.Mode, At: s.At}
+	for _, name := range s.Holding() {
+		if held.Readings == nil {
+			held.Readings = make(map[string]signals.Reading, 1)
+		}
+		held.Readings[name] = s.Readings[name]
+	}
+	return held
 }
 
 // signalPassKind is the kind of pass as the signals judge it: a start below P0 is admitted by

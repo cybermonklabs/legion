@@ -260,16 +260,30 @@ func TestAForecastDrawsItsConflictsThroughTheFittedModel(t *testing.T) {
 // than five measures with the largest errors, or one without its cause or the words "no cause
 // found" and the assumption of R3 that it puts in doubt; when it has no run with recorded
 // lengths and outcomes; or when the fit manifest of a held-out window's forecast names that
-// window.
+// window. The document also says where each merge queue's settings came from and from when:
+// a version of the ruleset's history from its time on, or the branch's rules that the
+// collection read, at the time it read them, for the whole window.
 func TestTheForecastDocumentHoldsEveryRowTheCheckNames(t *testing.T) {
 	t.Parallel()
 	got := forecastOf(t, fixture(t, "three", "2001-03-07", 10), fitted(t), []uint64{1, 2, 3, 4, 5})
+	got.Settings = append(got.Settings, sim.QueueSettingsUsed{
+		Repo: "acme/repo-2", Branch: "main", Source: "taken", ReadAt: at(t, "2001-03-09", "10:00"),
+	})
 	var doc strings.Builder
 	if err := got.Write(&doc); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	text := doc.String()
 
+	for _, says := range []string{
+		"The merge queue of " + fixtureRepo + " on the branch main ran with the settings of a version of its ruleset's history, in force from 2001-03-07T08:00:00Z on.\n",
+		"The merge queue of acme/repo-2 on the branch main ran with the settings of the branch's rules that the collection read at 2001-03-09T10:00:00Z.\n",
+		"GitHub refused the ruleset's history, so the window takes these settings for the whole window.\n",
+	} {
+		if !strings.Contains(text, says) {
+			t.Errorf("the document holds no %q:\n%s", says, text)
+		}
+	}
 	for _, measure := range []string{
 		"done", "waitOnlyForSlot.average", "startedWithoutSlot.average", "pastReview.holding.average",
 		"lineWait.firstStart.medianMinutes", "lineWait.return.medianMinutes", "priorityTaken",

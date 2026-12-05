@@ -55,6 +55,12 @@ type askFact struct {
 // each signal, the provider's minutes and how far they reach, the memory guard's kills, the
 // asks and the fold they are applied to, and the waits of the merge queues the run itself has
 // made.
+//
+// A run reads the signals at every pass, and its moments never go back, so it keeps what a
+// reading at a later moment can still read and the answers no fact since has moved: the waits
+// that can still count (recent), the next crossing of the queue's signal and of the provider's
+// (crossing), and the count of the asks the approvals signal counts. Every value and crossing
+// is still the one the signals' own definitions give at the run's moment.
 type signalsRun struct {
 	// coverage is where the window holds each signal, one entry for each signal a limit can
 	// name: a signal the window records nowhere is held nowhere.
@@ -67,19 +73,60 @@ type signalsRun struct {
 	// reads.
 	kills []time.Time
 	// asks is each event of an ask in time order, read how many of them the fold has applied,
-	// and approvals the fold itself.
-	asks      []askFact
-	read      int
-	approvals signals.ApprovalState
+	// and folded each ask as the events applied so far leave it (signals.NextAsk).
+	asks   []askFact
+	read   int
+	folded map[string]signals.Ask
 	// assignees is the project's default assignee over time and assignee the one the window
 	// names where it holds no course of them: the person an ask must wait on to be counted.
 	assignees []window.AssigneeAt
 	assignee  string
+	// waiting is how many of the folded asks wait on assigned, the default assignee the fold
+	// was last given: the count the approvals signal reads, kept as each event and each new
+	// assignee moves it.
+	waiting  int
+	assigned string
 	// waits is one entry for each stay of a pull request in a merge queue of the run, which the
 	// queue signal reads: the run adds one as an entry joins a queue and ends it as it leaves.
 	waits []signals.Wait
+	// recent is the place in waits of each stay a reading at the run's moment or later can
+	// read: each that stands, and each that ended within the span the queue signal counts exits
+	// over (signals.QueueExitSpan) before the run's last reading. A stay that ended before that
+	// span counts at no later moment, and adds no moment a crossing is looked for at, so the
+	// signal reads the same with it left out. reading is those stays as the signal reads them.
+	recent  []int
+	reading []signals.Wait
+	// queueNext and providerNext are the last answers of the next crossing of the queue's
+	// signal and of the provider's.
+	queueNext    crossing
+	providerNext crossing
 	// unrecorded is each signal the window records nowhere, in R11's order.
 	unrecorded []string
+}
+
+// crossing is the last answer of a signal's next crossing of limit: the moment it was read at,
+// and the crossing it gave, due or not. It is still the answer at a later moment before that
+// crossing where nothing the signal reads has changed since (holds): with the facts it reads
+// standing as they were, the signal's reading turns only at the moments its own crossing looks
+// at, so a later moment before the crossing reads as the moment it was read at, and finds the
+// same first turn after it.
+type crossing struct {
+	read  bool
+	from  time.Time
+	limit float64
+	at    time.Time
+	due   bool
+}
+
+// holds says whether the answer stands at at, for limit.
+func (c *crossing) holds(at time.Time, limit float64) bool {
+	return c.read && c.limit == limit && !at.Before(c.from) && (!c.due || at.Before(c.at))
+}
+
+// keep keeps the answer read at from for limit, and answers it.
+func (c *crossing) keep(from time.Time, limit float64, at time.Time, due bool) (time.Time, bool) {
+	*c = crossing{read: true, from: from, limit: limit, at: at, due: due}
+	return at, due
 }
 
 // newSignalsRun reads w's record of the signals into the state a run reads them from.
@@ -166,7 +213,7 @@ func (s *signalsRun) value(r *run, name string, at time.Time) signals.Value {
 		holders, idle := r.idleHolders()
 		return signals.IdleAt(coverage, holders, idle, at, signals.DefaultIdleAfter)
 	case signals.Queue:
-		return signals.QueueAt(coverage, s.waits, at)
+		return signals.QueueAt(coverage, s.recentWaits(at), at)
 	case signals.Provider:
 		return signals.ProviderAt(s.series, at)
 	case signals.Kills:
@@ -176,7 +223,7 @@ func (s *signalsRun) value(r *run, name string, at time.Time) signals.Value {
 		if coverage.Held != nil && !coverage.Held(at) {
 			return signals.Value{}
 		}
-		return signals.Value{Recorded: true, Value: float64(len(s.approvals.Waiting()))}
+		return signals.Value{Recorded: true, Value: float64(s.waiting)}
 	}
 	return signals.Value{}
 }
@@ -184,6 +231,10 @@ func (s *signalsRun) value(r *run, name string, at time.Time) signals.Value {
 // next is the next moment after at at which the signal name would cross limit with no new fact.
 // An ask opens and is answered only at a fact of the window, each of which makes a pass of its
 // own, so the approvals signal crosses at no moment of its own and asks for no pass.
+//
+// The queue's signal reads only the run's own stays, so its crossing stands until a stay
+// begins or ends (queued, left). The provider's reads only the window's minutes, which never
+// change, and the same minute boundaries from every moment of one minute on.
 func (s *signalsRun) next(r *run, name string, at time.Time, limit float64) (time.Time, bool) {
 	coverage := s.coverage[name]
 	switch name {
@@ -191,9 +242,17 @@ func (s *signalsRun) next(r *run, name string, at time.Time, limit float64) (tim
 		holders, idle := r.idleHolders()
 		return signals.IdleNext(coverage, holders, idle, at, signals.DefaultIdleAfter, limit)
 	case signals.Queue:
-		return signals.QueueNext(coverage, s.waits, at, limit)
+		if s.queueNext.holds(at, limit) {
+			return s.queueNext.at, s.queueNext.due
+		}
+		moment, due := signals.QueueNext(coverage, s.crossingWaits(at, limit), at, limit)
+		return s.queueNext.keep(at, limit, moment, due)
 	case signals.Provider:
-		return signals.ProviderNext(s.series, at, s.through, limit)
+		if s.providerNext.holds(at, limit) {
+			return s.providerNext.at, s.providerNext.due
+		}
+		moment, due := signals.ProviderNext(s.series, at, s.through, limit)
+		return s.providerNext.keep(at, limit, moment, due)
 	case signals.Kills:
 		return signals.KillsNext(coverage, s.kills, at, limit)
 	}
@@ -203,23 +262,56 @@ func (s *signalsRun) next(r *run, name string, at time.Time, limit float64) (tim
 // foldAsks applies to the approvals fold each event of an ask the record dates at or before at,
 // in time order, and sets the project's default assignee in force there: the asks the signal
 // counts are the open ones that wait on that person (signals.ApprovalState.Waiting). A run's
-// moments never go back, so each event is applied once.
+// moments never go back, so each event is applied once, and the count moves by the one ask
+// each event changes; a new default assignee counts every ask again.
 func (s *signalsRun) foldAsks(at time.Time) {
 	for s.read < len(s.asks) && !s.asks[s.read].at.After(at) {
-		s.approvals.ApplyAsk(s.asks[s.read].event)
+		event := s.asks[s.read].event
 		s.read++
+		before, known := s.folded[event.Ask]
+		after, changed := signals.NextAsk(before, known, event)
+		if !changed {
+			continue
+		}
+		if known && s.counts(before) {
+			s.waiting--
+		}
+		if s.counts(after) {
+			s.waiting++
+		}
+		if s.folded == nil {
+			s.folded = make(map[string]signals.Ask)
+		}
+		s.folded[event.Ask] = after
 	}
 	assignee := inForce(s.assignees, at, func(a window.AssigneeAt) (time.Time, string) { return a.At, a.Assignee })
 	if assignee == "" {
 		assignee = s.assignee
 	}
-	s.approvals.SetDefaultAssignee(assignee)
+	if assignee != s.assigned {
+		s.assigned, s.waiting = assignee, 0
+		for _, ask := range s.folded {
+			if s.counts(ask) {
+				s.waiting++
+			}
+		}
+	}
+}
+
+// counts says whether the approvals signal counts ask under the default assignee the fold was
+// last given: it is open, waits on a person, and that person is the default assignee
+// (signals.WaitsOnDefault). A run gives no issue an assignee of its own, so an ask waits on the
+// person it is asked of, else on the default assignee.
+func (s *signalsRun) counts(ask signals.Ask) bool {
+	return ask.Waits() && signals.WaitsOnDefault(ask.AskedOf, "", s.assigned)
 }
 
 // queued records the start of one stay of a pull request in a merge queue of the run, which the
 // queue signal reads, and answers where the run must mark its end (left).
 func (s *signalsRun) queued(at time.Time) int {
 	s.waits = append(s.waits, signals.Wait{Added: at})
+	s.recent = append(s.recent, len(s.waits)-1)
+	s.queueNext.read = false
 	return len(s.waits) - 1
 }
 
@@ -228,5 +320,47 @@ func (s *signalsRun) queued(at time.Time) int {
 func (s *signalsRun) left(place int, at time.Time) {
 	if place >= 0 && place < len(s.waits) {
 		s.waits[place].Left = at
+		s.queueNext.read = false
 	}
+}
+
+// recentWaits is the stays a reading of the queue's signal at at or later can read (recent),
+// in the order they began: it lets go of each stay that ended before the span the signal counts
+// exits over before at.
+func (s *signalsRun) recentWaits(at time.Time) []signals.Wait {
+	gone := at.Add(-signals.QueueExitSpan)
+	s.recent = slices.DeleteFunc(s.recent, func(place int) bool {
+		left := s.waits[place].Left
+		return !left.IsZero() && !left.After(gone)
+	})
+	s.reading = s.reading[:0]
+	for _, place := range s.recent {
+		s.reading = append(s.reading, s.waits[place])
+	}
+	return s.reading
+}
+
+// crossingWaits is the stays the queue signal's next crossing of limit after at reads: those of
+// recentWaits, or only those that still stand where the exits of the span cannot move the
+// signal at any later moment. That is so where every stay that ended there waited less than the
+// limit: the exits then hold a median under the limit at every later moment, since they only
+// leave the span. It is so too where a stay still standing has waited the limit already: its
+// wait only grows, so the signal binds at every later moment the record holds it. Either way
+// the signal binds exactly where the stays standing reach the limit and the record holds it,
+// so the moments an exit leaves the span at turn nothing, and the crossing is the one the stays
+// still standing give.
+func (s *signalsRun) crossingWaits(at time.Time, limit float64) []signals.Wait {
+	recent := s.recentWaits(at)
+	exitsUnder, reached := true, false
+	for _, wait := range recent {
+		if wait.Left.IsZero() {
+			reached = reached || at.Sub(wait.Added).Hours() >= limit
+		} else if !(wait.Left.Sub(wait.Added).Hours() < limit) {
+			exitsUnder = false
+		}
+	}
+	if !exitsUnder && !reached {
+		return recent
+	}
+	return slices.DeleteFunc(recent, func(wait signals.Wait) bool { return !wait.Left.IsZero() })
 }

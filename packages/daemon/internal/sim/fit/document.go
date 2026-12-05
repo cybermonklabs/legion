@@ -33,8 +33,7 @@ func (r Result) Write(w io.Writer) error {
 		out.line("The %s rule is `%s`.", rule.Kind, rule.Rule)
 	}
 	for _, settings := range r.Settings {
-		out.line("The merge queue of %s ran with the settings from %s, which the window took from the %s.",
-			settings.Repo, sim.Moment(settings.From), settings.Source)
+		out.settings(settings)
 	}
 	out.line("The forecast also ran the window with its recorded lengths and outcomes, which the last value of each row gives.")
 	out.line("A row where that run is near the record and the forecast is not points at the models; a row where both are far from the record points at the rule.")
@@ -157,6 +156,26 @@ func (l *lines) line(format string, a ...any) {
 		return
 	}
 	_, l.err = fmt.Fprintf(l.w, format+"\n", a...)
+}
+
+// settings says where the settings a merge queue ran with came from and from when. A version of
+// the ruleset's history is in force from its time on. Settings taken from the branch's rules,
+// where GitHub refused that history, stand for the whole window, and the collection read them at
+// the time the line gives.
+func (l *lines) settings(used sim.QueueSettingsUsed) {
+	queue := "The merge queue of " + used.Repo
+	if used.Branch != "" {
+		queue += " on the branch " + used.Branch
+	}
+	switch used.Source {
+	case "history":
+		l.line("%s ran with the settings of a version of its ruleset's history, in force from %s on.", queue, sim.Moment(used.From))
+	case "taken":
+		l.line("%s ran with the settings of the branch's rules that the collection read at %s.", queue, sim.Moment(used.ReadAt))
+		l.line("GitHub refused the ruleset's history, so the window takes these settings for the whole window.")
+	default:
+		l.line("%s ran with settings whose source the window gives as %q, in force from %s on.", queue, used.Source, sim.Moment(used.From))
+	}
 }
 
 // numbers is a list of whole numbers separated by commas, and "none" for an empty list.

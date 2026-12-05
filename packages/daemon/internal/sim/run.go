@@ -256,23 +256,28 @@ type queueRun struct {
 	watching     map[string]bool
 	woken        time.Time
 	// ranked is each issue of the repository's pull requests that the run's delivery order
-	// places, once each, in the order the record first names it, and ofIssue the pull requests
-	// of each issue, by its key, in the record's order. ranks is the place of each of those
-	// issues at the last reading of the order (run.ranks), versions the version of the reading
-	// of each issue that reading read (issueRun.version), and ranksRead says no reading of
-	// those issues has been taken back since; line is the scratch the order is read into.
-	ranked    []*issueRun
-	ofIssue   map[string][]int
-	ranks     map[string]int
-	versions  []uint64
-	ranksRead bool
-	line      []IssueState
-	// These buffers hold the readings borrowed by a step of the merge rule (run.ask).
+	// places, once each, in the order the record first names it, rankedAt the place of each in
+	// ranked, and ofIssue the pull requests of each issue, by its key, in the record's order.
+	// ranks is the place of each of those issues at the last reading of the order (run.ranks),
+	// ranksGen how many readings of it gave new places, versions the version of the reading of
+	// each issue that reading read (issueRun.version), and ranksRead says no reading of those
+	// issues has been taken back since, rankDirty naming each issue whose reading was (marked
+	// in rankMarked); line is the scratch the order is read into.
+	ranked     []*issueRun
+	rankedAt   map[*issueRun]int
+	ofIssue    map[string][]int
+	ranks      map[string]int
+	ranksGen   uint64
+	versions   []uint64
+	ranksRead  bool
+	rankDirty  []*issueRun
+	rankMarked issueSet
+	line       []IssueState
+	// These buffers hold the readings borrowed by a step of the merge rule (run.ask), and
+	// reading the pull requests of the repository as the rule last read them (pullsread.go).
 	readEntries []QueueEntry
 	readWaiting []QueueEntry
-	readPulls   []QueuePull
-	// pullIssues identifies the issue of each pull in readPulls.
-	pullIssues []*issueRun
+	reading     pullsReading
 }
 
 // holds says whether the queue already has that pull request, standing in it or waiting to
@@ -376,11 +381,13 @@ type run struct {
 	// order is each issue in the order of keys, and active the issues a pass, the record and
 	// the end of held work can act on at the run's moment: those that hold a slot, run work,
 	// have a start due, are in flight or have an end held, and those a change has left a
-	// reading to take again (runreads.go). facts is each moment of the window's record at
+	// reading to take again (runreads.go). holders is the issues that hold one of the cap's
+	// slots, which the idle signal reads. facts is each moment of the window's record at
 	// which a reading of an issue turns, in time order, crossed how many of them the run's
 	// moment has reached, and wakes the moments of the run's own work at which one does.
 	order   []*issueRun
 	active  issueSet
+	holders issueSet
 	facts   []readingTurn
 	crossed int
 	wakes   wakeQueue
@@ -400,7 +407,9 @@ type run struct {
 	lineMarks   []lineMark
 	ordered     []IssueState
 	orderRead   bool
-	// passLine is the copy of ordered borrowed by one admission pass.
+	// orderBuf is the copy of line the priority rule orders, and passLine the copy of ordered
+	// borrowed by one admission pass.
+	orderBuf []IssueState
 	passLine []IssueState
 	// downEdges is each end of each down span of the window, in time order, downCrossed how
 	// many of them the run's moment has reached, and down whether the daemon is down there,
@@ -529,6 +538,7 @@ func (r *run) readQueues() {
 func (r *run) readRanked(queue *queueRun) {
 	pulls := r.w.Repositories[queue.repo].PullRequests
 	queue.ofIssue = make(map[string][]int, len(pulls))
+	queue.rankedAt = map[*issueRun]int{}
 	for _, pull := range pulls {
 		if pull.Issue == "" {
 			continue
@@ -538,6 +548,7 @@ func (r *run) readRanked(queue *queueRun) {
 		if iss == nil || len(queue.ofIssue[pull.Issue]) > 1 {
 			continue
 		}
+		queue.rankedAt[iss] = len(queue.ranked)
 		queue.ranked = append(queue.ranked, iss)
 		iss.ranked = append(iss.ranked, queue)
 	}
@@ -837,9 +848,12 @@ func (r *run) pass(kind PassKind) {
 		p.Holding = r.holding
 	}
 	if !r.orderRead {
+		// The rule orders a copy of the line, in a buffer of the run's own that only the
+		// order it last gave reads.
 		var line []IssueState
 		if len(r.line) > 0 {
-			line = slices.Clone(r.line)
+			line = append(r.orderBuf[:0], r.line...)
+			r.orderBuf = line
 		}
 		r.ordered = r.priority.Order(line)
 		r.orderRead = true
@@ -1367,14 +1381,15 @@ func (r *run) ask(queue *queueRun) Queue {
 		queue.readWaiting = append(queue.readWaiting, entry.read())
 	}
 	ask := Queue{
-		Repo:      queue.repo,
-		Entries:   queue.readEntries,
-		Waiting:   queue.readWaiting,
-		Settings:  r.queueSettings(queue.repo),
-		Record:    repo,
-		Pulls:     func() []QueuePull { return r.pulls(queue, repo) },
-		Conflicts: repoConflicts{run: r, repo: queue.repo},
-		Draw:      r.draws.of(DrawMerge),
+		Repo:         queue.repo,
+		Entries:      queue.readEntries,
+		Waiting:      queue.readWaiting,
+		Settings:     r.queueSettings(queue.repo),
+		Record:       repo,
+		Pulls:        func() []QueuePull { return r.pulls(queue, repo) },
+		PullsChanged: queue.reading.takeChanged,
+		Conflicts:    repoConflicts{run: r, repo: queue.repo},
+		Draw:         r.draws.of(DrawMerge),
 	}
 	if r.lengths != nil {
 		ask.Run = func() (time.Duration, bool) { return r.drawGroupRun(queue.repo) }
@@ -1427,6 +1442,7 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 		stay.Exited, stay.Merged, stay.Cause = r.now, outcome.Merged, outcome.Cause
 		if outcome.Merged {
 			queue.merged[entry.pullRequest] = true
+			queue.reading.merge(entry.pullRequest)
 		}
 		if iss := r.issues[entry.issue]; iss != nil {
 			iss.inQueue--
@@ -1440,48 +1456,6 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 	return moved
 }
 
-// pulls is every pull request of the repository as a merge rule reads it at the run's moment:
-// its head, its place in the delivery order the run's priority rule gives, whether the run has
-// merged it, and the pull requests its issue records an explicit merge order behind.
-func (r *run) pulls(queue *queueRun, repo *window.Repository) []QueuePull {
-	if repo == nil {
-		return nil
-	}
-	ranks := r.ranks(queue)
-	if queue.readPulls == nil {
-		queue.readPulls = make([]QueuePull, len(repo.PullRequests))
-		queue.pullIssues = make([]*issueRun, len(repo.PullRequests))
-		for i, pull := range repo.PullRequests {
-			queue.readPulls[i] = QueuePull{Number: pull.Number, Issue: pull.Issue, OtherProject: pull.OtherProject}
-			queue.pullIssues[i] = r.issues[pull.Issue]
-		}
-	}
-	for i := range repo.PullRequests {
-		pull, out := &repo.PullRequests[i], &queue.readPulls[i]
-		iss := queue.pullIssues[i]
-		place, ranked := ranks[pull.Issue]
-		if !ranked {
-			place = len(ranks)
-		}
-		moment := r.workMoment(*pull, r.now)
-		head := pull.HeadAt(cmp.Or(moment, r.now))
-		if head != out.Head {
-			out.Head = head
-		}
-		out.WorkAt = moment
-		out.WorkStill, out.WorkStops = false, time.Time{}
-		if !pull.OtherProject {
-			out.WorkStill, out.WorkStops = workRuns(iss)
-		}
-		out.Rank = place
-		out.Merged = queue.merged[pull.Number]
-		if iss != nil && len(iss.in.Predecessors) > 0 {
-			out.Predecessors = r.predecessors(pull.Issue, queue.ofIssue)
-		}
-	}
-	return queue.readPulls
-}
-
 // ranks is the place of each issue with a pull request of the queue's repository in the run's
 // delivery order, the lowest place ranking highest: the order the run's priority rule puts them
 // in. The places stand as the last reading gave them where no reading of those issues has been
@@ -1493,13 +1467,25 @@ func (r *run) ranks(queue *queueRun) map[string]int {
 	}
 	queue.ranksRead = true
 	same := queue.ranks != nil
-	for at, iss := range queue.ranked {
+	if !same {
+		queue.rankMarked = newIssueSet(len(r.order))
+	}
+	// Only a reading a change took back can have moved since the last reading of the order:
+	// every other issue's reading stands with its version (run.keptState).
+	read := queue.ranked
+	if same {
+		read = queue.rankDirty
+	}
+	for _, iss := range read {
+		at := queue.rankedAt[iss]
 		waiting, _ := r.heldOf(iss)
 		r.keptState(iss, waiting)
 		if queue.versions[at] != iss.version {
 			queue.versions[at], same = iss.version, false
 		}
 	}
+	queue.rankDirty = queue.rankDirty[:0]
+	clear(queue.rankMarked)
 	if same {
 		return queue.ranks
 	}
@@ -1508,6 +1494,7 @@ func (r *run) ranks(queue *queueRun) map[string]int {
 		queue.line = append(queue.line, iss.state)
 	}
 	queue.ranks = places(r.priority, queue.line)
+	queue.ranksGen++
 	return queue.ranks
 }
 
@@ -1597,6 +1584,7 @@ func (r *run) leaveIfOver(iss *issueRun) {
 // takeSlot gives the issue one of the cap's slots: the wait it stood in for one is over.
 func (r *run) takeSlot(iss *issueRun) {
 	iss.slot, iss.slotSince, iss.forWait = true, r.now, false
+	r.holders.add(iss.place)
 	iss.slots = append(iss.slots, SlotSpan{Taken: r.now})
 	r.holdersRead = false
 	r.touch(iss)
@@ -1612,6 +1600,7 @@ func (r *run) releaseSlot(iss *issueRun, forWait bool) {
 		return
 	}
 	iss.slot, iss.forWait = false, forWait
+	r.holders.drop(iss.place)
 	if last := len(iss.slots) - 1; last >= 0 && iss.slots[last].Given.IsZero() {
 		iss.slots[last].Given = r.now
 	}

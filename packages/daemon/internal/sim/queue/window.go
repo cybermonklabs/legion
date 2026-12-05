@@ -2,6 +2,8 @@ package queue
 
 import (
 	"cmp"
+	"container/heap"
+	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -27,10 +29,10 @@ type WindowRule struct {
 	queue *GitHubRule
 	// records is what the window reads of each record it meets, read once for that record:
 	// the rule is asked at every step of every queue, and the record does not change under
-	// it (recordIndex).
-	records map[*window.Repository]*recordIndex
-	// scratch holds one step's reading. Steps finish using it before the next step starts.
-	scratch reading
+	// it (recordIndex). readings is the window's reading over each record's repository, kept
+	// from one step to the next (reading).
+	records  map[*window.Repository]*recordIndex
+	readings map[*window.Repository]*reading
 }
 
 // recordIndex is what the window reads of one repository's record: its pull requests by
@@ -39,8 +41,6 @@ type WindowRule struct {
 type recordIndex struct {
 	byNumber map[int]*window.PullRequest
 	moments  map[int][]time.Time
-	// watched deduplicates the watch list of one nextFact call without scanning its prefix.
-	watched map[int]bool
 }
 
 // index is the reading of the record, read at the first step that asks for it and kept for
@@ -102,7 +102,7 @@ func (w *WindowRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	}
 	step := w.queue.Step(q, at)
 	if held != nil {
-		moment, watch := w.index(q.Record).nextFact(held.pulls, at)
+		moment, watch := held.nextFact()
 		if !moment.IsZero() && (step.Next.IsZero() || moment.Before(step.Next)) {
 			step.Next = moment
 		}
@@ -136,116 +136,275 @@ func (w *WindowRule) allows(q sim.Queue, at time.Time) ([]sim.QueueEntry, *readi
 }
 
 // reading is the window over one repository at one moment: every pull request the run knows of
-// it, which of them are ready, and each one's effective delivery rank.
+// it, which of them are ready, each one's effective delivery rank, and the moment each one's
+// next fact comes to it. It is kept from one step to the next, and a step reads again only the
+// pull requests that moved since the last: those the run changed (Queue.PullsChanged), those a
+// fact of the record has come to since (due), and those that entered or left the queue. A
+// pull request nothing moved reads as it read at the last step, so every reading is the one a
+// reading of every pull request at the step's moment would give.
 type reading struct {
-	pulls  []sim.QueuePull
-	byPull map[int]sim.QueuePull
-	ready  map[int]bool
-	rank   map[int]int
+	index *recordIndex
+	pulls []sim.QueuePull
+	// states is what the reading last read of the pull request at each place of pulls.
+	states []pullState
+	// last is the last place of each number, which the window reads a number by, and places
+	// every place of each number.
+	last   map[int]int
+	places map[int][]int
+	// readyOf is each number's readiness, its last place's, and ready marks each place whose
+	// number is ready, which the conflict questions walk in the order of pulls. watched marks
+	// each place whose work stands short of its next fact.
+	readyOf map[int]bool
+	ready   placeSet
+	watched placeSet
+	// heads is the places of the unmerged pull requests by the head they stand on, in order.
+	heads map[string][]int
+	// queued is the numbers standing in the queue at the last step, and lent each rank a
+	// predecessor took from ready work that waits on it (R17).
 	queued map[int]bool
-	seen   map[int]bool
-	// heads groups unmerged pulls by head; a singleton borrows its slot in pulls.
-	// readyPulls keeps the record's order, so conflict questions keep their order too.
-	heads      map[string][]sim.QueuePull
-	readyPulls []sim.QueuePull
-	// previous is the input of the last readiness and rank reading. WorkAt may advance
-	// without changing that reading; it is always taken fresh for nextFact.
-	previous []sim.QueuePull
-	record   *window.Repository
-	// A pair of unchanged heads gives the same conflict answer. Each hold therefore stands
-	// until a head, readiness, rank, merge or predecessor changes (samePulls).
+	lent   map[int]int
+	// held is each waiting pull request's hold, which stands until a head, readiness, rank,
+	// merge or predecessor changes, since a pair of unchanged heads gives the same conflict
+	// answer. due is the moment of each place's next fact, the earliest first.
 	held map[int]bool
+	due  dueMoments
+	// These are the scratch of one step.
+	again []int
+	seen  map[int]bool
+	watch []int
+	named map[int]bool
+}
+
+// pullState is what the reading last read of one pull request: the fields readiness, lending
+// and holds read, and its readiness. stamp tells its entry among the due moments from an entry
+// an earlier reading left.
+type pullState struct {
+	read    bool
+	head    string
+	inHeads bool
+	rank    int
+	merged  bool
+	preds   []int
+	ready   bool
+	stamp   uint64
+}
+
+// placeSet is a set of places of pulls.
+type placeSet []uint64
+
+func (s placeSet) set(place int, on bool) {
+	if on {
+		s[place>>6] |= 1 << (place & 63)
+	} else {
+		s[place>>6] &^= 1 << (place & 63)
+	}
+}
+
+// each is each place of the set, in order.
+func (s placeSet) each(yield func(int) bool) {
+	for word, held := range s {
+		for held != 0 {
+			low := bits.TrailingZeros64(held)
+			if !yield(word<<6 | low) {
+				return
+			}
+			held &^= 1 << low
+		}
+	}
+}
+
+// dueMoment is the moment the next fact of the pull request at place comes, read at stamp.
+type dueMoment struct {
+	at    time.Time
+	place int
+	stamp uint64
+}
+
+// dueMoments is a heap of the moments the pull requests' next facts come, the earliest first.
+type dueMoments []dueMoment
+
+func (d dueMoments) Len() int           { return len(d) }
+func (d dueMoments) Less(i, j int) bool { return d[i].at.Before(d[j].at) }
+func (d dueMoments) Swap(i, j int)      { d[i], d[j] = d[j], d[i] }
+func (d *dueMoments) Push(x any)        { *d = append(*d, x.(dueMoment)) }
+func (d *dueMoments) Pop() any {
+	old := *d
+	last := old[len(old)-1]
+	*d = old[:len(old)-1]
+	return last
+}
+
+// readingOf is the reading kept over record's repository.
+func (w *WindowRule) readingOf(record *window.Repository) *reading {
+	if held := w.readings[record]; held != nil {
+		return held
+	}
+	if w.readings == nil {
+		w.readings = map[*window.Repository]*reading{}
+	}
+	r := &reading{index: w.index(record), queued: map[int]bool{}, held: map[int]bool{}}
+	w.readings[record] = r
+	return r
 }
 
 // read reads the window over the queue's repository at at.
 func (w *WindowRule) read(q sim.Queue, at time.Time) *reading {
-	r := &w.scratch
-	if r.byPull == nil {
-		r.byPull = make(map[int]sim.QueuePull)
-		r.ready = make(map[int]bool)
-		r.rank = make(map[int]int)
-		r.queued = make(map[int]bool)
-		r.seen = make(map[int]bool)
-		r.heads = make(map[string][]sim.QueuePull)
-		r.held = make(map[int]bool)
-	}
-	clear(r.queued)
-	r.pulls = nil
+	r := w.readingOf(q.Record)
+	var pulls []sim.QueuePull
 	if q.Pulls != nil {
-		r.pulls = q.Pulls()
+		pulls = q.Pulls()
 	}
+	var changed []int
+	if q.PullsChanged != nil {
+		changed = q.PullsChanged()
+	}
+	r.pulls = pulls
+	r.again = r.again[:0]
+	if q.PullsChanged == nil || len(r.states) != len(pulls) {
+		r.reset()
+	} else {
+		r.again = append(r.again, changed...)
+	}
+	queued := make(map[int]bool, len(q.Entries))
 	for _, each := range q.Entries {
-		r.queued[each.PullRequest] = true
+		queued[each.PullRequest] = true
 	}
-	record := w.index(q.Record)
-	if r.samePulls(q.Record, record, at) {
-		return r
-	}
-	r.previous = append(r.previous[:0], r.pulls...)
-	r.record = q.Record
-	clear(r.byPull)
-	clear(r.ready)
-	clear(r.rank)
-	clear(r.heads)
-	clear(r.held)
-	r.readyPulls = r.readyPulls[:0]
-	for i, each := range r.pulls {
-		r.byPull[each.Number] = each
-		r.rank[each.Number] = each.Rank
-		r.ready[each.Number] = !each.Merged && (r.queued[each.Number] || approved(record, each, at))
-		if each.Head != "" && !each.Merged {
-			if share := r.heads[each.Head]; len(share) > 0 {
-				r.heads[each.Head] = append(share, each)
-			} else {
-				r.heads[each.Head] = r.pulls[i : i+1 : i+1]
-			}
+	for number := range queued {
+		if !r.queued[number] {
+			r.again = append(r.again, r.places[number]...)
 		}
 	}
-	for _, each := range r.pulls {
-		if r.ready[each.Number] {
-			r.readyPulls = append(r.readyPulls, each)
-			if len(r.byPull[each.Number].Predecessors) > 0 {
-				clear(r.seen)
-				r.seen[each.Number] = true
-				r.lend(each.Number, each.Rank, r.seen)
-			}
+	for number := range r.queued {
+		if !queued[number] {
+			r.again = append(r.again, r.places[number]...)
 		}
+	}
+	r.queued = queued
+	for len(r.due) > 0 && !r.due[0].at.After(at) {
+		next := heap.Pop(&r.due).(dueMoment)
+		if r.states[next.place].stamp == next.stamp {
+			r.again = append(r.again, next.place)
+		}
+	}
+	slices.Sort(r.again)
+	moved := false
+	for _, place := range slices.Compact(r.again) {
+		moved = r.readPull(place, at) || moved
+	}
+	if moved {
+		r.relend()
+		clear(r.held)
 	}
 	return r
 }
 
-// samePulls says whether the fields that readiness, lending and holds read still have their
-// last values. The work's clock and its stopping point are not such fields: nextFact reads
-// them afresh from pulls, even when this reading stands.
-func (r *reading) samePulls(source *window.Repository, record *recordIndex, at time.Time) bool {
-	if r.record != source || r.previous == nil || len(r.previous) != len(r.pulls) {
-		return false
+// reset forgets every reading of the pull requests, each of which the step reads afresh.
+func (r *reading) reset() {
+	words := (len(r.pulls) + 63) / 64
+	r.states = make([]pullState, len(r.pulls))
+	r.last = make(map[int]int, len(r.pulls))
+	r.places = make(map[int][]int, len(r.pulls))
+	r.readyOf = map[int]bool{}
+	r.ready, r.watched = make(placeSet, words), make(placeSet, words)
+	r.heads = map[string][]int{}
+	r.queued = map[int]bool{}
+	r.lent = map[int]int{}
+	r.due = r.due[:0]
+	clear(r.held)
+	for place, pull := range r.pulls {
+		r.last[pull.Number] = place
+		r.places[pull.Number] = append(r.places[pull.Number], place)
+		r.again = append(r.again, place)
 	}
-	for i, pull := range r.pulls {
-		last := &r.previous[i]
-		if pull.Number != last.Number || pull.Head != last.Head || pull.Rank != last.Rank ||
-			pull.Merged != last.Merged || pull.OtherProject != last.OtherProject ||
-			!slices.Equal(pull.Predecessors, last.Predecessors) ||
-			r.ready[pull.Number] != (!pull.Merged && (r.queued[pull.Number] || approved(record, pull, at))) {
-			return false
+}
+
+// readPull reads the pull request at place at at: where it stands among the heads, its
+// readiness, and the moment its next fact comes, which it is read again at. It answers whether
+// a field that readiness, lending or holds read moved.
+func (r *reading) readPull(place int, at time.Time) bool {
+	pull, state := r.pulls[place], &r.states[place]
+	moved := !state.read || state.head != pull.Head || state.merged != pull.Merged || state.rank != pull.Rank ||
+		!slices.Equal(state.preds, pull.Predecessors)
+	inHeads := pull.Head != "" && !pull.Merged
+	if state.inHeads && (!inHeads || state.head != pull.Head) {
+		r.heads[state.head] = slices.DeleteFunc(r.heads[state.head], func(each int) bool { return each == place })
+	}
+	if inHeads && (!state.inHeads || state.head != pull.Head) {
+		share := r.heads[pull.Head]
+		at, _ := slices.BinarySearch(share, place)
+		r.heads[pull.Head] = slices.Insert(share, at, place)
+	}
+	state.read, state.head, state.inHeads, state.merged, state.rank = true, pull.Head, inHeads, pull.Merged, pull.Rank
+	if moved {
+		state.preds = slices.Clone(pull.Predecessors)
+	}
+	ready := !pull.Merged && (r.queued[pull.Number] || approved(r.index, pull, at))
+	moved = moved || ready != state.ready
+	state.ready = ready
+	if r.last[pull.Number] == place && r.readyOf[pull.Number] != ready {
+		r.readyOf[pull.Number] = ready
+		for _, each := range r.places[pull.Number] {
+			r.ready.set(each, ready)
 		}
 	}
-	return true
+	// The next fact: the first moment after where the pull request's own work stands, which
+	// comes with the clock unless that work stands still or stops short of it.
+	state.stamp++
+	r.watched.set(place, false)
+	if r.index == nil || pull.Merged {
+		return moved
+	}
+	reached := cmp.Or(pull.WorkAt, at)
+	moments := r.index.moments[pull.Number]
+	next := sort.Search(len(moments), func(i int) bool { return moments[i].After(reached) })
+	switch {
+	case next == len(moments):
+	case pull.WorkStill || (!pull.WorkStops.IsZero() && moments[next].After(pull.WorkStops)):
+		r.watched.set(place, true)
+	default:
+		heap.Push(&r.due, dueMoment{at: at.Add(moments[next].Sub(reached)), place: place, stamp: state.stamp})
+	}
+	return moved
+}
+
+// rankOf is the effective delivery rank of the pull request of number: its own, or the rank a
+// predecessor took from ready work that waits on it.
+func (r *reading) rankOf(number int) int {
+	if rank, lent := r.lent[number]; lent {
+		return rank
+	}
+	return r.pulls[r.last[number]].Rank
+}
+
+// relend reads again the ranks each predecessor takes from the ready work that waits on it.
+func (r *reading) relend() {
+	clear(r.lent)
+	for place := range r.ready.each {
+		each := r.pulls[place]
+		if len(r.pulls[r.last[each.Number]].Predecessors) > 0 {
+			if r.seen == nil {
+				r.seen = map[int]bool{}
+			}
+			clear(r.seen)
+			r.seen[each.Number] = true
+			r.lend(each.Number, each.Rank)
+		}
+	}
 }
 
 // lend gives the rank of ready work to each explicit predecessor it still waits for, and on
 // through the predecessors of those (R17). It never lowers a predecessor's own rank.
-func (r *reading) lend(from, place int, seen map[int]bool) {
-	for _, number := range r.byPull[from].Predecessors {
-		pred, known := r.byPull[number]
-		if !known || pred.Merged || seen[number] {
+func (r *reading) lend(from, rank int) {
+	for _, number := range r.pulls[r.last[from]].Predecessors {
+		place, known := r.last[number]
+		if !known || r.pulls[place].Merged || r.seen[number] {
 			continue
 		}
-		seen[number] = true
-		if place < r.rank[number] {
-			r.rank[number] = place
+		r.seen[number] = true
+		if rank < r.rankOf(number) {
+			r.lent[number] = rank
 		}
-		r.lend(number, place, seen)
+		r.lend(number, rank)
 	}
 }
 
@@ -254,30 +413,32 @@ func (r *reading) lend(from, place int, seen map[int]bool) {
 // (R16, R18), or its merge would add a conflict to ready work ranking above the best ready rank
 // at its head (R3, R6).
 func (r *reading) holds(q sim.Queue, number int, at time.Time) bool {
-	pull, known := r.byPull[number]
-	if !known || pull.OtherProject {
+	own, known := r.last[number]
+	if !known || r.pulls[own].OtherProject {
 		// The window orders no pull request of another project, and none it cannot read: a
 		// stay of either is the record's own.
 		return false
 	}
+	pull := r.pulls[own]
 	share := r.atHead(pull)
 	for _, member := range share {
 		for _, predecessor := range member.Predecessors {
-			if pred, read := r.byPull[predecessor]; !read || !pred.Merged {
+			if place, read := r.last[predecessor]; !read || !r.pulls[place].Merged {
 				// R16: an unread predecessor gives no new success either.
 				return true
 			}
 		}
 	}
-	place := r.rank[number]
+	place := r.rankOf(number)
 	for _, member := range share {
-		if r.ready[member.Number] && r.rank[member.Number] < place {
-			place = r.rank[member.Number]
+		if r.readyOf[member.Number] && r.rankOf(member.Number) < place {
+			place = r.rankOf(member.Number)
 		}
 	}
-	for _, other := range r.readyPulls {
+	for ready := range r.ready.each {
+		other := r.pulls[ready]
 		shared := slices.ContainsFunc(share, func(each sim.QueuePull) bool { return each.Number == other.Number })
-		if shared || r.rank[other.Number] >= place {
+		if shared || r.rankOf(other.Number) >= place {
 			continue
 		}
 		if q.Conflicts != nil && q.Conflicts.Adds(number, other.Number, at) {
@@ -293,7 +454,11 @@ func (r *reading) atHead(pull sim.QueuePull) []sim.QueuePull {
 	if pull.Head == "" {
 		return []sim.QueuePull{pull}
 	}
-	return r.heads[pull.Head]
+	share := make([]sim.QueuePull, 0, len(r.heads[pull.Head]))
+	for _, place := range r.heads[pull.Head] {
+		share = append(share, r.pulls[place])
+	}
+	return share
 }
 
 // approved says whether an approving review stands on the pull request's head and no check the
@@ -343,45 +508,36 @@ func came(moment, at time.Time) bool {
 	return !moment.IsZero() && !moment.After(at)
 }
 
-// nextFact is the first moment after at at which a fact the window reads comes to it: a new
-// head, a review, a check ending, a merge or a close of one of the pull requests given, at the
-// run's moment at which that pull request's own work reaches it. A window holding a pull
+// nextFact is the first moment after the step's at which a fact the window reads comes to it: a
+// new head, a review, a check ending, a merge or a close of one of the unmerged pull requests,
+// at the run's moment at which that pull request's own work reaches it. A window holding a pull
 // request back asks to be read again then, since no change of the queue would bring that fact
 // to it. Work that stands still, or stops short of its next fact, reaches that fact at no
-// moment of the clock: it is watched instead, each pull request of it named once.
-func (x *recordIndex) nextFact(pulls []sim.QueuePull, at time.Time) (time.Time, []int) {
-	if x == nil {
-		return time.Time{}, nil
+// moment of the clock: it is watched instead, each pull request of it named once, in the order
+// of pulls. The list stands until the next step.
+func (r *reading) nextFact() (time.Time, []int) {
+	for len(r.due) > 0 && r.states[r.due[0].place].stamp != r.due[0].stamp {
+		heap.Pop(&r.due)
 	}
 	next := time.Time{}
-	var watch []int
-	clear(x.watched)
-	for _, pull := range pulls {
-		if pull.Merged {
-			continue
-		}
-		reached := cmp.Or(pull.WorkAt, at)
-		moments := x.moments[pull.Number]
-		place := sort.Search(len(moments), func(i int) bool { return moments[i].After(reached) })
-		if place == len(moments) {
-			continue
-		}
-		if pull.WorkStill || (!pull.WorkStops.IsZero() && moments[place].After(pull.WorkStops)) {
-			if !x.watched[pull.Number] {
-				if x.watched == nil {
-					x.watched = make(map[int]bool)
-				}
-				x.watched[pull.Number] = true
-				watch = append(watch, pull.Number)
-			}
-			continue
-		}
-		comes := at.Add(moments[place].Sub(reached))
-		if next.IsZero() || comes.Before(next) {
-			next = comes
+	if len(r.due) > 0 {
+		next = r.due[0].at
+	}
+	r.watch = r.watch[:0]
+	if r.named == nil {
+		r.named = map[int]bool{}
+	}
+	clear(r.named)
+	for place := range r.watched.each {
+		if number := r.pulls[place].Number; !r.named[number] {
+			r.named[number] = true
+			r.watch = append(r.watch, number)
 		}
 	}
-	return next, watch
+	if len(r.watch) == 0 {
+		return next, nil
+	}
+	return next, r.watch
 }
 
 func init() {

@@ -355,35 +355,42 @@ func (iss *issueRun) stretchFrom(now time.Time) time.Time {
 // other recorded fact of its work, is the one its work has reached and not the one the record
 // shows at the run's moment (R2).
 func workAt(iss *issueRun, at time.Time) time.Time {
+	from, was, until := workClock(iss)
+	return ranOn(from, was, at, until)
+}
+
+// workClock is how the run's clock moves the issue's simulated work (workAt): the moment of the
+// record the work stood at at the run's moment was, which it runs on from with the clock as far
+// as until (a zero until being no bound); a zero was is work that stands at from.
+func workClock(iss *issueRun) (from, was, until time.Time) {
 	if iss == nil || len(iss.stages) == 0 {
-		return time.Time{}
+		return time.Time{}, time.Time{}, time.Time{}
 	}
 	stage := iss.current()
 	if stage == nil {
 		// Every stage has run: the work stands at the end of its last piece and runs on from
 		// there, as the facts the run places after that end do (run.endPiece).
-		return ranOn(iss.lastRun().recEnd, iss.ended, at, time.Time{})
+		return iss.lastRun().recEnd, iss.ended, time.Time{}
 	}
 	switch {
 	case iss.running:
 		// The piece under way runs from where the work stood when it started, and no further
 		// than the end the record gave it.
 		running := stage.pieces[iss.piece]
-		return ranOn(running.recStart.Add(iss.ran), iss.since, at, running.recEnd)
+		return running.recStart.Add(iss.ran), iss.since, running.recEnd
 	case iss.ran > 0:
 		// Work a wait stopped stands where it stopped until it runs again (run.cutPiece).
-		return stage.pieces[iss.piece].recStart.Add(iss.ran)
+		return stage.pieces[iss.piece].recStart.Add(iss.ran), time.Time{}, time.Time{}
 	case iss.piece == 0:
 		// The stage has run nothing yet, so its work stands at the start of its first piece.
-		return stage.recBase
+		return stage.recBase, time.Time{}, time.Time{}
 	}
 	// Between two pieces the work stands at the end of the one before and runs on from there,
 	// as far as the start of the next, which its own start brings it to.
-	until := time.Time{}
 	if iss.piece < len(stage.pieces) {
 		until = stage.pieces[iss.piece].recStart
 	}
-	return ranOn(stage.pieces[iss.piece-1].recEnd, iss.ended, at, until)
+	return stage.pieces[iss.piece-1].recEnd, iss.ended, until
 }
 
 // workRuns is how the issue's simulated work moves on from where workAt puts it: whether it

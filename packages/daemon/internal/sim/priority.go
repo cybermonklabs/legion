@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -33,14 +34,10 @@ func (rankRule) Order(line []IssueState) []IssueState { return recordedOrder(lin
 // no priority last, as the daemon's own line stands today.
 type priorityFirstRule struct{}
 
-// Order answers line banded by priority, each band holding the recorded releases' order.
-func (priorityFirstRule) Order(line []IssueState) []IssueState {
-	// The sort is stable and reads the band alone, so each band keeps the order the recorded
-	// releases' line just put it in.
-	ordered := recordedOrder(line)
-	slices.SortStableFunc(ordered, func(a, b IssueState) int { return band(a.Priority) - band(b.Priority) })
-	return ordered
-}
+// Order answers line banded by priority, each band holding the recorded releases' order. One
+// stable sort by the band and then by the recorded releases' order is that line's stable sort
+// by the band alone.
+func (priorityFirstRule) Order(line []IssueState) []IssueState { return orderLine(line, true) }
 
 // recordedOrder is the line the recorded releases ran: the work that came back first, oldest
 // first by the moment its next start fell due, and then the work that never started, by its
@@ -48,18 +45,32 @@ func (priorityFirstRule) Order(line []IssueState) []IssueState {
 // gives one line. A rule is read over issues outside a line too — the issues of a repository's
 // pull requests, whose delivery order a merge rule asks for — and an issue of those waiting to
 // make no start carries no moment and stands before those that wait at one.
-func recordedOrder(line []IssueState) []IssueState {
+func recordedOrder(line []IssueState) []IssueState { return orderLine(line, false) }
+
+// orderLine puts line in the recorded releases' order, within each priority band where banded
+// says so, in place, and answers it.
+func orderLine(line []IssueState, banded bool) []IssueState {
 	if len(line) < 2 {
 		return line
 	}
 	// Sort positions rather than the pointer-rich states. The sort moves machine words;
-	// applying its permutation moves each state once.
+	// applying its permutation moves each state once. A tie of every key falls to the place
+	// in the line given, so the sort's order is the one a stable sort gives, and each issue's
+	// band is read once.
 	positions := make([]int, len(line))
+	bandOf := make([]int, len(line))
 	for i := range positions {
 		positions[i] = i
+		if banded {
+			bandOf[i] = band(line[i].Priority)
+		}
 	}
-	slices.SortStableFunc(positions, func(i, j int) int {
+	slices.SortFunc(positions, func(i, j int) int {
+		if order := cmp.Compare(bandOf[i], bandOf[j]); order != 0 {
+			return order
+		}
 		a, b := &line[i], &line[j]
+		order := 0
 		switch {
 		case a.Returned != b.Returned:
 			if a.Returned {
@@ -67,16 +78,17 @@ func recordedOrder(line []IssueState) []IssueState {
 			}
 			return 1
 		case a.Returned:
-			if came := a.Due.Compare(b.Due); came != 0 {
-				return came
+			if order = a.Due.Compare(b.Due); order == 0 {
+				order = strings.Compare(a.Key, b.Key)
 			}
-			return strings.Compare(a.Key, b.Key)
 		case a.Root != b.Root:
 			// A root of its own tree compares by its own rank, which is its tree root's; a
 			// child takes its tree root's place in the board's order and then its own.
-			return byRank(a.RootRank, a.Root, b.RootRank, b.Root)
+			order = byRank(a.RootRank, a.Root, b.RootRank, b.Root)
+		default:
+			order = byRank(a.Rank, a.Key, b.Rank, b.Key)
 		}
-		return byRank(a.Rank, a.Key, b.Rank, b.Key)
+		return cmp.Or(order, cmp.Compare(i, j))
 	})
 	for i := range line {
 		if positions[i] == i {

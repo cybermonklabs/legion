@@ -10,13 +10,14 @@ import (
 
 // baseIndex is one repository's chain of base commits read once for the conflict questions a
 // run asks of it many times over: the places of the commits GitHub merged, in the order of
-// their merges and by place within one moment, and the first place of each commit and of the
-// merge of each pull request.
+// their merges and by place within one moment, the first place of each commit and of the
+// merge of each pull request, and the walk of the chain each head read has had (chainScan).
 type baseIndex struct {
 	repo   *window.Repository
 	merged []int
 	first  map[string]int
 	pulls  map[int]int
+	scans  map[*window.PRHead]*chainScan
 }
 
 // newBaseIndex reads repo's chain into its index.

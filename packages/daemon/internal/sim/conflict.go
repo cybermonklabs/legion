@@ -996,24 +996,9 @@ func gitVerdict(w window.Window, bases *baseIndex, pull *window.PullRequest, hea
 	if head == "" || read == nil || read.Tip == "" || read.MergeBase == "" || len(repo.BaseCommits) == 0 {
 		return false, reasonMissing
 	}
-	from := bases.placeOf(read.MergeBase)
-	own := bases.ownPlace(pull)
-	touching := -1
-	for at := from + 1; at <= last; at++ {
-		commit := repo.BaseCommits[at]
-		if at == own {
-			continue
-		}
-		if !pathSetRead(w, commit.PathSet) {
-			return false, reasonMissing
-		}
-		if !w.PathSetSharesPath(commit.PathSet, read.PathSet) {
-			continue
-		}
-		if own >= 0 && at > own {
-			return false, reasonAfterMerge
-		}
-		touching = at
+	touching, stop := bases.scanOf(read, pull).upTo(w, bases, read, last)
+	if stop != "" {
+		return false, stop
 	}
 	if touching < 0 {
 		return false, ""
@@ -1023,6 +1008,64 @@ func gitVerdict(w window.Window, bases *baseIndex, pull *window.PullRequest, hea
 		return false, reasonNoVerdict
 	}
 	return read.Verdicts[at].Conflict, ""
+}
+
+// chainScan is the walk of a base chain gitVerdict makes for one head read, kept so that each
+// question of that read walks only the places no question before it reached: the walk goes from
+// the place after the read's merge base on, in the chain's order, past the pull request's own
+// merge (own), and every place it walks is a fact of the window that no run changes.
+type chainScan struct {
+	// scanned is the last place walked, touching each place walked whose commit changes a
+	// path the head changes, in order, and stop the first place at which the walk stops with
+	// the reason why (stopReason), -1 where it has met none.
+	own        int
+	scanned    int
+	touching   []int
+	stop       int
+	stopReason string
+}
+
+// scanOf is the walk of the chain for read, a head of pull.
+func (b *baseIndex) scanOf(read *window.PRHead, pull *window.PullRequest) *chainScan {
+	if scan, held := b.scans[read]; held {
+		return scan
+	}
+	scan := &chainScan{own: b.ownPlace(pull), scanned: b.placeOf(read.MergeBase), stop: -1}
+	if b.scans == nil {
+		b.scans = map[*window.PRHead]*chainScan{}
+	}
+	b.scans[read] = scan
+	return scan
+}
+
+// upTo is the last place at or before last whose commit changes a path the head changes (-1
+// for none), or the reason the walk to last stops: a commit whose paths git did not read, or
+// one that touches the head after the pull request's own merge.
+func (s *chainScan) upTo(w window.Window, bases *baseIndex, read *window.PRHead, last int) (int, string) {
+	for s.stop < 0 && s.scanned < last {
+		at := s.scanned + 1
+		commit := bases.repo.BaseCommits[at]
+		switch {
+		case at == s.own:
+		case !pathSetRead(w, commit.PathSet):
+			s.stop, s.stopReason = at, reasonMissing
+		case !w.PathSetSharesPath(commit.PathSet, read.PathSet):
+		case s.own >= 0 && at > s.own:
+			s.stop, s.stopReason = at, reasonAfterMerge
+		default:
+			s.touching = append(s.touching, at)
+		}
+		if s.stop < 0 {
+			s.scanned = at
+		}
+	}
+	if s.stop >= 0 && last >= s.stop {
+		return -1, s.stopReason
+	}
+	if found, _ := slices.BinarySearch(s.touching, last+1); found > 0 {
+		return s.touching[found-1], ""
+	}
+	return -1, ""
 }
 
 // addsConflict answers whether merging the pull request pull would add a conflict to the pull

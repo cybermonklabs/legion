@@ -266,6 +266,14 @@ type Queue struct {
 	// function because reading it walks the issues of the window, and a rule that does not
 	// order the entry to the queue asks for none of it.
 	Pulls func() []QueuePull
+	// PullsChanged answers, after a call of Pulls, the place in its answer of each pull request
+	// whose head, rank, merge, predecessors or way its work moves (WorkStill, WorkStops, and
+	// where WorkAt stands against the clock) the run has changed since the last call of
+	// PullsChanged, in order; the place of each pull request stands from one call of Pulls to the
+	// next. Between two of them a pull request's WorkAt moves on with the clock alone. The answer
+	// stands until the next step. It is nil for a caller that keeps no such account, whose every
+	// pull request a rule reads afresh at each step.
+	PullsChanged func() []int
 	// Conflicts answers whether one pull request's merge would add a conflict to another's.
 	Conflicts Conflicts
 	// Run is the run of one group of the repository as the models of R5 give it: how long it

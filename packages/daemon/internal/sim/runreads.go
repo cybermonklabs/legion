@@ -72,6 +72,7 @@ func (r *run) readReaders() {
 	}
 	r.readHeights()
 	r.active = newIssueSet(len(r.order))
+	r.holders = newIssueSet(len(r.order))
 	walk := newReadsWalk(len(r.order))
 	for _, reader := range r.order {
 		if len(reader.stages) == 0 && len(reader.in.BlockedBy) == 0 && len(reader.ranked) == 0 {
@@ -270,13 +271,17 @@ func (w *readsWalk) ancestors(r *run, iss *issueRun) {
 }
 
 // touch takes back every reading that read the work of iss, which the run has just changed,
-// and puts the moments of that work at which a reading of it turns on the wakes.
+// and puts the moments of that work at which a reading of it turns on the wakes. The pull
+// requests of iss are read again at the next step of each queue they are of (pullsReading).
 func (r *run) touch(iss *issueRun) {
 	if r.watchers > 0 {
 		r.wakeWatching(iss)
 	}
 	r.changed(iss.runReaders)
 	r.wake(iss)
+	for _, queue := range iss.ranked {
+		queue.reading.touch(iss)
+	}
 }
 
 // wake puts on the wakes each moment of the work of iss still to come that a reading of it
@@ -331,6 +336,11 @@ func (r *run) changed(readers []*issueRun) {
 		}
 		for _, queue := range each.ranked {
 			queue.ranksRead = false
+			// Only a queue whose order a merge rule has read keeps the readings it takes back.
+			if queue.ranks != nil && queue.rankMarked[each.place>>6]&(1<<(each.place&63)) == 0 {
+				queue.rankMarked.add(each.place)
+				queue.rankDirty = append(queue.rankDirty, each)
+			}
 		}
 	}
 }
@@ -346,10 +356,13 @@ func (r *run) settle(iss *issueRun) {
 
 // activeIssues is each active issue in the run's order, the set read as it stands at each step,
 // so that an issue the walk's own work makes active further on is walked too.
-func (r *run) activeIssues() iter.Seq[*issueRun] {
+func (r *run) activeIssues() iter.Seq[*issueRun] { return r.each(r.active) }
+
+// each is each issue of set in the run's order, the set read as it stands at each step.
+func (r *run) each(set issueSet) iter.Seq[*issueRun] {
 	return func(yield func(*issueRun) bool) {
 		for place := 0; place < len(r.order); {
-			word := r.active[place>>6] >> (place & 63)
+			word := set[place>>6] >> (place & 63)
 			if word == 0 {
 				place = (place | 63) + 1
 				continue
