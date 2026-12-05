@@ -10,9 +10,17 @@ import type {
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { draftParties } from "../refs/party-references";
-import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  keyExpired,
+  retriesUnderItsKey,
+  SendExpiredError,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
+import { KEY_HOURS } from "../writes/write-words";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import type { ComposerWords } from "./composer-words";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
 
 /** A send's own copy of the draft, taken when it starts: what the request is built from, and
@@ -110,9 +118,8 @@ export interface SentRequest {
   /** The mode a message with no delivery command goes in when it answers no thread
    *  (`plainDelivery`, from the addressed sessions' capabilities as Send found them). */
   readonly plainDelivery: DeliveryCapability;
-  /** A mode the reader picked outright - the live view's `Send as` - in which a message to one
-   *  session goes as written: no `/btw` or `/aside` at its start is read as a command, since the
-   *  live view sends a session its commands verbatim. */
+  /** A mode the reader picked outright. A direct message or a comment goes as written in that
+   *  mode, with no `/btw` or `/aside` at its start read as a command. */
   readonly pickedDelivery?: DeliveryCapability;
   readonly replyTo: ReplyTarget | null;
   /** The mentions the issue page's box wrote in front of the draft for the reply it answers and
@@ -166,6 +173,16 @@ export function deliveryPlan(
     body: inherited === undefined || !hasCommand ? body : parsed.body,
     delivery: inherited === undefined ? undefined : hasCommand ? parsed.delivery : inherited,
   };
+}
+
+/** Why a parsed delivery command without a message cannot be sent. */
+export function commandWithoutTextRefusal(
+  { body, delivery }: DeliveryPlan,
+  { after, before }: ComposerWords["refusals"]["afterCommand"]
+): string | undefined {
+  return delivery !== undefined && delivery !== "steer" && body.trim() === ""
+    ? `${before}${DELIVERY_COMMANDS[delivery]}${after}`
+    : undefined;
 }
 
 /** The message a send to a session puts on the wire: its body with any delivery command stripped,
@@ -296,6 +313,24 @@ export function movedSendNote(stopped: CarriedAddress): string {
   });
 }
 
+/** What an earlier unconfirmed Compose send says when the editor is still at its address. */
+export function sameAddressSendNote(
+  { owner, sendKey }: Pick<SentRequest, "owner" | "sendKey">,
+  refusal: Error
+): string {
+  const recovery = owner.kind === "session" ? "the recipient's session" : "Pending changes";
+  const expired = refusal instanceof SendExpiredError || keyExpired(sendKey, Date.now());
+  const resend = expired
+    ? `Its key has already expired (${KEY_HOURS} hours old or more). ` +
+      "Sending this text again makes a new message."
+    : `Send this exact text here within ${KEY_HOURS} hours of the first attempt ` +
+      "to reuse the original key. After that, sending it again makes a new message.";
+  return (
+    `${resend} If the first message arrived, the same text can be delivered twice. ` +
+    `If you close this dialog without discarding, find this send in ${recovery}.`
+  );
+}
+
 /** A send the reader stopped whose draft they have since moved to another address, which says so
  *  (`movedSendNote`). It ends as a stopped write does, with Retry and Discard. It keeps the
  *  address the stopped write went to (`stopped`), which a host that says the note in words of its
@@ -363,7 +398,8 @@ function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
-  const { anchor, ask, draft, kind, owner, plainDelivery, replyTo, statement } = sent;
+  const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
+    sent;
   const { body, replacement } = draft;
   // A provisional mark is named by its id; a quote anchor (a closed issue's document) by its text
   // and occurrence, where the server writes the mark; a statement by its words alone, which the
@@ -407,7 +443,10 @@ function attempt(
   // draft that names nobody leaves a typed `/btw` the reader's own first word.
   const parties = draftParties(body);
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
-  const plan = deliveryPlan(baseBody, parties.named ? plainDelivery : undefined);
+  const plan =
+    !parties.named || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+      : { body: baseBody, delivery: pickedDelivery };
   // A reply under an ask names the ask (`ask_id`), and a reply to a comment names the comment
   // (`reply_to`): the server reads `reply_to` as a comment's id alone.
   const comment: CreateCommentInput = {

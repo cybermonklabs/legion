@@ -44,6 +44,10 @@ The daemon could not ask the session store for a role's start. Open one finding 
 
 Six turns of `role` in a row ended in a provider error. The daemon sends the task again when it owes one, and its notice names the cause. Name the run and its model in the day's report. Do not compact or restart the agent for a rate limit, an outage or a provider's refusal: none of these clears that way. When an agent stays stuck for another reason, ask it on Envoy first. `compact` it only if it does not answer, and `fresh_session` it only if it is still stuck after that. A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
 
+## `workspace-kept`, `workspace-taken`
+
+Read `skill://legion-controller/references/workspace-notices.md`.
+
 ## A root architect's stuck tool call
 
 Its plugin tells you ``The architect of <KEY> has a `<tool>` call it cannot recover from on its own: <reason>``. The session will not end that call: `suspend` the root's architect, then `resume_agent` it once `read_state` shows its claim suspended, so it starts again in its own session with the task it owes (`skill://legion-controller/references/operations.md`).
