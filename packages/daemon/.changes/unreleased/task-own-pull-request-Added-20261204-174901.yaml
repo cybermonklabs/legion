@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Step prompts name their task's pull request when one exists, including on resume.
-  When a task has no implementation step, Legion opens its pull request if its branch has commits its base does not.
+  The `task_branch` row that makes a task's branch opens the pull request of a task none of whose steps is of the type implementation, against the default branch, once its branch has commits that branch lacks; no plan this release takes holds such a task, since `register_plan` refuses a task with no `implementer` step and a project's `default_steps` are held to the same check.
   Merging the issue closes the other tasks' open pull requests, and removing a task from a plan closes its pull request and removes its separate working copy.
   Replacing the only task of a plan keeps the issue's pull request open.
   A task that must target a need's branch or its join branch cannot complete implementation with a pull request against a different base.
