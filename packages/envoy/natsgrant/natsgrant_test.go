@@ -550,7 +550,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// request's reply comes back through the service import's response mapping, which needs no
 		// export (ReplyRoot).
 		{"ossv-find", natsgrant.OSSVFind(), "", []string{"_INBOX_ossv_find.>"}},
-		// The prefix of the Job that makes the runner's durables is the one the deployment's Job
+		// The prefix of the Job that makes the runner's durable is the one the deployment's Job
 		// connects with, outside the root. The Job only sends requests, and a request's reply comes
 		// back through the service import's response mapping, which needs no export (ReplyRoot).
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},

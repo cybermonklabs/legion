@@ -994,9 +994,11 @@ const OSSVFindDurable = "ossv-find-builder"
 // stream's). It holds no stored-message get (STREAM.MSG.GET), no direct get (DIRECT.GET), no
 // consumer delete, and publishes nothing outside the JetStream API. As every grant that holds a
 // JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-// its choosing, a pull's messages among them; operatorReleased's comment says what that reaches.
-// A pull's notifications sent to a reply subject that a stream captures are stored in that
-// stream, under their own subjects, as Daemon's are. Subscribe: its own inbox prefix alone
+// its choosing, a pull's messages among them: nats-server v2.15.1 checks a pull's reply subject
+// against no permission (server/consumer.go:4604-4622, processNextMsgReq), and 2.15.3, which the
+// clustered hub runs, refuses only one under $JS. (Edge's comment). So, as Daemon's can, a pull's
+// notifications sent to a reply subject that a stream captures are stored in that stream, under
+// their own subjects (operatorReleased's comment). Subscribe: its own inbox prefix alone
 // (OSSVFindInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
 func OSSVFind() Permissions {
 	return Permissions{
@@ -1016,14 +1018,15 @@ func OSSVFind() Permissions {
 // carries no filter token: it is the one the JetStream API uses for a durable of more than one
 // filter subject, whose filters are in the request's body, and it also updates a durable that
 // exists. A create carries any filter subject in its body, and a push consumer's deliver subject
-// of the creator's choosing, which nats-server v2.15.1 checks against no permission
-// (server/consumer.go:815-825), and NATS authorizes subjects alone, so a holder can read every
-// message of the stream that a filter it names admits, as the comments on Operator and JSRead say
-// of a create. While the durable is absent, a holder can also create it as a push consumer that
-// hands each notification its filters admit to any subscriber of any subject the stream does not
-// carry, and, while a client subscribes that subject, have any other stream that captures it
-// store the notification: Edge's comment, "What the lists do not hold back", says what such a
-// delivery reaches, and operatorReleased's what a holder can store. An existing pull durable
+// of the creator's choosing, which nats-server checks against no permission: v2.15.1 only that it
+// is literal, valid and no cycle with the stream (server/consumer.go:815-825), and 2.15.3, which
+// the clustered hub runs, also refuses one under $JS.API. (Edge's comment). NATS authorizes
+// subjects alone, so a holder can read every message of the stream that a filter it names admits,
+// as the comments on Operator and JSRead say of a create. While the durable is absent, a holder
+// can also create it as a push consumer that hands each notification its filters admit to any
+// subscriber of a deliver subject it chooses, and, while a client subscribes that subject, have
+// any other stream that captures it store the notification: Edge's comment, "What the lists do
+// not hold back", says what such a delivery reaches. An existing pull durable
 // cannot become a push one (server/consumer.go:2584), but an update can set its inactive
 // threshold (server/consumer.go:2669-2676), after which the server deletes it once no client has
 // pulled from it for that long (deleteNotActive), so a holder can bring about the absence it
@@ -1149,25 +1152,15 @@ func otherDeclaredStreams() []string {
 // ListenerHost, Dispatch, and Host, which retires), through a key of a bucket they write. Measure
 // can copy a listener lease message, with its headers, onto any captured subject, and Daemon can
 // have a notification it may pull stored, under the notification's own subject, in any stream that
-// captures the pull's reply subject. OSSVFind can likewise have a notification its durable admits
-// stored, under the notification's own subject, in any stream that captures the pull's reply
-// subject: nats-server v2.15.1 queues a pull's reply subject with no check
-// (server/consumer.go:4604-4622, processNextMsgReq), and a stream stores what reaches its subjects
-// whatever client sent it. OSSVFindConsumers, while its durable is absent (the first apply, after
-// the hub loses it, or after an update of its inactive threshold let the server delete it once no
-// client pulled from it for that long, server/consumer.go:2669-2676 and deleteNotActive), can
-// create it as a push consumer whose deliver subject it chooses:
-// nats-server checks a deliver subject only for being literal, valid and not a cycle with its own
-// stream (server/consumer.go:815-825), against no permission, so each notification the durable's
-// filters admit reaches any subscriber of that subject, and any other stream that captures it
-// stores it (Edge's comment, "What the lists do not hold back", says what such a delivery
-// reaches). An existing pull durable cannot become a push one (server/consumer.go:2584,
-// "can not update pull consumer to push based"). Edge's KV calls write every record of the seven
-// buckets of bus.ListenerBuckets, though it holds no DIRECT.GET of them: it can publish a
-// notification and then have it stored elsewhere as Daemon can, through its pull of any consumer
-// of the notification stream, and a push consumer it creates on a bucket's stream or on the
-// notification stream hands a record or a notification on as OSSVFindConsumers' can. A push
-// consumer delivers only while some client subscribes its deliver subject (Operator's comment).
+// captures the pull's reply subject. OSSVFind can the same with a notification its durable admits
+// (OSSVFind's comment). OSSVFindConsumers, while its durable is absent, can create it as a push
+// consumer that hands each notification the durable's filters admit to a deliver subject it
+// chooses (OSSVFindConsumers' comment; Edge's comment, "What the lists do not hold back", says
+// which deliver subjects each nats-server version takes and what such a delivery reaches). Edge
+// holds no DIRECT.GET of the buckets it writes, but can publish a notification and have it stored
+// elsewhere through its pull of any consumer, as Daemon can, and hand a record or a notification
+// on through a push consumer it creates (Edge's comment). A push consumer delivers only while some
+// client subscribes its deliver subject (Operator's comment).
 // Every other principal can store only a server JSON document, this list's among them;
 // Operator(held) writes keys by design. Session grants hold no $JS.API. publish. So no record the
 // hold trusts for completion is in NATS (the broker's cutover record in Postgres decides), and

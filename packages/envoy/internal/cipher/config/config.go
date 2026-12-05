@@ -911,7 +911,7 @@ type Config struct {
 	// subscribes its own inbox (natsgrant.OSSVFind); ossv-find-consumers is the Job that makes
 	// that durable, whose grant creates or updates it and reads its info, and no other consumer,
 	// and subscribes its own inbox (natsgrant.OSSVFindConsumers): a create can read every message
-	// a filter subject it names admits, and deliver each to any subject the stream does not carry,
+	// a filter subject it names admits, and deliver each to a subject of its choosing,
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's

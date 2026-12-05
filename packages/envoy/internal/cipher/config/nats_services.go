@@ -41,7 +41,7 @@ type NATSServiceKind string
 // of its one durable of the notification stream (natsgrant.OSSVFindDurable), pulls its messages
 // and acknowledges them, and creates no consumer; the Job that makes that durable creates or
 // updates it and reads its info, and a create can read every message a filter subject it names
-// admits, and deliver each to any subject the stream does not carry, so the deployment runs an
+// admits, and deliver each to a subject of its choosing, so the deployment runs an
 // ossv-find-consumers entry's account only in the Job of its apply. A client asks for a stepdown
 // entry with the CONNECT user natscred.StepDownUser, and for an entry of every other kind with
 // natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry of

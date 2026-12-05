@@ -5304,11 +5304,13 @@ events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS
 `_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, every
 other kind that reads consumers of the stream reaching all of them (`Daemon()` and the listener
 kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
-filters it reads through, and no stored-message get and no direct get. nats-server does not check
-the reply subject of a pull, so, as `Daemon()` can, a holder can have each notification its
-durable admits delivered to a subject of its choosing and stored by any stream that captures that
-subject (`released`, above). So only the runner, which runs reviewed code, holds this kind; the
-deployment's test Jobs hold no NATS credential, and no second durable is named.
+filters it reads through, and no stored-message get and no direct get. nats-server checks the
+reply subject of a pull against no permission, and 2.15.3, which the clustered hub runs, refuses
+only one under `$JS.` (`EdgePermissions`, above), so, as `Daemon()` can, a holder can have each
+notification its durable admits delivered to a subject of its choosing and stored by any stream
+that captures that subject (`released`, above). So only the runner, which runs reviewed code,
+holds this kind; the deployment's test Jobs hold no NATS credential, and no second durable is
+named.
 `natsgrant.OSSVFindConsumers()` is the grant of the Job that makes that consumer: it publishes
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder`, the create of the durable with its
 filter subjects in the request's body, which also updates it when it exists, and
@@ -5317,9 +5319,9 @@ filter subjects in the request's body, which also updates it when it exists, and
 the inbox prefix `_INBOX_ossv_find_consumers`; it holds no next message, no acknowledgement, no
 consumer delete, no stored-message get and no direct get. Each prefix is one subject token, with
 no trailing dot, so neither kind's subscribe reaches the other's inbox. NATS authorizes subjects
-alone, so a create's body can name any filter subject and, for a push consumer, any deliver
-subject: nats-server checks a deliver subject only for being a literal, valid subject that the
-stream does not carry, against no permission. So while the durable does not exist (at the first
+alone, so a create's body can name any filter subject and, for a push consumer, a deliver subject
+of its choosing, which nats-server checks against no permission (`EdgePermissions`, above, says
+what each version does check). So while the durable does not exist (at the first
 apply, or after the hub loses it), a holder of `ossv-find-consumers` can create it as a push
 consumer and have every message a filter it names admits delivered to a subject of its choosing:
 to its own inbox, which it reads, or to another subject, where any subscriber reads it and, while

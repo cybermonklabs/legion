@@ -17,8 +17,8 @@ body: |-
   `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder`, and subscribe
   `_INBOX_ossv_find_consumers.>` (`natsgrant.OSSVFindConsumersInbox`). NATS authorizes subjects
   alone, so a holder of `ossv-find-consumers` can read every message a filter it names admits, and,
-  while the durable is absent, create it as a push consumer that delivers those messages to any
-  subject the stream does not carry, where another stream can store them: run it only in the Job
+  while the durable is absent, create it as a push consumer that delivers those messages to a
+  subject of its choosing, where another stream can store them: run it only in the Job
   of the deployment's apply. As `Daemon`'s pulls can, the runner's pulls can have a notification
   its durable admits stored in any stream that captures the pull's reply subject. The broker
   refuses to start on an entry of either kind with a machine id, with `-` or with a list of
