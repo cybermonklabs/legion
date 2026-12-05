@@ -32,7 +32,7 @@ func readRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey strin
 
 // The role-holder-session-set carries the claim each holder holds its role by and whether that claim works the
 // role's step, and it holds two sessions of one role: ses-keyed, the keyed agent that works the
-// tester's step and the fold's winner, beside ses-own, the tester's own claim that the fold drops
+// tester's step and the fold's winner, beside ses-own, the tester's own claim that the fold drops.
 // The set answers both, ordered by role then session. The /api/v1
 // set answers the fold, one session per role — the holder whose claim works the step — with no
 // claim, as the release before answered it, and a session that holds a role by either claim reads

@@ -79,9 +79,9 @@ var tourHolders = []issueRoleHolder{
 }
 
 // tourSessionHolders is the by-session set the tour publishes to issue's session-set route. Two
-// sessions hold the tester: ses-tour-tester-a works the step by its claim, so the fold names it,
-// though it loses the session tie-break to ses-tour-tester-z; a fold that ignored works_step would
-// name ses-tour-tester-z, and then every boot republication of the set would write.
+// sessions hold the tester: ses-tour-tester-a works the step by its claim, so the fold names it
+// over ses-tour-tester-z, which wins the session tie-break; the lock-held test asserts the fold
+// names the works-step session.
 func tourSessionHolders(issue tourIssue) []issueRoleHolderSetEntry {
 	return []issueRoleHolderSetEntry{
 		{Role: "implementer", Session: "ses-tour-implementer"},
@@ -232,10 +232,11 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	issue := tour.issue(t)
 	holders := tourSessionHolders(issue)
 	stored := tour.publishRoleHolderSessionSet(t, issue, holders)
-	// The fold names the tester's works-step session, ses-tour-tester-a, though it loses the session
-	// tie-break to ses-tour-tester-z. A fold that ignored works_step would name ses-tour-tester-z,
-	// which the by-session set still holds, so the republication below would read the same by-session
-	// set but a fold that no longer matched it.
+	// The assertion below guards that the fold names the tester's works-step session, ses-tour-tester-a,
+	// over ses-tour-tester-z, which wins the session tie-break. The write and the no-op check both
+	// compute the fold with foldRoleHolders, so they agree and the republication writes nothing; a
+	// check whose fold differed from the write's, naming a session the stored fold does not, would
+	// read the stored fold as drifted and block on the held lock below.
 	if fold := readRoleHolders(t, tour.handler, issue.Key); len(fold.Holders) != 2 ||
 		fold.Holders[1].Role != "tester" || fold.Holders[1].Session != "ses-tour-tester-a" {
 		t.Fatalf("the fold names %+v, want implementer and the tester's works-step session ses-tour-tester-a", fold.Holders)

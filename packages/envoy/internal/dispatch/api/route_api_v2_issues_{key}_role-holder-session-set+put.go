@@ -46,8 +46,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"project a write has marked, whose fold already records what this write's credential would record and "+
 			"matches the fold of that set, "+
 			"answers that set and writes nothing. A body without holders, a session that is not a session id or is "+
-			"over %d bytes, a session or a claim named twice, a claim that is not of the issue and an empty "+
-			"session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
+			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
+			"and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:  s.putIssueRoleHolderSessionSet,

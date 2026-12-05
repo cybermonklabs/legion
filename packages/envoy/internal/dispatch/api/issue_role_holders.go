@@ -141,9 +141,9 @@ type issueRoleHoldersInput struct {
 	Actor   *model.Actor       `json:"actor"`
 }
 
-// asSetInput maps a v1-shaped body (role-holder-set's) to the by-session body the write stores it
-// as, each entry naming no claim and works_step false, so role-holder-set's no-op check compares
-// its body with the stored by-session set, which the write it skips would replace.
+// asSetInput maps a v1-shaped body — the /api/v1/issues/{key}/role-holders and role-holder-set
+// PUTs' — to the by-session issueRoleHolderSetInput putIssueRoleHoldersFrom takes, each entry
+// naming no claim and works_step false, the shape the release before stored it as.
 func (in issueRoleHoldersInput) asSetInput() issueRoleHolderSetInput {
 	if in.Holders == nil {
 		return issueRoleHolderSetInput{Actor: in.Actor}
@@ -583,9 +583,6 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	entries := *input.Holders
-	roles := make([]string, len(entries))
-	sessions := make([]string, len(entries))
-	claims := make([]string, len(entries))
 	for index, holder := range entries {
 		if !legionclaim.IsRole(holder.Role) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
@@ -593,7 +590,7 @@ func putIssueRoleHoldersFrom[A any](
 				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}
-		if shape.oneSessionPerRole && slices.Contains(roles[:index], holder.Role) {
+		if shape.oneSessionPerRole && slices.ContainsFunc(entries[:index], func(e issueRoleHolderSetEntry) bool { return e.Role == holder.Role }) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"%s is named twice. Name each role once.", holder.Role))
 			return
@@ -604,7 +601,7 @@ func putIssueRoleHoldersFrom[A any](
 					"%s is no claim of %s. A claim is the Legion claim token of an agent of the issue.", holder.Claim, key))
 				return
 			}
-			if slices.Contains(claims[:index], holder.Claim) {
+			if slices.ContainsFunc(entries[:index], func(e issueRoleHolderSetEntry) bool { return e.Claim == holder.Claim }) {
 				writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 					"claim %s is named twice. A claim holds one role of an issue.", holder.Claim))
 				return
@@ -625,14 +622,11 @@ func putIssueRoleHoldersFrom[A any](
 				holder.Role, maxRoleHolderSessionBytes))
 			return
 		}
-		if slices.Contains(sessions[:index], holder.Session) {
+		if slices.ContainsFunc(entries[:index], func(e issueRoleHolderSetEntry) bool { return e.Session == holder.Session }) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"session %s is named twice. A session holds one role of an issue.", holder.Session))
 			return
 		}
-		roles[index] = holder.Role
-		sessions[index] = holder.Session
-		claims[index] = holder.Claim
 	}
 	if checkUnchanged {
 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, shape)

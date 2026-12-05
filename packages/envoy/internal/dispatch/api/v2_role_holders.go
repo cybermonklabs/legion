@@ -25,7 +25,7 @@ import (
 // reader already knows. An old server does not serve this route: Dispatch answers a publication sent
 // there with its router's 404 NO_ROUTE, which a publisher must read as a wait and retry, not as a
 // refusal. Sent instead to the role-holder-set route an old server does serve, a body naming a claim
-// loses it in silence (decodeJSON drops a field the shape does not declare) and a body naming two
+// loses it in silence (the v2 decode, decode_v2.go, drops a field the shape does not declare) and a body naming two
 // sessions of one role is refused a coded 400.
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
@@ -36,11 +36,7 @@ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and 
 // the /api/v1 publication, one session per role and no claim, which the release before serves too,
 // so its body and answer keep that shape. It maps the body to the by-session entries the write
 // stores (no claim, works_step false) with asSetInput, and putIssueRoleHoldersFrom checks it
-// unchanged: roleHolderSetUnchanged calls the set unchanged only when that body equals the stored
-// set by session and the stored fold equals the fold of that set, and answers the fold of it. So a
-// republication equal to the whole by-session set whose fold is in step writes nothing, while one
-// that equals the fold alone but would drop a session the fold hides, or one whose stored fold
-// drifted from that set during a mixed roll, is a change. The by-session set, with each holder's
+// unchanged (roleHolderSetUnchanged) and answers the fold. The by-session set, with each holder's
 // claim and whether it works the step, is the new route putIssueRoleHolderSessionSet answers, which
 // the release before does not serve.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
@@ -55,12 +51,9 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 // by-session publication, each pair with the claim it holds the role by and whether that claim
 // works the role's step. It is a new /api/v2 singleton the release before does not serve, so a
 // publication of a role two sessions hold gets its router's 404 NO_ROUTE from an old server, which
-// does not serve the route, a wait, and never the coded 400 role-holder-set would answer it. A role
-// is named once per session, so two sessions of one role are taken. Its body is the set
-// putIssueRoleHoldersFrom checks unchanged: roleHolderSetUnchanged calls it unchanged only when it
-// equals the stored set by session, claim and works_step among its members, and the stored fold
-// equals the fold of that set, so a republication whose stored fold drifted during a mixed roll is a
-// change.
+// does not serve the route, and never the coded 400 role-holder-set would answer it. A role is named
+// once per session, so two sessions of one role are taken. putIssueRoleHoldersFrom checks its body
+// unchanged (roleHolderSetUnchanged) and answers the set by session.
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
