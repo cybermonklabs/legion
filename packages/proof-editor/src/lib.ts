@@ -250,6 +250,7 @@ export {
   type AnchoredBlock,
   type AnchoredBlockHost,
   AnchoredBlockView,
+  AnchoredTableView,
   type AskStateOf,
   askBlockEditingPlugin,
   editingAskBlockPos,

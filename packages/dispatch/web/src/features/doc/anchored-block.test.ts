@@ -262,3 +262,69 @@ test("an anchored table draws its thread's slot after its frame, and the frame's
   expect(framed.calls.at(-1)).toBe("destroy");
   expect(hosts.at(-1)).toBeUndefined();
 });
+
+/** The two anchored views, which publish their hosts to one registry: a plain block's
+ *  (`AnchoredBlockView`) and a table's (`AnchoredTableView`). */
+type AnchoredKind = "paragraph" | "table";
+
+/** The anchored view of a block of `kind` under `blockId`, drawn as ProseMirror draws it. */
+function drawAnchored(
+  draw: (type: string, node: ProseMirrorNode) => NodeView,
+  kind: AnchoredKind,
+  blockId: string
+): NodeView {
+  return kind === "table"
+    ? draw("table", table(blockId))
+    : draw("paragraph", paragraph(blockId, "The anchored words"));
+}
+
+/** Draws one anchored view of `kind` in an editor of its own and destroys it, answering the key
+ *  its host was published under. */
+function spendKey(kind: AnchoredKind): number {
+  const { draw, hosts } = install("b-2");
+  const view = drawAnchored(draw, kind, "b-2");
+  const key = hosts.at(-1)?.key;
+  view.destroy?.();
+  if (key === undefined) throw new Error(`the anchored ${kind} published no host`);
+  return key;
+}
+
+/**
+ * Draws and destroys anchored views, each in an editor of its own, until the next view of `older`
+ * and a view of `newer` drawn right after it would take one key if each kind kept a count of keys
+ * of its own: where it did, the newer view's host replaced the older's in the registry, and the
+ * older's destroy then took the newer's away. The rows that ran before leave each count anywhere,
+ * so it reads each from a view it draws. Under one count the two views take two keys whatever it
+ * draws, and the rows read no key.
+ */
+function alignKeyCounts(older: AnchoredKind, newer: AnchoredKind): void {
+  const olderKey = spendKey(older);
+  const newerKey = spendKey(newer);
+  for (let key = olderKey; key < newerKey; key++) spendKey(older);
+  for (let key = newerKey; key < olderKey; key++) spendKey(newer);
+}
+
+for (const [older, newer] of [
+  ["paragraph", "table"],
+  ["table", "paragraph"],
+] as const) {
+  test(`an anchored ${newer} mounted before the anchored ${older} it replaces is destroyed keeps the thread's slot`, () => {
+    alignKeyCounts(older, newer);
+    const { draw, hosts } = install("b-2");
+    const old = drawAnchored(draw, older, "b-2");
+    // A redraw mounts the block's next view before it destroys the last (`publishAnchored`).
+    const replacement = drawAnchored(draw, newer, "b-2");
+    const slot = (replacement.dom as HTMLElement).lastElementChild as HTMLElement;
+    expect(slot.dataset.dispatchThreadSlot).toBe("b-2");
+    expect(hosts.at(-1)?.slot).toBe(slot);
+
+    // The older view's destroy leaves the thread in the newer view's slot.
+    old.destroy?.();
+    expect(hosts.at(-1)?.slot).toBe(slot);
+    expect(hosts.at(-1)?.blockId).toBe("b-2");
+
+    // Once the last view goes, no slot is left.
+    replacement.destroy?.();
+    expect(hosts.at(-1)).toBeUndefined();
+  });
+}

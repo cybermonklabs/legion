@@ -2,10 +2,10 @@
  * The node views and plugins a host installs over the document's typed blocks that need nothing of
  * the host's own: the node view a block with slots for React takes (`SlottedBlockView`) and each
  * of its slots (`portalSlot`), the slot under the block a thread is anchored to
- * (`AnchoredBlockView`), the mark on the decision block the caret is inside
- * (`askBlockEditingPlugin`), and the refusal of a reading in an ask the server reads open
- * (`readingsInOpenAsksPlugin`). Dispatch installs them with its own decision-block, requirement and
- * typed-block views (`features/doc/ask-block.ts`).
+ * (`AnchoredBlockView`, and `AnchoredTableView` where that block is a table), the mark on the
+ * decision block the caret is inside (`askBlockEditingPlugin`), and the refusal of a reading in an
+ * ask the server reads open (`readingsInOpenAsksPlugin`). Dispatch installs them with its own
+ * decision-block, requirement and typed-block views (`features/doc/ask-block.ts`).
  */
 
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -15,7 +15,9 @@ import { ySyncPluginKey } from "y-prosemirror";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 
-/** The next key a mounted anchored view's host is published under, for React keys. */
+/** The next key a mounted anchored view's host is published under, for React keys: one count for
+ *  `AnchoredBlockView` and `AnchoredTableView`, whose hosts go to one registry, so that a view of
+ *  one never takes the key of a live view of the other. */
 let nextHostKey = 0;
 
 /**
@@ -108,6 +110,20 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
   return slot;
 }
 
+/** The frame of the block a thread is anchored to: `block`, then the slot its portal fills, both
+ *  under `blockId`. */
+function threadAnchor(
+  document: Document,
+  blockId: string,
+  block: Node
+): { dom: HTMLElement; slot: HTMLElement } {
+  const slot = portalSlot(document, "dispatchThreadSlot", blockId);
+  const dom = document.createElement("div");
+  dom.dataset.dispatchThreadAnchor = blockId;
+  dom.append(block, slot);
+  return { dom, slot };
+}
+
 /**
  * The node view of a plain block - a paragraph, a heading, a quote - which has none today. It
  * draws the block by its own schema spec and, for the one block a thread is anchored to, wraps
@@ -139,13 +155,10 @@ export class AnchoredBlockView extends SlottedBlockView {
       this.slots = [];
       return;
     }
-    const slot = portalSlot(document, "dispatchThreadSlot", blockId);
-    const frame = document.createElement("div");
-    frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(drawn.dom, slot);
-    this.dom = frame;
-    this.slots = [slot];
-    this.registry.set(this.key, { blockId, key: this.key, slot });
+    const anchor = threadAnchor(document, blockId, drawn.dom);
+    this.dom = anchor.dom;
+    this.slots = [anchor.slot];
+    this.registry.set(this.key, { blockId, key: this.key, slot: anchor.slot });
     this.publish();
   }
 
@@ -155,6 +168,57 @@ export class AnchoredBlockView extends SlottedBlockView {
     }
     this.registry.delete(this.key);
     this.publish();
+  }
+}
+
+/**
+ * The anchored block's view where that block is a table: the view of the table's frame
+ * (`tableFrameNodeViews` of `./table-frame-view`), and the thread's slot after the frame, as
+ * `AnchoredBlockView` puts the slot after a plain block. All but the slot is the frame view's:
+ * the table's content, its update, the mutations it reads and the events it keeps.
+ */
+export class AnchoredTableView implements NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | null | undefined;
+  private readonly key = nextHostKey++;
+  private readonly slot: HTMLElement;
+
+  constructor(
+    private readonly framed: NodeView,
+    document: Document,
+    private readonly blockId: string,
+    private readonly registry: Map<number, AnchoredBlockHost>,
+    private readonly publish: () => void
+  ) {
+    this.contentDOM = framed.contentDOM;
+    const anchor = threadAnchor(document, blockId, framed.dom);
+    this.dom = anchor.dom;
+    this.slot = anchor.slot;
+    this.registry.set(this.key, { blockId, key: this.key, slot: this.slot });
+    this.publish();
+  }
+
+  update(...args: Parameters<NonNullable<NodeView["update"]>>): boolean {
+    // A table under another id is another block, which ProseMirror redraws.
+    const [node] = args;
+    return node.attrs.blockId === this.blockId && (this.framed.update?.(...args) ?? false);
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    return this.slot.contains(mutation.target) || (this.framed.ignoreMutation?.(mutation) ?? false);
+  }
+
+  stopEvent(event: Event): boolean {
+    return (
+      (event.target instanceof Node && this.slot.contains(event.target)) ||
+      (this.framed.stopEvent?.(event) ?? false)
+    );
+  }
+
+  destroy(): void {
+    this.registry.delete(this.key);
+    this.publish();
+    this.framed.destroy?.();
   }
 }
 

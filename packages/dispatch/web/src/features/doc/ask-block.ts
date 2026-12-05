@@ -2,6 +2,7 @@ import {
   type AnchoredBlock,
   type AnchoredBlockHost,
   AnchoredBlockView,
+  AnchoredTableView,
   type AskStateOf,
   askBlockEditingPlugin,
   DOMSerializer,
@@ -111,58 +112,6 @@ class RequirementBlockView extends SlottedBlockView {
   destroy(): void {
     this.registry.delete(this.key);
     this.publish();
-  }
-}
-
-/**
- * The anchored block's view where that block is a table: the view of the table's frame
- * (`@legion/proof-editor`'s `tableFrameNodeViews`), and the thread's slot after the frame, as
- * `AnchoredBlockView` puts the slot after a plain block. All but the slot is the frame view's:
- * the table's content, its update, the mutations it reads and the events it keeps.
- */
-class AnchoredTableView implements NodeView {
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement | null | undefined;
-  private readonly key = nextHostKey++;
-  private readonly slot: HTMLElement;
-
-  constructor(
-    private readonly framed: NodeView,
-    document: Document,
-    private readonly blockId: string,
-    private readonly registry: Map<number, AnchoredBlockHost>,
-    private readonly publish: () => void
-  ) {
-    this.contentDOM = framed.contentDOM;
-    this.slot = portalSlot(document, "dispatchThreadSlot", blockId);
-    this.dom = document.createElement("div");
-    this.dom.dataset.dispatchThreadAnchor = blockId;
-    this.dom.append(framed.dom, this.slot);
-    this.registry.set(this.key, { blockId, key: this.key, slot: this.slot });
-    this.publish();
-  }
-
-  update(...args: Parameters<NonNullable<NodeView["update"]>>): boolean {
-    // A table under another id is another block, which ProseMirror redraws.
-    const [node] = args;
-    return node.attrs.blockId === this.blockId && (this.framed.update?.(...args) ?? false);
-  }
-
-  ignoreMutation(mutation: ViewMutationRecord): boolean {
-    return this.slot.contains(mutation.target) || (this.framed.ignoreMutation?.(mutation) ?? false);
-  }
-
-  stopEvent(event: Event): boolean {
-    return (
-      (event.target instanceof Node && this.slot.contains(event.target)) ||
-      (this.framed.stopEvent?.(event) ?? false)
-    );
-  }
-
-  destroy(): void {
-    this.registry.delete(this.key);
-    this.publish();
-    this.framed.destroy?.();
   }
 }
 
