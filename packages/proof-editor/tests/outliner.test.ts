@@ -699,3 +699,110 @@ for (const pending of ["Undo", "Redo"] as const) {
     }
   });
 }
+
+/** The text of each top-level block, in order. */
+function blockTexts(doc: Node): string[] {
+  return doc.children.map((node) => node.textContent);
+}
+
+/** A peer's paragraph text at `index` of the shared fragment. */
+function peerText(peer: Y.Doc, index: number): Y.XmlText {
+  const element = peer.getXmlFragment("prosemirror").get(index);
+  if (!(element instanceof Y.XmlElement)) throw new Error(`Missing peer block ${index}`);
+  const text = element.get(0);
+  if (!(text instanceof Y.XmlText)) throw new Error(`Missing peer text ${index}`);
+  return text;
+}
+
+test("a peer's concurrent edit to the block a move passes stays in that block", async () => {
+  await withMarksEditor(
+    "First\n\nMove me\n\nLast\n",
+    ({ view, ydoc }) => {
+      const peer = new Y.Doc();
+      try {
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        // The peer types in "Last" before it has seen the move: the two edits are concurrent.
+        const last = peerText(peer, 2);
+        expect(last.toString()).toBe("Last");
+        last.insert(last.length, " typed by peer");
+        select(view, "Move me");
+        expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "Move me"]);
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last typed by peer", "Move me"]);
+      } finally {
+        peer.destroy();
+      }
+    },
+    { undo: "shared" }
+  );
+});
+
+test("Undo of a move keeps a peer's later edit in the block the peer typed it in", async () => {
+  await withMarksEditor(
+    "First\n\nMove me\n\nLast\n",
+    ({ view, ydoc }) => {
+      const peer = new Y.Doc();
+      try {
+        select(view, "Move me");
+        expect(press(view, "ArrowDown", { altKey: true, shiftKey: true })).toBe(true);
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+        const moved = peerText(peer, 2);
+        expect(moved.toString()).toBe("Move me");
+        moved.insert(moved.length, " plus peer");
+        Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Last", "Move me plus peer"]);
+        expect(press(view, "z", { ctrlKey: true })).toBe(true);
+        expect(blockTexts(view.state.doc)).toEqual(["First", "Move me plus peer", "Last"]);
+      } finally {
+        peer.destroy();
+      }
+    },
+    { undo: "shared" }
+  );
+});
+
+test("a folded heading moved by key carries the section it hides and stays folded", async () => {
+  await withMarksEditor(
+    "# Alpha\n\nAlpha body\n\n# Beta\n\nBeta body\n\n# Gamma\n\nGamma body\n",
+    ({ view }) => {
+      expect(toggleFold(view, paragraph(view.state.doc, "Beta").pos)).toBe(true);
+      select(view, "Beta");
+      expect(press(view, "ArrowUp", { altKey: true, shiftKey: true })).toBe(true);
+      expect(blockTexts(view.state.doc)).toEqual([
+        "Beta",
+        "Beta body",
+        "Alpha",
+        "Alpha body",
+        "Gamma",
+        "Gamma body",
+      ]);
+      const hidden = [...view.dom.querySelectorAll("[data-outline-hidden]")].map(
+        (element) => element.textContent
+      );
+      expect(hidden).toEqual(["Beta body"]);
+    },
+    { undo: "shared" }
+  );
+});
+
+test("Mod-K over an existing link shows its address in the box", async () => {
+  await withMarksEditor(
+    "Read [the docs](https://example.com/old) now.\n",
+    ({ view }) => {
+      const block = paragraph(view.state.doc, "Read the docs now.");
+      const from = block.pos + 1 + "Read ".length;
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, from, from + "the docs".length)
+        )
+      );
+      view.focus();
+      expect(press(view, "k", { ctrlKey: true })).toBe(true);
+      const input = document.querySelector<HTMLInputElement>(".proof-link-box input");
+      expect(input?.value).toBe("https://example.com/old");
+    },
+    { undo: "shared" }
+  );
+});
