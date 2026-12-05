@@ -1,8 +1,10 @@
 name: CodeQL
 
 # CodeQL code scanning, as GitHub's starter workflow for advanced setup writes it
-# (actions/starter-workflows, code-scanning/codeql.yml): a pull request to main, a push to main
-# and one scheduled run a week. The repository is public, so GitHub charges nothing for it.
+# (actions/starter-workflows, code-scanning/codeql.yml): a pull request to main, a push to main and
+# one scheduled run a week. Its one difference from those triggers: a draft is not analysed until
+# it is marked ready (the paragraph on drafts below says why). The repository is public, so GitHub
+# charges nothing for it.
 #
 # GitHub's default setup for code scanning is off for this repository since 2026-11-05, so this
 # workflow is the repository's code scanning: every analysis below uploads its results, and the
@@ -26,14 +28,23 @@ name: CodeQL
 # so no analysis here covers them. All four are analysed in one job (the job's comment says why
 # and how each language's results still land in a configuration of their own).
 #
-# Every pull request starts an analysis, documentation-only ones included, and that is why this
-# trigger carries no `paths-ignore`. The code-scanning rule on the ruleset of `main` holds a pull
-# request until CodeQL has reported on it, so a pull request the workflow skipped was held for an
-# analysis that never came: measured on 2026-11-09, a scratch pull request changing one Markdown
-# file was blocked with no CodeQL check run at all, while the same rule let through a pull
+# Every non-draft pull request starts an analysis, documentation-only ones included, and that is
+# why this trigger carries no `paths-ignore`. The code-scanning rule on the ruleset of `main` holds
+# a pull request until CodeQL has reported on it, so a pull request the workflow skipped was held
+# for an analysis that never came: measured on 2026-11-09, a scratch pull request changing one
+# Markdown file was blocked with no CodeQL check run at all, while the same rule let through a pull
 # request that changed a file carrying an open alert. The cost is one run for each
 # documentation-only change, 4 to 9 minutes as measured on 2026-11-08. The `push` and `schedule`
 # triggers below carry no such list either, so `main`'s own alerts are unaffected.
+#
+# A draft is analysed when it is marked ready, not on each push. A push to a draft still starts a
+# run (opened, synchronize and reopened, GitHub's default types, are three of the trigger's four),
+# but the analyze job's `if:` skips `Analyze`, so no step of it runs and no result uploads.
+# Marking the draft ready sends ready_for_review, the fourth type, which the default leaves out:
+# it starts a run at the same SHA, with no push, and that run analyses the head. Without the `if:`,
+# each push to a draft would run the whole analysis, on a head that cannot merge while it is a
+# draft: the pull-request job takes about 16 minutes at the median. A draft's author gets no CodeQL
+# result until the pull request is ready.
 #
 # No `merge_group` trigger, though GitHub's documentation adds one. A pull request that adds a
 # high-severity finding is held by GitHub's own code-scanning rule on the ruleset of `main`
@@ -46,6 +57,7 @@ name: CodeQL
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -75,6 +87,8 @@ jobs:
   # language job left the other three uploaded.
   analyze:
     name: Analyze
+    # Skipped on a draft pull request; the header says why.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     # The starter workflow's least permissions: security-events: write uploads the results,
@@ -85,23 +99,51 @@ jobs:
       packages: read
       actions: read
       contents: read
+    outputs:
+      # For gomod-superseded: the key the restore computed, and the save step's outcome, which is
+      # `success` whenever that step ran, whether or not its entry landed.
+      gomod-key: ${{ steps.gomod.outputs.cache-primary-key }}
+      gomod-saved: ${{ steps.gomod-save.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Before init, as the starter workflow's comment says setup steps go: go.work asks for a Go
       # the runner image does not carry, and the Go extractor loads the packages with whatever
-      # `go` is on the PATH. cache: false, as in every other Go job here: this workflow fills no
-      # Actions cache entry, whose budget the repository keeps for its CI jobs.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      # `go` is on the PATH. cache: false, as in every other Go job here, so setup-go saves no
+      # cache entry of its own and no build cache (~/.cache/go-build) of this workflow goes into
+      # the Actions cache budget the repository keeps for its CI jobs; its id gives the Go version
+      # the module cache's key holds.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.work
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The Go module cache (GOMODCACHE, ~/go/pkg/mod), restored before init and the extraction,
+      # so the extractor's package load reads the modules a push to main saved rather than
+      # fetching each one again. The key holds the Go version and a hash of every go.work, go.mod
+      # and go.sum, taken here, before any go command can add a checksum to one. When it misses,
+      # restore-keys give the newest entry of the same Go version, and the load fetches only what
+      # that entry lacks.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - name: Restore the Go module cache
+        id: gomod
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: codeql-gomod-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('**/go.work', '**/go.mod', '**/go.sum') }}
+          restore-keys: codeql-gomod-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
       # No build-mode: one value would apply to all four languages, and go cannot take the `none`
       # the three others take. Left unset, the three are extracted from source at analyze time, as
       # `none` extracts them, and go is extracted by the step after this one.
+      # Overlay extraction stays off, and nothing here turns it on. The pinned action checks every
+      # language of the job for overlay support against OVERLAY_ANALYSIS_FEATURES
+      # (src/config-utils.ts), which has no entry for actions, and this repository's feature flags
+      # (GET /repos/cybermonklabs/legion/code-scanning/codeql-action/features) leave
+      # overlay_analysis and every per-language overlay flag unset, which the action reads as false
+      # (src/feature-flags.ts). No step forces an internal flag through its environment.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
@@ -162,9 +204,35 @@ jobs:
               exit 1
             fi
           done
+      # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
+      - name: Delete the module zips
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true' }}
+        run: .github/scripts/go-cache-working-set.sh zips
+      # The module cache, saved by a push to main alone and only when the restore missed its exact
+      # key, under the key the restore computed. A hashFiles() here would hash the go.sum files
+      # after the extraction, which may have added a checksum to one, and save under a key no
+      # restore asks for (check-ci-filters.sh's rule 11 says how go-envoy-infra's did). A pull
+      # request and the schedule write nothing, so no pull request's modules fill the Actions cache
+      # budget or reach another run's restore. It runs before the analysis, so a failed analysis
+      # still keeps the modules the extraction fetched. The step before it deletes the module zips,
+      # as ci-caches.yaml's fills do: a zip does not compress, and the extractor reads a module's
+      # tree, not its zip. gomod-superseded then deletes the entries the new one supersedes.
+      - name: Save the Go module cache
+        id: gomod-save
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ steps.gomod.outputs.cache-primary-key }}
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         # It writes one SARIF file a language to its default output, ../results, and sends none.
+        # On a pull request it runs CodeQL's diff-informed queries with no input here: the pinned
+        # action's diff_informed_queries flag defaults to true (src/feature-flags.ts), and this
+        # repository's feature flags leave it unset. It reads the pull request's diff, limits the
+        # queries that support it to the changed lines, and analyses in full where it cannot use
+        # the whole diff, as at 300 changed files or more (src/diff-informed-analysis-utils.ts).
+        # A push and the schedule analyse in full.
         with:
           upload: never
       # One upload a language, each with the category and the matrix value its own job sent
@@ -203,3 +271,30 @@ jobs:
           category: /language:python
           matrix: ${{ toJSON(fromJSON('{"language":"python","build-mode":"none"}')) }}
           wait-for-processing: false
+
+  # The codeql-gomod entries analyze's save superseded, deleted after that save step runs, also
+  # when the analysis after the save failed.
+  # why: .github/ci-notes/codeql.md#what-gomod-superseded-deletes
+  gomod-superseded:
+    needs: analyze
+    if: ${{ !cancelled() && needs.analyze.outputs.gomod-saved == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
+      # public, so the checkout needs no scope beyond the one the deletes need.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete this ref's codeql-gomod entries the new one supersedes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEEP: ${{ needs.analyze.outputs.gomod-key }}
+          REF: ${{ github.ref }}
+        run: .github/scripts/cache-superseded.sh hash codeql-gomod
