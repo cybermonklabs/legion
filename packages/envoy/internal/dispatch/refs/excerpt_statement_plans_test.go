@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package refs
 
 import (
@@ -14,7 +16,8 @@ import (
 // TestExcerptStatementPlans prints the plans of the excerpt statements dispatch://INFRA-7790
 // changes, on the seeded measurement database DISPATCH_BENCH_DATABASE_URL names (benchtime): each
 // under EXPLAIN (ANALYZE, BUFFERS), its median of runs 2 to 12 with that run's plan, and no bound.
-// CI never sets the variable, so CI never runs it. The change's statements read
+// CI never sets the variable, and this file builds only under the benchdb tag (go test -tags
+// benchdb), so no CI target runs it. The change's statements read
 // reference_excerpt_freshness, a table its migration adds, so no one schema holds both sides, and
 // each row is one side alone (benchtime.Before, After): the side the database's schema holds, read
 // from to_regclass('reference_excerpt_freshness') on the runner's connection.

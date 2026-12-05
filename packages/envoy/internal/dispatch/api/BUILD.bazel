@@ -820,11 +820,13 @@ go_test(
         "artifact_version_bounds_test.go",
         "artifacts_test.go",
         "as_of_answer_test.go",
+        "as_of_cost_corpus_test.go",
         "as_of_cost_test.go",
         "as_of_documents_test.go",
         "as_of_equality_test.go",
         "as_of_guide_test.go",
         "as_of_logs_test.go",
+        "as_of_meaning_cost_corpus_test.go",
         "as_of_meaning_cost_test.go",
         "as_of_relations_test.go",
         "as_of_respelled_digest_test.go",
@@ -1883,6 +1885,21 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): api's tests built with the benchdb tag and
+# not run, so the measurements on a corpus database (as_of_cost_corpus_test.go,
+# as_of_meaning_cost_corpus_test.go, search_bench_test.go, statement_timing_test.go,
+# thread_pages_bound_seed_test.go, thread_pages_bound_test.go) compile in a required target: no
+# unit's configuration sets benchdb (docs/testing.md, "A test that needs a corpus database"). A
+# build target, tagged manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "api_benchdb_build",
+    of = "api_test",
+    args = [],
+    gotags = ["benchdb"],
+    tags = ["manual"],
 )
 
 # The tables the Bun tests of //packages/dispatch read by relative path: the routes a visual

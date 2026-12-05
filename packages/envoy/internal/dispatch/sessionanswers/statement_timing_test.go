@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package sessionanswers
 
 import (
@@ -11,7 +13,8 @@ import (
 
 // TestStatementTimings measures the agents' answers read (query) against main's (mainQuery) on
 // the seeded measurement database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never
-// sets that variable, so CI never runs a measurement.
+// sets that variable, and this file builds only under the benchdb tag (go test -tags benchdb), so
+// no CI target runs a measurement.
 //
 // It is protocol 1: the two texts differ in SQL alone, and one schema runs both, since the schema
 // keeps events_person_words_with_declines, which main's text reads, beside
@@ -71,4 +74,15 @@ func requireTheSameAnswerRows(t *testing.T, database *store.Store, session bench
 	if !sameAnswerRows(t, "the read for "+session.String(), got, want) {
 		t.FailNow()
 	}
+}
+
+// readAnswerRows runs statement for session since since, bound as List binds the read, and fails
+// t where the read fails.
+func readAnswerRows(t *testing.T, database *store.Store, statement, session string, since time.Time) answerRows {
+	t.Helper()
+	answered, err := queryAnswerRows(database, statement, session, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answered
 }

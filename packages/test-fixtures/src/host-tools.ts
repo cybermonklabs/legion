@@ -99,6 +99,11 @@ export interface HostGateNeeds {
   readonly reason?: string;
   /** Programs a missing one of which fails the gated tests on any host, never skipping them. */
   readonly never?: readonly string[];
+  /**
+   * Programs a missing one of which skips the gated tests on any host, CI included, as
+   * `skipWithout` does; a failure that `never` or the CI rule gives wins over the skip.
+   */
+  readonly skipFor?: readonly string[];
 }
 
 export interface HostGate {
@@ -123,23 +128,27 @@ export interface HostGate {
  * GitHub's runner sets it; any other value, or none, is a run outside CI. A missing program of
  * `never` fails each gated test on any host. `reason` takes a host condition of the caller's own
  * that no program names (a sudo that asks for a password, a kernel without the feature, another
- * platform) under the same rule. Call it once, at module scope, and declare the gated tests with
- * its `test` and `describe`.
+ * platform) under the same rule. A missing program of `skipFor` skips each gated test on any host,
+ * CI included, as `skipWithout` does, unless something under the CI rule or `never` is missing
+ * too: the failure wins. Call it once, at module scope, and declare the gated tests with its
+ * `test` and `describe`.
  */
 export function hostGate(needs: HostGateNeeds): HostGate {
   const never = (needs.never ?? []).filter((name) => hostTool(name) === null);
   const programs = (needs.programs ?? []).filter((name) => hostTool(name) === null);
+  const skipFor = (needs.skipFor ?? []).filter((name) => hostTool(name) === null);
+  const missingPrograms = [...programs, ...skipFor];
   const reasons = [
     never.length === 0
       ? ""
       : `This host does not have: ${never.join(", ")}, which these tests never skip for.`,
-    programs.length === 0 ? "" : `This host does not have: ${programs.join(", ")}.`,
+    missingPrograms.length === 0 ? "" : `This host does not have: ${missingPrograms.join(", ")}.`,
     needs.reason ?? "",
   ].filter((reason) => reason !== "");
   const file = callerFile(new Error().stack);
   const where = file === undefined ? "in this file" : `in ${file}`;
-  const fails =
-    never.length > 0 || (reasons.length > 0 && process.env["GITHUB_ACTIONS"] === "true");
+  const underCIRule = programs.length > 0 || (needs.reason ?? "") !== "";
+  const fails = never.length > 0 || (underCIRule && process.env["GITHUB_ACTIONS"] === "true");
   const skips = reasons.length > 0 && !fails;
   const failure =
     `This test cannot run on this host. ${reasons.join(" ")} ` +

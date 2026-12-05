@@ -101,7 +101,7 @@ var shared struct {
 const openKey = "this tree's runner (storetest.Open)"
 
 // Open returns a store on a new database carrying every migration, dropped after t ends. It skips
-// t when DISPATCH_TEST_DATABASE_URL is unset.
+// t when DISPATCH_TEST_DATABASE_URL is unset, and fails t then on GitHub Actions (ready).
 func Open(t testing.TB) *store.Store {
 	t.Helper()
 	return openTemplate(t, openKey, makeOpen)
@@ -326,9 +326,10 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
-// unset, and opens the admin pool, once: here, in the first test that asks, unless RunEager opened
-// it before the tests. It makes no template: RunEager makes Open's and the filled templates its
-// TestMain names, and the first test that asks makes any other (OpenFrom, OpenFilled). The
+// unset (and fails t then on GitHub Actions, whose jobs name a server: testdb.SkipOutsideCI), and
+// opens the admin pool, once: here, in the first test that asks, unless RunEager opened it before
+// the tests. It makes no template: RunEager makes Open's and the filled templates its TestMain
+// names, and the first test that asks makes any other (OpenFrom, OpenFilled). The
 // server's URL is kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's
 // (shared.server), so no connect inherits the bound of whoever opened the pool. Each connect string
 // this package hands out instead takes, when it is made, the seconds left until the test binary's
@@ -349,7 +350,7 @@ func ready(t testing.TB) {
 	}
 	raw, set, err := serverFromEnv()
 	if !set {
-		t.Skip(serverVariable() + " must be set to run Postgres-backed Dispatch tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -581,8 +582,8 @@ type Filled struct {
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
 // cloned from filled's template, dropped after t ends. It skips t when DISPATCH_TEST_DATABASE_URL
-// is unset. Where RunEager has not made them, the first test that asks makes Open's template, then
-// filled's (Filled).
+// is unset, and fails t then on GitHub Actions (ready). Where RunEager has not made them, the first
+// test that asks makes Open's template, then filled's (Filled).
 func OpenFilled(t testing.TB, filled Filled) *store.Store {
 	t.Helper()
 	return openTemplate(t, filled.Key, func(end time.Time, bounded bool) (string, error) {

@@ -1904,8 +1904,8 @@ cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_
 These are INFRA-325's own measurements: every changed statement's plan and time (A8), and the
 median wall time of the six write routes the new triggers slow (A9). Both run against the seeded
 measurement database `cmd/dispatch-seed` fills, never against a test database and never against
-production. `DISPATCH_BENCH_DATABASE_URL` is the one gate: CI leaves it unset, so CI runs no
-measurement.
+production. The measurements build only under the `benchdb` tag (`go test -tags benchdb`), and
+`DISPATCH_BENCH_DATABASE_URL` names their database: CI does neither, so CI runs no measurement.
 
 ### The statement timings
 
@@ -1921,7 +1921,7 @@ A database seeded before the seed wrote deliveries holds no answers subjects, so
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
-  go test -run TestStatementTimings -v -count=1 -timeout 90m \
+  go test -tags benchdb -run TestStatementTimings -v -count=1 -timeout 90m \
   ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
 ```
 
@@ -1941,7 +1941,7 @@ does, so it also needs `DISPATCH_BENCH_TIMING` set, and it skips without it.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
-  go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
+  go test -tags benchdb -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
 ```
 
 ### The write routes
@@ -2209,7 +2209,7 @@ or the states where the recount did not grow between the two scales and no fit i
 `pass` means four times the fill at S is within `coverageFillTimeout` and four times the longest whole recount at S within `coverageRecountTimeout`;
 `FAIL` means one of them is not.
 The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
-CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
+CI never runs it: the test builds only under the `benchdb` tag, which the script passes, and skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
 
 ### A server's start at the largest scale (`COVERAGE_SCALE_SERVE=1`)
 
@@ -2276,7 +2276,7 @@ It prints the server's version and the settings the times depend on, then the te
 That line names the verdict, the node (`NODE_NAME`), the CPUs, the server's version, production's newest event id, the floor, the event count, the heap's and the TOAST table's sizes, the mean payload, the sessions and the issues,
 and the time of the migrations, the time of the fill, the span and its margin under 60 s.
 The script exits with the test's own status, and with 1 when the test printed fewer such lines than the runs it was given.
-CI never runs it: the test skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is unset.
+CI never runs it: the test builds only under the `benchdb` tag, which the script passes, and skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is unset.
 
 ## going-smoke.sh
 

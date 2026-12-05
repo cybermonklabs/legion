@@ -15,7 +15,7 @@ import (
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
+		SkipOutsideCI(t, "%s", SkipMessage)
 	}
 	var fixture Template
 	migrations := 0
@@ -137,7 +137,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 func TestATemplateWaitsOnlyForItsOwnDropSlots(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
+		SkipOutsideCI(t, "%s", SkipMessage)
 	}
 	noSchema := func(context.Context, string) error { return nil }
 	var holder, other Template

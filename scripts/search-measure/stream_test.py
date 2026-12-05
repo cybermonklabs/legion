@@ -11,7 +11,8 @@ What the load hands psql is read back here as PostgreSQL reads COPY's text forma
 a line that is only `\.`, which psql reads as the end of a COPY's data, is held to loading whole
 without a server. One test does need a server: it runs `load_fixture.copy()` through the real psql
 into a database of its own, which it drops after, and reads each value back. Its server is
-SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN; with neither set, as in CI, it skips.
+SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN; with neither set it skips, except on GitHub
+Actions (GITHUB_ACTIONS=true), where a job that runs it gives it a server and it fails instead.
 """
 
 import sys
@@ -491,12 +492,16 @@ class CopyIntoPostgresTest(unittest.TestCase):
     """load_fixture.copy run by the real psql against a real server, and every value read back.
 
     The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN, and the test skips when neither
-    is set. It copies into a database of its own, named afresh for each run, and drops it after."""
+    is set, or fails then on GitHub Actions, where a skip would hide a job that lost its server. It
+    copies into a database of its own, named afresh for each run, and drops it after."""
 
     def setUp(self):
         server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
         if not server:
-            self.skipTest("no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN")
+            missing = "no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(missing)
+            self.skipTest(missing)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         environment = mock.patch.dict(os.environ, {"TMPDIR": directory.name})

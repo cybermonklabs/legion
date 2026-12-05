@@ -21,7 +21,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostGate, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import {
   memoryRoot,
@@ -7256,8 +7256,8 @@ describe("a kept notice", () => {
   // label's profile, a batch with its services, the run's own Dispatch, the label's launch and the
   // label's Oh My Pi in RPC mode. It needs the pinned Oh My Pi (LEGION_TEST_OMP) and a Postgres and
   // NATS: the pod's own (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL), or the containers rig.sh
-  // starts itself with Docker, as on GitHub's runners. Where it has neither, it says so and runs
-  // nothing.
+  // starts itself with Docker. Where it has neither, it says so and runs nothing, except on GitHub
+  // Actions, whose job that runs it gives it both: there it fails, naming what is missing (hostGate).
   const omp = process.env.LEGION_TEST_OMP;
   const podServices =
     process.env.LEGION_TEST_PG_DSN !== undefined && process.env.LEGION_TEST_NATS_URL !== undefined;
@@ -7271,10 +7271,12 @@ describe("a kept notice", () => {
       ? undefined
       : "a Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL) or Docker for rig.sh's own",
   ].filter((need): need is string => need !== undefined);
-  if (missing.length > 0)
-    console.error(
-      `UNKNOWN: rig.test.ts's kept-notice row runs a child owner's whole run and needs ${missing.join(" and ")}; it does not run here`
-    );
+  const keptNoticeGate = hostGate({
+    reason:
+      missing.length === 0
+        ? ""
+        : `rig.test.ts's kept-notice row runs a child owner's whole run and needs ${missing.join(" and ")}.`,
+  });
   // The batch's work directory, on the disk TMPDIR names: a label's profile, its build and a run
   // hold some hundreds of megabytes, which the file's own tmpfs work directory, sized for Oh My
   // Pi's natives (memoryRoot's need, above), has no room for. The row removes what it made before
@@ -7345,7 +7347,7 @@ describe("a kept notice", () => {
   // must be kept (202), or the control proves nothing. A run that ends at its bound with no turn
   // is a rig error, so batch-scored would launch the control's cell three times, the same run
   // three times over, 60 s of bound each; SKILL_SCENARIOS_LAUNCHES=1 makes it one.
-  test.skipIf(missing.length > 0)(
+  keptNoticeGate.test(
     "a notice kept before the launch reaches a child owner's RPC session as a card and starts its turn, and one kept for another role does not",
     async () => {
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset");

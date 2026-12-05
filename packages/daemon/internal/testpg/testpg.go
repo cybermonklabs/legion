@@ -2,7 +2,8 @@
 // CI Postgres that LEGION_TEST_PG_DSN names: Clone, ClonePool and CloneStore use testdb.Template
 // to copy a schema this process migrated once. Each clone is dropped when its test ends. The
 // package whose tests call any of them returns Main from its TestMain, which drops the template.
-// A test is skipped without that server: there is nothing to run against.
+// A test is skipped without that server, since there is nothing to run against, and fails without
+// it on GitHub Actions, whose jobs give it one (testdb.SkipOutsideCI).
 //
 // Migrating the template needs internal/store, so this package imports it, and a test binary of
 // internal/store cannot import this one back. The half of the fixture that needs no schema is

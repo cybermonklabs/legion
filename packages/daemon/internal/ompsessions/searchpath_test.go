@@ -567,8 +567,9 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 }
 
 // TestEveryPoolPinsItsSearchPath, run in a test binary of its own, skips where there is no
-// database to test against, as every test of the module that needs one does; skips saying so
-// where there is a database and no docker on PATH outside CI; and fails there under
+// database to test against outside CI, as every test of the module that needs one does (under
+// GITHUB_ACTIONS it fails there, testdb.SkipOutsideCI, so the child runs without it); skips
+// saying so where there is a database and no docker on PATH outside CI; and fails there under
 // GITHUB_ACTIONS, where a skip would take the pooled leg out of the one run that must hold it.
 // TestTheClientHoldsUnderEveryLeftSetting, which reads no LEGION_TEST_* variable and starts its
 // servers itself, skips saying so with no docker on PATH outside CI, and fails so under
@@ -576,7 +577,8 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 // test alone, with LEGION_TEST_PG_DSN and GITHUB_ACTIONS taken out of its environment and PATH an
 // empty directory of the test's, and the case's own settings put back. Each case looks for the
 // first line of the message it wants, since `go test -v` indents the lines after it. The two cases
-// of the pin check with a database need one themselves, and skip without it.
+// of the pin check with a database need one themselves, and skip without it, or fail without it
+// under GITHUB_ACTIONS (testdb.SkipOutsideCI).
 func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *testing.T) {
 	const pinTest, leftTest = "TestEveryPoolPinsItsSearchPath", "TestTheClientHoldsUnderEveryLeftSetting"
 	firstLine := func(message string) string {
@@ -606,7 +608,7 @@ func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *te
 	database := os.Getenv("LEGION_TEST_PG_DSN")
 	t.Run("a database and no docker outside CI", func(t *testing.T) {
 		if database == "" {
-			t.Skip(testdb.SkipMessage)
+			testdb.SkipOutsideCI(t, "%s", testdb.SkipMessage)
 		}
 		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database)
 		if err != nil || !strings.Contains(out, "--- SKIP: "+pinTest) || !strings.Contains(out, firstLine(noDocker)) {
@@ -615,7 +617,7 @@ func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *te
 	})
 	t.Run("a database and no docker on GitHub Actions", func(t *testing.T) {
 		if database == "" {
-			t.Skip(testdb.SkipMessage)
+			testdb.SkipOutsideCI(t, "%s", testdb.SkipMessage)
 		}
 		out, err := run(t, pinTest, "LEGION_TEST_PG_DSN="+database, "GITHUB_ACTIONS=true")
 		var exit *exec.ExitError

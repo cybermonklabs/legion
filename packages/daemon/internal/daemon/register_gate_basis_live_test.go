@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // registerGateToolRootEnv names the checkout whose packages/pi-legion tool the run drives, its
@@ -160,7 +161,7 @@ func newRegisterGateBasisLive(t *testing.T) *registerGateBasisLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker for Dispatch's events and the daemon's intake; scripts/e2e/register-gate-basis.sh starts a nats-server and sets it", liveNATSURLEnv)
+		testdb.SkipOutsideCI(t, "%s is unset, so there is no NATS broker for Dispatch's events and the daemon's intake; scripts/e2e/register-gate-basis.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
 	// testbuild.RootEnv names the checkout the script runs from: the driver binary runs from the
 	// caller's directory, not the package's. Unset (a plain `go test -tags e2e`, which runs in the

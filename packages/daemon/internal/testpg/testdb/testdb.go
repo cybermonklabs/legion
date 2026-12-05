@@ -2,7 +2,8 @@
 // LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; ways to
 // reach it across a network's delay (Delayed) or through a proxy that holds or cuts a commit's
 // reply (CommitFaults); and a pool whose transactions are cancelled between two statements
-// (CancelAfterScan). A test is skipped without that Postgres: there is nothing to run against.
+// (CancelAfterScan). A test is skipped without that Postgres, since there is nothing to run
+// against, and fails without it on GitHub Actions, whose jobs give it one (SkipOutsideCI).
 // TableRows and ChangedTables (rows.go) read every table of a database's current schema whole, so
 // a test can say which tables a write changed, a row changed in place among them, or that it
 // changed none.
@@ -46,8 +47,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// SkipMessage is what a test is skipped with when there is no Postgres to run it against. It is
-// exported for the packages whose own skip says the same thing (internal/daemon's testDSN). It
+// SkipMessage is what a test is skipped with when there is no Postgres to run it against, and
+// failed with on GitHub Actions (SkipOutsideCI). It is exported for the packages whose own skip
+// says the same thing (internal/daemon's testDSN). It
 // names the pgvector image CI's Postgres services run (.github/ci-images.yaml, its pgvector row):
 // PostgreSQL 18, the major version CI's daemon Go jobs run (.github/workflows/ci-job-daemon-go.yaml)
 // and the version envoy-infra gives a new Cloud SQL instance, with the vector extension that
@@ -81,7 +83,7 @@ func PlainDatabase(t testing.TB, prefix string) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip(SkipMessage)
+		SkipOutsideCI(t, "%s", SkipMessage)
 	}
 	database, drop, err := create(dsn, prefix)
 	if err != nil {

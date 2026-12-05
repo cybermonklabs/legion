@@ -70,12 +70,13 @@ func TestAServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 	}
 }
 
-// testServer is the BROKER_TEST_DATABASE_URL server, skipping t when the variable is unset.
+// testServer is the BROKER_TEST_DATABASE_URL server, skipping t when the variable is unset, and
+// failing t then on GitHub Actions, whose jobs name a server (SkipOutsideCI).
 func testServer(t *testing.T) string {
 	t.Helper()
 	admin := os.Getenv("BROKER_TEST_DATABASE_URL")
 	if admin == "" {
-		t.Skip("BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
+		SkipOutsideCI(t, "BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
 	}
 	return admin
 }

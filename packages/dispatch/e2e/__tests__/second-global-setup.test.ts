@@ -21,11 +21,13 @@
  *  Postgres, a Go server and the fakes, which is minutes of work and needs
  *  `DISPATCH_E2E_PG_BIN` or `DISPATCH_E2E_PG_IMAGE` to make the databases at all
  *  (`e2e/harness-postgres.ts`). Without one it would prove nothing, so it is skipped and says
- *  so, as `e2e/__tests__/psql-session.test.ts`'s cases are. */
+ *  so, as `e2e/__tests__/psql-session.test.ts`'s cases are; on GitHub Actions, whose job that runs
+ *  it names one, it fails instead (hostGate). */
 
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 
 import { stacksVariable } from "../harness-ports";
 import { rowLimit, runBounded } from "./bounded-subprocess";
@@ -35,15 +37,14 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const pgProvider = ["DISPATCH_E2E_PG_BIN", "DISPATCH_E2E_PG_IMAGE"].filter(
   (variable) => (process.env[variable] ?? "").trim() !== ""
 );
-const withoutPostgres = pgProvider.length === 0;
-if (withoutPostgres) {
-  console.error(
-    "e2e/__tests__/second-global-setup.test.ts: skipped, since neither DISPATCH_E2E_PG_BIN nor " +
-      "DISPATCH_E2E_PG_IMAGE names a Postgres this run can make two stacks' databases with."
-  );
-}
+const postgres = hostGate({
+  reason:
+    pgProvider.length === 0
+      ? "Neither DISPATCH_E2E_PG_BIN nor DISPATCH_E2E_PG_IMAGE names a Postgres this run can make two stacks' databases with."
+      : "",
+});
 
-test.skipIf(withoutPostgres)(
+postgres.test(
   "a second globalSetup starts a Postgres of its own rather than reading the first's",
   async () => {
     // `filteredProjects` names one Chromium project, so the hook's browser refusal asks for

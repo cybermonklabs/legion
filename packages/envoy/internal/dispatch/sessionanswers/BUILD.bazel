@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "sessionanswers",
@@ -43,4 +43,17 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): sessionanswers' tests built with the
+# benchdb tag and not run, so statement_timing_test.go compiles in a required target: no unit's
+# configuration sets benchdb (docs/testing.md, "A test that needs a corpus database"). A build
+# target, tagged manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "sessionanswers_benchdb_build",
+    of = "sessionanswers_test",
+    args = [],
+    gotags = ["benchdb"],
+    tags = ["manual"],
 )

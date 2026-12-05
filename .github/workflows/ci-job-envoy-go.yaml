@@ -136,6 +136,14 @@ jobs:
         -//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
         -//packages/envoy/internal/dispatch/pmdoc:pmdoc_race_build
         -//packages/envoy/internal/dispatch/specform:specform_race_build
+        -//packages/envoy/cmd/dispatch:dispatch_benchdb_build
+        -//packages/envoy/internal/dispatch/api:api_benchdb_build
+        -//packages/envoy/internal/dispatch/docs:docs_benchdb_build
+        -//packages/envoy/internal/dispatch/embedqueue:embedqueue_benchdb_build
+        -//packages/envoy/internal/dispatch/legion/metrics:metrics_benchdb_build
+        -//packages/envoy/internal/dispatch/refs:refs_benchdb_build
+        -//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_benchdb_build
+        -//packages/envoy/internal/dispatch/store:store_benchdb_build
         -//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test
         -//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test
         -//packages/envoy/internal/cipher/proxyrules:airlock_model

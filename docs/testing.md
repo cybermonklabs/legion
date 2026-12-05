@@ -1252,7 +1252,11 @@ pgvector), the `services:` Postgres of `.github/workflows/ci-job-daemon-go.yaml`
 SQL's major too. On a development box, start that image with the three lines the daemon's skip
 message prints (`testdb.SkipMessage`, `packages/daemon/internal/testpg/testdb/testdb.go`): a daemon
 test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows, and its
-`docker run` line names the image by digest.
+`docker run` line names the image by digest. On GitHub Actions, where `GITHUB_ACTIONS` is `true`,
+the same test fails with that message instead (`testdb.SkipOutsideCI`, the daemon's copy of the
+rule of Envoy's `internal/testpg/testdb.SkipOutsideCI`): every job there gives its tests the
+server, so a skip would hide a job that lost it, and Bazel's cache would keep the skip as a pass.
+`CI` is not read, since an agent's shell sets `CI=true` too.
 
 In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18
 ([A test database in the pod](kubernetes.md#a-test-database-in-the-pod)).
@@ -1417,6 +1421,42 @@ A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): 
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
 
+Every helper that hands a test its server skips that test where the server's variable is unset
+(`LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` or the variable `DISPATCH_TEST_DATABASE_URL_FROM`
+names, `BROKER_TEST_DATABASE_URL`) and fails it there under `GITHUB_ACTIONS=true`, naming the
+variable and Postgres: the daemon's `testdb` and `testpg`, the `testDSN` of `internal/store` and
+`internal/daemon`, Dispatch's and the broker's `storetest`, and each package's own `testServer`,
+`testDatabaseURL` or `fixtureServer`, all through `testdb.SkipOutsideCI` of their module. A test
+that reads the variable itself does the same; in TypeScript a case gates on
+`@legion/test-fixtures/host-tools`' `hostGate`, whose `reason` names the missing server and whose
+`skipFor` keeps a missing program such as `psql` a skip on every host. A test that starts a copy
+of its test binary to watch a case skip without a server takes `GITHUB_ACTIONS` out of the
+copy's environment along with the variable (`outbox`'s `TestTheClaimRowSkipsWithoutADatabase`,
+`ompsessions`' `TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI`). A skip
+for what a server lacks rather than for no server (TLS, a major below 17, a collation, a
+setting) keeps its own rule.
+
+## A test that needs a corpus database
+
+A measurement on a database CI never starts builds only under the `benchdb` tag
+(`//go:build benchdb`), so no CI target runs a test that would skip for a missing service; the
+`<package>_benchdb_build` targets of `envoy-go-build`'s `compile-only` unit build each such
+package's tests with the tag and run none, so every tagged file still compiles in CI. The
+variables are `DISPATCH_BENCH_DATABASE_URL` (the seeded measurement database: each package's
+`statement_timing_test.go`, `api/search_bench_test.go`, `api/thread_pages_bound_test.go`,
+`embedqueue/coverage_reads_test.go`, `refs/excerpt_statement_plans_test.go`),
+`DISPATCH_ASOF_CORPUS_URL` (`api/as_of_cost_corpus_test.go`), `DISPATCH_ASOF_SYNTHETIC_URL`
+(`api/as_of_meaning_cost_corpus_test.go`), `DISPATCH_COVERAGE_SCALE_URL`
+(`embedqueue/coverage_scale_test.go`), `DISPATCH_COVERAGE_FILL_URL`
+(`cmd/dispatch/coverage_fill_scale_test.go`) and `DISPATCH_SESSION_TITLES_SCALE_URL`
+(`store/session_titles_scale_test.go`). A person runs one with the tag and its variable, from
+`packages/envoy`: `DISPATCH_BENCH_DATABASE_URL=<seeded database> go test -tags benchdb -run
+'^TestStatementTimings$' -v -count=1 ./internal/dispatch/refs/`; the scripts that run them
+(`scripts/coverage-scale.sh`, `excerpt-writes.sh`, `search-latency-compare.sh`,
+`session-titles-scale.sh`) pass the tag themselves. A helper such a test shares with an untagged
+test stays in an untagged file, and one only tagged tests use goes in a tagged file, so neither
+build holds a helper nothing calls.
+
 ## A test reads a lock wait from pg_locks
 
 A Go test that waits for a backend to queue on a lock, or checks that one still waits, reads it
@@ -1453,6 +1493,12 @@ The daemon's NATS tests share one server per test binary, and `packages/daemon/i
 hands it to one test at a time (`URL`, `JetStream`). A test that wants a client of its own takes
 it from `testnats.Connect(t, url)`, which names it after the test and closes it when the test
 ends. A test that dials the shared server itself leaves a connection nobody named.
+
+A daemon live proof whose script starts its own nats-server (`LEGION_E2E_NATS_URL`,
+`internal/daemon`'s `*_live_test.go` behind `e2e`) skips where the variable is unset and fails
+there under `GITHUB_ACTIONS=true`, naming the variable and the script (`testdb.SkipOutsideCI`). A
+Bun case that needs JetStream on the server `LEGION_TEST_NATS_URL` names gates on `hostGate` the
+same way (`packages/pi-legion/extensions/controller-start-omp.test.ts`).
 
 The fixture reads the server's client connections when a test takes it and again when that test
 ends, so a connection that was not there at the start and is still there at the end fails the
