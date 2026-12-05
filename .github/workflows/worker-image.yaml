@@ -87,8 +87,9 @@ on:
 # (docs/kubernetes.md, "Pin by digest, never by tag").
 #
 # `actions: read` and `checks: write` are the scopes of the build's ci-ok report, which runs only on
-# ci.yaml's pull_request call; release.yaml's calls grant them too, since GitHub refuses a caller
-# that grants less than this block declares.
+# a call of ci.yaml that selects as a pull request (its changes job's pull_request output: a pull
+# request, or a dispatch that selects as one); release.yaml's calls grant them too, since GitHub
+# refuses a caller that grants less than this block declares.
 permissions:
   contents: read
   packages: write # ghcr.io push

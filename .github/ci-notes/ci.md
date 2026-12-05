@@ -97,16 +97,12 @@ the tests that tag adds, not the untagged ones again: its step derives its `--te
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
 
-## The Claude Envoy frozen Bun install budget
+## The Claude Envoy job's 12-minute limit
 
-In the seven days ending 2026-12-03 at 04:30:20 UTC, the [slowest successful Bun install](https://github.com/cybermonklabs/legion/actions/runs/46971203955/job/143792159756) took 86.83 s.
-The [longest measured remainder](https://github.com/cybermonklabs/legion/actions/runs/46735161915/job/142958587361) was 445 s outside the old Zsh and Bun steps.
-In the throttled registry control, Bun kept complete archives but started an incomplete archive again from byte zero.
-In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
-A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
-On main, the 12-minute job limit fit the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace, and the remaining 25 s was not a limit on an individual Docker pull.
-With Bazel the job has no Bun install step: each target installs through Bazel's own Bun (`.github/actions/bazel-test`), inside the Bazel step's time, so `.github/scripts/install-frozen-bun.sh` and its 90 s attempts do not bound it.
-The job keeps the 12-minute limit over the measured remainder and the 60 s Zsh limit, leaving 215 s, which the measurements above do not cover for Bazel's setup and install.
+The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
+Two runs of the job on the change that moved it to Bazel restored neither Bazel cache (the repository cache and the disk cache both missed), so each fetched and built all its targets need.
+They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
+The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
@@ -536,11 +532,12 @@ Three things a pull request's run does need the pull request itself, so such a d
 `priority-conflicts` reads the pull request's number, so its script says a dispatch lands nothing, and passes.
 The step that posts the `quality-report` check reads the pull request's head repository, so it is skipped, while the report itself runs and is kept in the job summary and the artifact.
 
-The limit: the input only holds slow suites back and adds the jobs only a pull request runs.
+The limit: a value the event step accepts only holds slow suites back and adds the jobs only a pull request runs.
 It never starts a slow suite its labels do not start, and a dispatch with it never runs a slow suite the same dispatch without it would not, since each label term only narrows the tool's answer, which the input does not move (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
-So it opens no new way to start a held-back suite by hand.
-The event step refuses the input beside `every-job` or `two-builds-previous`, on a dispatch of main, and on a ref that is no branch, each of which selects every job or the two-build job alone, which no pull request does: the run then fails in its first job.
+The event step refuses the input beside `every-job` or `two-builds-previous`, on a dispatch of main, and on a ref that is no branch, each of which selects every job or the two-build job alone, which no pull request does.
 It refuses a value that is no JSON array of label names too.
+A refused value fails the run's first job, `changes`, so the fail-open jobs run whole (#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken), `test`, `daemon-go` and `step-models-chain` among them, where the same dispatch without the input runs only what the tool reaches, and `ci-ok` fails the run.
+Those jobs are a strict subset of what an `every-job` dispatch runs, so the input opens no new way to start a held-back suite by hand.
 
 `.github/scripts/ci-router-outputs.test.sh` runs the event step over the payload each case's event carries and holds this: `["lane:envoy_go"]` runs envoy-go's lane alone of the slow suites, `[]` holds them all back, and an empty value selects as before.
 Over four answers of the tool and seven label lists, no list makes the dispatch run a slow suite the plain dispatch would not, change any other output, or start a job but the three only a pull request runs, and each selection is that pull request's.
@@ -672,8 +669,7 @@ name is selected by the one output of `changes` its `if:` tests for 'true', only
 selects as a pull request when its `if:` also holds `needs.changes.outputs.pull_request == 'true'` (#a-dispatch-that-selects-as-a-pull-request); a job whose `if:` tests no
 output runs on every change. A test that an output is not 'true' counts as a test of that output:
 it skips the job on a run that selects that output, where ci-ok, judging the job by one output,
-would fail the skip, so a job carrying one is in no class and belongs in CI_OK_EXEMPT. The list of matched
-filters gates steps, never a job. ci-ok.sh and
+would fail the skip, so a job carrying one is in no class and belongs in CI_OK_EXEMPT. ci-ok.sh and
 ci-ok.jq say how a class decides a job's verdict.
 The ci-ok job's "Read ci-ok's classes off each job's condition" step reads them out of this file
 (.github/scripts/ci-ok-classes.sh) and hands them to its verdict; ci-ok-report.sh, which runs from
@@ -2923,7 +2919,7 @@ bucket again, and refuses its two list routes, with no active-sessions sample, w
 stand behind that copy. The job runs every scenario of the script: reread, interrupt (stop
 and restart), recreate-live (both shapes) and refuse.
 
-## What the ci-filters job holds every filter and every workflow file to
+## The four checks the ci-filters job runs
 
 Runs four workflow and repository checks as Bazel targets of the `ci-filters/ci-filters` unit
 (`.github/workflows/ci-job-ci-filters.yaml`):

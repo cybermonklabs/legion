@@ -165,8 +165,8 @@ jobs:
       # and 3 workflow_dispatch ci.yaml runs over ten hours (16 runs whose jobs GitHub would not
       # list are left out). The step times are from
       # `gh api repos/cybermonklabs/legion/actions/runs/<run>/jobs`, and the slot waits are from each
-      # job's log (`gh run view <run> --log --job <job>`). The older record's jobs, and job
-      # 142852885786 of the newer one, ran no step "Build natsd and the listener the Envoy stacks
+      # job's log (`gh run view <run> --log --job <job>`). The older record's jobs, and one job of
+      # the newer one, ran no step "Build natsd and the listener the Envoy stacks
       # start", so each start adds that step's slowest time on record, 2 s. The steps after the
       # pool's wait step, which ran too once it
       # had failed (the two uploads, the ci-ok report and the post steps), took at most 7 s in the
@@ -197,7 +197,7 @@ jobs:
       # test:stall:session's --timeout is its one guard: six times the worst reading of a row it
       # runs, 63 435 ms, is 380.6 s, rounded up to 390 s. The room is 1 200 s less 191.5 s from the
       # job's start to this suite's at its slowest (its step's start, 191 s, and 0.5 s waiting for a
-      # slot, in job 141089490204 of pull-request run 46178353077), less the link step's 2 s, less
+      # slot, in a pull-request run), less the link step's 2 s, less
       # 7 s: 999.5 s, more than the guard. Each row and hook, at its worst reading, ends before its
       # waits' deadline, 390 s less 19.5 s: 370.5 s.
       # Readings: the file's three rows, 20 of 20, the slowest row of a run 63 435 ms, most of it the

@@ -943,7 +943,7 @@ jobs:
       job: envoy-refill
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#what-the-ci-filters-job-holds-every-filter-and-every-workflow-file-to
+  # why: .github/ci-notes/ci.md#the-four-checks-the-ci-filters-job-runs
   ci-filters:
     needs: changes
     if: needs.changes.outputs.ci_filters == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')

@@ -45,11 +45,11 @@ name: CI job daemon-go
 #     both, PgBouncer in daemon-go-legs, and PostgreSQL 16 in leg 2 of daemon-go-legs, which runs
 #     the one test that starts it;
 #   * the user-namespace sysctl internal/launcher's role-namespace tests and its tests of a
-#     process of another mount namespace (requireUserNamespaces) need, in daemon-go-race-legs,
+#     process of another mount namespace (requireUserNamespaces) need, in daemon-go-race-rest,
 #     which runs them;
-#   * PostgreSQL 18 and its pgvector, from apt.postgresql.org, in leg 4 of daemon-go-race-legs, the
-#     leg that runs internal/launcher's TestPGDisk tests, each of which serves a cluster of its own
-#     from that server with the worker image's legion-testpg;
+#   * PostgreSQL 18 and its pgvector, from apt.postgresql.org, in daemon-go-race-rest, which runs
+#     internal/launcher's TestPGDisk tests, each of which serves a cluster of its own from that
+#     server with the worker image's legion-testpg;
 #   * setup-go and the go-daemon cache restore in both, this module's build cache. The `test`
 #     job keeps a setup-go of its own — its held-port and build-tag-lister steps still run go —
 #     but no restore: the entry holds what compiling packages/daemon leaves behind, and those
@@ -151,7 +151,7 @@ jobs:
       # The number of seeds falls rather than each seed's depth: a seed that stops early stops
       # reaching the states the property is about. internal/daemon's property count, which
       # follows the lane the same way, is daemon-go-race's.
-      LEGION_RUN_FUZZ_ITERS: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true' && '2000' || '' }}
+      LEGION_RUN_FUZZ_ITERS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '2000' || '' }}
       BAZEL_UNIT: daemon-go/legs[3]
       BAZEL_TARGETS: >-
         //packages/daemon/...
@@ -269,17 +269,15 @@ jobs:
           job-status: ${{ job.status }}
 
   # The race unit's legs, each over its share of the unit's reached targets, beside the plain
-  # legs. Three of them run a group of internal/daemon's tests each (its test_groups.bzl, one
-  # go_test_part a group): that package alone took 616 s on this runner where the four
-  # other packages took 290 s together, and its tests wait rather than compute (the step's CPU
-  # was 60.4% busy of four cores), so its legs are more test slots and not more cores.
+  # legs: three, each running a group of internal/daemon's tests (its test_groups.bzl, one
+  # go_test_part a group). That package alone took 616 s on this runner where the four
+  # other packages, which daemon-go-race-rest runs, took 290 s together, and its tests wait rather
+  # than compute (the step's CPU was 60.4% busy of four cores), so its legs are more test slots
+  # and not more cores.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs
   # Its setup is the plain legs', less what only the plain step and Stage 1 read: no uv
   # (internal/runtime/sandbox's), no LEGION_E2E_PG_DSN (Stage 1's) and no LEGION_RUN_FUZZ_ITERS
-  # (internal/classify's), and with what only internal/launcher's tests read: the user-namespace
-  # sysctl and, in leg 4, PostgreSQL 18 with pgvector. The comment
-  # on each step of daemon-go-legs' says why it is there; the ones below say what of the five
-  # packages reads it.
+  # (internal/classify's). The comment on each step of daemon-go-legs' says why it is there.
   daemon-go-race-legs:
     name: daemon-go-race (daemon ${{ matrix.leg }})
     if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null
@@ -291,13 +289,9 @@ jobs:
     # A step's worst case is its largest measured green duration plus its own -timeout, as
     # daemon-go's says: over the same 158 green daemon-go jobs, the setup's 1.7 min
     # at most, then the Postgres ceiling step's 19 s (its cold build of the connections command
-    # and, before the service took its settings on its command line, the service's restart, as
-    # envoy-go-race's job 137890840698 took them), then, in leg 4 alone, the PostgreSQL 18
-    # install's own timeout-minutes of 5, then the race step's 36.3 and its 30 minutes, then the
-    # connections report's own minute. That is under 75 minutes, and 75 is the limit. Leg 4's
-    # race step also runs the TestPGDisk tests that install lets run: in job 141467141200 of run
-    # 46299134442, internal/launcher took 195.9 s under the race detector with them, far below the
-    # race step's 36.3 minutes.
+    # and, before the service took its settings on its command line, the service's restart),
+    # then the race step's 36.3 and its 30 minutes, then the connections report's own minute.
+    # That is under 75 minutes, and 75 is the limit.
     timeout-minutes: 75
     services:
       postgres:
@@ -328,7 +322,7 @@ jobs:
       # does and for the same reason: a pull-request run takes 8 seeds, every other lane the
       # empty string, which keptPropertyEnv treats as unset, so the full count lives in the Go
       # source alone and the queue still runs it.
-      LEGION_KEPT_PROPERTY_RUNS: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true' && '8' || '' }}
+      LEGION_KEPT_PROPERTY_RUNS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '8' || '' }}
       BAZEL_UNIT: daemon-go/race-daemon[3]
       BAZEL_TARGETS: >-
         //packages/daemon/internal/daemon:daemon_group1_test
@@ -506,7 +500,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      LEGION_KEPT_PROPERTY_RUNS: ${{ fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true' && '8' || '' }}
+      LEGION_KEPT_PROPERTY_RUNS: ${{ (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request == 'true') && '8' || '' }}
       BAZEL_UNIT: daemon-go/race
       BAZEL_TARGETS: >-
         //packages/daemon/internal/intake:intake_test

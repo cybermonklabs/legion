@@ -1774,7 +1774,7 @@ Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` (`.github/wo
 The wrapper runs the binary unchanged and exits as it did, and writes one JSON row for each `rules_go` test executable.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
-`go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
+The `coverage` command reads only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.
 
 A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
 Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.

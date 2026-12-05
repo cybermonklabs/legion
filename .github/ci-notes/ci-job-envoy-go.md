@@ -30,14 +30,14 @@ pair in step:
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
   ask nothing of it, and `TestTheWebFixtureFindsItsFilesFromAnyDirectory` stats that same file;
   envoy-go-build runs both as a `go_test_part`, the first with `--check`;
-- the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which envoy-go-skips' count
-  step runs in the same build and environment
+- the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which envoy-go-skips runs as
+  targets of its skips unit, in one build and environment, and whose `test.log` its count step reads
   ([What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
 ## Why the unit leg samples its Postgres connections
 
-“Unit test envoy Go package” runs each leg's packages in one `go test`, with several test binaries using the same Postgres service at once.
+“Unit test envoy Go package” runs each leg's targets in one `bazel test`, with several test binaries using the same Postgres service at once.
 Some binaries also run tests in parallel, with a database and connection pools for each test.
 “Sample the service's connections while the unit tests run” counts the Postgres service's client connections every 2 s.
 “Report the service's peak connections” prints the peak against `max_connections`, so a rise in concurrent connections can show up before Postgres refuses a connection with error `53300`.
@@ -52,7 +52,7 @@ fake, the in-process AWS store and a memory secrets file (`onEachStore`), and th
 a broker whose settings name each store, each row that runs the command reading the injection line
 that names its store's kind (`source.withSettings`), all in `./cmd/cipher/`; and
 `GET /v1/settings` answering each store's own fields beside the Google exchange audience, in
-`./internal/cipher/api/`. The step runs only those tests in only those two packages and counts the
+`./internal/cipher/api/`. The two targets run only those tests, and the step counts the
 passes of each on every store the registry's files name, so a test whose half on one store was
 skipped or removed, or that lives in neither package, reads 0 there and fails, as the
 verification's check c8 requires.
@@ -60,7 +60,7 @@ verification's check c8 requires.
 ## What the database skip counter tests
 
 The unit legs and envoy-go-race-api use the same skip counter for the module's database-backed packages.
-“Test the database skip counter” runs `packages/envoy/scripts/database-skips.test.sh`.
+The skip counter job runs `packages/envoy/scripts/database-skips.test.sh` as the Bazel target `//packages/envoy/scripts:database_skips_test` of its skips unit.
 The harness plants a skipped test in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and
 ./internal/dispatch/api/ through a Go overlay and
 holds the counter to count it; holds it to database_skips=UNKNOWN with a variable unset
@@ -106,7 +106,7 @@ a revoke, a Reset, a person's removal, a changed answer and an unreachable broke
 Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
 the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
 internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
-internal/testnats in both (ci_job_reads.py's ENVOY_RACE_AND_PLAIN names the second) -
+internal/testnats in both -
 so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
 source at run time, and no test name is spelled here.
 Each assignment is a line of its own: under bash -e it carries the script's exit status, so an

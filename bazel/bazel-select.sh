@@ -18,10 +18,11 @@
 #       (the artifact event-fields): event_name, ref and sha, the merge group's base_sha and
 #       head_sha, the pull request's number, draft, base sha and label names, the
 #       workflow_dispatch inputs, and selects_as_pull_request. That is true on a pull_request
-#       event and on a dispatch whose as-pull-request-labels input names labels, and false on
-#       every other event: such a dispatch selects as a pull request with those labels
-#       (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request), and its pull_request
-#       field holds them, with no number and no base. This verb is the one reader of that input.
+#       event and on a dispatch that gives the as-pull-request-labels input a list of label names,
+#       `[]` among them, and false on every other event: such a dispatch selects as a pull request
+#       with those labels, none for `[]` (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request),
+#       and its pull_request field holds them, with no number and no base. This verb is the one
+#       reader of that input.
 #       It refuses an input that is no JSON array of label names, and one given beside every-job
 #       or two-builds-previous, on main, or on a ref that is no branch: each of those selects
 #       every job or the two-build job alone, which no pull request does. Where $GITHUB_OUTPUT is

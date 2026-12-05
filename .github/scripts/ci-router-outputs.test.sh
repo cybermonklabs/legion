@@ -1251,6 +1251,20 @@ check "lint runs the pull request's steps" \
 check "  which the plain dispatch does not" \
   "$(is "$(running "$(steps_of "$ci" lint "${plain_args[@]}")" | grep -c -e '^Build the quality report$' -e '^Check the daemon API contract' -e '^Check every shell file' || true)" 0)"
 
+echo "case: on a pull request whose changes job wrote no pull_request, lint still runs the pull request's steps"
+# A changes job that failed before it wrote pull_request: lint runs fail-open and reads the
+# event, as ci-ok's EVENT does. The tool evaluates every output of the changes job, which reads
+# the labels the event step writes, so the labels are given; lint's steps read none of them.
+printf 'labels=[]\n' > "$work/event-labels-only"
+unwritten=(--event pull_request --changes-result failure --step-outputs "event=$work/event-labels-only")
+check "the pull request's three steps run as on a pull request whose changes job succeeded" \
+  "$(is "$(steps_of "$ci" lint "${unwritten[@]}")" "$(steps_of "$ci" lint --event pull_request)")"
+broken=$(copy_with "$work/lint-no-event-term" ci-job-lint.yaml \
+  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || " \
+  "if: github.event_name == 'merge_group' || ")
+check "  and a step whose event term is gone skips there" \
+  "$(is "$(steps_of "$broken" lint "${unwritten[@]}" | grep -c '^Check the daemon API contract.*=false$' || true)" 1)"
+
 echo "case: the statement step says what decided each slow suite on such a dispatch"
 statement_of "$ci_yaml" workflow_dispatch --ref refs/heads/feature --input 'as-pull-request-labels=["lane:envoy_go"]'
 check "every line is its output" "$(is "$(lines_hold "$(outputs "${plain_args[@]}" --input 'as-pull-request-labels=["lane:envoy_go"]')")" "")"
@@ -1275,15 +1289,24 @@ done
 
 echo "case: no gate of ci.yaml or a workflow it calls reads the event's pull request or labels but through the changes job"
 # Every gate reads whether the run selects as a pull request from the changes job's event step
-# (its outputs, or the job's pull_request output), so the input reaches each one. Left out:
+# (its outputs, or the job's pull_request output), so the input reaches each one. A gate may also
+# read the event itself, as ci-ok's EVENT does, for a pull request whose changes job failed
+# before it wrote that output, but only in a condition that reads that output too. Left out:
 # concurrency, keyed on the pull request's number, which a dispatch has not got, and which a
 # dispatch of a branch keys on its ref instead.
-reads=$(python3 - "$repo" <<'PY'
+# gate_reads <root>: the conditions under <root> (each workflow it lacks read from the
+# repository's) that read the event's pull request or labels, as two lines: `bare:` those that do
+# not read the changes job's pull_request output, and `paired:` those that read the event's
+# pull_request beside it.
+gate_reads() {
+  python3 - "$1" "$repo" <<'PY'
 import re, sys, yaml
 from pathlib import Path
-root = Path(sys.argv[1])
+root, repo = Path(sys.argv[1]), Path(sys.argv[2])
 read = re.compile(r"github\.event_name\s*[!=]=\s*'pull_request'|github\.event\.pull_request\.labels", re.I)
-found, seen, todo = [], set(), [".github/workflows/ci.yaml"]
+labels = re.compile(r"github\.event\.pull_request\.labels", re.I)
+output = re.compile(r"outputs\.pull_request\s*==\s*'true'")
+bare, paired, seen, todo = [], [], set(), [".github/workflows/ci.yaml"]
 def walk(node, where):
     if isinstance(node, dict):
         for key, value in node.items():
@@ -1294,19 +1317,39 @@ def walk(node, where):
             named = value.get("id") or value.get("name") if isinstance(value, dict) else None
             walk(value, f"{where}[{named or index}]")
     elif isinstance(node, str) and read.search(node):
-        found.append(where)
+        (paired if output.search(node) and not labels.search(node) else bare).append(where)
 while todo:
     path = todo.pop()
     if path in seen:
         continue
     seen.add(path)
-    jobs = yaml.safe_load((root / path).read_text()).get("jobs") or {}
+    file = root / path if (root / path).is_file() else repo / path
+    jobs = yaml.safe_load(file.read_text()).get("jobs") or {}
     walk(jobs, f"{path}:jobs")
     todo += [str(job["uses"])[2:] for job in jobs.values() if str((job or {}).get("uses", "")).startswith("./")]
-print(" ".join(sorted(found)))
+print("bare:", " ".join(sorted(bare)))
+print("paired:", " ".join(sorted(paired)))
 PY
+}
+reads=$(gate_reads "$repo")
+contract_step="Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
+paired=(
+  ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-legs.env.LEGION_RUN_FUZZ_ITERS"
+  ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-race-legs.env.LEGION_KEPT_PROPERTY_RUNS"
+  ".github/workflows/ci-job-daemon-go.yaml:jobs.daemon-go-race-rest.env.LEGION_KEPT_PROPERTY_RUNS"
+  ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[Check every shell file the change adds or edits with ShellCheck at error severity].if"
+  ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[$contract_step].if"
+  ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[quality-build].if"
 )
-check "the one left is the base step's, which finds a dispatch's base as any dispatch's" \
-  "$(is "$reads" ".github/workflows/ci.yaml:jobs.changes.steps[base].if")"
+check "the one condition that reads the event alone is the base step's, which finds a dispatch's base as any dispatch's" \
+  "$(is "$(sed -n 's/^bare: //p' <<<"$reads")" ".github/workflows/ci.yaml:jobs.changes.steps[base].if")"
+check "  and the six that read the event's pull_request read the changes job's pull_request output beside it" \
+  "$(is "$(sed -n 's/^paired: //p' <<<"$reads")" "$(printf '%s\n' "${paired[@]}" | LC_ALL=C sort | paste -sd ' ')")"
+broken=$(copy_with "$work/event-term-alone" ci-job-lint.yaml \
+  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'" \
+  "if: github.event_name == 'merge_group' || github.event_name == 'pull_request'")
+check "a condition that reads the event's pull_request without that output fails the rule" \
+  "$(is "$(sed -n 's/^bare: //p' <<<"$(gate_reads "${broken%/.github/workflows/ci.yaml}")")" \
+    ".github/workflows/ci-job-lint.yaml:jobs.lint.steps[$contract_step].if .github/workflows/ci.yaml:jobs.changes.steps[base].if")"
 
 summary "ci.yaml's changes outputs turn on what the lane labels and a dispatch's ref name over the tool's answer, a dispatch naming as-pull-request-labels selects as that pull request and runs no slow suite the plain dispatch would not, the statement step says what decided each slow suite, the plan is measured against each diff's base, no Bazel step runs on a run that selects every job, the cancel key cancels only a branch's older dispatch, the two step gates run their steps, and the fail-open jobs' sub-jobs run on every leg when changes did not succeed"

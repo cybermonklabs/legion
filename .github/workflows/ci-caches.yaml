@@ -1040,8 +1040,9 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.bazel-units.outputs.platforms) }}
     runs-on: ${{ matrix.runner }}
-    # Cold --nobuild //... took 90 s in the W32f build Job; 30 leaves ample headroom for every
-    # configuration batch on a fresh runner.
+    # The leg builds nothing: it fetches the external repositories its platform's jobs need and
+    # analyses //... once for each configuration batch (--nobuild). 30 minutes is room for a cold
+    # fill's fetches on a fresh runner; no runner's time is measured for it.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

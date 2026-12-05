@@ -166,14 +166,11 @@ jobs:
       # (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request): this job also runs on
       # the bypass check's dispatched run at main's tip, where the change has already merged. The
       # condition reads the event and the changes job's pull_request output, never its selection.
-      # On a pull request whose changes job failed before it wrote that output, the output is
-      # empty, so this step and the ShellCheck step below, which reads it too, skip there; a
-      # merge group reads the event alone and runs both.
       # The check fetches its base from origin with git, one commit deep and
       # without blobs; the checkout keeps no credentials, so that fetch is anonymous, and the
       # step needs no token.
       - name: "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
-        if: github.event_name == 'merge_group' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'
+        if: github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true'
         env:
           DAEMON_API_CONTRACT_BASE: ${{ github.event_name == 'workflow_dispatch' && fromJSON(inputs.ci-ok-changes).outputs.base || '' }}
         run: |
@@ -371,7 +368,7 @@ jobs:
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
       # 4 GiB each, as many at once as the available memory holds and no more than the CPUs.
       - name: Check every shell file the change adds or edits with ShellCheck at error severity
-        if: ${{ !cancelled() && (github.event_name == 'merge_group' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
+        if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || fromJSON(inputs.ci-ok-changes).outputs.base }}
           IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
@@ -390,7 +387,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build
         name: Build the quality report
-        if: ${{ !cancelled() && fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true' && vars.QUALITY_REPORT != 'off' }}
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || fromJSON(inputs.ci-ok-changes).outputs.pull_request == 'true') && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         run: go -C tools/quality/cmd/quality build .
 
@@ -404,7 +401,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # The commit the changes job measured this run against: on a pull request the first
           # parent of its merge commit, the report's own default, and on a dispatch that selects as
-          # a pull request, whose head is no merge commit, the base that dispatch names.
+          # a pull request, whose head is no merge commit, the commit its migration-base input
+          # names, else the merge base of its branch with main (.github/scripts/edited-migrations-base.sh).
           BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
         run: tools/quality/cmd/quality/quality report ${BASE:+--base "$BASE"} --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
 

@@ -24,8 +24,8 @@ on:
 jobs:
   claude-envoy:
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget
-    timeout-minutes: 12 # 445 s + 60 s for Zsh = 505 s < 720 s; Bazel's own Bun install has no step here.
+    # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
+    timeout-minutes: 12 # 373 s, the slower of two runs that restored no Bazel cache, < 720 s
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: claude-envoy/claude-envoy

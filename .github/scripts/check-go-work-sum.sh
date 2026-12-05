@@ -4,8 +4,8 @@
 # does not hold the versions the workspace resolves.
 #
 # Why the checksums: the worker image's go mod download (the go-modules stage of
-# packages/daemon/docker/worker.Dockerfile) died on 2026-11-24 after 864 s on
-# `stream error INTERNAL_ERROR` asking sum.golang.org for two modules (job 138667218057).
+# packages/daemon/docker/worker.Dockerfile) once died after 864 s on `stream error INTERNAL_ERROR`
+# asking sum.golang.org for two modules.
 # A workspace download asks the checksum database only for a hash no committed file holds.
 # With every hash committed, the download needs only the module proxy.
 # This part does not cover downloads that do not read the root go.work.sum: go install
