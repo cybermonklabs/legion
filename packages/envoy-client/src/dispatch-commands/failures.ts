@@ -101,7 +101,7 @@ export function parentStatusConflictLines(
 }
 
 const CHILD_FLAGS =
-  "dispatch issue-update --status takes --unlink-children, which removes its open children from it, or, with a status other than done, --include-children, which moves the open issues under the issue with it. A person signed in at a browser closes them with it on the issue's page.";
+  "dispatch issue-update --status takes --unlink-children, which removes its open children from it, or --include-children, which moves the open issues under the issue with it.";
 
 const PARENT_FLAG =
   "dispatch issue-update --status takes --include-parent, which moves each issue above the issue that is not in work to in_progress.";

@@ -1086,9 +1086,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
 			// A positive Go duration below the bound on a search statement, whitespace at either
 			// end ignored, handed to the router, which passes it to the API's dependencies
-			// (routes.BuildAppContext), as the DISPATCH_LEGION_STATUS_SCOPE case reads it. Unset or
-			// empty, it is 0, no hedge. Any other value refuses the boot, naming the variable and
-			// the value.
+			// (routes.BuildAppContext). Unset or empty, it is 0, no hedge. Any other value refuses
+			// the boot, naming the variable and the value.
 			for value, want := range map[string]time.Duration{"": 0, " ": 0, "9s": 9 * time.Second, " 9s ": 9 * time.Second, "14.999s": 14999 * time.Millisecond, "1ms": time.Millisecond} {
 				boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value})
 				if boot.SearchHedgeAfter != want {
@@ -2555,33 +2554,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("%s with DISPATCH_SPEC_ROOTS=acme-1: exit %d, stdout %q, want exit 1 and a refusal naming DISPATCH_SPEC_ROOTS", backfill, code, stdout.String())
 				}
 			}
-		},
-		"DISPATCH_LEGION_STATUS_SCOPE": func(t *testing.T) {
-			// on turns the refusal on and is handed to the router, which passes it to the API's
-			// dependencies (routes.BuildAppContext). The router shows no dependencies, so the case
-			// checks the hand-off to it, as the DISPATCH_NATS_DISABLED case does. Unset and off
-			// leave it off. Any other value refuses the boot and names the value, so a misspelt on
-			// never leaves the refusal off in silence.
-			boot := resolveWith(t, map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": "on"})
-			if !boot.LegionStatusScope {
-				t.Error("DISPATCH_LEGION_STATUS_SCOPE=on: LegionStatusScope false")
-			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); !options.LegionStatusScope {
-				t.Error("DISPATCH_LEGION_STATUS_SCOPE=on: the router is handed LegionStatusScope = false, want true")
-			}
-			for name, overrides := range map[string]map[string]string{
-				"unset": {},
-				"off":   {"DISPATCH_LEGION_STATUS_SCOPE": "off"},
-			} {
-				boot := resolveWith(t, overrides)
-				if boot.LegionStatusScope {
-					t.Errorf("DISPATCH_LEGION_STATUS_SCOPE %s: LegionStatusScope true", name)
-				}
-				if options := appContextOptions(boot, routes.AppContextOptions{}); options.LegionStatusScope {
-					t.Errorf("DISPATCH_LEGION_STATUS_SCOPE %s: the router is handed LegionStatusScope = true, want false", name)
-				}
-			}
-			refusedWith(t, map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": "yes"}, `DISPATCH_LEGION_STATUS_SCOPE="yes"`)
 		},
 		"DISPATCH_PARENT_STATUS_RULE": func(t *testing.T) {
 			// Its reader: R25's fix at boot (api.RunParentStatusFixAtBoot), whose answer is the rule

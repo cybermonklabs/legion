@@ -18,9 +18,9 @@ package api
 // (mutatingRoutes, the set TestEveryMutatingRouteIsClassed reads), a placeholder nothing fills,
 // or a relation in neither edge family refuses to mount (register). The other direction is a
 // report rather than a refusal, since a write no tool in the catalogue performs is not an error:
-// most are work still to do, and the writes of the tools goingToolsLeftOut names, with the
-// document header's review route, which records a review as dispatch_review does, are kept out on
-// purpose. TestTheMutatingRoutesNoToolSpecNames names every one of them.
+// most are work still to do, and the writes of the tools goingToolsLeftOut names, dispatch_api
+// aside, with the document header's review route, which records a review as dispatch_review
+// does, are kept out on purpose. TestTheMutatingRoutesNoToolSpecNames names every one of them.
 //
 // Nothing here decides anything: the catalogue says what an action is and what it takes, and
 // GoingCaller performs one an agent already chose. The loop that chooses is not in this package.
@@ -98,6 +98,11 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
 	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
+	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
+	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
+	{"dispatch_reject_suggestion", "dispatch_reject_suggestion rejects a suggestion"},
+	{"dispatch_reopen_comment", "dispatch_reopen_comment reopens a thread"},
+	{"dispatch_api", "dispatch_api sends any /api/v1 route as written and names no one operation"},
 }
 
 // goingToolsLeftOutNames lists the tools goingToolsLeftOut names as a sentence does.

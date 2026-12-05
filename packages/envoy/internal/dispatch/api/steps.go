@@ -45,8 +45,8 @@ import (
 // holds the session the body names, which a bearer bound to a session cannot make another's (403
 // ACTOR_SESSION_MISMATCH); a credential that proves no session and acts for no person, such as
 // the shared agent token or a service account's, can name the session of the issue's project's
-// daemon and write, as the role-holders publish can while DISPATCH_LEGION_STATUS_SCOPE is off
-// (issue_role_holders.go). A credential that acts for a person cannot, a personal agent token
+// daemon and write, as the role-holders publish can (issue_role_holders.go). A credential that
+// acts for a person cannot, a personal agent token
 // among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
 // only while it holds legion-status. Like the design gates'
 // publish the writes append no issue event and notify nobody, since an event would feed the

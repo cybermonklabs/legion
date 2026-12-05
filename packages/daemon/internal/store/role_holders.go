@@ -82,8 +82,8 @@ func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session 
 // delete it, so the lane runs it again with the newer set as soon as that PUT ends; a PUT that
 // failed is retried on the row's backoff, and that run reads the newer set. So a role that changes
 // mid-publication reaches Dispatch one PUT later, not once that lease lapses and a sweep finds the
-// row; until it does, Dispatch refuses the session's writes as that role's
-// (DOCUMENT_WRITER_NOT_ARCHITECT for an architect's).
+// row; until it does, Dispatch reads the older set where it reads a role: the architect whose
+// new child of a P0 issue it takes without the p0 scope, and the role a result records.
 //
 // project is the caller's own project, its Dispatch key or its claim token's spelling. An issue
 // of another project is refused (claim.KeyOfProject): it writes nothing, and answers false and no

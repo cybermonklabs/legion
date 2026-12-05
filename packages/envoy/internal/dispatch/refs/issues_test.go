@@ -473,7 +473,7 @@ func TestIssuePriorityTermsReadNonePastTheDepthCap(t *testing.T) {
 
 // descendantText renders an IssueDescendant as a failure line prints it.
 func descendantText(row IssueDescendant) string {
-	return fmt.Sprintf("%s under %s, %s, depth %d, in %s", row.Key, row.Parent, row.Status, row.Depth, row.Project)
+	return fmt.Sprintf("%s under %s, %s, depth %d", row.Key, row.Parent, row.Status, row.Depth)
 }
 
 // IssueInheritingDescendantRows descends from an issue through the children with no priority of
@@ -481,7 +481,7 @@ func descendantText(row IssueDescendant) string {
 // that issue out too. Under ALPHA-1: ALPHA-2, its done child ALPHA-3, BETA-1 of another project
 // under ALPHA-2 and BETA-2 under that are in; ALPHA-4, with its own P2, ALPHA-5 under it, and
 // ALPHA-6, with its own P0 under BETA-1, are not. The rows come nearest first, by project and
-// number at one depth, each with its parent, status, depth and project. A descent that passed
+// number at one depth, each with its parent, status and depth. A descent that passed
 // below an own priority lists ALPHA-5, and one that kept the issue with its own lists ALPHA-4 and
 // ALPHA-6. On a chain of issueRepoCap+1 issues below its root, none with a priority, the descent
 // reaches the issue issueRepoCap links down and no deeper. A leaf and the empty key answer none.
@@ -522,10 +522,10 @@ func TestIssueInheritingDescendantRowsStopBelowAnOwnPriority(t *testing.T) {
 		got = append(got, descendantText(row))
 	}
 	want := []string{
-		"ALPHA-2 under ALPHA-1, todo, depth 1, in ALPHA",
-		"ALPHA-3 under ALPHA-2, done, depth 2, in ALPHA",
-		"BETA-1 under ALPHA-2, todo, depth 2, in BETA",
-		"BETA-2 under BETA-1, todo, depth 3, in BETA",
+		"ALPHA-2 under ALPHA-1, todo, depth 1",
+		"ALPHA-3 under ALPHA-2, done, depth 2",
+		"BETA-1 under ALPHA-2, todo, depth 2",
+		"BETA-2 under BETA-1, todo, depth 3",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the descendants of ALPHA-1 that take its priority are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

@@ -165,7 +165,7 @@ It asks `refuseNewChildP0WithoutScope` on the pool before the near-copy gate, an
 `writeIssue` calls `decidePatchP0` after it reads the issue under the owner's lock, before the other refusals that read the loaded issue.
 A close that names priority 0, clears the own priority or names a parent first checks the same rules on the pool (`refuseP0BeforeSettlement`).
 A refusal there leaves the issue's documents and asks unchanged.
-A close whose priorities move between that read and the owner's lock can settle the documents and is then refused under the lock, as a close `judgeSpecWriter` refuses can be.
+A close whose priorities move between that read and the owner's lock can settle the documents and is then refused under the lock.
 If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"` (`missingScopeError`).
 The refused write's transaction changes no issue field or event.
 The controller of the written issue's project can make work P0 without the `p0` scope.

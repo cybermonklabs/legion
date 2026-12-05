@@ -83,9 +83,8 @@ type Config struct {
 	// refused: an entry that names a project names its person, so no account entry's token that names
 	// a project is personless. An entry whose fixed session is legion-daemon:<its own project> is a
 	// Legion daemon's own: the token minted for its pods holds the OAuth scope legion-status too.
-	// Dispatch reads that scope (DISPATCH_LEGION_STATUS_SCOPE): where the setting is on, a write of a
-	// Legion issue's status needs it or the person scope, but for a status write of the architect of
-	// an issue above, which writes with its own broker token. No other token the exchange mints holds
+	// Dispatch reads that scope as the proof of the daemon's own token for its step records, its
+	// plans and its role-holder publications. No other token the exchange mints holds
 	// legion-status, whatever session it carries. The session is everything after the third "=", so it
 	// alone may carry one. A namespace's default account is refused, as is an account listed twice.
 	// Needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present. A

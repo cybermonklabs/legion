@@ -18,8 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text " +
 			"a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several " +
 			"places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a " +
-			"member a replace does not take, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
-			specWriterDocumentText("an edit of its spec or Verification document"),
+			"member a replace does not take, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.editArtifactV2,
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},
@@ -46,7 +45,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.TableRowsTooWide, Code: apicode.TableWidth},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
-			specWriterNotArchitectRefusal,
 		),
 	}
 })
