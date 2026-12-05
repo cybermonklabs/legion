@@ -4287,3 +4287,5 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})
 }
+
+// A comment for a CI timing probe; it changes no behavior (do not merge).
