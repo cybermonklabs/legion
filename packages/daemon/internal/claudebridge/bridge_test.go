@@ -264,6 +264,11 @@ func fakeClaude() int {
 			replay(record, file)
 			continue
 		}
+		// Claude Code 2.1.310 wraps a UUID-bearing user input in a command lifecycle too.
+		if msg.UUID != "" {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+		}
 		emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
 		if name, ok := strings.CutPrefix(body, "held "); ok {
 			released(name)
@@ -348,6 +353,9 @@ func fakeClaude() int {
 			assistant(text("done"))
 		}
 		result("success", false)
+		if msg.UUID != "" {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "completed"})
+		}
 	}
 }
 

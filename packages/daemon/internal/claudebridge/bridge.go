@@ -658,7 +658,17 @@ func httpStatusOf(raw json.RawMessage) int {
 // (writeUser), since the command runs on and writes its result whether or not Claude Code has
 // read that message first, and a block whose `completed` is lost costs the one init and the one
 // result its `started` owes and no line after them.
+//
+// Claude Code also emits this lifecycle for a user input carrying its own UUID. An id in taking
+// belongs to the bridge's step, not a separate command: its one result must end that step.
 func (b *bridge) commandLifecycle(command, state string) {
+	if state == "started" && command != "" {
+		for _, delivery := range b.taking {
+			if delivery.uuid == command {
+				return
+			}
+		}
+	}
 	switch {
 	case state == "started":
 		b.command, b.commandInit, b.commandResult = command, true, true

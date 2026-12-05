@@ -6,7 +6,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -76,16 +75,22 @@ func TestDispatchSendDoesNotSuppressOrInjectWhenNativeReconciliationFails(t *tes
 	}
 }
 
-func TestDispatchSendCarriesItsNativeUUIDThroughTheInbox(t *testing.T) {
+func TestDispatchSendNativeLifecycleRunsTheNextQueuedDelivery(t *testing.T) {
 	rig := newRig(t, "-p", "--resume", sessionID)
 	inbox := rig.dialInbox()
-	if err := json.NewEncoder(inbox.conn).Encode(InboxDelivery{ID: "envelope", UUID: dispatchUUID, Content: "say delivered"}); err != nil {
+	if err := json.NewEncoder(inbox.conn).Encode(InboxDelivery{ID: "first", UUID: dispatchUUID, Content: "wait first-result"}); err != nil {
 		t.Fatal(err)
 	}
-	if answer := inbox.answer(); !answer.OK {
-		t.Fatalf("native write was not acknowledged: %+v", answer)
+	rig.expect("agent_start", nil)
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "first", OK: true}) {
+		t.Fatalf("first native input: %+v", answer)
 	}
-	if !strings.Contains(rig.recorded(), `"uuid":"`+dispatchUUID+`"`) {
-		t.Fatal("the input did not carry the native UUID")
+	inbox.deliver("next", "say next delivery")
+	rig.logged("Envoy delivery next waits for the next step")
+	rig.release("first-result")
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "next", OK: true}) {
+		t.Fatalf("delivery after the native input: %+v", answer)
 	}
+	rig.expect("agent_end", nil)
+	rig.quiet()
 }
