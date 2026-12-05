@@ -697,9 +697,9 @@ func searchKindsAsked(set searchKinds) []string {
 // statement is read against what its backend ran before it (unboundedBecause).
 //
 // It holds that in one search of each shape a search takes: keywords only; keywords because no
-// embedder answered; meaning over every project; meaning over one project once the embeddings
-// project_key fill is done; meaning joined, for a filtered search; and a broadened run of a
-// keyword and of a meaning search, whose second statement is held to the same as its first.
+// embedder answered; meaning over every project; meaning over one project; meaning joined, for a
+// filtered search; and a broadened run of a keyword and of a meaning search, whose second
+// statement is held to the same as its first.
 //
 // And it holds that for every set of kinds. The scan tests above
 // (TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction and
