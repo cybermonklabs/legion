@@ -3,7 +3,12 @@
  * in IndexedDB so a reload does not lose them. One database for every document, one object store
  * of rows keyed `[artifactId, clientId, seq]`: each tab writes under its own document's client id,
  * so no tab overwrites another's rows, and `seq` counts that client's edits in the order it made
- * them. `pending-sync.ts` decides what is recorded and when a row is cleared.
+ * them. `pending-sync.ts` decides what is recorded and when a row is cleared. A row also names the
+ * count of the document's deletes its tab's connection carried when it wrote the row (`deletes`):
+ * the rows of a document that has been deleted since are not the document's to send, and
+ * `deleteStalePendingEdits` drops them before any row is restored. No index reads the member, so
+ * the store keeps the shape it was created with (version 1), and a row an earlier build wrote,
+ * which has none, reads as written at count 0.
  */
 
 const DATABASE = "dispatch-pending-edits";
@@ -18,6 +23,9 @@ interface PendingRow {
   update: Uint8Array;
   /** When the edit was recorded, in milliseconds since the epoch. */
   at: number;
+  /** The count of the document's deletes (`artifacts.delete_count`) the writing connection carried;
+   * absent for a row written by an earlier build, or under a server that answered no count. */
+  deletes?: number;
 }
 
 export interface RestoredEdit {
@@ -37,7 +45,10 @@ export interface PendingEdits {
   clear(seq: number): Promise<void>;
   /** Deletes this client's rows at `seq` and below. */
   clearThrough(seq: number): Promise<void>;
-  /** Every row this document holds, from any client, in IndexedDB key order. */
+  /** The rows this document holds, from any client, in IndexedDB key order, that were written at
+   * this store's own count of the document's deletes: rows written at a lower count are deleted in
+   * the transaction that reads them, and rows written at a higher one are left to the tab that
+   * wrote them; neither is returned. */
   restoreRows(): Promise<readonly RestoredEdit[]>;
   /** Deletes exactly the rows `keys` names. */
   drop(keys: readonly PendingKey[]): Promise<void>;
@@ -95,9 +106,16 @@ function openDatabase(): Promise<IDBDatabase | undefined> {
   return promise;
 }
 
+/**
+ * Opens the store of one document's rows for the tab whose Yjs client is `clientId`. Each row it
+ * records names `deleteCount`, the count of the document's deletes the tab's connection carries
+ * (`ConnectionCallbacks.deleteCount`), and names none when that is undefined. It holds every row
+ * it restores to that count too (`restoreRows`).
+ */
 export async function openPendingEdits(
   artifactId: string,
-  clientId: number
+  clientId: number,
+  deleteCount?: number
 ): Promise<PendingEdits | undefined> {
   const database = await openDatabase();
   if (database === undefined) {
@@ -123,7 +141,14 @@ export async function openPendingEdits(
   return {
     record(update) {
       seq += 1;
-      const row: PendingRow = { artifactId, at: Date.now(), clientId, seq, update };
+      const row: PendingRow = {
+        artifactId,
+        at: Date.now(),
+        clientId,
+        seq,
+        update,
+        ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
+      };
       return { seq, written: write((store) => store.add(row)) };
     },
     clear(at) {
@@ -135,9 +160,7 @@ export async function openPendingEdits(
       );
     },
     async restoreRows() {
-      const rows = (await settled(
-        database.transaction(STORE, "readonly").objectStore(STORE).getAll(documentRange(artifactId))
-      )) as PendingRow[];
+      const rows = await readCurrentRows(database, artifactId, deleteCount);
       return rows.map(
         (row): RestoredEdit => ({
           at: row.at,
@@ -164,16 +187,106 @@ export async function openPendingEdits(
   };
 }
 
-/** Deletes every row a document holds, from every client: the server said the document is gone. */
-export async function deletePendingEdits(artifactId: string): Promise<void> {
+/**
+ * Deletes the rows a document holds, from every client: every row where `through` is undefined,
+ * the server having said the document is gone or deleted and this page having read no count of
+ * its deletes (`dropPendingEdits` in `connection.ts`), and otherwise the rows written at a count
+ * of the document's deletes that is `through` or lower, the count this page last read. A row
+ * written at a higher count was written by a tab that read the document after a restore this
+ * page has not heard of, and is that tab's to send or to drop. A row that names no count, written
+ * by an earlier build, reads as count 0.
+ */
+export async function deletePendingEdits(artifactId: string, through?: number): Promise<void> {
   const database = await openDatabase();
   if (database === undefined) {
     return;
   }
   try {
     const transaction = database.transaction(STORE, "readwrite");
-    transaction.objectStore(STORE).delete(documentRange(artifactId));
+    const store = transaction.objectStore(STORE);
+    if (through === undefined) {
+      store.delete(documentRange(artifactId));
+    } else {
+      const request = store.openCursor(documentRange(artifactId));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (cursor === null) {
+          return;
+        }
+        if (((cursor.value as PendingRow).deletes ?? 0) <= through) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+    }
     await committed(transaction);
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * The rows a document holds, from every client, in key order, that were written at the count of
+ * the document's deletes `deleteCount`, the count a connection's fresh text read answered, and no
+ * others. A row written at a lower count is deleted in the same transaction that reads the rows,
+ * and is not returned: the document was deleted after such a row was written, so the row may hold
+ * what a person typed while it was deleted, and the restore that brought the document back would
+ * let a reload send it to a room. A row written at a higher count is left where it is and not
+ * returned: a tab that read the document after a restore this page has not heard of wrote it,
+ * against a document this page's socket does not carry the count of, and it is that tab's to send
+ * or to drop. A row that names no count, written by an earlier build, reads as count 0, so it is
+ * sent only where the document was never deleted. A count that is undefined, a server that
+ * answers none, leaves every row and returns them all. The rows a writable admission replays are
+ * read here, long after the sweep (`deleteStalePendingEdits`) ran when the connection opened, and
+ * they are every other tab's: a tab that is still open at a lower count, offline, can record a
+ * row after the sweep, and this rule is what keeps that row from the socket that carries the
+ * row's count.
+ */
+async function readCurrentRows(
+  database: IDBDatabase,
+  artifactId: string,
+  deleteCount: number | undefined
+): Promise<PendingRow[]> {
+  const transaction = database.transaction(STORE, "readwrite");
+  const current: PendingRow[] = [];
+  const request = transaction.objectStore(STORE).openCursor(documentRange(artifactId));
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (cursor === null) {
+      return;
+    }
+    const row = cursor.value as PendingRow;
+    const written = row.deletes ?? 0;
+    if (deleteCount === undefined || written === deleteCount) {
+      current.push(row);
+    } else if (written < deleteCount) {
+      cursor.delete();
+    }
+    cursor.continue();
+  };
+  await committed(transaction);
+  return current;
+}
+
+/**
+ * Deletes every row a document holds, from every client, that was written at a lower count of the
+ * document's deletes than `deleteCount`, the count its fresh text read answered (`readCurrentRows`
+ * says why). A count that is undefined or 0 drops nothing. The connection runs it before its store
+ * opens, so the store's first count of the rows it holds is of the rows that stand.
+ */
+export async function deleteStalePendingEdits(
+  artifactId: string,
+  deleteCount: number | undefined
+): Promise<void> {
+  if (deleteCount === undefined || deleteCount <= 0) {
+    return;
+  }
+  const database = await openDatabase();
+  if (database === undefined) {
+    return;
+  }
+  try {
+    await readCurrentRows(database, artifactId, deleteCount);
   } finally {
     database.close();
   }

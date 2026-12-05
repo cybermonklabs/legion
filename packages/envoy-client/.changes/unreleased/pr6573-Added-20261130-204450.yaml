@@ -1,0 +1,5 @@
+kind: Added
+body: '`dispatch artifact-delete` and `dispatch artifact-restore` delete and restore a document of an issue (`--issue`) or a project (`--project`), named by its id, slug or filename (`--artifact`), a deleted one too. A second delete prints who deleted the document and when, and exits 0. `dispatch doc-read` and every other command that names a deleted document exit non-zero with `ARTIFACT_DELETED` and the words of the refusal.'
+time: 2026-11-30T20:44:50.994226055Z
+custom:
+    Issue: pr6573

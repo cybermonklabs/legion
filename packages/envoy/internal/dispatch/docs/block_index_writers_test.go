@@ -568,11 +568,13 @@ var indexPasses = map[string]string{
 	// The one writer of an ask's answer state, queued (asks.Settled.Queue): the answer on the
 	// ask's node, then its row, from the transition its caller names; and each site that appends
 	// what a transition held under the event it appended after it (graphstore.QueueCaused).
-	"asks/settle.go#Queue":                             "the transition its caller names",
-	"api/ask_transitions.go#closeAskTx":                "the transition the answer, resolve or decline request makes and the event it appended",
-	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx": "the asks an issue's close withdraws and the events it appended",
-	"api/issue_ask_lifecycle.go#recordRestoredAsksTx":  "the asks an issue's reopen restores and the events it appended",
-	"docs/approval_carry.go#answerApprovalAsk":         "the approval the carry answers and the event it appended",
+	"asks/settle.go#Queue":                              "the transition its caller names",
+	"api/ask_transitions.go#closeAskTx":                 "the transition the answer, resolve or decline request makes and the event it appended",
+	"api/issue_ask_lifecycle.go#queueRestoredAskEvents": "the asks an issue's reopen or a document's restore restores and the events it appended",
+	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":  "the asks an issue's close withdraws and the events it appended",
+	"api/issue_ask_lifecycle.go#restoreDocumentAsks":    "the asks a closed issue's document restore rewrites to withdrawn and the events it appended",
+	"api/issue_ask_lifecycle.go#withdrawDocumentAsks":   "the asks a document's delete withdraws and the events it appended",
+	"docs/approval_carry.go#answerApprovalAsk":          "the approval the carry answers and the event it appended",
 	// A settlement states on each ask node the readability of its block that the reconciliation
 	// read, through the writer of that value (asks.PlanInvalidReasons): the reason a block fails
 	// the strict read for, as the node's `invalid` value, and that value's retraction once the
@@ -603,9 +605,6 @@ var indexPasses = map[string]string{
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
-	// The removal of an untouched document states its node gone before its row goes, caused by
-	// the artifact.removed event it appends.
-	"api/artifact_removal.go#removeArtifact": "the document the request removes and the event it appended",
 	// The block index's cause: what a version's index pass stated, appended under the event
 	// that recorded the version once it is appended (graphstore.QueueCaused), which reads no
 	// projection and mends nothing.
@@ -667,8 +666,9 @@ var indexPasses = map[string]string{
 	// gone at an issue's address that no artifacts row stands behind (graphcensus'
 	// OrphanedDocumentNodes), which it locks and reads again to find it still so under that lock.
 	// The artifact.removed event naming the address is only the cause it states the node gone
-	// under, and the sentinel where there is none, as this build's removal does. It reads no
-	// projected table, and the store only to state the store's own next fact, so it is no repair.
+	// under, and the sentinel where there is none, as a release whose removal states the node gone
+	// states it. It reads no projected table, and the store only to state the store's own next
+	// fact, so it is no repair.
 	"graphcensus/orphans.go#StateOrphanedGone": "each document node not gone at an issue's address that no artifacts row stands behind, the store's row of that node, and the artifact.removed event naming the address as its cause",
 	"graphstore/arms.go#nodeArm":               "the nodes its caller states",
 	"graphstore/arms.go#claimArms":             "the claims its caller states",

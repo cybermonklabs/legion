@@ -1,5 +1,6 @@
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
+import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import type { Awareness } from "y-protocols/awareness";
 import type { Doc } from "yjs";
 
@@ -78,12 +79,31 @@ export interface ConnectionCallbacks {
   schemaVersion: number;
   /** R, the highest `since` among the elements that editor may create (`schemaCreatable`). */
   schemaCreatable: number;
+  /**
+   * How many times the document had been deleted when the admission's read of its text answered
+   * (`ArtifactText.delete_count`), sent with every socket this connection opens, so the server
+   * refuses a socket whose count is below the document's: the document was deleted after this
+   * page read it, and what the page holds of it, or kept of it in IndexedDB, is not the
+   * document's to store. `undefined` when that answer carried none, a server of the build
+   * before; the socket then sends none and the server admits it as before.
+   */
+  deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
   /**
    * Fires when the server refuses the socket because the stored document is outside the Proof
    * schema. The connection has stopped reconnecting; a fresh read decides what comes next.
    */
   onOutsideSchema(): void;
+  /**
+   * Fires when the server closes the socket with `DOCUMENT_DELETED_CLOSE_CODE`: the document was
+   * deleted after this connection's read of it, or the socket joined a room that did not hold the
+   * document that read answered. The connection has stopped reconnecting, since the provider would
+   * send the same count, and the same copy of the document, again; the host drops the connection
+   * and its copy and reads the document again, which opens a new connection with the count of that
+   * read. That connection's sweep drops the edits the browser kept at a lower count
+   * (`deleteStalePendingEdits`), and no other.
+   */
+  onDeletedSinceOpened(): void;
   onStatus(state: ConnectionState): void;
   /** Reports browser-held edits as IndexedDB changes or this admission's restore completes. */
   onPending(state: PendingState): void;
@@ -113,6 +133,48 @@ export function wsUrl(artifactId: string): string {
   return `${protocol}//${window.location.host}/ws/doc/${encodeURIComponent(artifactId)}`;
 }
 
+/**
+ * Deletes the edits this browser keeps of the document `artifactId`, every tab's
+ * (`deletePendingEdits`), once the page has learned from the server that the document is gone or
+ * deleted: every row where `through` is undefined, and otherwise the rows written at a count of
+ * the document's deletes that is `through` or lower, the count this page last read. A deleted
+ * document's room refuses every update it is sent, so no row reaches the document while it stays
+ * deleted, and the document's restore brings it back as it stood at the delete. The first
+ * writable admission after that is a new editor with a client id of its own, to which every row
+ * an earlier editor left is another client's, and `pending-sync.ts` applies each such row to the
+ * document and sends it, so the room would store the keystrokes it refused while the document was
+ * deleted as a person's edits. A row at a higher count was written by a tab that read the
+ * document after a restore this page has not heard of, and that tab keeps it. The module loads
+ * behind the same boundary as the transport's, which imports it too.
+ */
+export async function dropPendingEdits(artifactId: string, through?: number): Promise<void> {
+  try {
+    const { deletePendingEdits } = await importWhenOnline(() => import("./pending-edits"));
+    await deletePendingEdits(artifactId, through);
+  } catch (error) {
+    console.error("Could not delete pending browser edits for a removed document", error);
+  }
+}
+
+/**
+ * The count of each document's deletes that this tab's editor last read with the document's text
+ * (`ArtifactText.delete_count`), by artifact id, which the editor records as its admission read
+ * answers (`ProofDocument`). It is what a read that finds the document deleted drops the kept
+ * edits through: the editor's own admission read, in any later mount, and the document's deleted
+ * page (`DeletedDocument`), which no read it learns the delete from tells a count.
+ */
+const readDeleteCounts = new Map<string, number>();
+
+/** Records `count` as the count of the document `artifactId`'s deletes this tab last read. */
+export function recordDeleteCount(artifactId: string, count: number): void {
+  readDeleteCounts.set(artifactId, count);
+}
+
+/** The count of the document `artifactId`'s deletes this tab last read, or undefined: none read. */
+export function lastReadDeleteCount(artifactId: string): number | undefined {
+  return readDeleteCounts.get(artifactId);
+}
+
 // Hocuspocus and Yjs load with the first document that connects, not with the issue route: the
 // same lazy boundary `createEditor` puts around the editor itself. The connect they resolve to is
 // synchronous, so a host has one place to react to the connection.
@@ -120,7 +182,7 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
   const [
     { HocuspocusProvider, HocuspocusProviderWebsocket },
     { Doc },
-    { openPendingEdits },
+    { deleteStalePendingEdits, openPendingEdits },
     { startPendingSync },
   ] = await importWhenOnline(() =>
     Promise.all([
@@ -171,13 +233,16 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
       }
     };
     // The server decides admission from these when it accepts the socket. A server that predates
-    // `schema_creatable` ignores that parameter.
+    // `schema_creatable` ignores that parameter, and one that predates `delete_count` ignores
+    // that one. The count is left out, not sent as a word, when the read that opened this
+    // connection answered none: the server then admits the socket as it did before the parameter.
     const websocket = new HocuspocusProviderWebsocket({
       WebSocketPolyfill,
       connect: false,
       parameters: {
         schema_creatable: callbacks.schemaCreatable,
         schema_version: callbacks.schemaVersion,
+        ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
       },
       url: wsUrl(artifactId),
     });
@@ -233,12 +298,17 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
         notifyAdmitted();
       },
       onClose: ({ event }) => {
-        // Hocuspocus answers every other close by reconnecting. This one is the server's decision
-        // about the stored document (`DOCUMENT_SCHEMA_CLOSE_CODE`), so the provider stops here and
-        // the host reads it again.
+        // Hocuspocus answers every other close by reconnecting. These two are the server's
+        // decisions, so the provider stops here and the host reads the document again: the
+        // stored document is outside the Proof schema (`DOCUMENT_SCHEMA_CLOSE_CODE`), or it was
+        // deleted after this connection's read of it (`DOCUMENT_DELETED_CLOSE_CODE`), whose
+        // count a reconnect would send again.
         if (event.code === DOCUMENT_SCHEMA_CLOSE_CODE) {
           provider.disconnect();
           callbacks.onOutsideSchema();
+        } else if (event.code === DOCUMENT_DELETED_CLOSE_CODE) {
+          provider.disconnect();
+          callbacks.onDeletedSinceOpened();
         }
       },
       onMessage: ({ event }) => {
@@ -271,7 +341,15 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
       doc,
       onChange: callbacks.onPending,
       remoteOrigin: provider,
-      store: openPendingEdits(artifactId, doc.clientID),
+      // The rows the browser kept of this document at a lower count of deletes than the read that
+      // opened this connection answered are dropped before the store opens, so no row is restored
+      // first: a tab that closed before the server's `DOCUMENT_DELETED_CLOSE_CODE` reached it
+      // left what its person typed while the document was deleted, and the restore that brought
+      // the document back would let this load send it. A drop that fails leaves no store, and
+      // the sync then restores nothing.
+      store: deleteStalePendingEdits(artifactId, callbacks.deleteCount).then(() =>
+        openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount)
+      ),
     });
     void websocket.connect();
     return {

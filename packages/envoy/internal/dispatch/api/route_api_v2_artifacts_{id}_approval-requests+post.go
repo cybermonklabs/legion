@@ -35,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, artifactNotDocumentRefusal,
+			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			valuePastBoundRefusal, noSettledVersionRefusal,
 			{Condition: apicode.ApprovalWaitsOnPerson, Code: apicode.ApprovalWaitsOnHuman},
 			{Condition: apicode.NotTheSpec, Code: apicode.NotSpecDocument},

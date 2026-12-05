@@ -124,13 +124,15 @@ func (s *server) lockedCommentForCorrection(
 }
 
 // lockOwnerOfComment reads the comment and locks its owner, answering whether that owner is
-// open.
+// open. A deleted project document is not refused here: resolving, reopening, editing, deleting
+// and delivering an existing comment write no document text, and accept/reject check the anchored
+// document's mark themselves.
 func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	unlockedComment, err := s.loadComment(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
-	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx))
+	_, open, err := ownerStatus(ctx, ownerOf(unlockedComment.IssueKey, unlockedComment.ArtifactID), lockedOwnerRead(tx), readsDeleted)
 	return open, err
 }
 
@@ -520,6 +522,17 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		if comment.Suggestion == nil {
 			writeError(w, r, apicode.InvalidSuggestion, "accept and reject require a suggestion")
 			return
+		}
+		// Both write the suggestion's document, so a document its delete marked refuses both,
+		// 410 ARTIFACT_DELETED, before the suggestion's own state is read: the decision is the
+		// document's to take once it is restored. The mark is read under the owner's lock
+		// lockedComment took, which the delete and the restore take too. A resolve writes no
+		// document text and stands.
+		if comment.Anchor != nil {
+			if _, err := loadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 		if comment.Suggestion.Accepted != nil {
 			writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")

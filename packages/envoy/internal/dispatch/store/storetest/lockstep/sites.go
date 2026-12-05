@@ -76,12 +76,6 @@ var storeWriteCallSites = map[string]string{
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	// The removal of an untouched document states its node gone, before its row goes, caused by
-	// the artifact.removed event it appends after the row (Write of the node the document's
-	// create would have written, for a document an earlier build made with none, then
-	// node write it holds for its cause (PlanUncaused, QueueNodes), then the event and the gone
-	// statement in one batch, appendCausingEvent).
-	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The seed's comments, with their author's person node and each comment's authored_by
 	// tuple, which its one batch write states as a seeded database's own writer, the session
 	// nodes of the followers its ask batch copies, and its issues', asks' and messages' nodes,
@@ -115,8 +109,8 @@ var storeWriteCallSites = map[string]string{
 	// its driver holds the fill's steps.
 	"graphstore/scope.go#FillScopes": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The block-index tick's sweep of the documents a build before this one removed, which states
-	// each orphaned node gone as this build's removal does: the issue's owner lock, then the
-	// node's row, then the state tuple, under the removal's own event.
+	// each orphaned node gone as a release whose removal states the node gone states it: the
+	// issue's owner lock, then the node's row, then the state tuple, under the removal's own event.
 	"graphcensus/orphans.go#StateOrphanedGone": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
 	// graphstore's own writers that run another of them. QueueAuthored and QueueSessionRecorded
 	// are arms of one statement, and QueueReached is QueueSessionRecorded for an attempt that was
@@ -131,16 +125,19 @@ var storeWriteCallSites = map[string]string{
 	// node, appended under the event it is given or held for the caller's, and then writes the
 	// row; the catch-up of a follow another build recorded states it on the node. Each site that
 	// appends what a transition held under the event it appends after it, through QueueCaused:
-	// the answer, resolve and decline routes' transition, an issue's close and reopen, the
-	// approval carry's answer, and a settlement's retractions and restorations (appendEvents,
-	// above). The settlement states beside them the readability of each ask whose block it read,
-	// as that ask node's `invalid` value, through the writer of that value (PlanInvalidReasons),
-	// and the backfill of the boot step's first phase states the asks and the followers written
-	// before this release, each batch under its owners' locks first. The decisions step's catch-up
-	// drives Settle, under the ask's owner lock and then its row.
+	// the answer, resolve and decline routes' transition, an issue's close and reopen, a
+	// document's delete and restore, the approval carry's answer, and a settlement's retractions
+	// and restorations (appendEvents, above). The settlement states beside them the readability
+	// of each ask whose block it read, as that ask node's `invalid` value, through the writer of
+	// that value (PlanInvalidReasons), and the backfill of the boot step's first phase states the
+	// asks and the followers written before this release, each batch under its owners' locks
+	// first. The decisions step's catch-up drives Settle, under the ask's owner lock and then its
+	// row.
 	"api/ask_transitions.go#closeAskTx":                  "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#queueRestoredAskEvents":  "api#TestEveryAskTransitionTakesTheStoreLockOrder",
 	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":   "api#TestEveryAskTransitionTakesTheStoreLockOrder",
-	"api/issue_ask_lifecycle.go#recordRestoredAsksTx":    "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#restoreDocumentAsks":     "api#TestEveryAskTransitionTakesTheStoreLockOrder",
+	"api/issue_ask_lifecycle.go#withdrawDocumentAsks":    "api#TestEveryAskTransitionTakesTheStoreLockOrder",
 	"asks/followers.go#CatchUpFollower":                  "docs#TestTheDecisionsStepsWritersTakeTheStoreLockOrder",
 	"asks/invalid.go#PlanInvalidReasons":                 "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 	"asks/settle.go#Queue":                               "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",

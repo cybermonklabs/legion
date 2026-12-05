@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -19,6 +21,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
+import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { deletePendingEdits, openPendingEdits } from "./pending-edits";
@@ -108,7 +111,7 @@ test("ProofDocument repairs a document outside the schema by an upload under its
   }
 });
 
-test("ProofDocument removes locally saved edits only when its artifact is gone", async () => {
+test("ProofDocument removes locally saved edits when its artifact is gone", async () => {
   const stored = await openPendingEdits(artifact.id, 1);
   if (stored === undefined) {
     throw new Error("fake-indexeddb refused to open");
@@ -125,6 +128,42 @@ test("ProofDocument removes locally saved edits only when its artifact is gone",
     view.unmount();
   } finally {
     getArtifactText.mockRestore();
+  }
+});
+
+// A read the server answers `410 ARTIFACT_DELETED` is the page learning of a delete too: the
+// restore brings the document back as it stood at the delete, and the first editor after it would
+// send every saved row to its room. Another document's saved edits stay.
+test("ProofDocument removes locally saved edits when its artifact is deleted, and no other document's", async () => {
+  const document = { ...artifact, id: "artifact-410-drops-edits" };
+  const elsewhere = "artifact-410-keeps-edits";
+  for (const id of [document.id, elsewhere]) {
+    const stored = await openPendingEdits(id, 1);
+    if (stored === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    await stored.record(Uint8Array.of(0)).written;
+    stored.close();
+  }
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(410, {
+      code: "ARTIFACT_DELETED",
+      error: "artifact spec.md was deleted by user bob",
+    })
+  );
+  try {
+    const { view } = renderProofDocument({ document });
+    await screen.findByText(
+      "This document could not load: artifact spec.md was deleted by user bob"
+    );
+    await waitFor(async () => expect(await pendingEditCount(document.id)).toBe(0));
+    expect(await pendingEditCount(elsewhere)).toBe(1);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    // The process keeps one IndexedDB, where a rerun of this file would count these rows again.
+    await deletePendingEdits(document.id);
+    await deletePendingEdits(elsewhere);
   }
 });
 
@@ -148,6 +187,117 @@ test("ProofDocument keeps locally saved edits when another 404 blocks admission"
     getArtifactText.mockRestore();
     // The edit this row kept stays in the process's one IndexedDB, where a rerun of this file
     // would count it beside its own.
+    await deletePendingEdits(document.id);
+  }
+});
+
+// The page learns that a document was deleted by drawing its deleted page where its editor was,
+// as the issue's and the project's document addresses do (`DeletedDocumentRoute`). The editor's
+// live document goes with the editor, and the saved edits of the document written at the count of
+// its deletes that the editor read, or lower, go too: the restore brings it back as it stood at
+// the delete, and the first editor after it would send them to its room. A row written at a higher
+// count is a tab's that read the document after a restore this tab has not heard of, and stays
+// with that tab. Another document's saved edits stay.
+test("a document's deleted page drops its live state and the saved edits of it through the count its editor read, and no other document's", async () => {
+  const document = { ...artifact, id: "artifact-deleted-drops-edits" };
+  const elsewhere = "artifact-deleted-keeps-edits";
+  for (const [id, client, count] of [
+    [document.id, 1, 0],
+    [document.id, 2, 1],
+    [document.id, 3, 2],
+    [elsewhere, 1, undefined],
+  ] as const) {
+    const stored = await openPendingEdits(id, client, count);
+    if (stored === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    await stored.record(Uint8Array.of(0)).written;
+    stored.close();
+  }
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(textAnswered(1));
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const queryClient = createQueryClient();
+  try {
+    const { connections, view } = renderProofDocument({ document, queryClient });
+    await waitFor(() => expect(connections).toHaveLength(1));
+
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DeletedDocument
+            artifact={{
+              ...document,
+              deleted_at: "2026-11-30T10:00:00Z",
+              deleted_by: { id: "bob", kind: "user" },
+            }}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId("deleted-document")).not.toBeNull();
+    expect(connections[0]?.destroyed).toBe(true);
+    await waitFor(async () => expect(await pendingEditCount(document.id)).toBe(1));
+    const higher = await openPendingEdits(document.id, 9, 2);
+    if (higher === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    try {
+      expect((await higher.restoreRows()).map((row) => row.key[1])).toEqual([3]);
+    } finally {
+      higher.close();
+    }
+    expect(await pendingEditCount(elsewhere)).toBe(1);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    listAgents.mockRestore();
+    // The process keeps one IndexedDB, where a rerun of this file would count these rows again.
+    await deletePendingEdits(document.id);
+    await deletePendingEdits(elsewhere);
+  }
+});
+
+// A tab that has read no count of the document's deletes, here one whose editor never read the
+// document, cannot tell a row written before the delete from one a tab wrote after a restore, and
+// its deleted page drops every saved edit of the document.
+test("a document's deleted page in a tab that has read no count of its deletes drops every saved edit of it", async () => {
+  const document = { ...artifact, id: "artifact-deleted-unread-drops-edits" };
+  for (const [client, count] of [
+    [1, undefined],
+    [2, 1],
+    [3, 4],
+  ] as const) {
+    const stored = await openPendingEdits(document.id, client, count);
+    if (stored === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    await stored.record(Uint8Array.of(0)).written;
+    stored.close();
+  }
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const queryClient = createQueryClient();
+  try {
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DeletedDocument
+            artifact={{
+              ...document,
+              deleted_at: "2026-11-30T10:00:00Z",
+              deleted_by: { id: "bob", kind: "user" },
+            }}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId("deleted-document")).not.toBeNull();
+    await waitFor(async () => expect(await pendingEditCount(document.id)).toBe(0));
+    view.unmount();
+  } finally {
+    listAgents.mockRestore();
+    // The process keeps one IndexedDB, where a rerun of this file would count these rows again.
     await deletePendingEdits(document.id);
   }
 });
@@ -359,6 +509,201 @@ test("ProofDocument starts the refusal backoff again once a socket syncs", async
     }
     act(() => fake.sync());
     expect(refuseHoldingTimers(refuse).delays).toEqual([0]);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The answer of the text read, whose `delete_count` the connection it admits sends. */
+function textAnswered(deleteCount: number | undefined): ArtifactText {
+  return {
+    delete_count: deleteCount,
+    markdown: "The live document",
+    token: "sha256:spec-text",
+    unsettled: true,
+    version: null,
+  };
+}
+
+// The text read that admits a document answers the document's count of deletes, and the
+// connection it opens sends that count with every socket, so the server closes a socket whose page
+// read the document before a delete. A read that answers none, as a server of the build before
+// does, leaves the connection sending none.
+test.each([
+  ["the count the read answered", 3, 3],
+  ["a count of 0, which is a count", 0, 0],
+  ["no count, as a server of the build before answers", undefined, undefined],
+] as const)("ProofDocument connects with %s", async (_name, answered, carried) => {
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(textAnswered(answered));
+  try {
+    const { callbacks, connections, view } = renderProofDocument();
+    await waitFor(() => expect(connections).toHaveLength(1));
+    expect(callbacks[0]?.deleteCount).toBe(carried);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
+// The server closed the socket because the document was deleted after this page read it, or
+// because the room it joined did not hold the document that read answered. The editor and its
+// connection go, and the admission reads the text again, whose answer carries the count the new
+// connection sends. The page drops no saved edit itself, the rows of a tab opened after the
+// restore, written at the count the next read answers, among them: the new connection's sweep
+// drops the rows written at a lower count than that read answered, and no other
+// (`deleteStalePendingEdits`).
+test("ProofDocument reads the document again when its socket is closed as opened before a delete, and leaves the saved edits to the next connection's sweep", async () => {
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+  ] as const) {
+    const stored = await openPendingEdits(artifact.id, client, count);
+    if (stored === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    await stored.record(Uint8Array.of(0)).written;
+    stored.close();
+  }
+  const getArtifactText = spyOn(api, "getArtifactText")
+    .mockResolvedValueOnce(textAnswered(0))
+    .mockResolvedValue(textAnswered(1));
+  try {
+    const { callbacks, connections, editors, sync, view } = renderProofDocument();
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(callbacks[0]?.deleteCount).toBe(0);
+    expect(await pendingEditCount(artifact.id)).toBe(2);
+
+    act(() => callbacks[0]?.onDeletedSinceOpened());
+
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(await pendingEditCount(artifact.id)).toBe(2);
+    expect(getArtifactText).toHaveBeenCalledTimes(2);
+    expect(connections[0]?.destroyed).toBe(true);
+    expect(editors[0]?.destroyed).toBe(true);
+    expect(connections[1]?.destroyed).toBe(false);
+    expect(callbacks[1]?.deleteCount).toBe(1);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    await deletePendingEdits(artifact.id);
+  }
+});
+
+// Nothing new is shown to the reader: the page reads again as it does after any other refusal,
+// and a read that finds the document still deleted draws what a reload would draw. It drops the
+// edits the browser kept at the count this page last read or lower, a row of a tab that read the
+// document at a higher count, after a restore this page has not heard of, staying with that tab.
+test("ProofDocument shows the deleted document's page and drops the saved edits through the count it last read when the read after a delete close finds it still deleted", async () => {
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+  ] as const) {
+    const stored = await openPendingEdits(artifact.id, client, count);
+    if (stored === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    await stored.record(Uint8Array.of(0)).written;
+    stored.close();
+  }
+  const getArtifactText = spyOn(api, "getArtifactText")
+    .mockResolvedValueOnce(textAnswered(0))
+    .mockRejectedValue(
+      new ApiError(410, {
+        code: "ARTIFACT_DELETED",
+        error: "artifact spec.md was deleted by user bob",
+      })
+    );
+  try {
+    const { callbacks, connections, editors, sync, view } = renderProofDocument();
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(await pendingEditCount(artifact.id)).toBe(2);
+
+    act(() => callbacks[0]?.onDeletedSinceOpened());
+
+    await screen.findByText(
+      "This document could not load: artifact spec.md was deleted by user bob"
+    );
+    await waitFor(async () => expect(await pendingEditCount(artifact.id)).toBe(1));
+    expect(connections).toHaveLength(1);
+    expect(connections[0]?.destroyed).toBe(true);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    await deletePendingEdits(artifact.id);
+  }
+});
+
+// The count a read that finds the document deleted drops the saved edits through is the one this
+// tab last read, not one its editor read in this mount: a page that read the document at a count,
+// left the editor and opens it again, its admission read answered `410`, drops the rows written at
+// that count or lower. A row at a higher count is a tab's that read the document after a restore
+// this tab has not heard of, and stays with that tab, which may not have sent it yet.
+test("ProofDocument drops the saved edits through the count this tab read in an earlier mount when its admission read finds the document deleted", async () => {
+  // A document of this row alone: the tab's record of the counts it read outlives each row.
+  const document = { ...artifact, id: "artifact-410-drops-through-tab-count" };
+  for (const [client, count] of [
+    [1, 0],
+    [2, 1],
+    [3, 2],
+  ] as const) {
+    const stored = await openPendingEdits(document.id, client, count);
+    if (stored === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    await stored.record(Uint8Array.of(0)).written;
+    stored.close();
+  }
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(textAnswered(1));
+  try {
+    const read = renderProofDocument({ document });
+    await waitFor(() => expect(read.connections).toHaveLength(1));
+    expect(read.callbacks[0]?.deleteCount).toBe(1);
+    read.view.unmount();
+    expect(await pendingEditCount(document.id)).toBe(3);
+
+    getArtifactText.mockRejectedValue(
+      new ApiError(410, {
+        code: "ARTIFACT_DELETED",
+        error: "artifact spec.md was deleted by user bob",
+      })
+    );
+    const { connections, view } = renderProofDocument({ document });
+    await screen.findByText(
+      "This document could not load: artifact spec.md was deleted by user bob"
+    );
+    await waitFor(async () => expect(await pendingEditCount(document.id)).toBe(1));
+    const higher = await openPendingEdits(document.id, 9, 2);
+    if (higher === undefined) {
+      throw new Error("fake-indexeddb refused to open");
+    }
+    try {
+      expect((await higher.restoreRows()).map((row) => row.key[1])).toEqual([3]);
+    } finally {
+      higher.close();
+    }
+    expect(connections).toHaveLength(0);
+    view.unmount();
+  } finally {
+    getArtifactText.mockRestore();
+    // The process keeps one IndexedDB, where a rerun of this file would count these rows again.
+    await deletePendingEdits(document.id);
+  }
+});
+
+// A close of this kind and a socket the server refuses as outside the schema end in one read of
+// the text, so one run of refusals counts both, and a server that keeps closing the sockets is
+// given up on after the same five tries.
+test("ProofDocument counts a delete close in the run of refusals it backs off by", async () => {
+  const { callbacks, connections, refuse, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    const deleted = refuseHoldingTimers(() => callbacks.at(-1)?.onDeletedSinceOpened());
+    expect(deleted.delays).toEqual([0]);
+    act(() => deleted.release());
+    await waitFor(() => expect(connections).toHaveLength(2));
+    expect(refuseHoldingTimers(refuse).delays).toEqual([1_000]);
   } finally {
     view.unmount();
   }

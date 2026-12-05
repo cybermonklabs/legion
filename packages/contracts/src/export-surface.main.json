@@ -212,6 +212,8 @@
     "DISPATCH_TOKEN_SCOPES": "constant",
     "DISPATCH_TOPIC_PREFIX": "constant",
     "DISPATCH_TYPED_BLOCK_ID_SPELLINGS": "constant",
+    "DOCUMENT_DELETED_CLOSE_CODE": "constant",
+    "DOCUMENT_DELETED_CLOSE_REASON": "constant",
     "DOCUMENT_SCHEMA_CLOSE_CODE": "constant",
     "DOCUMENT_SCHEMA_CLOSE_REASON": "constant",
     "DOC_EDIT_OPS": "constant",

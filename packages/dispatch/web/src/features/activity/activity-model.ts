@@ -1,4 +1,4 @@
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
 import { queuedWait } from "../conversation/delivery";
@@ -56,6 +56,14 @@ function describe(
   event: DispatchEvent,
   previousStatus: string | undefined
 ): string | SentencePart[] {
+  // The issue's events are read as this build's union with no check of the type (`getIssueEvents`
+  // in `api/client.ts`), so an event of a type a later build of Dispatch added reaches here too. It
+  // reads as its type, as the server wrote it; the switch below answers every type this build
+  // knows, and the compiler holds it to the union.
+  const type: string = event.type;
+  if (!isEventType(type)) {
+    return `recorded event ${type}`;
+  }
   switch (event.type) {
     case "project.created":
       return `created project ${event.payload.key}`;
@@ -139,6 +147,8 @@ function describe(
       return `renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `removed ${event.payload.artifact.name}`;
+    case "artifact.restored":
+      return `restored ${event.payload.artifact.name}`;
     case "artifact.version":
       return `saved ${event.payload.name} v${event.payload.version.number}`;
     case "artifact.human_edited":

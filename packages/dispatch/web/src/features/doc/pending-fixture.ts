@@ -47,8 +47,12 @@ export function closeStores(): void {
   }
 }
 
-export async function storeFor(artifact: string, clientId: number): Promise<PendingEdits> {
-  const store = await openPendingEdits(artifact, clientId);
+export async function storeFor(
+  artifact: string,
+  clientId: number,
+  deleteCount?: number
+): Promise<PendingEdits> {
+  const store = await openPendingEdits(artifact, clientId, deleteCount);
   if (store === undefined) {
     throw new Error("fake-indexeddb refused to open");
   }
@@ -63,16 +67,19 @@ export async function rowsOf(artifact: string): Promise<PendingKey[]> {
 
 /**
  * A browser of an earlier page load: it applied `server`, made each of `changes` in turn, and kept
- * each as a row of its own, as the edits of one page load are kept.
+ * each as a row of its own, as the edits of one page load are kept. The rows name `deleteCount`,
+ * the count of the document's deletes that page load's connection carried, and none when it is
+ * undefined.
  */
-export async function savedChanges(
+export async function savedChangesAt(
+  deleteCount: number | undefined,
   artifact: string,
   server: Y.Doc,
   ...changes: ((browser: Y.Doc) => void)[]
 ): Promise<{ key: PendingKey; update: Uint8Array }[]> {
   const browser = new Y.Doc();
   Y.applyUpdate(browser, Y.encodeStateAsUpdate(server));
-  const store = await storeFor(artifact, browser.clientID);
+  const store = await storeFor(artifact, browser.clientID, deleteCount);
   const saved: { key: PendingKey; update: Uint8Array }[] = [];
   for (const change of changes) {
     let update: Uint8Array | undefined;
@@ -92,13 +99,28 @@ export async function savedChanges(
   return saved;
 }
 
-/** A browser of an earlier page load: it applied `server`, typed `text`, and kept the edit. */
+/** `savedChangesAt` for a page load whose connection carried no count. */
+export function savedChanges(
+  artifact: string,
+  server: Y.Doc,
+  ...changes: ((browser: Y.Doc) => void)[]
+): Promise<{ key: PendingKey; update: Uint8Array }[]> {
+  return savedChangesAt(undefined, artifact, server, ...changes);
+}
+
+/**
+ * A browser of an earlier page load: it applied `server`, typed `text`, and kept the edit, at the
+ * count `deleteCount` of the document's deletes its connection carried, none when it is undefined.
+ */
 export async function savedEdit(
   artifact: string,
   server: Y.Doc,
-  text: string
+  text: string,
+  deleteCount?: number
 ): Promise<Uint8Array> {
-  const [saved] = await savedChanges(artifact, server, (browser) => typeInto(browser, text));
+  const [saved] = await savedChangesAt(deleteCount, artifact, server, (browser) =>
+    typeInto(browser, text)
+  );
   if (saved === undefined) {
     throw new Error("one change saves one row");
   }

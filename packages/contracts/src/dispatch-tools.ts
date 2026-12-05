@@ -1561,7 +1561,7 @@ export const dispatchToolSpecs = [
       "comment still reaches you directly; a mention whose receipt timed out can arrive twice, and the " +
       "second copy is the same comment); an agent's events and every other change on the issue still " +
       "need a subscription to it, except in an ask you follow: anyone else's answer, hand-back, " +
-      "resolution or edit of it (other than a quiet edit), and every reply there (new, edited, resolved " +
+      "resolution or edit of it (other than a quiet one), and every reply there (new, edited, resolved " +
       "or reopened), reach you " +
       "as its follower. Claiming is refused with 409 ISSUE_CLAIMED " +
       "when another session holds the issue and is still running; the refusal names that session, so talk to " +
@@ -2871,6 +2871,54 @@ export const dispatchToolSpecs = [
       message: `${ARTIFACT_OWNER_AND_SOURCE_RULE} ${ARTIFACT_CONTENT_NAME_RULE}`,
       refusal: (value) => artifactProblem(value) ?? ARTIFACT_OWNER_AND_SOURCE_RULE,
     },
+  },
+  {
+    name: "dispatch_artifact_delete",
+    example: { issue: "DSP-1", artifact: "design.md" },
+    description:
+      "Delete a document of an issue or of a project, on an open or a closed issue, written in or not. " +
+      "Dispatch keeps every row of it - its versions, comments, asks, reviews, check results and links - and marks it deleted with who deleted it and when, " +
+      "and appends artifact.removed to the issue's history, or to a project document's own events. " +
+      "The delete withdraws each open block ask of the document and each open approval request of it; an answered ask stays answered. " +
+      "Every later read or write of the document, dispatch doc-read among them, is refused 410 ARTIFACT_DELETED, naming who deleted it and when, " +
+      "while its events, comments, asks, reviews, check results and links still read as for a live document; " +
+      "dispatch artifact-restore brings it back, and no upload can take its name or its slug until then. " +
+      "A second delete of a deleted document changes nothing and prints who deleted it and when. " +
+      "The issue's primary document and a document that plays a role, such as the issue's plan.md, are refused 409 ARTIFACT_NOT_DELETABLE, saying which; " +
+      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      OWNER_REFERENCE,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z
+        .string()
+        .describe(
+          "The document's artifact id, slug, or filename; a deleted one is found by each too."
+        ),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
+  },
+  {
+    name: "dispatch_artifact_restore",
+    example: { issue: "DSP-1", artifact: "design.md" },
+    description:
+      "Restore a deleted document of an issue or of a project, on an open or a closed issue, and print it. " +
+      "It reads again with every version, comment, ask, review, check result and link it kept: the asks its delete withdrew open again on an open issue, " +
+      "and on a closed issue stay withdrawn until the issue reopens. It appends artifact.restored to the issue's history, or to a project document's own events. " +
+      "A restore of a live document changes nothing and prints the document. " +
+      "Name the deleted document by its artifact id, slug, or filename, as before its delete. While it is deleted, reads of events, comments, asks, reviews, check results and links answer as for a live document. " +
+      "Other reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when. " +
+      "dispatch artifact-delete deletes one, and refuses the issue's primary document and a document that plays a role 409 ARTIFACT_NOT_DELETABLE; " +
+      "a file or an image is refused 400 ARTIFACT_KIND_MISMATCH. " +
+      OWNER_REFERENCE,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z.string().describe("The deleted document's artifact id, slug, or filename."),
+    }),
+    validation: documentOwnerValidation(true),
+    strict: true,
   },
   {
     name: "dispatch_read",

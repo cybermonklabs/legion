@@ -1286,8 +1286,11 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 
 // heldTree is the tree of the document where this server holds it, once a failed room's recovery
 // is done: the calling transaction's fork's when it has one (joinRead), else the resident room's,
-// as of one moment (liveTree). held is false where neither holds it. It is older than neither the
-// stored head, read after joinRead and before the room (readStoredHead), nor the room: a resident
+// as of one moment (liveTree). held is false where neither holds it, and a room that is resident
+// but stale - loaded before a delete the document has had since, or one that dropped an update
+// the gate refused - is not held: it is absent through the one door to a room (residentRoomAt),
+// and the stored document is what the read answers. It is older than neither the stored head,
+// read after joinRead and before the room (readStoredHeadAndDeletes), nor the room: a resident
 // room behind that head - another process stored an update its catch-up has not applied yet - is
 // read as the stored document merged with the updates only that room holds (storedWithUpdates),
 // which does not fail the room, sound and only behind; the read waits for no catch-up. The merge
@@ -1306,13 +1309,18 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.
 		tree, err := s.readForkTree(fork)
 		return tree.Node(), true, err
 	}
-	live := s.srv.GetDoc(artifactID)
-	if live == nil {
+	if s.srv.GetDoc(artifactID) == nil {
 		return nil, false, nil
 	}
-	head, err := s.readStoredHead(ctx, artifactID)
+	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
 		return nil, false, err
+	}
+	// A stale instance is absent here (residentRoomAt): the stored document is what the read
+	// answers then, as it does for a document no room holds.
+	live := s.residentRoomAt(artifactID, deletes)
+	if live == nil {
+		return nil, false, nil
 	}
 	if !s.roomHoldsHead(live, head) {
 		unstored, err := s.unstoredShare(artifactID, live)
@@ -1787,12 +1795,17 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 // write's read (forkLive), which would fix the document the batch applies to before that wait: the
 // write reads it once the check is done (applyLive), its precondition is checked there, and the
 // transaction re-derives the table marks on it (verifyTableAnchorSnapshots). A write that has read
-// the document already checks its fork.
+// the document already checks its fork. The room is asked for through the one door
+// (residentRoom): a stale instance is absent, and the stored document is what the check reads.
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork != nil || len(write.updates) > 0 {
 		return s.docTree(ctx, artifactID)
 	}
-	if live := s.srv.GetDoc(artifactID); live != nil {
+	live, err := s.residentRoom(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	if live != nil {
 		return s.liveTree(artifactID, live)
 	}
 	return s.storedTree(ctx, artifactID)
@@ -2409,7 +2422,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	// The head under the document's advisory lock, which this transaction holds from here to its
 	// end: every append, this process's own included, waits for it, so no room's cursor moves and
 	// the head stays where it is read until this transaction's own appends move it.
-	head, err := headUnderDocumentLock(ctx, tx, room)
+	head, deletes, err := headUnderDocumentLock(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2423,8 +2436,11 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	}
 	// fromStore is a version taken from the stored document, storing none of the room's updates:
 	// a comment's anchor on a closed issue (closedIssueCommentAnchor), decided before the room is
-	// read at all, since such a version reads none of it, and a room standing behind the durable
-	// head, which only that read can tell.
+	// read at all, since such a version reads none of it, a room standing behind the durable
+	// head, which only that read can tell, and a room whose instance dropped an update the gate
+	// refused (roomCursor.refusalDropped) or was loaded before a delete the document has had
+	// since, which the count read with the head tells (Service.closeStaleRoom, the core of the one
+	// door to a room): the state of either holds what the store never will.
 	fromStore, err := s.closedIssueCommentAnchor(ctx, tx, room)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2434,7 +2450,11 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if !fromStore {
 		var readErr error
 		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			if cursor := s.cursorOf(live); cursor != nil && cursor.heldThrough() != head {
+			if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
+				fromStore = true
+				return
+			}
+			if cursor := s.cursorOf(live); cursor != nil && (cursor.heldThrough() != head || cursor.droppedRefusal()) {
 				fromStore = true
 				return
 			}

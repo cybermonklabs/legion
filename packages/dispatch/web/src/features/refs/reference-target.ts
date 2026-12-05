@@ -13,9 +13,14 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
+import { ApiError, api, artifactVersionPath, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
+import {
+  issueCollaboratorsQuery,
+  issueQuery,
+  referenceTargetsQuery,
+  usersQuery,
+} from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -39,7 +44,7 @@ import {
   registeredTitle,
   useRegistryPolling,
 } from "./agent-registry";
-import { itemOfBlock } from "./block-reference";
+import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
@@ -160,9 +165,8 @@ export interface ReferenceTarget {
   /** What the target says, as its author wrote it (Markdown): a message's body, a document's
    *  text. `undefined` while loading or for a target with nothing to say. */
   readonly description: string | undefined;
-  /** The deletion of the comment or the issue message a reference names, or whose block it
-   *  names, once read; null for every other target and for a post nobody deleted. A deleted
-   *  post's body is cleared, so a card that drew `description` alone would say nothing at all. */
+  /** The deletion of the document, comment or issue message a reference names, whether it names
+   *  the whole record or a block of it. Null for other targets and for one nobody deleted. */
   readonly deleted: PostDeletion | null;
   /** When the author of that comment or issue message last replaced its body, once read; null
    *  for every other target and for a post nobody edited. */
@@ -364,11 +368,15 @@ export const blockQuery = (reference: string | undefined) =>
  *  reference graph share. Keyed by the source, so two texts of one source read it once. A text
  *  reads it to learn which document it belongs to, and draws its `#id`s from that document's own
  *  read (`useQuestionMap`). A source whose text belongs to no document answers 404, which leaves
- *  its `#id`s as plain text, so the read is not retried. Events keep it fresh (`EVENT_FRESH`,
+ *  its `#id`s as plain text, so the read is not retried. While the document a text belongs to is
+ *  deleted, the document's own read and the read of each of its sources answer
+ *  `410 ARTIFACT_DELETED`, which names no document. Events keep it fresh (`EVENT_FRESH`,
  *  `questionMapTargets` in `api/event-refresh.ts`): a change of project access reads every source's
- *  read again; a document's own read, which every text bound to it draws from, is read again by a
- *  version of the document and by an ask event of its block asks or of an ask its map holds; and
- *  the whole-cache refresh after a gap in the feed reads them all. */
+ *  read again; a document's delete and its restore read again its own read and each source's read
+ *  that names it, and the restore each source's read that holds no answer and was refused
+ *  `410 ARTIFACT_DELETED`; a document's own read, which every text bound to it draws from, is read
+ *  again by a version of the document and by an ask event of its block asks or of an ask its map
+ *  holds; and the whole-cache refresh after a gap in the feed reads them all. */
 export const questionsQuery = (source: TextSource | undefined) =>
   queryOptions({
     queryKey: ["references", "questions", source?.kind, source?.id] as const,
@@ -502,8 +510,11 @@ export interface ReferenceData {
   readonly roleKnown: boolean;
   /** Whether Dispatch answered that the target does not exist: the read of the record behind the
    *  reference answered 404 (a project with no architecture among them), or the read that lists
-   *  it came back without it - an issue's artifacts with neither the slug nor, for a document, the
-   *  name an artifact reference writes (`artifactAtAddress`), a project's architecture without the
+   *  it came back without it -
+   *  an issue's artifacts with neither the slug nor, for a document, the name an artifact
+   *  reference writes (`artifactAtAddress`), missing while the names read is out,
+   *  after it fails and when it answers the address gone, and not missing only once it answers the
+   *  document with the mark of a delete (`documentDeletion`), a project's architecture without the
    *  component, Dispatch's record of sessions without the session (one the registry lists, and
    *  one that ended, are both known), the registry without a session that holds the role and the
    *  record's issue's collaborators without it. False while loading and for any other failure, so
@@ -511,11 +522,15 @@ export interface ReferenceData {
    *  document editor reads the same answer (`document-references.tsx`, through
    *  `useReferenceTarget`), so a comment and the editor cannot disagree. */
   readonly missing: boolean;
-  /** The deletion of the comment or message a block reference's block belongs to: its graph
-   *  node's mark, or - where the read answers that the block is gone, which leaves no node -
-   *  the post's own read's, once read. Null for a block of a post that stands, of an ask or of a
-   *  document, and for every other target. */
+  /** The deletion of a block's document, comment or message: from its graph node, the
+   *  document's 410 refusal, or the post's own read after a 404. Null when no delete is known. */
   readonly blockDeletion: PostDeletion | null;
+  /** The delete of the whole document a document reference names: the mark the names read
+   *  answers for its address (`ReferenceTarget.deleted_at`, `deleted_by`), read only where the
+   *  summary that lists the document leaves it out (an issue's) or answers
+   *  `410 ARTIFACT_DELETED` (a project's), since neither carries a deleted document. Null for a
+   *  document that stands, while that read loads, and for every other target. */
+  readonly documentDeletion: PostDeletion | null;
   /** Whether Dispatch refused a read of the post the reference names: the read of an ask, a
    *  comment, a message or a block, or the read that resolves a short id, answered a 4xx - a
    *  record that does not exist, an id no record can carry, a short id that names no one item, a
@@ -719,20 +734,28 @@ export function useReferenceData(
   const block = useReferenceQuery(
     blockReference === undefined ? undefined : blockQuery(blockReference)
   );
-  // The answer that the block is gone: 404 `NOT_FOUND`, the code of every missing block, whatever
-  // took it.
-  const blockGone =
+  // A 404 or a document-delete refusal replaces any cached block text. If the address was
+  // short, its graph read can refuse the deleted document before giving back the whole id.
+  const blockNotFound =
     block?.error instanceof ApiError &&
     block.error.status === 404 &&
     block.error.code === "NOT_FOUND";
+  const documentBlock = isDocumentBlock(given);
+  const prefixError = whole.resolution.error;
+  const blockError = documentBlock && isArtifactDeleted(prefixError) ? prefixError : block?.error;
+  const blockOfDeletedDocument = isArtifactDeleted(blockError);
+  const documentBlockDeletion =
+    documentBlock && blockOfDeletedDocument && blockError instanceof ApiError
+      ? postDeletion({ deleted_at: blockError.deletedAt, deleted_by: blockError.deletedBy })
+      : null;
   // A delete clears every block its post held, so a block of a deleted comment or message is gone
   // and its read carries no mark. The post's own read carries it (`deleted_at`, `deleted_by`), and
   // that mark, not the refusal, says whether the post is deleted: a post that stands, or one that
   // cannot be read, leaves the block merely gone. The post is read only on that 404, so a block
   // whose read answers still reads its node alone, and never for a part of an ask, which no
-  // delete marks.
+  // delete marks, nor for a block of a deleted document, whose 410 no post's mark decides.
   const goneBlockPost =
-    blockGone && blockItem !== undefined && blockItem.kind !== "ask" ? blockItem : undefined;
+    blockNotFound && blockItem !== undefined && blockItem.kind !== "ask" ? blockItem : undefined;
   const message =
     record?.kind === "message"
       ? record
@@ -782,18 +805,48 @@ export function useReferenceData(
         : route?.kind === "artifact"
           ? artifactAtAddress(issue?.data?.documents, route.slug)
           : undefined;
+  // A whole document its issue's summary leaves out, or whose project summary answers
+  // `410 ARTIFACT_DELETED`, may be one a delete marked, which keeps its address and every link to
+  // it: neither summary carries a deleted document, and the names read answers its mark
+  // (`ReferenceTarget.deleted_at`, `deleted_by`). It is read only then, for that one address,
+  // unpinned, since the mark is the document's whatever version a link pins, and kept fresh by
+  // events as the summaries are (`EVENT_FRESH`): `artifact.removed` and `artifact.restored`
+  // refresh it. The issue's summary that leaves the document out is the answer that it does not
+  // exist, so the link reads missing while this read is out, after it fails and when it answers
+  // the address gone; only its answer naming the document with a delete's mark makes the link a
+  // deleted document's (`missing` below).
+  const absentDocument =
+    route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
+      ? route
+      : document !== undefined && isArtifactDeleted(projectDocument?.error)
+        ? document
+        : undefined;
+  const names = useReferenceQuery(
+    absentDocument === undefined
+      ? undefined
+      : {
+          ...referenceTargetsQuery([
+            buildDispatchReference({ ...absentDocument, version: undefined }),
+          ]),
+          ...EVENT_FRESH,
+        }
+  );
+  const namedDocument = names?.data?.targets[0];
+  const documentDeletion =
+    namedDocument?.kind === "artifact" && !namedDocument.gone ? postDeletion(namedDocument) : null;
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
   );
   const ask = useReferenceQuery(askId === undefined ? undefined : askQuery(askId));
   const comment = useReferenceQuery(commentId === undefined ? undefined : commentQuery(commentId));
   // TanStack keeps a query's last data through a failed refetch, so a link or card open when an
-  // edit deletes its block would go on showing text its document or item no longer holds. The
-  // read answers 404 `NOT_FOUND` for that block (`blockGone`), and the link and card then read as
-  // a freshly loaded page reads the same link. A pinned reference to a removed block answers 200
-  // with the pin's `removed` state and keeps its pinned text; any other failure (a dropped
-  // connection, a 5xx) leaves the last data shown.
-  const blockData = blockGone ? undefined : block?.data;
+  // edit deletes its block, or a delete marks its document, would go on showing text its document
+  // or item no longer holds. The read answers 404 `NOT_FOUND` for the one block and 410
+  // `ARTIFACT_DELETED` for every block of the deleted document, and the link and card
+  // then read as a freshly loaded page reads the same link. A pinned reference to a removed block
+  // answers 200 with the pin's `removed` state and keeps its pinned text; any other failure (a
+  // dropped connection, a 5xx) leaves the last data shown.
+  const blockData = blockNotFound || blockOfDeletedDocument ? undefined : block?.data;
   const componentRoute = route?.kind === "component" ? route : undefined;
   const architecture = useReferenceQuery(
     componentRoute === undefined ? undefined : architectureQuery(componentRoute.project)
@@ -867,14 +920,14 @@ export function useReferenceData(
         ? comment?.data?.comment
         : messageQueryResult?.data?.message;
   const blockDeletion =
-    goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post);
-  // A block a delete took with its comment or message is no missing target: the post stands,
-  // marked deleted, so the link stays and its card says the post was deleted (deleted-post R3).
-  // A gone block of a post is missing only once the post's own read has answered with no delete
-  // - until then it is not yet known missing - and any other gone block is missing at once.
+    documentBlockDeletion ??
+    (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
+  // A block of a deleted document is not missing. A gone block of a post is missing only
+  // when the post's own read says the post stands; a missing document block still answers 404.
   const blockMissing =
-    answeredNotFound(block?.error) &&
-    (goneBlockPost === undefined || (post !== undefined && blockDeletion === null));
+    (blockOfDeletedDocument && documentBlockDeletion === null) ||
+    (answeredNotFound(block?.error) &&
+      (goneBlockPost === undefined || (post !== undefined && blockDeletion === null)));
   return {
     issue: issue?.data,
     artifact,
@@ -905,9 +958,13 @@ export function useReferenceData(
       (componentRoute !== undefined &&
         architecture?.data !== undefined &&
         component === undefined) ||
-      (route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined),
+      (route?.kind === "artifact" &&
+        issue?.data !== undefined &&
+        artifact === undefined &&
+        documentDeletion === null),
     block: blockData,
     blockDeletion,
+    documentDeletion,
     refused:
       (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
       [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
@@ -999,6 +1056,7 @@ export function useReferenceTarget(
     block,
     blockDeletion,
     comment,
+    documentDeletion,
     component,
     issue,
     markdown,
@@ -1042,7 +1100,8 @@ export function useReferenceTarget(
   const headline = useMarkdownHeadline(authoredTree, linkTitleMax(route), authored, TITLE_NAMING);
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
-  const deleted = kind === "block" ? blockDeletion : postDeletion(post);
+  const deleted =
+    kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
   const author =
     kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
@@ -1208,6 +1267,8 @@ export interface ReferenceLabel {
  *   the deleted line's words (`deletedLineText`), never as the headline of its emptied body, and
  *   one its author edited as its citation then ` · edited`, as the post's byline writes it
  *   (`EditedMark`);
+ * - a deleted document or a block of it reads as the deleted line's words (`deletedLineText`):
+ *   no read answers its text while it is deleted;
  * - a block of a deleted post keeps the words its author wrote - a bare address its own address -
  *   and never reads as the deleted line, which is the post's own link's text: the block is gone
  *   with the post's text, and the hover card says the post is deleted;
@@ -1246,7 +1307,7 @@ export function useReferenceLabel(
     };
   }
   if (target.deleted !== null) {
-    return kind === "comment" || kind === "message"
+    return kind === "comment" || kind === "message" || kind === "document" || isDocumentBlock(route)
       ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
       : { deleted: false, text: undefined };
   }

@@ -11,427 +11,375 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// removeArtifact removes a document of an issue that is still untouched: one made by typing a
-// title and never written in. It answers 204 and no body.
-//
-// It needs the person scope (its route's OAuthScopes) and takes two locks: the owner's lock (store.LockOwner,
-// which beginArtifactWrite takes), as the title correction does (renameArtifact), so a correction
-// and a removal of one owner cannot each miss the other, and then the document's room
-// (docs.LockDocumentRoom), which is the lock a durable write of the document takes. In that
-// order, which is the one docs/persistence.go states: the owner's lock first, then the room, as a
-// settlement takes them, and a room's own writers take no owner lock, so this joins no lock cycle.
-//
-// Every lock it waits for after the owner's lock waits at most artifactRemovalLockTimeout: the
-// room's, and each lock its reads and its deletes take, among them the checks of the foreign keys
-// to artifacts (id) that the delete of the artifact row runs, each such check a probe of an index
-// led by its key's column. A wait past it ends the statement, the transaction rolls back with
-// nothing removed, and the route answers as it answers any statement that failed.
-//
-// Four refusals read the artifact row alone: the kind, the role, the issue's spec and a
-// project's document (artifactRowIsUntouched). The removal answers them from the row
-// beginArtifactWrite re-read, before the room's lock. A DELETE of the spec, of a role document
-// or of a picture then waits for no room lock that a room's batch, a compaction or a snapshot
-// holds, and it frees the issue's owner lock at once for every comment, ask and upload of that
-// issue.
-//
-// What the document holds needs the room's lock and is read under it (artifactIsUntouched),
-// inside this transaction and from the row this transaction re-read: a version written, an edit
-// typed, or a comment, ask, review, approval request, check result, read mark or link left
-// between the request and the lock refuses the removal rather than being deleted with the
-// document. An append of another process either committed before the room's lock was taken,
-// which refuses the removal, or waits for this transaction and then meets the row that has gone.
-//
-// The rows go in one transaction: first the rows the artifact's own delete would leave behind or
-// be refused by (artifactRemovalClears) and the reference rows package refs keeps for the
-// document (refs.ForgetDocument), then the artifact row, which cascades the keys that do
-// cascade. The artifact.removed event is appended after them and outlives the document: an issue
-// document's events are the issue's (events_one_owner, ownerForArtifact), so that row carries no
-// artifact id.
-//
-// The document's node is stated gone before its row goes, in the store's order (node, row, event,
-// facts), and the state tuple is appended in the batch that appends the artifact.removed event
-// (appendCausingEvent). The node
-// is addressed by the document's ref_key, which a later document of the same issue and slug takes
-// again: that document's create finds the node gone and states it live under its own event,
-// rather than finding a live node that states nothing and keeps this document's cause. A node
-// keeps its made_at and made_by over its life, as every node of the store does, so a document a
-// build before this one created, where the store holds no node at its address yet, first gets the
-// node its create would have written - live, made by its creator at its created_at, at the
-// sentinel, as the backfill writes it (graphcensus's backfillObjectNodes) - and only then is it
-// stated gone, by the person who removed it, at the time this transaction reads from the
-// database's clock under the owner lock it holds, before its first write (graphstore.StatementTime),
-// and past that first node's: later than every statement about the address, so a document made
-// there next is dated later still. Where the
-// store holds a node already, live or gone, no first node is written: a live one is stated gone,
-// and a gone one (an earlier document's, whose address a build before this one took again) is
-// left as it is, rather than moved live at a created_at that may predate its gone statement. The
-// first node stays for good: a rollback to any earlier release, and a write an older build makes
-// in any later roll, still reach it.
-//
-// The room is closed on every process that holds one, through the room-sync notification this
-// transaction sends before it commits (docs.AnnounceDocumentRemoved): a room left open on
-// another process is a room over a row that has gone, whose next append meets a foreign key that
-// no longer resolves. The removing process closes its own room after the commit, and only then
-// (docs.Service.Evict): a settlement that commits against a row that has gone would fail, and a
-// client that reconnects between the two reads the document as gone rather than loading a room
-// for a row that is no longer there. A settlement of the document already under way at the
-// commit - queued behind this transaction for the owner's lock, or started before the eviction
-// ended what the room had armed - reads the row gone and ends without a word
-// (docs.Service.settleRoomWithin).
+// removeArtifact answers DELETE /api/v1/artifacts/{id}: the delete of a document
+// (deleteArtifactAs), by the caller correctionActor resolves from the body's actor, a body the
+// request may leave out, which this /api/v1 route reads itself (decodeOptionalJSON).
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	var input actorInput
+	if !s.decodeOptionalJSON(w, r, &input) {
+		return
+	}
+	s.deleteArtifactAs(w, r, input.Actor)
+}
+
+// removeArtifactV2 answers DELETE /api/v2/artifacts/{id}: the delete DELETE /api/v1/artifacts/{id}
+// makes (deleteArtifactAs), with the body the /api/v2 decoder read.
+func (s *server) removeArtifactV2(w http.ResponseWriter, r *http.Request) {
+	s.deleteArtifactAs(w, r, v2Body[actorInput](r).Actor)
+}
+
+// deleteArtifactAs deletes the document the path's {id} names, a document of an issue, open or
+// closed, or of a project, written in or not, and answers 204 and no body. Dispatch keeps every
+// row of it - its versions, its edits, its comments, asks, reviews, check results and links - and
+// marks the document's own row deleted, with the time and the actor that deleted it
+// (artifacts.deleted_at and deleted_by), so a restore brings the document back whole
+// (restoreArtifact).
+//
+// The mark's statement adds one to the row's count of deletes (artifacts.delete_count) as well,
+// which the restore leaves as it is. A room that was open when this commits recorded the count it
+// loaded at, so it is behind the row's from here on, and the append gate refuses what it holds
+// whether the document's restore has committed by the time its append arrives or not
+// (docs.gateAppend).
+//
+// The caller is the correction's (correctionActor): the session the credential proves or the body
+// names, or the person whose own credential names nothing. Any writer of the document's project
+// deletes it: the route holds a token to its project (scopeProject, PROJECT_SCOPE) and refuses a
+// read-only one (READ_ONLY_TOKEN), and names no scope of its own.
+//
+// It takes two locks, in the order docs/persistence.go states: the owner's lock
+// (beginDocumentMarkWrite: the issue's for an issue document; the project's upload lock and then
+// the document's own for a project document), then the document's room (docs.LockDocumentRoom),
+// the lock every durable write of the document takes, so the mark commits between two of the
+// room's writes and never inside one. A room's own writers take no owner lock, so this joins no
+// lock cycle.
+//
+// The refusals read the row beginDocumentMarkWrite re-read under the owner's lock, before the
+// room's lock, so a delete it refuses waits for no lock a room's batch, a compaction or a snapshot
+// holds: a file, an image and a file of an agent's conversation, which are no document
+// (deletedNotDocumentRefusal), and the issue's primary document and a document that plays a role
+// (documentNotDeletableRefusal). A document already deleted is answered 204 there too, with
+// nothing written and no event appended: the first delete's mark and event stand.
+//
+// Every lock the delete waits for after the owner's lock waits at most
+// artifactRemovalLockTimeout: the room's, and each lock its reads and its writes take. A wait past
+// it ends the statement, the transaction rolls back with nothing written, and the route answers as
+// it answers any statement that failed.
+//
+// Under both locks, and before the mark, the delete withdraws the document's asks: each open block
+// ask and each open approval request of it is resolved document_deleted with an ask.resolved, and
+// each ask its issue's close withdrew becomes document_deleted with an ask.resolved marked quiet
+// and carrying no thread logins, which notifies no one (withdrawDocumentAsks), and the restore
+// opens them again; another document showing a copy of an open block ask owes the settlement that
+// opens the copy's own ask.
+//
+// The transaction runs in two phases (Docs.Join): the locks and the reads first, holding no
+// transaction id, then one batch of every write in the order made - the asks' resolutions and
+// events, the mark, the room-sync notification and the artifact.removed event - and the commit.
+// The notification tells every process to close its room of the document from the commit
+// (docs.AnnounceDocumentRemoved), and the deleting process closes its own after the commit
+// (docs.Service.CloseDeletedRoom). Each of those closes comes after the commit, so each reads the
+// mark again, under the document owner's lock, and holds that lock until the room is closed: a
+// restore committed first (restoreArtifact, which takes that lock before it clears the mark)
+// leaves the room open, and a restore that comes meanwhile waits for the close. The event is
+// appended to the owner ownerForArtifact names - the issue's history for an issue document, the
+// document's own events for a project document, whose row stays - and its payload is {artifact},
+// the document as it stood before the delete, the shape the release before this one wrote; its
+// actor and its time are who deleted it and when. It states nothing of the document's node,
+// which stays live in the store as a deleted comment's does: every read of the node reads the
+// row's mark beside it.
+func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor) {
+	actor, ok := s.correctionActor(w, r, supplied)
 	if !ok {
 		return
 	}
-	tx, artifact, _, ok := s.beginArtifactWrite(w, r)
+	ctx := r.Context()
+	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r)
 	if !ok {
 		return
 	}
-	defer tx.Rollback(r.Context())
-	// The refusals the artifact row alone answers, judged before the room's lock: the removal of
-	// the spec, of a role document or of anything that is no document waits for no lock a room's
-	// own writers hold.
-	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
+	defer tx.Rollback(ctx)
+	if refusal := deletedNotDocumentRefusal(artifact, "deleted"); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
-	// From here on each lock the removal waits for, the room's first, waits at most
+	if refusal := documentNotDeletableRefusal(artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	if artifact.DeletedAt != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// From here on each lock the delete waits for, the room's first, waits at most
 	// artifactRemovalLockTimeout; the owner's lock above was waited for as every writer of the
 	// issue waits for it.
-	if _, err := tx.Exec(r.Context(), artifactRemovalLockTimeout); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
+	if _, err := tx.Exec(ctx, artifactRemovalLockTimeout); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the delete of %s: %w", artifact.ID, err))
 		return
 	}
-	// The document's room, taken after the owner's lock and before anything of the document is
-	// read: an append that commits between the read of its stored updates and their delete
-	// would be deleted with the document, and one still in flight at the artifact's own delete
-	// would meet the foreign key of doc_updates rather than this handler's refusal.
-	if err := docs.LockDocumentRoom(r.Context(), tx, artifact.ID); err != nil {
+	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The refusals that need the lock: the versions, the edits that have not settled, what
-	// points at the document and what links to it.
-	if refusal := artifactIsUntouched(r.Context(), tx, artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
-	}
-	// What the document's node write reads - whether the store holds the node, and the time its
-	// gone statement takes - is read here, under the locks and before the first write, so no read
-	// of it runs while the transaction holds an id (#2468's write phase). The time is past every
-	// statement the store holds about the address, and past the first node a missing one is
-	// given below, which is dated at the document's creation.
-	fits := graphstore.AddressFits(artifact.RefKey)
-	var held bool
-	var removedAt time.Time
-	if fits {
-		var err error
-		if _, held, err = graphstore.ReadNode(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if removedAt, err = graphstore.StatementTime(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !held && !removedAt.After(artifact.CreatedAt) {
-			removedAt = artifact.CreatedAt.Add(time.Microsecond)
-		}
-	}
-	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(r.Context(), clear.statement, clear.args...); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
-			return
-		}
-	}
-	// What package refs holds for the document: its own mentions, the index it is owed and the
-	// backoff its own mentions were deferred under, through that package's own statements.
-	if err := refs.ForgetDocument(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The document's node, stated gone before its row goes; its state tuple waits for the event.
-	var goneNode graphstore.Uncaused
-	if fits {
-		if !held {
-			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
-			if err := graphstore.Write(r.Context(), tx, []graphstore.Node{made}, nil); err != nil {
-				s.writeHandlerError(w, r, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
-				return
-			}
-		}
-		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), actor, removedAt)
-		gone.State = graphstore.StateGone
-		goneNode = graphstore.PlanUncaused([]graphstore.Node{gone}, nil)
-		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, goneNode)
-			return nil
-		}); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
-			return
-		}
-	}
-	if _, err := tx.Exec(r.Context(), `delete from artifacts where id = $1`, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
-		return
-	}
-	// Every process closes its room of the document, from this transaction's commit. Sent here,
-	// after the row is gone and before the commit, for the reason the seam gives: a removal that
-	// fails to commit announces nothing.
-	if err := docs.AnnounceDocumentRemoved(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The event and the gone statement it causes, in one batch (appendCausingEvent).
-	event, err := s.appendCausingEvent(r.Context(), tx, ownerForArtifact(artifact).event(
-		"artifact.removed", actor, map[string]any{"artifact": artifact},
-	), goneNode)
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	events, err := s.withdrawDocumentAsks(documentCtx, tx, ledger, artifact, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
+	deletedBy, err := encodeJSON(actor)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
-	// The eviction outlives the request: a caller that hung up still leaves no room open on a
-	// row that has gone. A room this server could not close is logged, not answered: the
-	// document is removed, which is what the caller asked for and what every later read sees.
-	if err := s.deps.Docs.Evict(context.WithoutCancel(r.Context()), artifact.ID); err != nil {
-		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
+	if err := queueExec(ledger, `update artifacts set deleted_at = now(), deleted_by = $2, delete_count = delete_count + 1 where id = $1`,
+		artifact.ID, deletedBy); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
+		return
+	}
+	// Sent inside the transaction, so a delete that fails to commit closes nobody's room.
+	if err := docs.AnnounceDocumentRemoved(documentCtx, tx, artifact.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	removed, err := s.queueEvent(ledger, ownerForArtifact(artifact).event(
+		"artifact.removed", actor, map[string]any{"artifact": artifact},
+	))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(ctx, appendedEvents(append(events, removed)...)...)
+	// The close outlives the request: a caller that hung up still leaves no room of this process
+	// open on the deleted document. It closes nothing where a restore has committed since. A room
+	// this server could not close is logged, not answered: the document is deleted, which is what
+	// the caller asked for.
+	if err := s.deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
+		slog.Error("dispatch: close the editor room of a deleted document", "artifact", artifact.ID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
-// lock: the document's room, the tables and rows its reads and deletes take, and the check of each
-// foreign key to artifacts (id) that the delete of the artifact row runs. Every comment, ask and
-// upload of the issue queues behind that owner lock, so a removal that meets a lock it cannot take
-// gives up rather than hold them for as long as the lock's holder lives: Postgres ends the waiting
-// statement with lock_not_available (55P03), the transaction rolls back with nothing removed, and
-// the route answers 500 INTERNAL, as it answers any statement that failed (writeHandlerError). The
-// document stands as it was, and the removal sent again once the holder lets go removes it.
+// artifactRemovalLockTimeout bounds each lock wait of a document's delete once it holds the
+// owner's lock: the document's room, and the rows its reads and its writes take. Every comment,
+// ask and upload of the issue queues behind that owner lock, so a delete that meets a lock it
+// cannot take gives up rather than hold them for as long as the lock's holder lives: Postgres ends
+// the waiting statement with lock_not_available (55P03), the transaction rolls back with nothing
+// written, and the route answers 500 INTERNAL, as it answers any statement that failed
+// (writeHandlerError). The document stands as it was, and the delete sent again once the holder
+// lets go deletes it.
 //
 // It is set after the owner lock, which it leaves unbounded: every writer of the issue waits its
 // turn for that lock, and its holder writes and commits. It is five seconds, the bound the store's
 // rename pass gives a statement that waits on a row a request holds (repoRenameLockTimeout) and
 // the migration runner gives every migration (pgmigrate.LockTimeout), and not the 200 ms of a
 // search's progress read (embeddingProjectKeysFilledLockWait), whose answer that search can do
-// without. The removal waits on purpose for a room's own writer - a batch of browser updates, a
-// compaction, a snapshot - to let the room's lock go, so that it reads what that writer stored
-// and refuses (artifactIsUntouched), and 200 ms would refuse a removal behind any such writer
-// that ran longer.
+// without. The delete waits on purpose for a room's own writer - a batch of browser updates, a
+// compaction, a snapshot - to let the room's lock go, so that the mark commits between two of the
+// room's writes, and 200 ms would refuse a delete behind any such writer that ran longer.
 const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
-// artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row
-// is a document of an issue. These are the four tests R10 names first - the kind, the role, the
-// issue's spec and the owner - and each reads a column of the row beginArtifactWrite re-read
-// under the owner's lock, so the removal answers them before it takes the room's lock
-// (removeArtifact). A project's document reads a refusal of its own, because a project
-// document's events are its own (events.artifact_id under events_one_owner) and its removal
-// event would need the row the removal deletes. An artifact of an agent's conversation names
-// neither an issue nor a project and is never a document, so the kind test here is the one it
-// reads.
-func artifactRowIsUntouched(artifact model.Artifact) error {
-	switch {
-	case artifact.Kind != "doc":
-		return artifactNotUntouched(artifact, fmt.Sprintf("it is a %s and not a document", artifact.Kind))
-	case artifact.Role != "":
-		return artifactNotUntouched(artifact, fmt.Sprintf("it plays the %s role", artifact.Role))
-	case isSpecDocument(artifact):
-		return artifactNotUntouched(artifact, "it is the issue's spec")
-	case artifact.IssueKey == nil:
-		return projectDocumentRemovalRefusal(artifact)
-	}
-	return nil
-}
-
-// artifactIsUntouched answers the refusal what the document holds reads, or nil when it holds
-// nothing and nothing names it. These are the rest of the tests R10 names, in its order: the
-// versions, the unsettled edits, what points at the document and what links to it. The four
-// tests of the row alone ran before this one (artifactRowIsUntouched).
+// restoreArtifact answers POST /api/v1/artifacts/{id}/restores and POST
+// /api/v2/artifacts/{id}/restores, one row the decoder reads the body {actor?} of at both: the
+// restore of a deleted document, which clears its mark, opens the asks its delete withdrew, arms
+// the settlement the document owes, appends artifact.restored with {artifact}, the document's row
+// as the restore leaves it with no versions and no approval, the shape artifact.removed carries,
+// and answers that document with its versions and its approval, as GET /api/v1/artifacts/{id}
+// reads it. The caller, the locks and their order (owner's lock, then the document's room) are
+// the delete's (deleteArtifactAs), and so is the refusal of a file, an image and a file of an
+// agent's conversation. A live document is answered as it stands, with nothing written and no
+// event appended, from the row read under the owner's lock and before the room's.
 //
-// Each test is read inside tx, the removal's own transaction, and under the document's room
-// lock, which removeArtifact takes before it calls this. The versions and the unsettled edits
-// are what need that lock: a room's own writer takes no owner lock, so the issue's owner lock this
-// transaction holds does not order it. The writers of a comment, an ask, a review, an approval
-// request and a check result do take the issue's owner lock, so one that arrives meanwhile waits
-// behind this transaction, reads the document again and is refused.
-func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
-	// The versions, read in one row: how many there are, whether the version the document was
-	// made at holds text, and whether any later version does. A document made by typing a title
-	// holds version 1 and nothing in it; one made with content holds that content at version 1;
-	// one someone wrote in holds what settlement versioned above version 1; and a named version
-	// of an empty document is a second empty row.
-	var versions int
-	var madeWithContent, writtenSince bool
-	var settledThrough int64
-	if err := tx.QueryRow(ctx, `
-		select count(*)::int,
-		       coalesce(bool_or(v.number = 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
-		       coalesce(bool_or(v.number <> 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
-		       coalesce((select latest.doc_update_version from artifact_versions latest
-		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
-		from artifact_versions v where v.artifact_id = $1
-	`, artifact.ID).Scan(&versions, &madeWithContent, &writtenSince, &settledThrough); err != nil {
-		return fmt.Errorf("read the versions of %s: %w", artifact.ID, err)
+// It runs in two phases as the delete does. The clear of the mark is the first write it queues,
+// so every write after it in the batch reads the document live. The asks its delete withdrew
+// (document_deleted) open on an open issue and for a project document, as the issue's reopen
+// opens the asks its close withdrew, and become withdrawn on a closed issue, for its reopen
+// (restoreDocumentAsks); no other ask moves. The document's blocks are written as those asks now
+// stand in the read phase (docs.Service.WriteDocumentAskStates), before the route takes the
+// room's lock, since that live write asks the other processes to flush any room they hold before
+// it takes the writer slot and the document's advisory lock (docs/livewrite.go). A room that a
+// browser held open across the delete, which this process has not closed yet, is behind the
+// document's count of deletes, which the restore leaves as it is: the write reads the document
+// from the store and stores nothing of that room, which the gate would refuse while the row, with
+// its clear still queued, reads deleted (docs.Service.readFork), and the restore answers as it
+// does for any other room. The room's lock follows, re-entered where that write took it. Then the
+// document is marked owing a settlement, which is armed once the restore commits
+// (docs.Service.SettleRestoredDocument): the settlement its pending row names runs, so an edit
+// typed before the delete that no settlement saved is in the document again, and its blocks and
+// the copies it holds of other documents' asks show those asks as they now stand. The answer is
+// read on the transaction between its write phase and its commit (Ledger.CommitReading), so the
+// approval it carries reads an approval request the restore opened.
+func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
+	if !ok {
+		return
 	}
-	// The count is read for every value that is not one, because R10 passes only a document
-	// that holds exactly one version whose markdown is empty. More than one version is a second
-	// row somebody made: a settled write or a named version. No version at all is a row no
-	// route of Dispatch makes - every document is made with its first version in the same
-	// transaction - which is why the test of that refusal writes the row itself; the removal
-	// still refuses it, because a row that holds no version is not the row these words delete.
-	switch {
-	case writtenSince:
-		return artifactNotUntouched(artifact, "it holds writing")
-	case madeWithContent:
-		return artifactNotUntouched(artifact, "its first version is not empty")
-	case versions > 1:
-		return artifactNotUntouched(artifact, "it holds more than one version")
-	case versions != 1:
-		return artifactNotUntouched(artifact, "it holds no version at all")
+	ctx := r.Context()
+	tx, artifact, open, ok := s.beginDocumentMarkWrite(w, r)
+	if !ok {
+		return
 	}
-	// An edit that has not settled, in the durable terms a room is read by: a doc_updates row
-	// above the latest version's doc_update_version, the cursor a version's insert stamps
-	// (docs.Ledger.QueueVersion). A live room is not read, in either of the ways the rebuild route
-	// reads one (docs/rebuild.go): a removal from the document's own page always has its room
-	// open, and a room that is merely open stores no update. doc_settlements_pending and
-	// doc_pending_authors are no part of this either, for the same reason: a settlement pass that
-	// writes nothing may leave a row in each, and both cascade with the artifact row.
-	var unsettled bool
-	if err := tx.QueryRow(ctx, `
-		select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)
-	`, artifact.ID, settledThrough).Scan(&unsettled); err != nil {
-		return fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
+	defer tx.Rollback(ctx)
+	if refusal := deletedNotDocumentRefusal(artifact, "restored"); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return
 	}
-	if unsettled {
-		return artifactNotUntouched(artifact, "an edit of it has not settled")
+	if artifact.DeletedAt == nil {
+		if err := loadArtifactDetails(ctx, tx, []*model.Artifact{&artifact}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, artifact)
+		return
 	}
-	// What points at the document. An ask or a comment of an issue names one of its documents
-	// through its anchor or, for an ask written back as a question block, through
-	// block_artifact_id: asks_one_owner and comments_one_owner keep artifact_id for a project's
-	// documents, which this route does not remove. An approval request names every document it
-	// asks about in approval.documents, the spec and the issue's Verification document together
-	// among them.
-	var points struct {
-		comment, ask, approval, review, result, read bool
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
+	defer ledger.Discard()
+	if err := queueExec(ledger, `update artifacts set deleted_at = null, deleted_by = null where id = $1`, artifact.ID); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("clear the deleted mark of the document %s: %w", artifact.ID, err))
+		return
 	}
-	if err := tx.QueryRow(ctx, `
-		select exists(select 1 from comments c
-		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
-		       exists(select 1 from asks k where k.kind <> 'approval'
-		              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
-		       exists(select 1 from asks k where k.kind = 'approval'
-		              and (k.artifact_id = $1 or k.block_artifact_id = $1
-		                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
-		       exists(select 1 from artifact_reviews w where w.artifact_id = $1),
-		       exists(select 1 from check_results c where c.check_artifact_id = $1),
-		       exists(select 1 from user_document_reads u where u.artifact_id = $1)
-	`, artifact.ID, artifact.ID).Scan(
-		&points.comment, &points.ask, &points.approval, &points.review, &points.result, &points.read,
-	); err != nil {
-		return fmt.Errorf("read what points at %s: %w", artifact.ID, err)
-	}
-	switch {
-	case points.comment:
-		return artifactNotUntouched(artifact, "a comment points at it")
-	case points.ask:
-		return artifactNotUntouched(artifact, "an ask points at it")
-	case points.approval:
-		return artifactNotUntouched(artifact, "an approval request points at it")
-	case points.review:
-		return artifactNotUntouched(artifact, "a review points at it")
-	case points.result:
-		return artifactNotUntouched(artifact, "a check result points at it")
-	case points.read:
-		return artifactNotUntouched(artifact, "a person has read it")
-	}
-	// What cites the document, read by package refs, which owns the three tables a link is
-	// stored in and the shape of each (refs.DocumentIsCited): a mention of the document in
-	// anybody's text, or of a block of it, is work the removal would leave pointing at nothing.
-	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
+	restored := artifact
+	restored.DeletedAt, restored.DeletedBy = nil, nil
+	events, err := s.restoreDocumentAsks(documentCtx, tx, ledger, restored, open, actor)
 	if err != nil {
-		return err
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	if cited {
-		return artifactNotUntouched(artifact, "something in Dispatch links to it")
+	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.deps.Docs.SettleRestoredDocument(documentCtx, restored.ID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The event carries the row as the restore leaves it, the shape artifact.removed carries, so it
+	// does not grow with the document's versions; the answer carries the versions and the approval.
+	event, err := s.queueEvent(ledger, ownerForArtifact(restored).event(
+		"artifact.restored", actor, map[string]any{"artifact": restored},
+	))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return loadArtifactDetails(ctx, tx, []*model.Artifact{&restored})
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.publish(ctx, appendedEvents(append(events, event)...)...)
+	WriteJSON(w, http.StatusOK, restored)
+}
+
+// beginDocumentMarkWrite is beginArtifactWrite without the closed issue's refusal and without
+// the deleted document's, for the two writes of a document's deleted mark alone, the delete and
+// the restore: a document of a closed issue is deleted and restored as an open one's is, the
+// mark adds no work to the issue, and each write reads the mark it finds itself (a second delete,
+// the restore of a live document). It takes the owner's locks beginArtifactWrite takes, in its
+// order, and answers the row it re-read under them and whether its issue is open, true for a
+// project document, which decides what the restore makes of the asks its delete withdrew.
+func (s *server) beginDocumentMarkWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool, bool) {
+	tx, artifact, _, open, ok := s.openArtifactWrite(w, r, true)
+	return tx, artifact, open, ok
+}
+
+// deletedNotDocumentRefusal is the 400 ARTIFACT_KIND_MISMATCH refusing the delete or the restore
+// (write names which) of an artifact that is no document of an issue or a project, or nil: a file
+// or an image, which is replaced by another upload, and a file of an agent's conversation, which
+// names neither an issue nor a project and is never a document.
+func deletedNotDocumentRefusal(artifact model.Artifact, write string) error {
+	switch {
+	case artifact.IssueKey == nil && artifact.Project == "":
+		return errorf(apicode.ArtifactKindMismatch,
+			"artifact %s (%s) is a file of an agent's conversation; only a document of an issue or a project is %s",
+			artifact.Slug, artifact.Name, write)
+	case artifact.Kind != "doc":
+		return errorf(apicode.ArtifactKindMismatch,
+			"artifact %s (%s) is a %s; only a document of an issue or a project is %s",
+			artifact.Slug, artifact.Name, artifact.Kind, write)
 	}
 	return nil
 }
 
-// artifactNotUntouched is the 409 refusing the removal of a document that holds something or that
-// something names, saying which test it failed. A document is removed while it is still what
-// typing a title made, and anything in it or about it is somebody's work, which a removal would
-// take with it.
-func artifactNotUntouched(artifact model.Artifact, reason string) error {
-	return errorf(apicode.ArtifactNotUntouched,
-		"artifact %s (%s) is not untouched: %s; a document is removed only while it holds nothing",
-		artifact.Slug, artifact.Name, reason)
+// documentNotDeletableRefusal is the 409 ARTIFACT_NOT_DELETABLE refusing the delete of a document
+// the issue cannot do without, saying why, or nil: its primary document, the spec, and a
+// document that plays a role (documentRoleOf), which Dispatch reads by its role and makes itself.
+func documentNotDeletableRefusal(artifact model.Artifact) error {
+	reason := ""
+	switch role := documentRoleOf(artifact); {
+	case artifact.Primary:
+		reason = "it is the issue's primary document"
+	case role != "":
+		reason = "it plays the " + role + " role"
+	default:
+		return nil
+	}
+	return errorf(apicode.ArtifactNotDeletable, "artifact %s (%s) is not deletable: %s", artifact.Slug, artifact.Name, reason)
 }
 
-// projectDocumentRemovalRefusal is the 400 refusing the removal of a project's document. A
-// project document's events are its own (events.artifact_id under events_one_owner), so its
-// removal event would need the row the removal deletes.
-func projectDocumentRemovalRefusal(artifact model.Artifact) error {
-	return errorf(apicode.ArtifactProjectDocument,
-		"artifact %s (%s) belongs to project %s; a project's document is not removed",
-		artifact.Slug, artifact.Name, artifact.Project)
+// artifactDeletedError is the refusal of a read or a write of the document artifact where its
+// delete marked it, and nil where it is live: 410 ARTIFACT_DELETED, whose body carries the mark
+// beside the code and the message (artifactDeletedRefusal). Every route that refuses a deleted
+// document refuses it here, so each answers it alike.
+func artifactDeletedError(artifact model.Artifact) error {
+	if artifact.DeletedAt == nil || artifact.DeletedBy == nil {
+		return nil
+	}
+	return &artifactDeletedRefusal{artifact: artifact}
 }
 
-// artifactClear is one statement the removal runs before it deletes the artifact row, with the
-// rows it clears named for the error a failure reports.
-type artifactClear struct {
-	what      string
-	statement string
-	args      []any
+// liveArtifact is a read of artifact that answered err, held to a live document: err where the
+// read failed, the refusal of a deleted document (artifactDeletedError) where it found one, and the
+// artifact otherwise. Each read of a route that reads or writes the document itself wraps its read
+// here (loadArtifactForRequest, loadLiveArtifactRowByID, loadAnchorArtifact).
+func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
+	if err == nil {
+		err = artifactDeletedError(artifact)
+	}
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	return artifact, nil
 }
 
-// artifactRemovalClears is every row the artifact's own delete leaves behind that this route can
-// meet, in key order.
-//
-// The first four are the foreign keys to artifacts(id) that carry no `on delete cascade` and
-// that an untouched document still holds, so the delete of the artifact row would be refused
-// while any of them stood. The rest are the artifact-keyed rows no foreign key reaches at all: a
-// `references` on them would make the pre-deploy census size the table it points at, which those
-// tables say in their own migrations (20261101182447_document_search.up.sql,
-// 20261028195714_doc_compaction_owed.up.sql), and artifact_versions was 27.5 GB in production
-// against a census limit of one GiB. The keys that do cascade are left to the artifact row's own
-// delete, and the reference rows, which carry no key either, to package refs
-// (refs.ForgetDocument). document_search_backfill's one row is not cleared, though it carries an
-// artifact_id: that id is the search fill's keyset cursor, a position in the fill and not a row of
-// the document, and the boot's fill reads that row every time, so deleting it when the cursor
-// named the removed document left no Dispatch process able to start (dispatch://INFRA-4018).
-//
-// Five more keys to artifacts(id) carry no cascade - asks.artifact_id, asks.block_artifact_id,
-// comments.artifact_id, events.artifact_id and artifact_reviews.artifact_id - and no statement
-// here clears them, because no row of them can be there. The untouched test refuses the removal
-// while any of them names the document (artifactIsUntouched), and every writer of those tables
-// takes the issue's owner lock first (lockCommentOwner, the requireOpenOwnerStatus of asks.go and
-// of reviews.go), so one that arrives meanwhile waits behind this transaction, reads the document
-// again and is refused. An issue document's events are the issue's and carry no artifact id at
-// all (events_one_owner, ownerForArtifact), and a project's document, whose events are its own,
-// is refused outright. A delete written for them would take a person's comment, ask or review
-// the day a gap in that test let one through, where the foreign key refuses the removal instead,
-// and it would make "nothing deletes an ask" false where two `for no key update` levels rest on
-// it (lockAskForTransition, docs' loadAskBlocks).
-func artifactRemovalClears(artifact model.Artifact) []artifactClear {
-	id := []any{artifact.ID}
-	return []artifactClear{
-		{what: "versions", statement: `delete from artifact_versions where artifact_id = $1`, args: id},
-		{what: "stored updates", statement: `delete from doc_updates where artifact_id = $1`, args: id},
-		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
-		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
-		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
-		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
-		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
-		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
+// artifactDeletedRefusal is a request refused for the deleted document artifact, whose mark
+// (DeletedAt, DeletedBy) artifactDeletedError holds to be set. writeHandlerError answers it 410
+// ARTIFACT_DELETED with its body (body).
+type artifactDeletedRefusal struct {
+	artifact model.Artifact
+}
+
+// artifactDeletedBody is the 410 ARTIFACT_DELETED body: the code, the message, and the mark, who
+// deleted the document and when, as the document's row holds it.
+type artifactDeletedBody struct {
+	Code      string      `json:"code"`
+	DeletedAt time.Time   `json:"deleted_at"`
+	DeletedBy model.Actor `json:"deleted_by"`
+	Error     string      `json:"error"`
+}
+
+// Error names the document, who deleted it and when, and the command that brings it back, so a
+// client that reads only the message still says all of it.
+func (refusal *artifactDeletedRefusal) Error() string {
+	by := refusal.artifact.DeletedBy
+	return fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s; dispatch artifact-restore brings it back",
+		refusal.artifact.Slug, refusal.artifact.Name, by.Kind, by.ID,
+		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
+}
+
+// body is the refusal as writeHandlerError answers it.
+func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
+	return artifactDeletedBody{
+		Code: code, DeletedAt: *refusal.artifact.DeletedAt, DeletedBy: refusal.artifact.DeletedBy.Recorded(),
+		Error: refusal.Error(),
 	}
 }

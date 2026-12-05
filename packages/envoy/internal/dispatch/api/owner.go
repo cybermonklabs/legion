@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -49,8 +51,28 @@ func ownerForArtifact(artifact model.Artifact) owner {
 	return documentOwner(artifact.ID)
 }
 
-func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, owner, error) {
+// deletedDocument is how a route that names a project document by its {id} answers a document its
+// delete marked (documentOwnerFromRequest): a read of what hangs on the document - its asks,
+// comments and events - answers it as it answers a live one, and a write on the document, or a
+// read of its subscribers, refuses it 410 ARTIFACT_DELETED (artifactDeletedError), before the
+// refusal of an issue's document, so an issue's deleted document is refused for its delete
+// first.
+type deletedDocument bool
+
+const (
+	readsDeleted   deletedDocument = false
+	refusesDeleted deletedDocument = true
+)
+
+// documentOwnerFromRequest is the project document the path's {id} names and the owner its asks,
+// comments, events and subscribers hang from, a deleted document answered as deleted says: an
+// issue's document is 400 ARTIFACT_LINKED, since what hangs on it is the issue's, and a file of an
+// agent's conversation 400 ARTIFACT_AGENT_OWNED.
+func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *http.Request, deleted deletedDocument) (model.Artifact, owner, error) {
 	artifact, err := s.loadArtifact(ctx, q, r.PathValue("id"))
+	if err == nil && deleted == refusesDeleted {
+		err = artifactDeletedError(artifact)
+	}
 	if err != nil {
 		return model.Artifact{}, owner{}, err
 	}
@@ -105,7 +127,8 @@ func errProjectNotFound() error {
 	return errorf(apicode.ProjectNotFound, "project not found")
 }
 
-// requireOpenOwner locks the owner before its collaboration rows are changed.
+// requireOpenOwner locks the owner before its collaboration rows are changed, refusing a closed
+// issue and a deleted project document.
 func (s *server) requireOpenOwner(ctx context.Context, tx pgx.Tx, owner owner) error {
 	_, err := s.requireOpenOwnerStatus(ctx, tx, owner)
 	return err
@@ -114,15 +137,28 @@ func (s *server) requireOpenOwner(ctx context.Context, tx pgx.Tx, owner owner) e
 // requireOpenOwnerStatus also returns the lifecycle status for an issue owner.
 // Project documents have no issue status and return nil. It takes the owner's lock first and
 // reads the owner in the next statement, never in the same one: a statement's snapshot is taken
-// before it waits, so a read combined with the lock would miss a close committed while it waited
-// (store.LockOwner), and the write it guards would land on a closed owner. The two go in one round
-// trip (store.LockOwnerAndRead).
+// before it waits, so a read combined with the lock would miss a close or a delete committed while
+// it waited (store.LockOwner), and the write it guards would land on a closed issue or a deleted
+// document. The two go in one round trip (store.LockOwnerAndRead).
 func (s *server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner owner) (*string, error) {
-	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx))
+	return s.lockOwnerForWrite(ctx, tx, owner, refusedWhenClosed)
+}
+
+// lockOwnerForWrite locks the owner, refuses a deleted project document 410 ARTIFACT_DELETED,
+// and refuses a closed issue when write says so. Every writer of an issue's or project
+// document's own rows - asks, comments, versions, reviews - calls this (through
+// requireOpenOwnerStatus or lockCommentOwner) so a delete that committed before the lock is
+// refused under it; a change to an existing comment that writes no document text (resolve,
+// reopen, edit, delete, delivery) calls ownerStatus with readsDeleted itself (lockOwnerOfComment)
+// and refuses the document only when an action writes it (accept, reject).
+func (s *server) lockOwnerForWrite(
+	ctx context.Context, tx pgx.Tx, owner owner, write closedWrite,
+) (*string, error) {
+	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), refusesDeleted)
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseClosed(open, refusedWhenClosed); err != nil {
+	if err := refuseClosed(open, write); err != nil {
 		return nil, err
 	}
 	return status, nil
@@ -155,13 +191,14 @@ func pooledOwnerRead(q queryer) ownerRead {
 }
 
 // ownerStatus is the refusal table an owner gets, spelled once for both the check that decides
-// and the one that only spares work: an owner naming neither an issue nor a document, or a
-// document that does not exist. It answers an issue owner's status and whether that issue is
-// open - a project document is always open - and leaves refusing a closed issue to each write
-// that does. The check that decides reads under the owner's lock (lockedOwnerRead), the one made
-// before any transaction opens reads through the pool (pooledOwnerRead); the two differ in read
-// alone, so both refuse exactly the same.
-func ownerStatus(ctx context.Context, owner owner, read ownerRead) (*string, bool, error) {
+// and the one that only spares work: an owner naming neither an issue nor a document, a document
+// that does not exist, or, when deleted is refusesDeleted, a project document its delete marked
+// (410 ARTIFACT_DELETED, artifactDeletedError). It answers an issue owner's status and whether
+// that issue is open - a project document is always open - and leaves refusing a closed issue to
+// each write that does. The check that decides reads under the owner's lock (lockedOwnerRead),
+// the one made before any transaction opens reads through the pool (pooledOwnerRead); the two
+// differ in read alone, so both refuse exactly the same.
+func ownerStatus(ctx context.Context, owner owner, read ownerRead, deleted deletedDocument) (*string, bool, error) {
 	if (owner.IssueKey == nil) == (owner.ArtifactID == nil) {
 		return nil, false, ownerInvalid()
 	}
@@ -172,14 +209,27 @@ func ownerStatus(ctx context.Context, owner owner, read ownerRead) (*string, boo
 		}
 		return &status, open, nil
 	}
-	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactRead, []any{*owner.ArtifactID}, new(bool))); err != nil {
+	var slug, name string
+	var deletedAt *time.Time
+	var deletedBy []byte
+	if err := refuseMissingArtifact(read(ctx, store.ArtifactOwner(*owner.ArtifactID), unlinkedArtifactRead,
+		[]any{*owner.ArtifactID}, &slug, &name, &deletedAt, &deletedBy)); err != nil {
 		return nil, false, err
+	}
+	if deleted == refusesDeleted {
+		at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
+		if err != nil {
+			return nil, false, fmt.Errorf("decode deleted mark of artifact %s: %w", *owner.ArtifactID, err)
+		}
+		if refusal := artifactDeletedError(model.Artifact{Slug: slug, Name: name, DeletedAt: at, DeletedBy: by}); refusal != nil {
+			return nil, false, refusal
+		}
 	}
 	return nil, true, nil
 }
 
-// unlinkedArtifactRead reads a row for a document no issue owns.
-const unlinkedArtifactRead = `select true from artifacts where id = $1 and issue_key is null`
+// unlinkedArtifactRead reads the row and the deleted mark of a document no issue owns.
+const unlinkedArtifactRead = `select slug, name, deleted_at, deleted_by from artifacts where id = $1 and issue_key is null`
 
 // refuseMissingArtifact is the refusal of unlinkedArtifactRead's answer err: a document that does
 // not exist is ARTIFACT_NOT_FOUND, any other failure err itself.
@@ -193,17 +243,17 @@ func refuseMissingArtifact(err error) error {
 // refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
 // owner check will make (lockCommentOwner, requireOpenOwnerStatus). A comment that mentions
 // anyone resolves every mention against the Envoy listener before its transaction opens, and an
-// owner that does not exist - or, for a write a closed issue refuses, is already closed - refuses
-// the write whatever the listener says, so a request that cannot be written costs no listener
-// call at all; an upload to an issue is refused so before its body is spooled
-// (refuseUploadToAClosedIssue). The locked check still decides; this one only spares the work,
-// and takes no lock of its own so a write on a busy owner waits for that lock once rather than
-// twice.
+// owner that does not exist - or, for a write a closed issue refuses, is already closed, or a
+// project document that is deleted - refuses the write whatever the listener says, so a request
+// that cannot be written costs no listener call at all; an upload to an issue is refused so
+// before its body is spooled (refuseUploadToAClosedIssue). The locked check still decides; this
+// one only spares the work, and takes no lock of its own so a write on a busy owner waits for
+// that lock once rather than twice.
 func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, write closedWrite) error {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(s.deps.Store.Pool))
+	_, open, err := ownerStatus(ctx, owner, pooledOwnerRead(s.deps.Store.Pool), refusesDeleted)
 	if err != nil {
 		return err
 	}

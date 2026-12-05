@@ -113,8 +113,9 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 
 // issueDecisionsOf is the issue's decisions document, its dispatch:// address or nil where the
 // issue has none, and each decision it holds in document order, as both versions of GET
-// decisions read them for who: an issue with no decisions.md answers nil and no decision. spec is
-// the issue's spec where specFound, which the decisions' links point into.
+// decisions read them for who: an issue with no decisions.md answers nil and no decision, and so
+// does one whose decisions.md its delete marked, whose decisions no reader is shown until the
+// restore. spec is the issue's spec where specFound, which the decisions' links point into.
 func (s *server) issueDecisionsOf(
 	ctx context.Context, who model.Actor, key string, spec model.Artifact, specFound bool, reader *displayTreeReader,
 ) (*string, []model.Decision, error) {
@@ -122,7 +123,7 @@ func (s *server) issueDecisionsOf(
 	if err != nil {
 		return nil, nil, err
 	}
-	if !found {
+	if !found || document.DeletedAt != nil {
 		return nil, []model.Decision{}, nil
 	}
 	reference := artifactReference(document)
@@ -756,7 +757,7 @@ func (s *server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
-	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -863,7 +864,7 @@ func (s *server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -906,7 +907,7 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidState, fmt.Sprintf("version must be a whole number from 0 to %d", maxIntegerColumn))
 		return
 	}
-	document, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

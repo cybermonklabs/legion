@@ -130,6 +130,9 @@ func blockAskOf(t *testing.T, p *dispatchProcess, issueKey, blockID string) stri
 func openTab(t *testing.T, p *dispatchProcess, artifactID, holding string) *docstest.Peer {
 	t.Helper()
 	tab := docstest.Dial(t, p.documentURL(artifactID), http.Header{"X-Dispatch-User": []string{dispatchTestLogin}}, artifactID, crdt.New())
+	if _, err := tab.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		t.Fatalf("authenticate the browser tab: %v", err)
+	}
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(markdown(tab), holding) {
 		if time.Now().After(deadline) {

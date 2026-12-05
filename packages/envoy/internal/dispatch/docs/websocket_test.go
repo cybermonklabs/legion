@@ -30,12 +30,26 @@ import (
 )
 
 // connectPeer connects login's browser to artifactID's room through the document server at
-// serverURL, at the schema version the dashboard presents, so the room takes its edits.
+// serverURL, at the schema version the dashboard presents. The socket joins read-only and sends
+// no token: the room applies none of its updates until the answer to one (connectWriter).
 func connectPeer(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
 	t.Helper()
 	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID +
 		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 	return docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+}
+
+// connectWriter connects login's browser as connectPeer does and sends its token as the dashboard's
+// provider does as its socket opens, so the room takes its edits once the answer comes: a socket
+// joins its room read-only and is made writable by the answer to its token
+// (Service.authorizeSchemaVersion). It does not check the scope the answer grants.
+func connectWriter(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
+	t.Helper()
+	peer := connectPeer(t, serverURL, artifactID, login)
+	if _, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		t.Fatalf("authenticate %s's browser: %v", login, err)
+	}
+	return peer
 }
 
 // socketDeadline is the shared wait's give-up for a socket read, or zero under -timeout 0.
@@ -153,7 +167,7 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 				service.issueOpenChanged(context.Background(), "DOC-1")
 			}
 			setIssueClosed(true)
-			reader := connectPeer(t, httpServer.URL, artifactID, "alice")
+			reader := connectWriter(t, httpServer.URL, artifactID, "alice")
 			if err := reader.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 				t.Fatal(err)
 			}
@@ -195,7 +209,7 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 			testwait.Receive(t, "the reopen to end the connection admitted while the issue was closed", reader.Ended)
 			// The room a connection now loads takes edits. It loads from the store, so its copy
 			// also shows the read-only reader's keystroke never reached the store.
-			editor := connectPeer(t, httpServer.URL, artifactID, "alice")
+			editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 			if err := editor.AwaitText(t, peerMarkdown, "before\n"); err != nil {
 				t.Fatal(err)
 			}
@@ -266,8 +280,9 @@ func TestSchemaVersionAdmissionAuthorizesMismatchAndVersionlessClientsReadOnly(t
 }
 
 // The page presents its schema in the socket's query as schema_version and schema_creatable, and
-// in its Hocuspocus token as the version alone. A page of this build that does so is writable on
-// an open issue, both when the socket is accepted and when the provider authenticates.
+// in its Hocuspocus token as the version alone. The socket of a page of this build joins read-only
+// whatever it presents, and its token makes it writable on an open issue, where the room is the
+// document's.
 func TestSchemaAdmissionAuthorizesAPagePresentingItsCreatableVersionReadWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -282,8 +297,11 @@ func TestSchemaAdmissionAuthorizesAPagePresentingItsCreatableVersionReadWrite(t 
 	request = admittedRequest(t, service, request)
 
 	accepted, ok := service.authorize(request)
-	if !ok || accepted.ReadOnly {
-		t.Fatalf("socket authorization = %#v, %t; want read-write acceptance", accepted, ok)
+	if !ok || !accepted.ReadOnly {
+		t.Fatalf("socket authorization = %#v, %t; want read-only acceptance, the token's answer being what makes a socket writable", accepted, ok)
+	}
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document's room: %v", err)
 	}
 	// The token's answer is the admission the socket's own context carries, so it is asked on that
 	// context, as ygo asks it on the one it served the connection on.

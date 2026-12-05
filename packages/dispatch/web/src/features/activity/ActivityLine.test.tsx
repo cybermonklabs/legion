@@ -150,6 +150,38 @@ test("an added artifact's name links to the artifact", () => {
   }
 });
 
+// A restore brings the document back under the slug it always had, so its line links the name to
+// the document's page, as a creation's does; a delete's line names it with no link.
+test("a restored document's line says restored and links its name to the document", () => {
+  const restored: DispatchEvent = {
+    ...base,
+    id: 6,
+    payload: { artifact: uploaded },
+    seq: 6,
+    type: "artifact.restored",
+  };
+  expect(activityDescription(restored)).toEqual(["restored cu-update-2026-09-15.md"]);
+  const { cleanup } = renderLine(restored, ["restored cu-update-2026-09-15.md"]);
+
+  try {
+    const link = screen.getByRole("link", { name: "cu-update-2026-09-15.md" });
+    expect(link.getAttribute("href")).toBe("/issues/OPS-52/artifacts/cu-update-2026-09-15-md");
+    expect(screen.getByText(/^restored/).textContent).toBe("restored cu-update-2026-09-15.md");
+  } finally {
+    cleanup();
+  }
+  const removed: DispatchEvent = { ...restored, id: 5, seq: 5, type: "artifact.removed" };
+  expect(activityDescription(removed)).toEqual(["removed cu-update-2026-09-15.md"]);
+  const deleted = renderLine(removed, ["removed cu-update-2026-09-15.md"]);
+
+  try {
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText(/^removed/).textContent).toBe("removed cu-update-2026-09-15.md");
+  } finally {
+    deleted.cleanup();
+  }
+});
+
 test("a saved version's name links to that version once the issue's artifacts are known", async () => {
   const event: DispatchEvent = {
     ...base,

@@ -174,10 +174,10 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   ask: {
     answered: "Answered",
     open: "Open",
-    // How an ask was closed rather than answered, in the words of `ASK_RESOLUTION_WORDS`: that
-    // table repeats the words `askResolutionBadge` (`features/refs/actor.ts`) draws on the card,
-    // and the test `each way a question is closed has one word on its card and in the list`
-    // holds the two equal. An ask whose `state` is `resolved` stands in the state its resolution
+    // How an ask was closed rather than answered, in the words of `ASK_RESOLUTION_WORDS`: the
+    // table `askResolutionBadge` (`features/refs/actor.ts`) draws the card's badge from, and the
+    // test `each way a question is closed has one word on its card and in the list` holds the two
+    // equal. An ask whose `state` is `resolved` stands in the state its resolution
     // names, so a declined question reads "Declined" on its row and "Declined" on its card.
     // `resolved` is both the block state the schema declares and the kind of a plain
     // resolution, under the one word.
@@ -1410,11 +1410,11 @@ export const FILE_WORDS = joinWords("FILE_WORDS", {
  * nodes apart; a state's token carries its type, which keeps the check's seven states distinct
  * from the ask's own as well, including the `retracted` both of them hold.
  *
- * The four ways an ask is closed carry four tokens drawing the one closed shape
- * (`NodeGlyph.tsx`): to a reader a declined, a retracted, a withdrawn and a plainly resolved
- * question are all shut, and the word beside the shape is what tells them apart. The tokens
- * stay distinct because a shape carries its own accessible name, and a declined ask's shape
- * may not announce itself as a resolved one.
+ * The five ways an ask is closed carry five tokens drawing the one closed shape
+ * (`NodeGlyph.tsx`): to a reader a declined, a retracted, a withdrawn, one its document's delete
+ * withdrew and a plainly resolved question are all shut, and the word beside the shape is what
+ * tells them apart. The tokens stay distinct because a shape carries its own accessible name, and
+ * a declined ask's shape may not announce itself as a resolved one.
  *
  * `authors` holds one token per kind of author (R9), drawn beside the author's name: the shape
  * says what kind of author made the node, and the name beside it says who.
@@ -1429,6 +1429,7 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     ask: {
       answered: "ask-answered",
       declined: "ask-declined",
+      document_deleted: "ask-document-deleted",
       open: "ask-open",
       resolved: "ask-resolved",
       retracted: "ask-retracted",

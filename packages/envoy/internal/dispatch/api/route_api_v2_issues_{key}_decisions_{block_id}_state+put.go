@@ -28,7 +28,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: &idRoute{Reason: "a decision's heading block id, which names a block of the issue's decisions document; " +
 			"the path names no document to resolve a prefix within"},
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, issueMissingRefusal, blockMissingRefusal,
+			undeclaredKeyRefusal, issueMissingRefusal, blockMissingRefusal, documentDeletedRefusal,
 			apicode.Refusal{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
 			apicode.Refusal{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
 		),

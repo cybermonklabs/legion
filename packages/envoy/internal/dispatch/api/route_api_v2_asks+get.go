@@ -41,7 +41,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:        routeShape{Status: http.StatusOK, Response: askListV2{}},
 		Authorities:  []authorityRule{askWaitingOnMeAuthority, askMarkAuthority},
 		Refusals: listRefusals(
-			actingSessionMismatchRefusal, assigneeNotSignedInRefusal, refPrefixAmbiguousRefusal,
+			actingSessionMismatchRefusal, assigneeNotSignedInRefusal, refPrefixAmbiguousRefusal, documentDeletedRefusal,
 			apicode.Refusal{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
 		),
 	}

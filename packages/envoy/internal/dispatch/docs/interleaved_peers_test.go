@@ -62,8 +62,8 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 	seedServiceText(t, service, artifactID, "before")
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
-	alpha := connectPeer(t, server.URL, artifactID, "alice")
-	beta := connectPeer(t, server.URL, artifactID, "alice")
+	alpha := connectWriter(t, server.URL, artifactID, "alice")
+	beta := connectWriter(t, server.URL, artifactID, "alice")
 	first.Store(uint64(alpha.Doc.ClientID()))
 	// A peer holds the room's document once it has applied the room's sync step 2, which comes
 	// after the step 1 it answers, so each peer's answer reaches the room ahead of its keystroke
@@ -194,7 +194,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	stored := storedUpdateCount(t, service.store, artifactID)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
-	peer := connectPeer(t, server.URL, artifactID, "alice")
+	peer := connectWriter(t, server.URL, artifactID, "alice")
 	if err := peer.Write(ygsync.EncodeUpdate(parked)); err != nil {
 		t.Fatalf("send the later update ahead of its predecessor: %v", err)
 	}
@@ -324,7 +324,7 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	stored := storedUpdateCount(t, service.store, artifactID)
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
-	peer := connectPeer(t, server.URL, artifactID, "alice")
+	peer := connectWriter(t, server.URL, artifactID, "alice")
 	if err := peer.Write(ygsync.EncodeUpdate(mixed)); err != nil {
 		t.Fatalf("send an update that changes the room and parks: %v", err)
 	}

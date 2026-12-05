@@ -184,7 +184,6 @@ var readsWithoutAViewer = map[string]string{
 	"CurrentItemBlockText": nodeDetail,
 	"DocumentCopiedFrom": serverWork + " - settlement's claimCopies reads the copied_from each block node of its document holds, " +
 		"to retract it from a block that is no longer an ask copy",
-	"DocumentIsCited":      noNode,
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
@@ -550,7 +549,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	})
 	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMap", "QuestionMap of a document", func() error {
-			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			_, _, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
 			return err
 		})
 	})
@@ -579,6 +578,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("IssueDescendants", func(recorder *recordingQueryer, record recordCall) {
 		record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
 			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
+			return err
+		})
+	})
+	family("DeletedDocumentBlockNames", func(recorder *recordingQueryer, record recordCall) {
+		record("DeletedDocumentBlockNames", "DeletedDocumentBlockNames of current and pinned blocks", func() error {
+			_, err := DeletedDocumentBlockNames(ctx, recorder, who, []DocumentBlockAddress{
+				{Document: "CORE-1/spec", Block: "no-such-block"},
+				{Document: "CORE-1/spec", Block: "no-such-block", Pin: 1},
+			})
 			return err
 		})
 	})

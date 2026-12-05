@@ -577,7 +577,11 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // describes it: the id resolved where it is written short, the document the source's text belongs
 // to, and that document's question blocks by block id. GET /api/v1/references/questions and the
 // source filter of GET /api/v2/asks (listAsksV2) both read it, once each has read kind and id off
-// its own query. It writes a refusal itself and answers false.
+// its own query. The map is read from the document's latest version, so a document its delete
+// marked is refused 410 ARTIFACT_DELETED (artifactDeletedError), as every read of its text is,
+// whoever reads it, by the mark the map's own statement reads (refs.QuestionDocument), so the
+// refusal costs no statement of its own; an id no row holds is answered as it was, with no
+// question. It writes a refusal itself and answers false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
 	if text.IsIDPrefix(id) {
 		// A prefix nothing carries is left as written, and the read below answers this route's
@@ -601,7 +605,12 @@ func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who mod
 			"the text of %s %s belongs to no document", kind, id))
 		return referenceQuestions{}, false
 	}
-	questions, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
+	questions, read, err := refs.QuestionMap(r.Context(), s.deps.Store.Pool, who, document)
+	if err == nil {
+		err = artifactDeletedError(model.Artifact{
+			Slug: read.Slug, Name: read.Name, DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy,
+		})
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return referenceQuestions{}, false
@@ -646,7 +655,10 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // (refs.RemovedBlockNode); a pin to a current block carries the current block's facts. A pin to
 // a version the document lacks, to one whose blocks are not on record (an older build wrote it and
 // none indexed it) or to one that did not hold the block answers 404, each saying which. A block
-// who may not see answers, pinned or not, what an address nobody holds answers (refs/visibility.go).
+// of a document its delete marked answers 410 ARTIFACT_DELETED, pinned or not, as every other read
+// of its text does (artifactDeletedError), unless the reader may not see the block: a block who
+// may not see answers, pinned or not and deleted or not, what an address nobody holds answers
+// (refs/visibility.go).
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -656,6 +668,28 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 	}
 	if !found {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", documentKey)
+	}
+	if document.DeletedAt != nil {
+		// Visibility first: a block reserved for another author answers what an address nobody
+		// holds answers, even on a deleted document (refs/visibility.go).
+		var hidden bool
+		if err := pool.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
+			query.ID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
+			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", query.ID, err)
+		}
+		if hidden {
+			if ref.Pin == 0 {
+				return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s", ref.Block, document.Ref)
+			}
+			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+		}
+		artifact, err := loadArtifactRowByID(ctx, pool, document.ID)
+		if err != nil {
+			return model.GraphNode{}, err
+		}
+		if refusal := artifactDeletedError(artifact); refusal != nil {
+			return model.GraphNode{}, refusal
+		}
 	}
 	node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 	if err != nil {
@@ -1261,7 +1295,9 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 }
 
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
-// order, or with latestOnly only its latest version. A document with no version is absent.
+// order, or with latestOnly only its latest version. A document with no version is absent. A
+// document its delete marked is read with its mark (DeletedAt, DeletedBy), as its graph node
+// carries it: the reference to it stands, and the mark says why its text is not shown.
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
 	artifacts := make(map[string]*model.Artifact, len(refKeys))
 	if len(refKeys) == 0 {
@@ -1275,7 +1311,7 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at,
+		       a.created_by, a.created_at, a.deleted_at, a.deleted_by,
 		       `+versionColumns+`
 		from artifacts a
 		`+versions+`
@@ -1292,7 +1328,8 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	authorsByJSON := map[string][]model.Actor{}
 	for rows.Next() {
 		var artifact model.Artifact
-		var createdBy, authors []byte
+		var createdBy, authors, deletedBy []byte
+		var deletedAt *time.Time
 		var version model.Version
 		if err := rows.Scan(
 			&artifact.ID,
@@ -1306,6 +1343,8 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 			&artifact.Primary,
 			&createdBy,
 			&artifact.CreatedAt,
+			&deletedAt,
+			&deletedBy,
 			&version.Number,
 			&version.Named,
 			&version.Summary,
@@ -1321,6 +1360,10 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 		if !found {
 			if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 				return nil, fmt.Errorf("decode artifact author: %w", err)
+			}
+			var err error
+			if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+				return nil, fmt.Errorf("decode the deleted mark of document %s: %w", artifact.ID, err)
 			}
 			current = &artifact
 			artifacts[artifact.RefKey] = current

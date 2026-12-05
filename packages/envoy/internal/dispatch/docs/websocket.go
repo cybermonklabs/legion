@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -33,6 +34,19 @@ type connectionState struct {
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
 	// revokes it (RunSchemaAdmission), and ServeHTTP forgets it once the socket has ended.
 	admission *schemaAdmission
+	// fence is what the socket's admission knew of the document's count of deletes
+	// (artifacts.delete_count): the count the page carried on its request, as the query's
+	// delete_count, and the row's own as the admission read it (deleteFence). A page of the build
+	// before this one sends no count, and is admitted whatever the document's. ServeHTTP refuses a
+	// socket whose count is below the row's, or whose room is stale, before any sync
+	// (admitDeleteFence), and the answer to the socket's token closes one whose room is not the
+	// room its count names (authorizeSchemaVersion, closeSocketBehindRoom).
+	fence deleteFence
+	// closeAfter is the close of the stale room this socket joined (closeSocketBehindRoom), which
+	// ServeHTTP runs once the socket has ended, so that the room's close does not reach the socket
+	// before its own close frame does. It is set from ygo's goroutine for the socket and read on
+	// the request's, hence the atomic.
+	closeAfter atomic.Pointer[func()]
 }
 
 type connectionContextKey struct{}
@@ -283,6 +297,17 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 // advisory lock, so it is never this process's own write in flight, and needs no room-sync lane
 // to run.
 //
+// An update the gate refused is dropped, for the delete or the closed issue, and the instance that
+// took it is marked by the append that dropped it (roomCursor.dropRefused), under the document's
+// lock and so before the update leaves the room's queue at this call's end: the room holds that
+// update and the store never will, and the room's later updates can build on it. A writer that
+// takes the document's lock once the append has given it back reads the queue and finds the update
+// there, so the mark has to be there with it. This call drops every later update of that instance
+// as it dropped the refused one, whatever the gate would read of the document by then: the restore
+// and the reopen both lift the gate's refusal, and an update the gate then stored would leave the
+// store holding an update whose predecessor it lacks. The instance closes over the refusal, and
+// its browsers reconnect to a room loaded from the store.
+//
 // Whichever way the call ends, it lands the update's credit (UpdateCredit.landed) and the update
 // leaves its instance's unstored updates.
 func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room string, update []byte) error {
@@ -311,6 +336,13 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		return nil
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
+	// An early read of the mark, before the append takes a connection and the document's lock: an
+	// update of an instance that has dropped one the gate refused is dropped here as the gate
+	// would drop it (appendRoomTx), and an append that meets the mark taken after this read is
+	// dropped by the gate all the same.
+	if class.cursor.droppedRefusal() {
+		return nil
+	}
 	if !found {
 		// An update no class was recorded for is stored on its own: the room's queue holds
 		// nothing to flush it with, and the gate reads the cursor marked above.
@@ -352,8 +384,10 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		}
 		through, _, _ = a.service.roomBatchThrough(room, class, false)
 	}
-	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor}
+	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
 	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
+		// A refusal for the delete or the closed issue starts the close and drops the update,
+		// whose instance the append has marked already (appendRoomTx).
 		return a.service.appendFailed(room, class.instance, err)
 	}
 	if flush.storedContentChange() {
@@ -363,17 +397,23 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 		a.service.closeRoomOnReplacedHistory(room, class.instance)
 	}
 	if slices.Contains(flush.cut, class) {
+		// The update is dropped, and the append has marked its instance already (appendRoomTx).
 		a.service.refuseClosedIssueAppend(room, class.instance)
 	}
 	return nil
 }
 
 // appendFailed answers err, a failed append of room's updates made in instance: a refusal for a
-// closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, and any
-// other error fails the room and is returned.
+// closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, a
+// refusal for a deleted document (ErrDocumentDeleted) calls refuseDeletedDocumentAppend and returns
+// nil, and any other error fails the room and is returned.
 func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
 	if errors.Is(err, ErrIssueClosed) {
 		s.refuseClosedIssueAppend(room, instance)
+		return nil
+	}
+	if errors.Is(err, ErrDocumentDeleted) {
+		s.refuseDeletedDocumentAppend(room, instance)
 		return nil
 	}
 	s.failRoom(room, err)
@@ -646,6 +686,20 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
+	// The document's count of deletes, read from a live row, is the instance's own from here: the
+	// gate refuses every run of an instance that recorded a count below the row's, so a room that
+	// is open when the document is deleted stores nothing after it, whether or not the room's
+	// close has run by the time a restore commits. A document deleted since the issue was read
+	// above, or since the admission read it, fails this load as the issue's read fails the load of
+	// a deleted document (issueOpen). No browser types into the room before this hook returns, so
+	// none types before the instance holds the count.
+	deletes, err := readLiveDeletes(ctx, rooms, room)
+	if err != nil {
+		return err
+	}
+	if s.afterLoadDeletesRead != nil {
+		s.afterLoadDeletesRead(room)
+	}
 	// The room is still loading: ygo hands its document to no peer or caller until this hook
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes
 	// the room's ready barrier after it), so nothing writes the tree while this walks it. Its
@@ -686,6 +740,29 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// unload that ends the token takes those bytes back wherever the room's record has gone by then
 	// (countResidentBytes).
 	s.countResidentBytes(counted, int64(size))
+	// The count the load recorded is read again as the last read of the load, before the room
+	// holds any state of the record or of the instance: a delete, and the restore that cleared its
+	// mark, that committed while the load read the history and rendered it, were announced to a
+	// room that was not there yet, and the instance this load is about to publish would carry the
+	// count from before them. Such an instance is dropped here, and nothing is sent of it: ygo
+	// answers every caller waiting for the room with this error, and no socket gets the room's
+	// state. The page that is refused reconnects, and the next load reads the count as it stands.
+	// The read takes no lock of the document, so a delete, and its restore too, can commit after it
+	// and before ygo publishes this room, which it does only once this hook has returned: the room
+	// is then published at the count from before them, behind the row. What holds of such a room is
+	// this: the one door to a resident room (residentRoom, residentRoomAt) takes it as absent, so a
+	// reader that takes document state from a room reads the stored document, and a socket in it is
+	// made writable only where the room carries the count the row holds at the socket's token step,
+	// read under the document's lock (roomAtRowsCount).
+	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
+		return err
+	} else if current != deletes {
+		return fmt.Errorf("%w: the document's count of deletes moved from %d to %d while its room loaded",
+			ErrServiceUnavailable, deletes, current)
+	}
+	if s.afterLoadDeletesVerified != nil {
+		s.afterLoadDeletesVerified(room)
+	}
 	// The room this load publishes holds the state it takes from here until ygo retires it
 	// (releaseIfUnusedLocked). The issue's state is the newest the record holds, this load's read
 	// or a close recorded after it began.
@@ -758,7 +835,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// on from the first update (renderedReplica.verdict).
 	replica := s.keepReplica(doc, doc.OpenUpdateLog(), rendered.rendering)
 	replica.recordVerdict(renderErr)
-	instance := s.keepInstance(room, doc, counted, retired)
+	instance := s.keepInstance(room, doc, counted, retired, deletes)
 	replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks func() map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
@@ -924,9 +1001,18 @@ func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 // which refuses an update that would park past it, and a struct sent again parks only once, so a
 // peer that keeps sending what cannot integrate cannot grow the store past that bound per room
 // instance. The bytes carry no observed time, so the gate refuses them once the document's issue
-// is closed, whenever the room took them (observedBeforeClose). On that refusal (ErrIssueClosed)
-// storeParked calls refuseClosedIssueAppend for the instance that parked them, as
-// StoreUpdateContext does for a refused browser update; any other failed append fails the room.
+// is closed, whenever the room took them (observedBeforeClose), and once the document is deleted.
+// On either refusal (ErrIssueClosed, ErrDocumentDeleted) storeParked calls appendFailed for the
+// instance that parked them, which starts the instance's close as StoreUpdateContext's refusal of
+// a browser update does, and any other failed append fails the room. Such a refusal drops bytes
+// that are in no tree, so it does not mark the instance (roomCursor.refusalDropped). Bytes of an
+// instance whose persistence has marked it are dropped unstored, as every later update of it is:
+// the read here, before the append, only spares the append its transaction, and the append reads
+// the mark again once it holds the document's lock (appendRoomTx), which is the read that
+// decides, since the refusal that marks the instance takes the mark under that lock. Bytes wait
+// for an edit the room lacks and can build on the update the gate refused as well; the browser
+// that reconnects to the room loaded after the close sends them again with the edit they wait
+// for.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -939,8 +1025,13 @@ func (s *Service) storeParked(room string) {
 		next := state.parked[0]
 		state.parked = slices.Delete(state.parked, 0, 1)
 		s.unlockState(room, state)
-		if s.roomFailed(room) {
+		// The early read of the mark: the append below drops the bytes of a marked instance in
+		// the gate (AppendParkedUpdate), and this skips its connection and lock.
+		if s.roomFailed(room) || next.instance.cursor.droppedRefusal() {
 			continue
+		}
+		if s.beforeParkedAppend != nil {
+			s.beforeParkedAppend(room)
 		}
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
 		if _, err := s.persistence.AppendParkedUpdate(ctx, room, next.update); err != nil {

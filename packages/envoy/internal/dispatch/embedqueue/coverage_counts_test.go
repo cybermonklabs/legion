@@ -618,7 +618,7 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		mustExec(t, tx, `update artifacts set issue_key = 'EVRY-2', is_primary = true where id = $1`, spec)
 		return 0
 	})
-	requireWriteKept(t, database, "a primary document's removal, its versions first (api/artifact_removal.go)", func(tx pgx.Tx) int64 {
+	requireWriteKept(t, database, "a primary document's removal, its versions first, in the statements a build before the deleted mark removes a document with", func(tx pgx.Tx) int64 {
 		for _, table := range []string{"artifact_versions", "doc_updates", "doc_snapshots", "doc_checkpoints", "document_search",
 			"doc_compaction_owed", "search_term_queue", "user_threads"} {
 			mustExec(t, tx, `delete from `+table+` where artifact_id = $1`, spec)

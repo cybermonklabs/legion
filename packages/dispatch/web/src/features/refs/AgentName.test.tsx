@@ -483,6 +483,37 @@ test("a withdrawal names the closer once, the Legion daemon by its whole id", as
   }
 });
 
+// The delete of an ask's document withdraws the ask apart from the close of its issue: its
+// document's restore opens it, and the issue's reopen does not. Its line says why it is shut and
+// names who deleted the document, once.
+test("an ask its document's delete withdrew says so and names who deleted the document", async () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const resolution = {
+    actor: { id: "alice", kind: "user" },
+    at: "2026-11-30T10:00:00Z",
+    kind: "document_deleted",
+    reason: "Withdrawn by the delete of notes.md.",
+  } as const;
+  const { view } = renderWith(
+    <p data-testid="line">
+      <AskResolutionLine resolution={resolution} />
+    </p>
+  );
+  try {
+    expect(screen.getByTestId("line").textContent).toBe(
+      "Withdrawn: its document was deleted by alice"
+    );
+    expect(askResolutionParts(resolution)).toEqual([
+      "Withdrawn: its document was deleted by ",
+      { actor: resolution.actor },
+      "",
+    ]);
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
 test("a resolution's description parts name who resolved it and leave the reason out", () => {
   // The reason is the resolver's own stored text: a builder adds it as a part the one reader
   // draws (`askResolvedParts`), never as words of the sentence.

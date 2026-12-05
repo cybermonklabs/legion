@@ -469,10 +469,15 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 // graph's comment and message nodes and their blocks' nodes (refs/graph.go,
 // refs/item_block_nodes.go), the block a reply quotes (refs.ReplyBlocks), an id prefix's
 // candidates (refs/prefix.go) and a search hit (api.stampSearchPostMarks) - so that one decode
-// stands behind all of them and no read of a deleted post can answer a mark of another shape.
-// Both are nil for a post that stands, the time is answered in UTC as every other time a read
-// answers is, and an author that deleted the post is read as the actor it was stored as. A mark
-// with no actor stored (deleted_by null, which no delete of this build writes) is the time alone.
+// stands behind all of them and no read of a deleted post can answer a mark of another shape. A
+// deleted document's mark, the same two columns of its artifacts row, is read through it too: the
+// row itself (docs.ScanArtifact), the document an ask's write would write
+// (api.askDocument.deletedError), a reference's document (api.loadArtifactsByRefKey), an issue
+// summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
+// the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
+// time is answered in UTC as every other time a read answers is, and an author that deleted the
+// post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
+// no delete of this build writes) is the time alone.
 func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 	if at == nil {
 		return nil, nil, nil
@@ -1681,7 +1686,13 @@ type Artifact struct {
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
-	Versions  []Version `json:"versions"`
+	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
+	// when, and the actor that deleted it. Both are set together and cleared together by its
+	// restore (artifacts_deleted_together), and a live document carries neither, so its JSON is
+	// what it was before documents were deleted.
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	Versions  []Version  `json:"versions"`
 	// Approval is the document's approval as of its latest version, derived from
 	// version-pinned reviews and any open approval ask; nil for non-documents.
 	Approval *ArtifactApproval `json:"approval,omitempty"`
@@ -2862,6 +2873,16 @@ type AskEventPayload struct {
 	Ask
 	ReferenceChangesPayload
 	Restored bool `json:"restored,omitempty"`
+	// Quiet marks an `ask.resolved` that records a change of an already closed ask's resolution
+	// that no one is told of: on a closed issue, the delete of a document rewrites each ask the
+	// close withdrew to document_deleted, and the restore rewrites each such ask back to
+	// withdrawn (api's withdrawDocumentAsks and restoreDocumentAsks). The ask was closed before
+	// the event and stays closed after it; the event is appended so that the read at a past time
+	// (asof's ask shadow) reads the resolution the live read does. Such an event wakes no route,
+	// claimant or author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's
+	// follower routes), and the Legion daemon reads no close from it, while the event log and the
+	// event feed carry it as they carry every event. No other event sets it.
+	Quiet bool `json:"quiet,omitempty"`
 	// ThreadLogins is carried by ask.opened, ask.answered and ask.resolved: every login with a
 	// Replies row (user_threads) on the ask's thread once the write is in, read in its own
 	// transaction (events.ThreadLogins), so a viewer knows whether their Inbox can have moved;
@@ -3358,6 +3379,17 @@ const AskResolutionDeclined = "declined"
 // it. It is a constant of this package because the close and the reopen (api) and that settlement
 // (docs) read it, and api imports docs, so docs cannot import api.
 const AskResolutionWithdrawn = "withdrawn"
+
+// AskResolutionDocumentDeleted is the AskResolution kind the delete of a document records on each
+// ask it withdraws: the document's open block asks and its open approval requests, and on a closed
+// issue the asks of the document its close withdrew (AskResolutionWithdrawn). Only the server
+// writes it, so the kind alone tells which asks the delete withdrew, apart from the close's: the
+// document's restore opens every ask resolved so (on a closed issue it makes each withdrawn,
+// for the reopen), the issue's reopen and the ask repair, which read AskResolutionWithdrawn alone,
+// leave them closed, and a settlement takes none as the source of a copy. It is a constant of this
+// package for the reason AskResolutionWithdrawn is: the delete and the restore (api) and the
+// settlement and the approval carry (docs) read it.
+const AskResolutionDocumentDeleted = "document_deleted"
 
 // DeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
 // answer: the four sentences the asking agent reads to decide what to do next.
@@ -4687,11 +4719,14 @@ type ArtifactReferences struct {
 //
 // DeletedAt and DeletedBy mark a comment or a message its author deleted, as the reads of the
 // post itself carry them (Comment, Message): the body is cleared, so the node carries no text and
-// the edge naming it no excerpt at all, and the mark is what tells a reader why. Nil on a post
-// that stands and on every node of another kind, none of which a delete marks. EditedAt is the
-// time the author of a comment or a message last edited it, nil on a post never edited and on
-// every node of another kind. A block of a comment or a message carries its post's EditedAt and
-// mark too, so a block quoted from a corrected post says so.
+// the edge naming it no excerpt at all, and the mark is what tells a reader why. They mark an
+// artifact node too, a document its delete marked (Artifact's DeletedAt and DeletedBy): the node
+// keeps its name and its references, no block of it resolves until its restore, and the mark is
+// what tells a reader why. Nil on a post that stands, on a live document and on every node of
+// another kind, none of which a delete marks. EditedAt is the time the author of a comment or a
+// message last edited it, nil on a post never edited and on every node of another kind. A block of
+// a comment or a message carries its post's EditedAt and mark too, so a block quoted from a
+// corrected post says so.
 type GraphNode struct {
 	Kind           string      `json:"kind"`
 	ID             string      `json:"id"`
@@ -4830,7 +4865,9 @@ type ReferenceTarget struct {
 	// the post carries them (Comment, Message). A member naming the post is not gone, since the
 	// post keeps its place, and its name is "", the body the delete cleared; a member naming a
 	// block of it is gone, with no name and no tree, since the delete removed every block, and
-	// the mark says why. Both are absent on a post that stands and on every other kind.
+	// the mark says why. A deleted document and its blocks are not gone and carry the same
+	// mark. The document keeps its name, but its blocks have no name or tree.
+	// Both fields are absent on live targets and on other kinds.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Author is the actor that made the target, on a member naming a comment, a message or an

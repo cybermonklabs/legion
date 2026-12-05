@@ -105,11 +105,16 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 
 // --- the steps ----------------------------------------------------------------------------
 
-// orderStep is the step of the written order a lock step takes.
+// orderStep is the step of the written order a lock step takes. roomStep is a document's room
+// lock (docs.LockDocumentRoom, docs/persistence.go), which a writer of the document's room takes
+// after the owner's lock and before it writes the document or its asks; the store's written order
+// (api/inbox_read.go's markInboxReadThreads) names no room, and requireTheWrittenOrderAdmits
+// judges no rule of it.
 type orderStep int
 
 const (
 	ownerStep orderStep = iota
+	roomStep
 	fenceStep
 	nodeStep
 	projectionStep

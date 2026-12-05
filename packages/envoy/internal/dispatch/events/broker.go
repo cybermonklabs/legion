@@ -465,10 +465,10 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // Quiet reports whether an event carries nothing for a reader that follows its owner topic: a
 // delivery receipt, an anchor refresh, settings or per-viewer bookkeeping, a targeted message the
 // session it names already had through the synchronous listener send, an ask edit that only moved
-// the version it names, a document version nobody named, or an issue update that moved only the
-// priority the issue resolves to or the issue that priority comes from: a write to another issue
-// above it appends that one, which asks nobody anything and which one write appends on every issue
-// under it that takes its priority from it.
+// the version it names, a rewrite of an already closed ask's resolution, a document version nobody
+// named, or an issue update that moved only the priority the issue resolves to or the issue that
+// priority comes from: a write to another issue above it appends that one, which asks nobody
+// anything and which one write appends on every issue under it that takes its priority from it.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
@@ -532,6 +532,15 @@ func Quiet(e model.Event) bool {
 		if quietAskEdit(e.Payload) {
 			return true
 		}
+	case "ask.resolved":
+		// On a closed issue, a document's delete rewrites each ask the close withdrew to
+		// document_deleted, and its restore rewrites each such ask back to withdrawn, each with an
+		// ask.resolved marked quiet (model.AskEventPayload.Quiet) so that the read at a past time
+		// reads the resolution the live read does. The ask was closed before the event and stays
+		// closed after it, so nobody is told again that it closed.
+		if quietAskResolution(e.Payload) {
+			return true
+		}
 	case "artifact.version":
 		// An unnamed version is a document's autosave: every writer makes them constantly, and
 		// neither a wake nor a card is owed for one, whoever wrote it.
@@ -581,8 +590,8 @@ func namedVersion(payload any) bool {
 // Quiet is asked of one event from two payload shapes, and must answer the same for both: at
 // append time (Broker.Notify) the payload is the typed value the caller built, and at publish
 // time it is the event the outbox scanned out of Postgres, whose payload JSON decodes into a
-// map[string]any (outbox/batch_read.go, readRows). quietAskEdit, namedVersion and
-// resolvedPriorityOnly read their field the same way.
+// map[string]any (outbox/batch_read.go, readRows). quietAskEdit, quietAskResolution, namedVersion
+// and resolvedPriorityOnly read their field the same way.
 func targetedMessage(payload any) bool {
 	switch message := payload.(type) {
 	case model.MessageEventPayload:
@@ -606,6 +615,21 @@ func quietAskEdit(payload any) bool {
 	case map[string]any:
 		// Quiet is omitempty, so the decoded field is absent unless the edit set it.
 		quiet, _ := edit["quiet"].(bool)
+		return quiet
+	default:
+		return false
+	}
+}
+
+// quietAskResolution reports whether an ask resolution marks itself a rewrite of an already closed
+// ask's resolution (model.AskEventPayload.Quiet), from either payload shape.
+func quietAskResolution(payload any) bool {
+	switch resolution := payload.(type) {
+	case model.AskEventPayload:
+		return resolution.Quiet
+	case map[string]any:
+		// Quiet is omitempty, so the decoded field is absent unless the rewrite set it.
+		quiet, _ := resolution["quiet"].(bool)
 		return quiet
 	default:
 		return false

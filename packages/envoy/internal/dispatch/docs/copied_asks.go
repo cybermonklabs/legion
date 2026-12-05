@@ -38,7 +38,9 @@ import (
 // never shows a decision on a question it does not ask. A block whose text the copy changes, or
 // whose earlier-wording match does not count, opens an ask as any new block does. An ask settlement
 // retracted because its block left its document is no source: a block cut from one document and
-// pasted into another is the only one left, and opens an ask as any new block does. Of several
+// pasted into another is the only one left, and opens an ask as any new block does. Nor is an ask
+// the delete of its document withdrew (deleteWithdrawn): a copy of it opens an ask of its own,
+// which it keeps after the restore, while a decided ask of a deleted document is still a source. Of several
 // sources, the earliest asked is the original, whichever wording it matched on, since a copy that
 // opened asks of its own before copies were recognised came after it; two unrelated asks of one
 // owner under one id asking the same thing are therefore one question to a copy, the earlier. The
@@ -110,7 +112,10 @@ func readCopiedAskSources(
 				ask = pending
 			}
 		}
-		if settlementRetracted(ask) {
+		// An ask the delete of its document withdrew is no source either, as an ask settlement
+		// retracted is none: the copy opens an ask of its own, which it keeps after the restore.
+		// A decided ask of a deleted document is still a source, and the copy shows its decision.
+		if settlementRetracted(ask) || deleteWithdrawn(ask) {
 			continue
 		}
 		document := refs.ArtifactRef(issueKey, project, nil, slug, kind, primary)
@@ -346,7 +351,9 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 // owedCopiesQuery reads owner's other documents, the document settled being $2, whose latest
 // version holds an ask block opener of the pairs ($1 block id, $4 LIKE pattern for its opener)
 // with no ask of its own under that id, read through asks_block_id_unique as copiedAskSourcesQuery
-// reads it, and returns the value it binds as $3. The ask is looked for by a scalar subquery,
+// reads it, and returns the value it binds as $3. A deleted document is left out (deleted_at), so
+// no settlement of copies is owed of one and none writes it: its restore settles it
+// (SettleRestoredDocument). The ask is looked for by a scalar subquery,
 // `(select … limit 1) is null`, not by NOT EXISTS: Postgres may run a NOT EXISTS as a hashed
 // subplan, whose hash table it builds from a full scan of asks (Postgres 18 does even with
 // sequential scans disabled), while it runs a scalar subquery once per candidate document and
@@ -360,7 +367,7 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 			select v.markdown from artifact_versions v
 			where v.artifact_id = d.id order by v.number desc limit 1
 		) latest on true
-		where ` + documents + ` and d.id <> $2 and exists (
+		where ` + documents + ` and d.id <> $2 and d.deleted_at is null and exists (
 			select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
 			where latest.markdown like copied.pattern and (
 				select 1 from asks a
@@ -532,23 +539,29 @@ func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactO
 }
 
 // SettleCopiesOf marks owed, in the transaction ctx joined, the settlement of every other document
-// of ask's owner showing a copy of it (owedCopiesOf), and arms each once that transaction commits
-// (Ledger.Commit), so a copy shows an answer or a resolution of its source a settlement delay after
-// it, rather than at its own next edit. ask is a block ask, its BlockID and BlockArtifactID set.
-// The caller holds ask's owner lock, under which it read the ask, and calls this before it writes
-// the source's block or appends an event: the copy lock and the copies' pending rows come before
-// the source's room lock, its own pending row and its events.
-func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
-	tx, document, err := blockAskDocument(ctx, ask)
+// of each ask's owner showing a copy of it (owedCopiesOf), and arms each once that transaction
+// commits (Ledger.Commit), so a copy shows an answer or a resolution of its source a settlement
+// delay after it, rather than at its own next edit. Each of asks is a block ask, its BlockID and
+// BlockArtifactID set. The caller holds each ask's owner lock, under which it read the ask, and
+// calls this before it writes the source's block or appends an event: the copy lock and the
+// copies' pending rows come before the source's room lock, its own pending row and its events.
+// Several asks are marked in one call, so every copy lock comes before the first pending row
+// (lockedCopiesOf), as the delete of a document marks the copies of each ask it withdraws
+// (api.withdrawDocumentAsks); asks of one document are read together (blockAskDocuments).
+func (s *Service) SettleCopiesOf(ctx context.Context, asks ...model.Ask) error {
+	if len(asks) == 0 {
+		return nil
+	}
+	tx, documents, err := blockAskDocuments(ctx, asks)
 	if err != nil {
 		return err
 	}
-	copies, err := owedCopiesOf(ctx, tx, document)
+	copies, err := owedCopiesOf(ctx, tx, documents...)
 	if err != nil {
 		return err
 	}
 	ledger := ledgerFrom(ctx)
-	ledger.copies = append(ledger.copies, copies...)
+	ledger.owedSettlements = append(ledger.owedSettlements, copies...)
 	return nil
 }
 
@@ -560,29 +573,39 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 // lock is re-entrant. ask is a block ask, its BlockID and BlockArtifactID set, and the caller holds
 // its owner lock, under which it read the ask.
 func (s *Service) CopiesOf(ctx context.Context, ask model.Ask) ([]string, error) {
-	tx, document, err := blockAskDocument(ctx, ask)
+	tx, documents, err := blockAskDocuments(ctx, []model.Ask{ask})
 	if err != nil {
 		return nil, err
 	}
-	return lockedCopiesOf(ctx, tx, document)
+	return lockedCopiesOf(ctx, tx, documents...)
 }
 
-// blockAskDocument is the transaction ctx joined and the document of ask, a block ask, with the
-// owner read in that transaction without locking it (documentOwner): what CopiesOf and
-// SettleCopiesOf read the copies of ask over.
-func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks, error) {
+// blockAskDocuments is the transaction ctx joined and the documents of asks, each a block ask,
+// once each in the order asks first names them, each with its asks and its owner read once in
+// that transaction without locking it (documentOwner): what CopiesOf and SettleCopiesOf read the
+// copies of asks over.
+func blockAskDocuments(ctx context.Context, asks []model.Ask) (pgx.Tx, []documentAsks, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
-		return nil, documentAsks{}, errUnjoined
+		return nil, nil, errUnjoined
 	}
-	if ask.BlockID == nil || ask.BlockArtifactID == nil {
-		return nil, documentAsks{}, fmt.Errorf("ask %q is not a block ask", ask.ID)
+	documents := make([]documentAsks, 0, 1)
+	for _, ask := range asks {
+		if ask.BlockID == nil || ask.BlockArtifactID == nil {
+			return nil, nil, fmt.Errorf("ask %q is not a block ask", ask.ID)
+		}
+		i := slices.IndexFunc(documents, func(document documentAsks) bool { return document.artifactID == *ask.BlockArtifactID })
+		if i < 0 {
+			owner, err := documentOwner(ctx, tx, *ask.BlockArtifactID)
+			if err != nil {
+				return nil, nil, err
+			}
+			i = len(documents)
+			documents = append(documents, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner})
+		}
+		documents[i].asks = append(documents[i].asks, ask)
 	}
-	owner, err := documentOwner(ctx, tx, *ask.BlockArtifactID)
-	if err != nil {
-		return nil, documentAsks{}, err
-	}
-	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
+	return tx, documents, nil
 }
 
 // likeLiteral escapes text for a LIKE pattern, under its default escape character.
