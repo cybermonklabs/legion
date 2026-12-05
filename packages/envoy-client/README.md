@@ -8,6 +8,21 @@ This package has no release of its own, so nothing renders its changelog entries
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.
 
+## Session answers
+
+`@legion/envoy-client/session-answers` owns the 72-hour window, serialized comparison words and
+capped rendering used by automatic-context hosts.
+`renderSessionAnswers(items, options)` returns `{ text, shown }`: the list text, or undefined
+when nothing renders, and the kind/id identities of the items actually printed.
+`sessionAnswersWithinWindow` filters source items, `sessionAnswersWindow` supplies their comparison
+words and window start, and `decodeSessionAnswerWord` reads a serialized word's identity and time.
+
+`readSessionAnswers({ includeSnapshot: true, … })` also returns a `SessionAnswersSnapshot` with
+the source items, render options and actual shown identities.
+An explicit omission at a cut has an empty snapshot that keeps that cut and shows no identities.
+Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
+the shared answer cache.
+
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload
