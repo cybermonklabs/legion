@@ -11,7 +11,6 @@ concurrency:
   group: workflow-files-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# The job declares what it needs; nothing runs under this default.
 permissions: {}
 
 jobs:
