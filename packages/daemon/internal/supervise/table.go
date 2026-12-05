@@ -842,10 +842,11 @@ type RequestForgetSession struct {
 // that phase, retires it. The workflow names it; an operator's own delivery names none, is never
 // dropped for its issue's phase, and waits out a suspension to be sent on the resume.
 type RequestDeliver struct {
-	Claim claim.Token
-	Task  string
-	ID    string
-	Phase phase.Phase
+	Claim  claim.Token
+	Task   string
+	ID     string
+	Branch string
+	Phase  phase.Phase
 	// Generation is the issue generation the task belongs to, and is what a completion reported
 	// for it is attributed to. An operator's own task names none.
 	Generation uint64
@@ -882,6 +883,10 @@ type RequestDeliver struct {
 	// queued it (record.SuperviseRequest.RetroRun). A phase task, an operator's own and a resume
 	// name none, and leave the retro the claim is serving alone.
 	RetroRun RetroRun
+	// PlanTask is the id of the plan task whose step the task starts, from the start row that
+	// queued it (record.SuperviseRequest.PlanTask), carried onto the delivery (Delivery.PlanTask).
+	// A start of a run with no plan rows, an operator's own task and every other task name none.
+	PlanTask string
 	// Row is the outbox row the task comes from (a workflow start), 0 for a task of no row (an
 	// operator's own, the controller's start message). It decides a repeat of a request that
 	// carries no entry: such a row the claim already queued a task from (Claim.DeliveredRows)

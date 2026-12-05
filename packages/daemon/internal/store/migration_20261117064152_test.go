@@ -140,10 +140,22 @@ func (s rollBackStore) recordID(place string) string {
 }
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
-// that keys a phases row by its step runs that migration's way back first
-// (docs/rollbacks/20261203085337_phase_step_key.md), which writes the key (issue, role) again: the
-// earlier release's upsert of a phases row names it, and no unique index of the newer key answers
-// it.
+// that keys a phases row by its step runs that migration's way back before this one
+// (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
+// above it that the store recorded, since a rollback undoes the newest migration first. It writes
+// the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
+// unique index of the newer key answers it. The six migrations above it,
+// 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
+// 20261204000100_task_held, 20261203110224_claim_session_agent and
+// 20261203093000_outbox_kind_agent_message, are recorded here too, and wayBack leaves their ways
+// back out: they touch only plan_tasks, pending_task_deliveries, claims, the queued supervise
+// starts, the queued agent_message rows and the agent_message row of outbox_kinds, and the
+// function claim_agent_from_steps, which 20261203110224_claim_session_agent creates over
+// step_starts and plan_steps and whose way back drops it. None of rollBackStore's tests seeds a
+// supervise row, an agent_message row or a pending delivery, or calls the function, and the two
+// ways back here, the roll forward and each test of them read only issues, phases, step_starts,
+// step_starts_rollback and the outbox's step records; and the roll forward then applies only the
+// two migrations these ways back re-arm (rollForward).
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))
