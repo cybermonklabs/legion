@@ -288,7 +288,8 @@ type Fix struct {
 func Reconcile(migrations []Migration, recorded []Recorded) ([]Fix, error) {
 	check := judge(migrations, recorded)
 	if len(check.Refusals) > 0 {
-		return nil, errors.Join(check.Refusals...)
+		// PLANTED FAULT R8: only the first refused row is answered, so a boot that refuses several versions names one of them.
+		return nil, check.Refusals[0]
 	}
 	return check.Backfills, nil
 }
