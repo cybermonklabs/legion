@@ -1375,8 +1375,9 @@ test("the box at the foot is never drawn in Threads, and Conversation draws it a
 // read where it would stand, on a turn and in facts the row first finds drawn. The turn is the
 // daemon's, of Details' history. The facts are the reader's own comment's, which a person wrote,
 // so it is a row of the outline and no turn of the history. Threads draws no outline, so the focus
-// is put on that row in Conversation, Threads is opened with the focus still on it, and the facts
-// keep it. INFRA-3948's history and focused node in Details are under this part's head.
+// is put on that row in Conversation, Threads is opened by its chord with the focus still on it,
+// and the facts keep it. INFRA-3948's history and focused node in Details are under this part's
+// head.
 test("the box at the foot is never drawn in Threads, and under Threads Details draws no Reply or Edit, so nothing sets a target @phone", async ({
   browser,
 }) => {
@@ -1393,16 +1394,14 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         })
         .toBe(seeded.own.id);
       // The facts stay the row's only while the focus leaves the outline for nothing but Details
-      // or the box at the foot (`IssueTree.tsx`'s `useReleaseFocus`). From 1280 px a toggle of the
-      // view row takes no focus on its press; below it the row's one control opens a menu that
-      // takes the focus (`IssuePresets.tsx`), so on a phone Threads is opened by `t t`, which
-      // leaves the focus on the row (`useIssueKeymap.ts`).
-      if (size === PHONE) {
-        await page.keyboard.press("t");
-        await page.keyboard.press("t");
-      } else {
-        await pickPreset(page, THREADS);
-      }
+      // or the box at the foot (`IssueTree.tsx`'s `useReleaseFocus`). A press of a view control
+      // takes the focus off the view it leaves before it moves (`IssuePresets.tsx`'s
+      // `leaveTheView`), so the outline's blur clears the facts, and Threads sets none (this
+      // part's architect, dispatch://INFRA-6968/comment/c0a8b785-5d4e-4e81-9b2c-0570db13a647). So at
+      // both sizes Threads is opened by `t t`, which leaves the focus on the row
+      // (`useIssueKeymap.ts`).
+      await page.keyboard.press("t");
+      await page.keyboard.press("t");
       await expectActivePreset(page, THREADS);
       await expect(composer(page), `the box at the foot is drawn in Threads ${at}`).toHaveCount(0);
       await openDetails(page);
