@@ -127,20 +127,19 @@ func (in *proofInventory) roleProofRows() []roleProofRow {
 			return in.holder(dir) == m && !tables.IsTestSupport(dir) && !under(dir, tables.WireRoot)
 		})
 	}
-	// below is the role of a package below a directory claim, with no claim of its own and not test
-	// support, whose holder fits holds for.
-	below := func(prefer string, fits func(holder string) bool) dirRole {
+	// below is the role of a package below a directory claim of holder, a module, with no claim of
+	// its own and not test support.
+	below := func(prefer, holder string) dirRole {
 		return target(prefer, func(dir string) bool {
 			_, claimed := in.dirClaims[dir]
-			holder := in.holder(dir)
-			return holder != "" && !claimed && !tables.IsTestSupport(dir) && fits(holder)
+			return !claimed && !tables.IsTestSupport(dir) && in.holder(dir) == holder
 		})
 	}
-	// support is the role of a package of test support outside Cipher's packages whose holder, ""
-	// for none, fits holds for.
-	support := func(prefer string, fits func(holder string) bool) dirRole {
+	// support is the role of a package of test support outside Cipher's packages that holder, a
+	// module or "" for none, holds.
+	support := func(prefer, holder string) dirRole {
 		return target(prefer, func(dir string) bool {
-			return tables.IsTestSupport(dir) && !cipherPackage(dir) && fits(in.holder(dir))
+			return tables.IsTestSupport(dir) && !cipherPackage(dir) && in.holder(dir) == holder
 		})
 	}
 	// claimed is the role of a directory under packages/envoy that m claims, neither test support
@@ -158,14 +157,14 @@ func (in *proofInventory) roleProofRows() []roleProofRow {
 			dirs = append(dirs, c)
 		}
 	}
-	// pair gives the roles of the two claims of dirs, a and b, of a pair of two modules that fits
-	// holds for; the paths that the rows prefer fill them where they are such a pair, and the
-	// roles are filled where any pair is.
-	pair := func(preferA, preferB string, fits func(a, b tables.ModuleClaim) bool) (dirRole, dirRole) {
+	// pair gives the roles of the two claims of dirs, a of moduleA and b of moduleB, of a pair that
+	// related holds for, a test of the claims' paths; the paths that the rows prefer fill them
+	// where they are such a pair, and the roles are filled where any pair is.
+	pair := func(preferA, preferB, moduleA, moduleB string, related func(a, b tables.ModuleClaim) bool) (dirRole, dirRole) {
 		var pairs [][2]string
 		for _, a := range dirs {
 			for _, b := range dirs {
-				if a.Module != b.Module && fits(a, b) {
+				if a.Module == moduleA && b.Module == moduleB && related(a, b) {
 					pairs = append(pairs, [2]string{a.Path, b.Path})
 				}
 			}
@@ -188,22 +187,22 @@ func (in *proofInventory) roleProofRows() []roleProofRow {
 	}
 
 	lib, api, model := held("lib", claimPath("retry")), held("api", claimPath("api")), held("model", claimPath("model"))
-	idInner, idOuter := pair(claimPath("api/apicode"), claimPath("api"), func(inner, outer tables.ModuleClaim) bool {
-		return holds(outer, inner) && in.reaches("identity", inner.Module) && !in.reaches("identity", outer.Module)
+	idInner, idOuter := pair(claimPath("api/apicode"), claimPath("api"), "platform", "api", func(inner, outer tables.ModuleClaim) bool {
+		return holds(outer, inner)
 	})
-	pfInner, pfOuter := pair(claimPath("pmdoc/schemanodes"), claimPath("pmdoc"), func(inner, outer tables.ModuleClaim) bool {
-		return holds(outer, inner) && in.reaches("platform", outer.Module) && !in.reaches("platform", inner.Module)
+	pfInner, pfOuter := pair(claimPath("pmdoc/schemanodes"), claimPath("pmdoc"), "graph", "lib", func(inner, outer tables.ModuleClaim) bool {
+		return holds(outer, inner)
 	})
-	pfShort, pfLong := pair(claimPath("access"), claimPath("accesslog"), func(short, long tables.ModuleClaim) bool {
-		return claimStarts(short, long) && in.reaches("platform", long.Module) && !in.reaches("platform", short.Module)
+	pfShort, pfLong := pair(claimPath("access"), claimPath("accesslog"), "projects", "platform", func(short, long tables.ModuleClaim) bool {
+		return claimStarts(short, long)
 	})
-	libShort, libLong := pair(claimPath("text"), claimPath("texttrees"), func(short, long tables.ModuleClaim) bool {
-		return claimStarts(short, long) && in.reaches("platform", short.Module) && !in.reaches("lib", long.Module)
+	libShort, libLong := pair(claimPath("text"), claimPath("texttrees"), "lib", "documents", func(short, long tables.ModuleClaim) bool {
+		return claimStarts(short, long)
 	})
-	graphBelow := below(claimPath("legion/metrics"), func(holder string) bool { return !in.reaches("graph", holder) })
-	issuesBelow := below(claimPath("pmdoc/heavybodies"), func(holder string) bool { return holder != "issues" && in.reaches("issues", holder) })
-	storetest := support(claimPath("store/storetest"), func(holder string) bool { return holder != "" && in.reaches("asks", holder) })
-	explaintest := support(tables.EnvoyTree+"/internal/explaintest", func(holder string) bool { return holder == "" })
+	graphBelow := below(claimPath("legion/metrics"), "legion")
+	issuesBelow := below(claimPath("pmdoc/heavybodies"), "lib")
+	storetest := support(claimPath("store/storetest"), "platform")
+	explaintest := support(tables.EnvoyTree+"/internal/explaintest", "")
 	// zzbeta is the use case zzbeta, directly under a directory that usecases claims.
 	usecases := claimed("usecases", claimPath("usecases"))
 	zzbeta := dirRole{usecases.prefer + "/zzbeta", usecases.preferred, usecases.filled, func(dir string) bool {
@@ -986,6 +985,21 @@ func rowNamed(p *proof, name string) *proofRow {
 	return nil
 }
 
+// requireNamedRow holds that p's named row from who to the package rel under internal/dispatch is
+// a row of kind that imports that package, whose literal and expected set are refusedBy.
+func requireNamedRow(t *testing.T, p *proof, kind, who, rel string, refusedBy []string) {
+	t.Helper()
+	name, imp := who+" to internal/dispatch/"+rel, fixtureMod+"/internal/dispatch/"+rel
+	r := rowNamed(p, name)
+	if r == nil || r.Kind != kind || !slices.Equal(r.Imports, []string{imp}) {
+		t.Errorf("the named row %q is %+v; want a row of the kind %q that imports %s", name, r, kind, imp)
+		return
+	}
+	if !slices.Equal(r.Want[imp], refusedBy) || !slices.Equal(r.Expected(imp), refusedBy) {
+		t.Errorf("the named row %q has the literal %s and expects %s; want %s", name, verdict(r.Want[imp]), verdict(r.Expected(imp)), verdict(refusedBy))
+	}
+}
+
 // editTree rewrites one file of a run's tree.
 func editTree(t *testing.T, p *proof, run int, name string, edit func(string) string) (restore func()) {
 	t.Helper()
@@ -1416,6 +1430,114 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 			if len(r.Dropped[imp]) == 0 && len(r.Expected(imp)) == 0 {
 				t.Errorf("the scratch line's row passes %s with no exclusion dropping it", imp)
 			}
+		}
+	})
+}
+
+// TestARoleRowTakesOnlyTheModulesItNames proves the fixture of row 24 of
+// TestARenameMapsSectionPassesCheck with one more package, which projects claims inside api's
+// directory. identity's two nest rows stand for a package that platform claims inside a directory
+// that api claims; identity reaches projects and not api, as it reaches platform and not api, so a
+// search for any nest that identity's literals hold for would take projects' package. graph's below
+// row and the test support rows of asks likewise take only a package of the module they name.
+func TestARoleRowTakesOnlyTheModulesItNames(t *testing.T) {
+	t.Parallel()
+	own := fixtureMod + "/internal/dispatch/"
+	// prove plants the proof of that fixture, with edit applied to its notes and files.
+	prove := func(t *testing.T, edit func(modules map[string]*moduleSpec, files map[string]string)) *proof {
+		t.Helper()
+		modules, files := namedRowModules(), namedRowFiles()
+		modules["projects"].claims = append(modules["projects"].claims, claimPath("api/zzprojects"))
+		files[claimPath("api/zzprojects/zzprojects.go")] = "package zzprojects\n"
+		edit(modules, files)
+		root := proofRepo(t, modules, files)
+		mustWrite(t, root)
+		return mustProve(t, root)
+	}
+
+	t.Run("a nest of other modules is not taken", func(t *testing.T) {
+		t.Parallel()
+		// platform's package of api's directory moves to a directory of platform's own.
+		p := prove(t, func(modules map[string]*moduleSpec, files map[string]string) {
+			claims := modules["platform"].claims
+			claims[slices.Index(claims, claimPath("api/apicode"))] = claimPath("platform/apicode")
+			delete(files, claimPath("api/apicode/apicode.go"))
+			files[claimPath("platform/apicode/apicode.go")] = "package apicode\n"
+		})
+		if len(p.problems) > 0 {
+			t.Errorf("prove names the problems %q; want none", p.problems)
+		}
+		in := newProofInventory(t, p)
+		in.all(t)
+		in.report(t)
+		// No directory that platform claims lies inside one that api claims, so identity's rows
+		// import a scratch claim of platform inside api's scratch claim, with the rows' results.
+		requireScratchNest(t, p)
+		if r := rowNamed(p, "identity to internal/dispatch/api/zzprojects"); r != nil {
+			t.Errorf("identity's named row imports %v, a package that projects claims; want none", r.Imports)
+		}
+	})
+
+	t.Run("a package below a claim of another module is not taken", func(t *testing.T) {
+		t.Parallel()
+		// graph's below row stands for a package below a directory claim of legion. legion's package
+		// below its claim goes, and api, which graph does not reach either, holds one below its own.
+		p := prove(t, func(_ map[string]*moduleSpec, files map[string]string) {
+			delete(files, claimPath("legion/metrics/metrics.go"))
+			files[claimPath("api/zzbelow/zzbelow.go")] = "package zzbelow\n"
+		})
+		if len(p.problems) > 0 {
+			t.Errorf("prove names the problems %q; want none", p.problems)
+		}
+		in := newProofInventory(t, p)
+		in.all(t)
+		in.report(t)
+		// No package lies below a claim of legion, so graph's row imports a scratch package below
+		// legion's scratch claim, with the row's result.
+		requireNamedRow(t, p, kindBelow, "graph", "zzprove/legionp/zzbelow_graph", []string{orderPrefix + "graph"})
+		if r := rowNamed(p, "graph to internal/dispatch/api/zzbelow"); r != nil {
+			t.Errorf("graph's named row imports %v, a package below a claim of api; want none", r.Imports)
+		}
+	})
+
+	t.Run("test support of another module is not taken", func(t *testing.T) {
+		t.Parallel()
+		// The test support rows of asks stand for a package of test support that platform holds.
+		// platform's goes, and asks holds one, which asks reaches as it reaches platform.
+		p := prove(t, func(_ map[string]*moduleSpec, files map[string]string) {
+			delete(files, claimPath("store/storetest/storetest.go"))
+			files[claimPath("asks/zzaskstest/zzaskstest.go")] = "package zzaskstest\n"
+		})
+		if len(p.problems) > 0 {
+			t.Errorf("prove names the problems %q; want none", p.problems)
+		}
+		in := newProofInventory(t, p)
+		in.all(t)
+		in.report(t)
+		// platform holds no test support, so the rows import a scratch package under platform's
+		// scratch claim, with the rows' results.
+		requireNamedRow(t, p, kindTestSupport, "asks", "zzprove/platformp/zzsupporttest", []string{testSupportRule})
+		requireNamedRow(t, p, kindTestSupport, "test support of asks", "zzprove/platformp/zzsupporttest", nil)
+		for _, who := range []string{"asks", "test support of asks"} {
+			if r := rowNamed(p, who+" to internal/dispatch/asks/zzaskstest"); r != nil {
+				t.Errorf("the named row of %s imports %v, test support that asks holds; want none", who, r.Imports)
+			}
+		}
+	})
+
+	t.Run("an edit of the notes that changes the named modules' order fails prove", func(t *testing.T) {
+		t.Parallel()
+		// identity reaches platform through its own depends_on and through projects'.
+		p := prove(t, func(modules map[string]*moduleSpec, _ map[string]string) {
+			for _, m := range []string{"identity", "projects"} {
+				modules[m].deps = slices.DeleteFunc(modules[m].deps, func(dep string) bool { return dep == "dispatch-platform" })
+			}
+		})
+		name, imp := "identity to internal/dispatch/api/apicode", own+"api/apicode"
+		want := fmt.Sprintf("run 1: the row %q: Refusals over the tree gives %s for its import of %s, and the row's literal is %s",
+			name, verdict([]string{orderPrefix + "identity"}), imp, verdict(nil))
+		if !slices.Contains(p.problems, want) {
+			t.Errorf("with dispatch-platform dropped from the depends_on of identity and projects, prove's problems are %q; want %q", p.problems, want)
 		}
 	})
 }

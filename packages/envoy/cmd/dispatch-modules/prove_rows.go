@@ -81,10 +81,13 @@ var contractPlaces = []struct{ module, prefer string }{
 }
 
 // namedRows are the named rows, run 1's and then run 2's. A row whose import or file stands for a
-// role of the notes, such as a package of a module inside another module's directory, takes the
-// package or the directory that fills the role in the notes at the head, the one the row prefers
-// where it does, and else a scratch package under the scratch claims; its literal result stays as
-// written. So a move of a real package changes which package a row imports, and no result.
+// role of the notes, such as a package that one module claims inside a directory that another
+// claims, takes the package or the directory of the modules it names that fills the role in the
+// notes at the head, the one the row prefers where it does, and else a scratch package under the
+// scratch claims of those modules, or under the scratch root where no module holds the role's
+// package; its literal result stays as written. So a move of a real package changes which package
+// a row imports, and no result, and an edit of the notes that changes what a named module may
+// import from another fails prove.
 func (pl *proofPlanner) namedRows() []namedRow {
 	order := func(m string) []string { return []string{orderPrefix + m} }
 	dispatch := func(rel string) string { return tables.EnvoyTree + "/internal/dispatch/" + rel }
@@ -106,35 +109,27 @@ func (pl *proofPlanner) namedRows() []namedRow {
 
 	// A package each of lib, api and model.
 	libPkg, apiPkg, modelPkg := pl.moduleTarget("lib", dispatch("retry")), pl.moduleTarget("api", dispatch("api")), pl.moduleTarget("model", dispatch("model"))
-	// identity imports a package of platform inside api's directory, and that of api's directory.
-	idInner, idOuter := pl.nestTargets(dispatch("api/apicode"), dispatch("api"), "platform", "api", func(inner, outer string) bool {
-		return pl.reaches("identity", inner) && !pl.reaches("identity", outer)
-	})
-	// platform imports a package of graph inside lib's directory, and that of lib's directory.
-	pfInner, pfOuter := pl.nestTargets(dispatch("pmdoc/schemanodes"), dispatch("pmdoc"), "graph", "lib", func(inner, outer string) bool {
-		return pl.reaches("platform", outer) && !pl.reaches("platform", inner)
-	})
-	// graph imports a package below a claim of a module outside its closure, and issues one below a
-	// claim of a module inside its closure.
-	graphBelow := pl.belowTarget(dispatch("legion/metrics"), func(holder string) bool { return !pl.reaches("graph", holder) },
-		scratchTarget(scratchDir("legion")+"/zzbelow_graph", "legion"))
-	issuesBelow := pl.belowTarget(dispatch("pmdoc/heavybodies"), func(holder string) bool { return holder != "issues" && pl.reaches("issues", holder) },
-		scratchTarget(scratchDir("lib")+"/zzbelow_issues", "lib"))
-	// platform imports a package of its own and a package of projects whose path starts that of its
-	// own.
-	pfShort, pfLong := pl.prefixTargets(dispatch("access"), dispatch("accesslog"), "projects", "platform", func(short, long string) bool {
-		return pl.reaches("platform", long) && !pl.reaches("platform", short)
-	})
-	// lib imports a package of documents whose path a package of lib starts, and platform imports
-	// that package of lib.
-	libShort, libLong := pl.prefixTargets(dispatch("text"), dispatch("texttrees"), "lib", "documents", func(short, long string) bool {
-		return pl.reaches("platform", short) && !pl.reaches("lib", long)
-	})
+	// identity imports a package that platform claims inside a directory that api claims, and the
+	// package of api's directory.
+	idInner, idOuter := pl.nestTargets(dispatch("api/apicode"), dispatch("api"), "platform", "api")
+	// platform imports a package that graph claims inside a directory that lib claims, and the
+	// package of lib's directory.
+	pfInner, pfOuter := pl.nestTargets(dispatch("pmdoc/schemanodes"), dispatch("pmdoc"), "graph", "lib")
+	// graph imports a package below a directory claim of legion, and issues one below a directory
+	// claim of lib.
+	graphBelow := pl.belowTarget(dispatch("legion/metrics"), "legion", "graph")
+	issuesBelow := pl.belowTarget(dispatch("pmdoc/heavybodies"), "lib", "issues")
+	// platform imports the package of a directory that it claims, and that of a directory that
+	// projects claims whose path starts the first's.
+	pfShort, pfLong := pl.prefixTargets(dispatch("access"), dispatch("accesslog"), "projects", "platform")
+	// lib imports the package of a directory that documents claims whose path starts with that of a
+	// directory that lib claims, and platform imports the package of lib's directory.
+	libShort, libLong := pl.prefixTargets(dispatch("text"), dispatch("texttrees"), "lib", "documents")
 	outbox := pl.moduleDir("platform", dispatch("outbox"))
-	storetest := pl.supportTarget(dispatch("store/storetest"), func(holder string) bool { return holder != "" && pl.reaches("asks", holder) },
-		scratchTarget(scratchDir("platform")+"/zzsupporttest", "platform"))
-	explaintest := pl.supportTarget(tables.EnvoyTree+"/internal/explaintest", func(holder string) bool { return holder == "" },
-		scratchTarget(scratchRoot+"/zzexptest"))
+	// asks and the test support of asks import a package of test support that platform holds, and
+	// going and the test support of going one that no module holds.
+	storetest := pl.supportTarget(dispatch("store/storetest"), "platform", scratchTarget(scratchDir("platform")+"/zzsupporttest", "platform"))
+	explaintest := pl.supportTarget(tables.EnvoyTree+"/internal/explaintest", "", scratchTarget(scratchRoot+"/zzexptest"))
 	usecases := pl.moduleDir("usecases", dispatch("usecases")) + "/"
 
 	events := tables.WireRoot + "/events"
@@ -280,37 +275,36 @@ func (pl *proofPlanner) moduleTarget(m, prefer string) roleTarget {
 	return scratchTarget(scratchDir(m), m)
 }
 
-// belowTarget gives a package below a directory claim, with no claim of its own and not test
-// support, whose holder fits holds for: prefer where it is one, else the first, sorted, else
-// fallback.
-func (pl *proofPlanner) belowTarget(prefer string, fits func(holder string) bool, fallback roleTarget) roleTarget {
+// belowTarget gives the package below a directory claim of holder, a module, with no claim of its
+// own and not test support, that importer's row imports: prefer where it is one, else the first,
+// sorted, else a scratch package for importer under holder's scratch claim.
+func (pl *proofPlanner) belowTarget(prefer, holder, importer string) roleTarget {
 	if dir, ok := pl.firstTarget(prefer, func(dir string) bool {
 		_, claimed := pl.dirClaims[dir]
-		holder := pl.holder(dir)
-		return holder != "" && !claimed && !tables.IsTestSupport(dir) && fits(holder)
+		return !claimed && !tables.IsTestSupport(dir) && pl.holder(dir) == holder
 	}); ok {
 		return realTarget(dir)
 	}
-	return fallback
+	return scratchTarget(scratchDir(holder)+"/zzbelow_"+importer, holder)
 }
 
-// supportTarget gives a package of test support outside Cipher's packages, whose holder, "" for
-// none, fits holds for: prefer where it is one, else the first, sorted, else fallback.
-func (pl *proofPlanner) supportTarget(prefer string, fits func(holder string) bool, fallback roleTarget) roleTarget {
+// supportTarget gives a package of test support outside Cipher's packages that holder, a module or
+// "" for none, holds: prefer where it is one, else the first, sorted, else fallback.
+func (pl *proofPlanner) supportTarget(prefer, holder string, fallback roleTarget) roleTarget {
 	if dir, ok := pl.firstTarget(prefer, func(dir string) bool {
-		return tables.IsTestSupport(dir) && !cipherPackage(dir) && fits(pl.holder(dir))
+		return tables.IsTestSupport(dir) && !cipherPackage(dir) && pl.holder(dir) == holder
 	}); ok {
 		return realTarget(dir)
 	}
 	return fallback
 }
 
-// nestTargets give the packages of a nest, inner and outer: a directory claim of one module inside
-// a directory claim of another, whose modules fits holds for. Where no nest of the notes fits, inner
-// is a scratch claim of innerModule inside outerModule's scratch claim, which the row's run adds.
-func (pl *proofPlanner) nestTargets(preferInner, preferOuter, innerModule, outerModule string, fits func(inner, outer string) bool) (roleTarget, roleTarget) {
-	inner, outer, ok := pl.claimPair(preferInner, preferOuter, func(inner, outer tables.ModuleClaim) bool {
-		return holds(outer, inner) && fits(inner.Module, outer.Module)
+// nestTargets give the packages of a nest, inner and outer: a directory claim of innerModule inside
+// a directory claim of outerModule. Where the notes hold no such nest, inner is a scratch claim of
+// innerModule inside outerModule's scratch claim, which the row's run adds.
+func (pl *proofPlanner) nestTargets(preferInner, preferOuter, innerModule, outerModule string) (roleTarget, roleTarget) {
+	inner, outer, ok := pl.claimPair(preferInner, preferOuter, innerModule, outerModule, func(inner, outer tables.ModuleClaim) bool {
+		return holds(outer, inner)
 	})
 	if ok {
 		return realTarget(inner.Path), realTarget(outer.Path)
@@ -321,13 +315,13 @@ func (pl *proofPlanner) nestTargets(preferInner, preferOuter, innerModule, outer
 	return roleTarget{rowImport(innerDir), needs, scratch}, roleTarget{rowImport(outerDir), needs, scratch}
 }
 
-// prefixTargets give the packages of two directory claims of two modules, short and long, where
-// short's path is the start of long's text and is not above it, whose modules fits holds for. Where
-// no pair of the notes fits, they are scratch claims of shortModule and longModule under the scratch
-// root, which the row's run adds.
-func (pl *proofPlanner) prefixTargets(preferShort, preferLong, shortModule, longModule string, fits func(short, long string) bool) (roleTarget, roleTarget) {
-	short, long, ok := pl.claimPair(preferShort, preferLong, func(short, long tables.ModuleClaim) bool {
-		return startsBeside(short.Path, long.Path) && fits(short.Module, long.Module)
+// prefixTargets give the packages of a directory claim of shortModule and one of longModule, short
+// and long, where short's path is the start of long's text and is not above it. Where the notes hold
+// no such pair, they are scratch claims of shortModule and longModule under the scratch root, which
+// the row's run adds.
+func (pl *proofPlanner) prefixTargets(preferShort, preferLong, shortModule, longModule string) (roleTarget, roleTarget) {
+	short, long, ok := pl.claimPair(preferShort, preferLong, shortModule, longModule, func(short, long tables.ModuleClaim) bool {
+		return startsBeside(short.Path, long.Path)
 	})
 	if ok {
 		return realTarget(short.Path), realTarget(long.Path)
@@ -343,21 +337,27 @@ func startsBeside(short, long string) bool {
 	return strings.HasPrefix(long, short) && !under(long, short)
 }
 
-// claimPair gives two directory claims of two modules, a and b, each the directory of a real
-// target that is not test support, that fits holds for: the claims of preferA and preferB where it
-// holds for them, else the first such pair of the notes, or false where none is.
-func (pl *proofPlanner) claimPair(preferA, preferB string, fits func(a, b tables.ModuleClaim) bool) (tables.ModuleClaim, tables.ModuleClaim, bool) {
-	var dirs []tables.ModuleClaim
+// claimPair gives a directory claim a of moduleA and one b of moduleB, each the directory of a real
+// target that is not test support, that related holds for: the claims of preferA and preferB where
+// it holds for them, else the first such pair of the notes, or false where none is.
+func (pl *proofPlanner) claimPair(preferA, preferB, moduleA, moduleB string, related func(a, b tables.ModuleClaim) bool) (tables.ModuleClaim, tables.ModuleClaim, bool) {
+	var as, bs []tables.ModuleClaim
 	for _, c := range pl.claims {
-		if _, real := pl.targets[c.Path]; c.Kind == tables.DirectoryClaim && real && !tables.IsTestSupport(c.Path) {
-			dirs = append(dirs, c)
+		if _, real := pl.targets[c.Path]; c.Kind != tables.DirectoryClaim || !real || tables.IsTestSupport(c.Path) {
+			continue
+		}
+		if c.Module == moduleA {
+			as = append(as, c)
+		}
+		if c.Module == moduleB {
+			bs = append(bs, c)
 		}
 	}
 	var firstA, firstB tables.ModuleClaim
 	found := false
-	for _, a := range dirs {
-		for _, b := range dirs {
-			if a.Module == b.Module || !fits(a, b) {
+	for _, a := range as {
+		for _, b := range bs {
+			if !related(a, b) {
 				continue
 			}
 			if a.Path == preferA && b.Path == preferB {

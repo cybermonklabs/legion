@@ -691,21 +691,17 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		requireNamedGaps(t, in)
 		// No nest of the notes fills identity's role once apicode left api's directory, so its rows
 		// import a scratch claim of platform inside api's scratch claim, with the rows' results.
-		for _, want := range []struct {
-			rel       string
-			refusedBy []string
-		}{{"zzprove/apip/zznest_platform", nil}, {"zzprove/apip", []string{orderPrefix + "identity"}}} {
-			name, imp := "identity to internal/dispatch/"+want.rel, own+want.rel
-			r := rowNamed(p, name)
-			if r == nil || r.Kind != kindNest || !slices.Equal(r.Imports, []string{imp}) {
-				t.Errorf("the named row %q is %+v; want a nest row that imports %s", name, r, imp)
-				continue
-			}
-			if !slices.Equal(r.Want[imp], want.refusedBy) || !slices.Equal(r.Expected(imp), want.refusedBy) {
-				t.Errorf("the named row %q has the literal %s and expects %s; want %s", name, verdict(r.Want[imp]), verdict(r.Expected(imp)), verdict(want.refusedBy))
-			}
-		}
+		requireScratchNest(t, p)
 	})
+}
+
+// requireScratchNest holds that identity's two nest rows of p import a scratch claim of platform
+// inside api's scratch claim and api's scratch claim, with the rows' results: the first a pass, the
+// second refused by identity's order rule.
+func requireScratchNest(t *testing.T, p *proof) {
+	t.Helper()
+	requireNamedRow(t, p, kindNest, "identity", "zzprove/apip/zznest_platform", nil)
+	requireNamedRow(t, p, kindNest, "identity", "zzprove/apip", []string{orderPrefix + "identity"})
 }
 
 // carryModules are the module notes of TestAPreparedCarryPassesCheck's fixture: projects holds one
