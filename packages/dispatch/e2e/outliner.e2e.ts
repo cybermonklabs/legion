@@ -554,3 +554,23 @@ test("the Mac platform uses Cmd-Shift arrows, not Alt-Shift arrows, to move a bl
     await context.close();
   }
 });
+
+// SLOW(>=2s): Reads the laid-out shell and the live editor's one set of controls on a desktop pointer.
+test("on a desktop pointer the block controls sit in the page column's margin, not over the sidebar", async ({
+  page,
+}) => {
+  const { editor } = await openOutliner(page, "Para text\n\n## Heading text\n\nBody\n", "Body");
+  const heading = editor.locator("h2", { hasText: "Heading text" });
+  await blockControl(page, heading, "Move block");
+  const column = await settledValue("page column geometry", () =>
+    page.getByRole("main").boundingBox()
+  );
+  const controls = await settledValue("block controls geometry", () =>
+    page.locator(".proof-outline-controls:visible").boundingBox()
+  );
+  const text = await settledValue("heading text geometry", () => heading.boundingBox());
+  if (!column || !controls || !text) throw new Error("Missing page column, controls or text");
+  // The navigation sidebar ends where the page column starts: no control is drawn over it.
+  expect(controls.x).toBeGreaterThanOrEqual(column.x);
+  expect(controls.x + controls.width).toBeLessThanOrEqual(text.x);
+});
