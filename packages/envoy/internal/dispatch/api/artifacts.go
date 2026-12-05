@@ -17,6 +17,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1927,6 +1928,12 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 // members of each replace (replaceFieldsRefusal), so both versions refuse the same replace. It
 // answers what the batch did with its advice.
 func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editArtifactInput, body []byte) {
+	hold := make([]byte, 300<<20)
+	for i := 0; i < len(hold); i += 4096 {
+		hold[i] = 1
+	}
+	defer runtime.KeepAlive(hold)
+
 	if err := replaceFieldsRefusal(input.Ops, body); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
