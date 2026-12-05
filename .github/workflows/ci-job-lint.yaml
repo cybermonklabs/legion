@@ -238,6 +238,20 @@ jobs:
             exit 1
           fi
 
+      # The names census of the Dispatch web package, whose group is
+      # packages/dispatch/web/scripts/census/groups/names.ts: no production file of its web/src
+      # imports from a __tests__ directory, no file outside packages/dispatch imports its browser
+      # test harness by a relative path rather than through @legion/dispatch-e2e, the harness
+      # imports no source of packages/cipher-client by one, no tracked file but
+      # packages/envoy/docker/Dockerfile names the package's old name, and no other package.json
+      # stands under packages/dispatch. A file anywhere in the repository can break the second and
+      # the fourth, so the census runs here, in the job no filter gates, on every change. After the
+      # install: it parses imports with the workspace's typescript. It reads the tracked files with
+      # git ls-files and git grep from the working tree, so the checkout's depth is enough.
+      - name: Check the names census of the Dispatch web package
+        run: bun run census:structure --group names
+        working-directory: packages/dispatch
+
       # A package's `bun run lint` checks only the paths its recipe names. This is the command the
       # root README.md's "Development" section documents, over the whole tree, so a fixture,
       # config or test file that Biome would rewrite fails here instead of on the next person who
@@ -246,6 +260,14 @@ jobs:
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Check the whole tree with Biome
         run: .github/scripts/check-biome-tree.sh
+
+      # The AST half of the editor import rule, which Biome does not see: the step above holds
+      # `noRestrictedImports` over web/src, and at Biome 2.5.15 that rule reads no
+      # `import("yjs").Doc` type and passes a CommonJS `require("yjs")`, so this check refuses those
+      # and every other import of the editor stack outside features/doc/editor.ts, as
+      # packages/dispatch's `bun run lint` does.
+      - name: Refuse an editor library imported in the dashboard outside its editor widget module
+        run: bun packages/dispatch/web/scripts/check-editor-imports.ts
 
       # The listener and the Legion daemon refuse a nats-server below packages/envoy/natsversion's
       # floor, so a live proof that starts one, and a script or page that installs one, must name

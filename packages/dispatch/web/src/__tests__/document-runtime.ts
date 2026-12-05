@@ -8,16 +8,16 @@ import type {
   ReferenceInsertion,
   RetryPlace,
 } from "@legion/proof-editor";
-import { Awareness } from "y-protocols/awareness";
-import * as Y from "yjs";
+import { Awareness, Y } from "@legion/proof-editor/testing";
+import type {
+  ConnectionCallbacks,
+  ConnectionStatus,
+  DocumentConnection,
+  PendingState,
+} from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
-import type {
-  ConnectDocument,
-  ConnectionCallbacks,
-  ConnectionState,
-  DocumentConnection,
-} from "../features/doc/connection";
+import type { ConnectDocument } from "../features/doc/connection";
 import {
   type CreateEditor,
   type EditorConstruction,
@@ -26,7 +26,6 @@ import {
   editorAttributes,
   type StoredMark,
 } from "../features/doc/editor";
-import type { PendingState } from "../features/doc/pending-sync";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
 export interface FakeEditor {
@@ -99,7 +98,7 @@ export interface FakeDocumentRuntime {
    * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
   refuse(): void;
   runtime: DocumentRuntimeValue;
-  status(state: ConnectionState): void;
+  status(state: ConnectionStatus): void;
   sync(): void;
   text: string;
 }
@@ -292,13 +291,16 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     } as unknown as EditorHandle;
     // The real `createEditor` installs Dispatch's node views once the editor library has
     // loaded (`features/doc/editor.ts`); the fake stands in for that call too, so a test reads
-    // the same `viewProps.nodeViews` the host would.
+    // the same `viewProps.nodeViews` the host would. The fake view holds no state to reconfigure,
+    // so the refusal of a reading in an open ask (`askStateOf`) is not installed.
     installTypedBlocks(
       handle.view,
       options.blockSchema,
       options.onAskBlockHosts,
       options.watchPicture,
-      options.anchoredBlock
+      options.anchoredBlock,
+      undefined,
+      options.requirementSlots
     );
     editors.push(editor);
     // The real `createEditor` hands its caller the construction before its build, which answers

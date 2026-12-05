@@ -57,7 +57,7 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	bySlug := readVersionBlocks(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts/plan-md/versions/1?blocks=true")
 	assertPlanTask(t, bySlug, "a", "implementer reviewer", "Do the change.")
 	// Only the typed block is listed: the paragraph inside it writes no id into the stored text, so
-	// a read of the version would give it a new id each time.
+	// its id is named from the version's text and its place, and moves with any other change of it.
 	for _, answer := range []versionBlocksAnswer{v1, v2} {
 		if len(*answer.Blocks) != 1 {
 			t.Fatalf("version %d lists %+v, want its one plan task alone", answer.Number, *answer.Blocks)

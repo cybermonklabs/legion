@@ -14,7 +14,7 @@ import {
   SESSION_ID_PATTERN,
 } from "@legion/contracts/dispatch-text-rules";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
-import type { DOMOutputSpec } from "prosemirror-model";
+import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
