@@ -738,9 +738,8 @@ func (r *releasedRig) noticesOfKind(kind record.NoticeKind) []queuedNotice {
 }
 
 // A person's answer to the released agent's ask that also asks is held on its question for the
-// agent's wake. When the claim is woken, runs, and is held for cyber policy before the loop takes
-// the question — as a daemon before main's #6963 left a claim after OpenAI's cyber-policy
-// refusal, which this daemon still honours (holdForCyberPolicy) — no model is called and nothing
+// agent's wake. When the claim is woken, runs, and is held for cyber policy
+// (holdForCyberPolicy) before the loop takes the question, no model is called and nothing
 // wakes the agent: no start of the daemon's own launches a held claim's agent. The decision is
 // queued as the agent-decision notice it would have been for an agent that was not released,
 // routed as such a notice is (to the architect that holds its role), and the question goes to the
@@ -786,8 +785,7 @@ func (r *releasedRig) wantDecisionToTheArchitect() {
 // A person's decision on the released agent's ask goes to the agent alone, through one
 // agent_message row, which carries it (record.AgentMessage.Decision): a decision that asks
 // nothing at once, and one that also asks once its answer is posted. When the claim fails or
-// retires before that row wakes it — held for cyber policy as a daemon before main's #6963 left a
-// claim after OpenAI's cyber-policy refusal, which this daemon still honours, or retired by an
+// retires before that row wakes it — held for cyber policy (holdForCyberPolicy) or retired by an
 // operator's stop — no session of the claim takes the message any more, so the row passes the
 // decision on as the agent-decision notice of an agent that is not released, routed as such a
 // notice is (to the architect that holds its role), and ends. The control is the same row while
@@ -880,14 +878,13 @@ func (r *releasedRig) parkRoot() {
 // decision that asks nothing, the row of one that also asks once its answer is posted, which
 // each find the tree lingering and end undelivered (agentMessage, passUndelivered), and the
 // loop's own pass of a decision held on its question when the claim is held for cyber policy
-// before the loop takes it (answerloop's passHeld), as a daemon before main's #6963 left a claim
-// after OpenAI's cyber-policy refusal, which this daemon still honours. Asked of the relay at the
+// (holdForCyberPolicy) before the loop takes it (answerloop's passHeld). Asked of the relay at the
 // pass, each decision reached nobody.
 func TestIdleReleasedAgentsDecisionGoesOnOnceWhenItsRootIsParkedBeforeItsPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, text string
-		// held holds the claim for cyber policy, as a daemon before main's #6963 left it, before
+		// held holds the claim for cyber policy (holdForCyberPolicy) before
 		// the loop takes the question.
 		held bool
 	}{
@@ -931,8 +928,7 @@ func TestIdleReleasedAgentsDecisionGoesOnOnceWhenItsRootIsParkedBeforeItsPass(t 
 }
 
 // A session whose content OpenAI refused for cyber policy stays held after the retry that ends
-// its claim's hold (supervise.Claim.CyberPolicySessions). The claim is held as a daemon before
-// main's #6963 left a claim after that refusal, which this daemon still honours
+// its claim's hold (supervise.Claim.CyberPolicySessions). The claim is held for cyber policy
 // (holdForCyberPolicy). The held phase's retry, which the architect decided, starts the
 // implementer in a new session, and the refused session's conversation stays in the daemon's
 // history under the same token. A person's message to that session, and the architect's message

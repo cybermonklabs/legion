@@ -4,6 +4,7 @@
 
 Use `legion version --contracts` to identify the build that has the `questions-for-controller` entry `20261201073238`.
 Before you start an older image without the answer loop, stop the listener from handing it questions and remove the incompatible outbox rows.
+Use the connection procedure in [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand) for the SQL of steps 2 and 3.
 
 1. Stop every daemon that uses the database, for every project.
    The listener keeps the last `answering` flag without an expiry.
@@ -35,12 +36,11 @@ Before you start an older image without the answer loop, stop the listener from 
    The final read prints `answering: false`.
    If the command fails or does not print that line, do not start the older image.
 
-2. Run the ways back in descending version order for the versions the database recorded and the rollback goes past.
+2. Run the ways back of the versions the database recorded and the rollback goes past, newest first.
    If the database recorded `20261204000300`, `20261204000201`, `20261204000200` or `20261204000100`, first run the [delivery branch](20261204000300_delivery_branch.md), [waited starts](20261204000201_waited_starts.md), [step wait](20261204000200_step_wait.md) and [held task](20261204000100_task_held.md) rollbacks in that order, each where recorded.
    If the database recorded `20261203110224`, next run the [claim session agent rollback](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session).
    If the database recorded `20261203093000`, next run this [agent-message outbox kind rollback transaction](20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), before you start the older image.
-   Use the connection procedure in [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand).
-   This is the rollback transaction in the header of `20261203093000_outbox_kind_agent_message.up.sql`.
+   This is the rollback transaction of `20261203093000_outbox_kind_agent_message.up.sql`'s header.
 
    ```sql
    begin;
@@ -56,6 +56,7 @@ Before you start an older image without the answer loop, stop the listener from 
 
    It deletes queued `agent_message` rows, including their wakes, and deletes the `agent_message` row from `outbox_kinds` if the table exists.
    It deletes its own version row so the roll-forward inserts the kind again.
+   If the older image predates the phase step key and the database recorded `20261203085337`, next run the [phase step key rollback](20261203085337_phase_step_key.md) once, in the first project's session.
    If the older image predates the outbox kinds table and the database recorded `20261203030347`, next run the [outbox kinds rollback transaction](20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table).
    If the older image predates stacked merge records and the database recorded `20261203030000`, next run the [stacked merges rollback transaction](20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
    If the older image predates branch refusals and the database recorded `20261202160500`, next run the [branch refusals rollback transaction](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).

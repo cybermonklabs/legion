@@ -3004,8 +3004,8 @@ func (c *Client) undeployedOnFreshRead(ctx context.Context, ask SubjectsAsk, top
 // UndeployedRefusal, PublishAckOn, PublishStoredAck (and PublishStoredAs through it) and
 // PublishRetained refuse by the latter, and PublishAckWithin (and the five publish functions that
 // go through it) reads both, through PublishTakesJetStream and PublishAckOn. publishJetStream
-// reads it not at all: its one caller, PublishAckOn, has decided the path already. Its answers,
-// in order:
+// reads it not at all: its one caller, PublishAckOnWithHeader, has decided the path already. Its
+// answers, in order:
 //
 //  1. A subject outside NotificationTopicPrefix takes JetStream.
 //  2. A role lane or its exception lane (RoleLane) takes core NATS.
@@ -3432,7 +3432,7 @@ func (c *Client) Publish(item contracts.Envelope) error {
 // (publishWithinBudget in cmd/listener), so an attempt that cannot reach the bus ends inside the
 // bound the report gave it, but for that wait. The listener's HTTP handlers bound their publishes
 // by their own ctx the same way, through PublishEachWithin (the webhook routes), PublishAckWithin
-// (the send route) and PublishAckOn (the publish route).
+// (the send route) and PublishAckOnWithHeader (the publish route).
 func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) error {
 	_, err := c.PublishReportingDuplicateWithin(ctx, item)
 	return err
@@ -3541,9 +3541,9 @@ func (c *Client) PublishStoredAckWithHeader(ctx context.Context, subject string,
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
 // checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
 // the connect and the send (sendStored). It reads no verdict of its own (publishPathOf): its two
-// callers decide the path before it, PublishStoredAck by its own refusal of a subject the deployed
-// stream does not capture (undeployedOnFreshRead), and publishJetStream through its caller,
-// PublishAckOnWithHeader.
+// callers decide the path before it, PublishStoredAckWithHeader by its own refusal of a subject
+// the deployed stream does not capture (undeployedOnFreshRead), and publishJetStream through its
+// caller, PublishAckOnWithHeader.
 func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
