@@ -283,8 +283,8 @@ type bootConfig struct {
 	// at boot (searchFillTableRows), zero for searchFillTableLockTimeout's five seconds; the
 	// statement timeout and the client's deadline keep their margins past it (searchFillBounds).
 	// Only DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT, in dispatchd-test, sets it, since a test whose
-	// boot meets a locked or a slow table waits each bound out; resolveBootConfig refuses one below
-	// searchFillTableLockTimeoutFloor.
+	// boot meets a locked or a slow table waits each bound out; dispatchd-test refuses one below a
+	// millisecond.
 	SearchFillLockTimeout time.Duration
 	// SearchFillStandbyRetry replaces the keyword fill's interval between tries for its hold.
 	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, in
@@ -2038,11 +2038,6 @@ func gitHubAPIBaseRefusal(raw string) error {
 	return nil
 }
 
-// oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
-// background wait after a failed discovery (1 s), the shorter of the two waits the setting
-// replaces, so a test shortens both and lengthens neither.
-const oidcDiscoveryRetryBound = time.Second
-
 // resolveBootConfig is the server's configuration from what the settings table read (env),
 // checked before anything connects. It holds the settings main hands on as values; three groups
 // reach their readers from env instead, through the table's lookup: the GitHub App credentials
@@ -2770,17 +2765,10 @@ const (
 	searchFillTableClientMargin    = 4 * time.Second
 )
 
-// searchFillTableLockTimeoutFloor is the shortest lock timeout resolveBootConfig takes from
-// DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT. searchFillTableHoldsRow sends each timeout to Postgres in
-// whole milliseconds, and Postgres reads a lock_timeout of 0 as no lock timeout, so a shorter one
-// would leave a read that waits for a lock to end at the statement timeout, with 57014 and not
-// 55P03.
-const searchFillTableLockTimeoutFloor = time.Millisecond
-
 // searchFillBounds are the read bounds with lock as the lock timeout, and zero is a deployment's,
 // searchFillTableLockTimeout (bootConfig.SearchFillLockTimeout, which only a test process sets,
-// and never below searchFillTableLockTimeoutFloor). The other two bounds keep their margins past
-// it whatever lock is, so no setting can order them otherwise.
+// and never below a millisecond). The other two bounds keep their margins past it whatever lock
+// is, so no setting can order them otherwise.
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
 	if lock <= 0 {
 		lock = searchFillTableLockTimeout

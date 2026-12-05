@@ -92,6 +92,18 @@ func init() {
 	settings = append(settings, testSettingRows...)
 }
 
+// oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
+// background wait after a failed discovery (1 s), the shorter of the two waits the setting
+// replaces, so a test shortens both and lengthens neither.
+const oidcDiscoveryRetryBound = time.Second
+
+// searchFillTableLockTimeoutFloor is the shortest lock timeout resolveTestSettings takes from
+// DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT. searchFillTableHoldsRow sends each timeout to Postgres in
+// whole milliseconds, and Postgres reads a lock_timeout of 0 as no lock timeout, so a shorter one
+// would leave a read that waits for a lock to end at the statement timeout, with 57014 and not
+// 55P03.
+const searchFillTableLockTimeoutFloor = time.Millisecond
+
 // resolveTestSettings reads dispatchd-test's own settings into boot: resolveBootConfig calls it
 // after the settings every build reads that come before them. Each is taken by itself, with no
 // other setting beside it, since dispatchd-test serves its hooks with no switch; a value it cannot
