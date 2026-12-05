@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/testpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -216,7 +217,7 @@ func brokenConnection() *pgconn.PgError {
 }
 
 // checkRefusal is the server judging the row a claim write sent: a CHECK the row breaks (class
-// 23), which the rule refuses (SortClaimWriteFailure), since the same write would be refused again
+// 23), which the policy refuses (fault.ClaimWrite), since the same write would be refused again
 // for as long as memory holds the row.
 func checkRefusal() *pgconn.PgError {
 	return &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
@@ -264,7 +265,7 @@ func serverError(code, message string) func(*testing.T) error {
 // What the owed ones share is not a type: one is a pgx type, one is the standard library's, two
 // are a server's answer about a connection it refused, carried inside a pgx type, and the rest
 // are a server's answer on a live connection. It is that the row memory holds is not what failed,
-// which is the one question SortClaimWriteFailure asks.
+// which is the one question the ClaimWrite policy asks.
 //
 // The two connections the server itself refused are the rows the rule's order is for, and they
 // are built from a listener that speaks the startup message rather than written out, since what
@@ -374,7 +375,7 @@ func TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout(t *testing.T) {
 			// A column the claims table has not got: a daemon deployed ahead of its migration.
 			// The server reads the statement and refuses it, but what it refuses is the schema
 			// the binary runs ahead of, not the row memory holds, and the same write is taken
-			// once the migration lands (SortClaimWriteFailure's 42703), so the write is owed
+			// once the migration lands (fault.ClaimWrite's 42703), so the write is owed
 			// rather than dropped with the claim fact only memory holds.
 			name: "a column the server has not got yet",
 			err: func(*testing.T) error {
@@ -471,6 +472,32 @@ func TestTheOwedWriteErrorsAreTheOnesNoServerAnsweredAbout(t *testing.T) {
 				t.Fatalf("the stored claim reads %s, want working: the owed write records the turn that started", now.State)
 			}
 		})
+	}
+}
+
+func TestACallerFaultIsNotRetried(t *testing.T) {
+	h, counted := newCountedHarness(t)
+	h.reach(StateReady)
+	err := &RowRefusedError{Rule: RuleBigintFit, Err: errors.New("the generation does not fit")}
+	classified := claimWriteFault(err)
+	if classified.Class != fault.CallerFault || classified.Code != err.Rule {
+		t.Fatalf("claim write fault = %+v, want caller fault %q", classified, err.Rule)
+	}
+	if got := writeFailureOf(err); got != WriteRefused {
+		t.Fatalf("write disposition = %v, want refused immediately, not owed", got)
+	}
+	mark := counted.mark()
+	h.store.fail("PutClaim", err)
+	if got := h.handle(StreamTurnStart{Claim: testToken}); !errors.Is(got, err) {
+		t.Fatalf("the turn start returned %v, want %v", got, err)
+	}
+	if h.m.owedWrite != nil {
+		t.Fatal("the refused write was owed")
+	}
+	h.store.fail("PutClaim", nil)
+	h.observe(runtime.Alive)
+	if writes := counted.writes()[mark:]; !slices.Equal(writes, []string{"PutClaim"}) {
+		t.Fatalf("writes = %v, want just the first attempt", writes)
 	}
 }
 
