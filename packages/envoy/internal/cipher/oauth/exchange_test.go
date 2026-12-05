@@ -1114,40 +1114,59 @@ func TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses(t *testing.T) 
 	f.introspectsAs(t, renewed, role, person, project)
 }
 
+// fixedNameListing is the fixture's accounts and workflows with the daemon's account fixing name,
+// a session that is no Legion daemon's, in place of daemonSession: a caller other than an entry
+// that names a daemon's session is refused before any claim on the name is read
+// (exchange.DaemonNamed), so a test of the claims holds them on a name of another shape.
+func fixedNameListing(name string) func(*identities) {
+	return listing(
+		[]kubernetes.AccountEntry{
+			{Account: account, Project: project, Person: person},
+			{Account: daemonAccount, Project: project, Person: person, Session: name},
+			{Account: otherAccount, Project: otherProject, Person: otherPerson},
+		},
+		[]github.WorkflowEntry{
+			{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
+			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
+		})
+}
+
 // TestANameAnEntryFixesIsRefusedToEveryOtherCaller: the names entries fix are held for their
 // entries from the broker's first exchange, so a dev box — even one of the very person the
-// daemon acts for — and a pod of another account are refused them before the entry's own caller
+// entry acts for — and a pod of another account are refused them before the entry's own caller
 // has ever exchanged, and still once it has.
 func TestANameAnEntryFixesIsRefusedToEveryOtherCaller(t *testing.T) {
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	const fixed = "example-fixed-session"
+	f := newExchangeFixture(t, func(*oauth.Config) {}, fixedNameListing(fixed))
 	key := newKey(t)
 	machine := f.devBoxToken(t, key, person)
-	for _, session := range []string{daemonSession, deploySession} {
+	for _, session := range []string{fixed, deploySession} {
 		status, body := f.exchange(t, exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, session), key)
 		refusedTheName(t, status, body, session)
 	}
 	// Registered for the name, so what refuses the pod of the other account is the entry that
-	// fixes the name for the daemon's, which no registration of another pod touches.
-	f.registers(t, otherAccount, "pod-uid-other", daemonSession)
-	status, body := f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-other"), oauthwire.SubjectTokenTypeKubernetes, daemonSession), key)
-	refusedTheName(t, status, body, daemonSession)
+	// fixes the name for the daemon's account, which no registration of another pod touches.
+	f.registers(t, otherAccount, "pod-uid-other", fixed)
+	status, body := f.exchange(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-other"), oauthwire.SubjectTokenTypeKubernetes, fixed), key)
+	refusedTheName(t, status, body, fixed)
 	token := f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, ""), key)
-	f.introspectsAs(t, token, daemonSession, person, project)
-	status, body = f.exchange(t, exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, daemonSession), key)
-	refusedTheName(t, status, body, daemonSession)
+	f.introspectsAs(t, token, fixed, person, project)
+	status, body = f.exchange(t, exchangeForm(machine, oauthwire.SubjectTokenTypeAccessToken, fixed), key)
+	refusedTheName(t, status, body, fixed)
 }
 
 // TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast: the tester's reproduction, two
-// broker processes on one database. A rollout re-points the daemon's fixed name from its account
+// broker processes on one database. A rollout re-points an account's fixed name from its account
 // to another account. A replica on the new configuration answers that account's first exchange
 // under the name, then a replica still on the old configuration, which had not exchanged yet,
 // reserves its names at an unrelated exchange. The account the new configuration fixes the name
-// for is still answered under it, and the daemon's account, which it no longer fixes the name for,
+// for is still answered under it, and the first account, which it no longer fixes the name for,
 // is refused it there. Until the rollout ends the old replica's configuration decides its own
-// claims as well: the daemon's account asking it is given the name, and the new entry's next
-// exchange on the new replica takes it back.
+// claims as well: the first account asking it is given the name, and the new entry's next
+// exchange on the new replica takes it back. The name is no Legion daemon's (fixedNameListing).
 func TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast(t *testing.T) {
-	old := newExchangeFixture(t, func(*oauth.Config) {})
+	const pointed = "example-pointed-session"
+	old := newExchangeFixture(t, func(*oauth.Config) {}, fixedNameListing(pointed))
 	key := newKey(t)
 	daemonForm := func(f *exchangeFixture, session string) url.Values {
 		return exchangeForm(f.podTokenOf(t, daemonAccount, "pod-uid-daemon"), oauthwire.SubjectTokenTypeKubernetes, session)
@@ -1155,43 +1174,43 @@ func TestARePointedNameIsItsNewEntrysWhicheverReplicaReservesLast(t *testing.T) 
 	otherToken := func(f *exchangeFixture) string {
 		return f.exchanged(t, exchangeForm(f.podTokenOf(t, otherAccount, "pod-uid-other"), oauthwire.SubjectTokenTypeKubernetes, ""), key)
 	}
-	old.introspectsAs(t, old.exchanged(t, daemonForm(old, ""), key), daemonSession, person, project)
+	old.introspectsAs(t, old.exchanged(t, daemonForm(old, ""), key), pointed, person, project)
 
 	next := old.replica(t, listing(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
 			{Account: daemonAccount, Project: project, Person: person},
-			{Account: otherAccount, Project: otherProject, Person: otherPerson, Session: daemonSession},
+			{Account: otherAccount, Project: otherProject, Person: otherPerson, Session: pointed},
 		},
 		[]github.WorkflowEntry{
 			{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
 			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
 		}))
-	// On the new configuration the daemon's own entry fixes no name, so its pod is registered for
-	// the one it asks for below: what refuses it there is the entry that now fixes that name for
+	// On the new configuration the first account's entry fixes no name, so its pod is registered
+	// for the one it asks for below: what refuses it there is the entry that now fixes that name for
 	// another account, and not a missing registration.
-	next.registers(t, daemonAccount, "pod-uid-daemon", daemonSession)
-	next.introspectsAs(t, otherToken(next), daemonSession, otherPerson, otherProject)
+	next.registers(t, daemonAccount, "pod-uid-daemon", pointed)
+	next.introspectsAs(t, otherToken(next), pointed, otherPerson, otherProject)
 
 	late := old.replica(t)
 	late.registers(t, account, "pod-uid-1", "implementer-g1")
 	late.exchanged(t, exchangeForm(late.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key)
 	var holder string
-	if err := old.pool.QueryRow(context.Background(), `select principal from oauth_session_bindings where session = $1`, daemonSession).Scan(&holder); err != nil {
-		t.Fatalf("read the claim on %s: %v", daemonSession, err)
+	if err := old.pool.QueryRow(context.Background(), `select principal from oauth_session_bindings where session = $1`, pointed).Scan(&holder); err != nil {
+		t.Fatalf("read the claim on %s: %v", pointed, err)
 	}
 	if want := "account:" + otherAccount; holder != want {
-		t.Fatalf("after the old configuration reserved last, %s is held by %q, want %q: reserving takes no name", daemonSession, holder, want)
+		t.Fatalf("after the old configuration reserved last, %s is held by %q, want %q: reserving takes no name", pointed, holder, want)
 	}
 
-	next.introspectsAs(t, otherToken(next), daemonSession, otherPerson, otherProject)
-	status, body := next.exchange(t, daemonForm(next, daemonSession), key)
-	refusedTheName(t, status, body, daemonSession)
+	next.introspectsAs(t, otherToken(next), pointed, otherPerson, otherProject)
+	status, body := next.exchange(t, daemonForm(next, pointed), key)
+	refusedTheName(t, status, body, pointed)
 
-	late.introspectsAs(t, late.exchanged(t, daemonForm(late, ""), key), daemonSession, person, project)
-	next.introspectsAs(t, otherToken(next), daemonSession, otherPerson, otherProject)
-	status, body = next.exchange(t, daemonForm(next, daemonSession), key)
-	refusedTheName(t, status, body, daemonSession)
+	late.introspectsAs(t, late.exchanged(t, daemonForm(late, ""), key), pointed, person, project)
+	next.introspectsAs(t, otherToken(next), pointed, otherPerson, otherProject)
+	status, body = next.exchange(t, daemonForm(next, pointed), key)
+	refusedTheName(t, status, body, pointed)
 }
 
 // TestAPrincipalReclaimsItsOwnNameAsOftenAsItLikes: one account's pods, a pod relaunched under a

@@ -418,7 +418,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
-		NATSURLs: cfg.NatsURLs,
+		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
+		// and a launch into a kept pod built before it waits for the pod's round.
+		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
+		NATSURLs:       cfg.NatsURLs,
 		// The controller this runtime launches reads the project's watched workflows from its
 		// registration's answer, and is relaunched when they change (sandbox's address record), so
 		// its new registration answers the new list.
