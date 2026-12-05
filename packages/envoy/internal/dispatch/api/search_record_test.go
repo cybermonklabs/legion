@@ -295,15 +295,29 @@ func askAs(t *testing.T, handler http.Handler, path, login, agent string, body a
 // then ends its answer. fakeAnswerer searches one string, and a run that searches more than once
 // must store a record of each. A question its deadlines name searches on that heldDeadline, which
 // stands in for the run's own deadline (its ends_at), so a test passes it at a moment of its own.
+// A search its gates name waits at that searchGate until the test lets it go.
 // It keeps the hits each search answered, so a test compares a search's record with the search's
 // own answer (wantRecord).
 type scriptedAnswerer struct {
 	searches  map[string][]string
 	deadlines map[string]*heldDeadline
+	gates     map[string]*searchGate
 	// found is the hits the search of each words answered, nil for one that failed. The run's
 	// goroutine writes it and the test reads it, under mu.
 	mu    sync.Mutex
 	found map[string][]going.Hit
+}
+
+// searchGate holds an answer run at one of its searches: the run closes reached as it comes to
+// the search, and searches once the test closes proceed. A test that changes the database under
+// the search does it between the two, after the run's POST has written its record and its
+// interaction node, which the change must not reach.
+type searchGate struct {
+	reached, proceed chan struct{}
+}
+
+func newSearchGate() *searchGate {
+	return &searchGate{reached: make(chan struct{}), proceed: make(chan struct{})}
 }
 
 func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
@@ -313,6 +327,14 @@ func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 		searching = deadline
 	}
 	for _, words := range a.searches[request.Words] {
+		if gate := a.gates[words]; gate != nil {
+			close(gate.reached)
+			select {
+			case <-gate.proceed:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		hits, err := request.Search(searching, words)
 		a.mu.Lock()
 		if a.found == nil {
@@ -1761,19 +1783,41 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 // endSearchStatementsAt makes it end (timed_out, the status a route's search records with its 503
 // SEARCH_TIMEOUT); and one whose statement fails (failed). The two whose statement ended or failed
 // answered no hits, and their records hold none.
+//
+// The lock that holds the keyword statement past its bound, and the rename that makes it fail,
+// are made at the search (searchGate), once the POST has answered: the POST writes the run's
+// interaction node, and every graph write keeps its head rows (graphstore.QueueHeads, R8 of
+// INFRA-1253's spec: every writer keeps the rows of every issue), whose statement names messages
+// to find the issue of an item's node. Made before the POST, the lock would hold the POST itself
+// and the rename would fail it.
 func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	// Not parallel: it shortens the package variable searchStatementBound (endSearchStatementsAt).
 	answerer := &scriptedAnswerer{searches: map[string][]string{
 		"is the lighthouse lit?":    {"lighthouse"},
 		"is the lighthouse late?":   {"lighthouse late"},
 		"is the lighthouse broken?": {"lighthouse broken"},
+	}, gates: map[string]*searchGate{
+		"lighthouse late":   newSearchGate(),
+		"lighthouse broken": newSearchGate(),
 	}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: answerer})
 	createInteractionIssue(t, handler, "ANSWERS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	ask := func(t *testing.T, question, words, agent, status string) {
+	// ask asks question and reads the record of its run's search of words. atTheSearch, where it
+	// is not nil, runs while the run waits at that search's gate; the run is let go after it, or as
+	// the subtest ends where it or the wait for the gate failed, so no run waits there for ever.
+	ask := func(t *testing.T, question, words, agent, status string, atTheSearch func(t *testing.T)) {
 		t.Helper()
 		before := time.Now()
 		askAs(t, handler, "/api/v1/going/requests", "alice", agent, map[string]any{"words": question})
+		if atTheSearch != nil {
+			gate := answerer.gates[words]
+			var once sync.Once
+			letGo := func() { once.Do(func() { close(gate.proceed) }) }
+			t.Cleanup(letGo)
+			testwait.Receive(t, "the answer to reach its search of "+words, gate.reached)
+			atTheSearch(t)
+			letGo()
+		}
 		served.detached.wait()
 		after := time.Now()
 		record := oneSearchRecord(t, database, "words = $1", words)
@@ -1788,17 +1832,17 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		requireSearchRecordFields(t, "the answerer's search of "+words, record, answerer.wantRecord("alice", agent, "", words), before, after)
 	}
 	t.Run("answered", func(t *testing.T) {
-		ask(t, "is the lighthouse lit?", "lighthouse", "dispatch/1.4.0 (answerer-answered)", searchOutcomeOK)
+		ask(t, "is the lighthouse lit?", "lighthouse", "dispatch/1.4.0 (answerer-answered)", searchOutcomeOK, nil)
 	})
 	t.Run("a statement its bound ended", func(t *testing.T) {
 		endSearchStatementsAt(t, 100*time.Millisecond)
-		release := holdKeywordStatements(t, database)
-		defer release()
-		ask(t, "is the lighthouse late?", "lighthouse late", "pi-envoy/1.4.0 (answerer-statement-bound)", searchOutcomeTimedOut)
+		// holdLock releases the lock as the subtest ends, after ask has read the record.
+		ask(t, "is the lighthouse late?", "lighthouse late", "pi-envoy/1.4.0 (answerer-statement-bound)", searchOutcomeTimedOut,
+			func(t *testing.T) { holdKeywordStatements(t, database) })
 	})
 	t.Run("a statement that failed", func(t *testing.T) {
-		renameMessages(t, database)
-		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", searchOutcomeFailed)
+		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", searchOutcomeFailed,
+			func(t *testing.T) { renameMessages(t, database) })
 	})
 }
 

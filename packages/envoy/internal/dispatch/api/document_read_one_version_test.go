@@ -143,9 +143,12 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	return &oneVersionReadFixture{handler: mux, database: database, documents: documents, hook: hook}
 }
 
-// textReadDocument is a document a case reads: its issue, and the ask its ask block opened.
+// textReadDocument is a document a case reads: its issue, the room it is edited in, and the ask
+// its ask block opened. The document service's entry points that take a room - SettleNow, Evict,
+// ResidentRooms and the live write pauses - take room, the issue's room for a spec born converted
+// (R5 of the issue-tree spec), whose own id names no room (artifactRoom).
 type textReadDocument struct {
-	issueKey, artifactID, askID string
+	issueKey, artifactID, room, askID string
 }
 
 // readDocumentSpec is how a case's document starts: version 1 holds old line, after it an ask
@@ -178,9 +181,10 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
 	document := textReadDocument{issueKey: issue.Key, artifactID: issue.PrimaryArtifactID}
+	document.room = artifactRoom(t, f.handler, document.artifactID)
 	if spec.ask {
 		// The created spec's ask block becomes an ask once its document settles.
-		f.documents.SettleNow(document.artifactID)
+		f.documents.SettleNow(document.room)
 		awaitIndexedAskBlock(t, f.handler, document.artifactID, "transport", "Which transport?")
 		document.askID = blockAskID(t, f.handler, document.issueKey, "transport")
 	}
@@ -195,14 +199,14 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 	if spec.inItsRoom {
 		peer := connectBrowserPeer(t, f.handler, f.documents, document.artifactID)
 		t.Cleanup(peer.close)
-		if !slices.Contains(f.documents.ResidentRooms(), document.artifactID) {
+		if !slices.Contains(f.documents.ResidentRooms(), document.room) {
 			t.Fatal("the browser is connected and this process holds no room of the document")
 		}
 	} else {
-		if err := f.documents.Evict(context.Background(), document.artifactID); err != nil {
+		if err := f.documents.Evict(context.Background(), document.room); err != nil {
 			t.Fatalf("close the document's room: %v", err)
 		}
-		if slices.Contains(f.documents.ResidentRooms(), document.artifactID) {
+		if slices.Contains(f.documents.ResidentRooms(), document.room) {
 			t.Fatal("this process holds a room of the document, so the read would not be the stored one")
 		}
 	}
@@ -565,20 +569,20 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 			})
 			t.Run("room/held_between_a_writes_commit_and_its_publish", func(t *testing.T) {
 				document := f.document(t, readDocumentSpec{inItsRoom: true})
-				artifactID := document.artifactID
-				if err := f.documents.ArmLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil {
+				artifactID, room := document.artifactID, document.room
+				if err := f.documents.ArmLiveWritePause(room, docs.PauseAfterCommit); err != nil {
 					t.Fatalf("arm the pause after the commit: %v", err)
 				}
-				t.Cleanup(func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
+				t.Cleanup(func() { _, _ = f.documents.ReleaseLiveWritePause(room, docs.PauseAfterCommit) })
 				edited := make(chan *httptest.ResponseRecorder, 1)
 				go func() { edited <- f.edit(artifactID) }()
 				parked, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				if err := f.documents.AwaitLiveWriteParked(parked, artifactID, docs.PauseAfterCommit); err != nil {
+				if err := f.documents.AwaitLiveWriteParked(parked, room, docs.PauseAfterCommit); err != nil {
 					t.Fatalf("bob's edit never parked between its commit and its publish: %v", err)
 				}
 				answer := f.read(t, read, artifactID)
-				if released, err := f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil || !released {
+				if released, err := f.documents.ReleaseLiveWritePause(room, docs.PauseAfterCommit); err != nil || !released {
 					t.Fatalf("release bob's parked edit = %t, %v", released, err)
 				}
 				select {

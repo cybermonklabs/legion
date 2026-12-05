@@ -1537,7 +1537,7 @@ func (scope meaningProjectScope) joined() bool {
 //
 // The document arm reads no row of document_search, and dates a document as document_search dated
 // it: by the created_at of its newest version that holds markdown, one probe of artifact_versions'
-// unique key (documentLatestVersionSQL). Its inner select w takes the windows nearest first under
+// unique key (documentLatestVersionSQL). Its inner select takes the windows nearest first under
 // every filter, the date window among them, and carries the arm's limit. A search with no date
 // window reads no window's date there (documentVersionDateFilter tests that q names no window
 // first), and dates only the rows the limit kept, after it (the lateral v), which the limit keeps
@@ -1549,6 +1549,10 @@ func (scope meaningProjectScope) joined() bool {
 // arm answers the rows it answered over that table. TestTheSearchSplitFindsEveryArmOfACapturedPlan
 // holds its plans to reading no window's date under the limit with no date window, and
 // TestEveryMeaningDocumentArmJoinsNoVersionUnderItsCandidateLimit to joining no version under it.
+// The inner select is aliased as its CTE is named: the CTE carries no limit of its own, so
+// Postgres pulls it up into meaning_document, and the plan names the arm's candidates by the inner
+// select's alias, as it names each other arm's by its CTE
+// (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan reads each leg by that name).
 func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
 	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
 }
@@ -1569,8 +1573,8 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 ),
 ` + searchMeaningIssueProjection
 	document := `meaning_document_candidates as (
-  select w.issue_key, w.id, w.window_id, w.covers, w.issue_title, w.issue_status, w.owner_project, w.owner_slug, w.owner_name,
-         coalesce(w.issue_updated_at, v.created_at) as updated_at, w.distance
+  select issue_key, id, window_id, covers, issue_title, issue_status, owner_project, owner_slug, owner_name,
+         coalesce(issue_updated_at, v.created_at) as updated_at, distance
     from (
       select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at as issue_updated_at,
              p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
@@ -1584,8 +1588,8 @@ func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 		searchOwnerFilters("i.status", "a.created_by") + documentVersionDateFilter("a", window) + `
        order by distance
        ` + searchWindowLimit + `
-    ) w
-    join lateral (` + documentLatestVersionSQL("w") + `) v on true
+    ) meaning_document_candidates
+    join lateral (` + documentLatestVersionSQL("meaning_document_candidates") + `) v on true
 ),
 ` + searchMeaningDocumentProjection
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
