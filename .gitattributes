@@ -114,6 +114,7 @@ docs/solutions/**                quality-class=history
 docs/superpowers/**              quality-class=history
 docs/research/**                 quality-class=research
 packages/proof-editor/upstream/** quality-class=vendored
+packages/proof-editor/copies/**   quality-class=vendored
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 **/testdata/**                   quality-class=test-data
 **/fixtures/**                   quality-class=test-data

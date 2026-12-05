@@ -6,6 +6,7 @@
   // The areas whose census class (.gitattributes) no JavaScript tool reads.
   "ignore": [
     "packages/proof-editor/upstream/**",
+    "packages/proof-editor/copies/**",
     "docs/research/**",
     "**/testdata/**",
     "**/fixtures/**",
