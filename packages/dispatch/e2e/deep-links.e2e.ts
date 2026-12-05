@@ -859,11 +859,21 @@ test("a resolving reference above a linked card does not end the hold", async ({
 
   try {
     const page = await context.newPage();
+    // A cold load's landing carries the target's summary (`page.issue.cited`), so each reference
+    // is resolved from its first draw. The row reads the spec reached in the app from the
+    // project's issues, whose landing seeds none of it, and lands and holds the card there as a
+    // cold load does (the navigation keys the landing, `routeItemKey` in
+    // `web/src/features/margin/useMarginSheet.ts`), so the claim still holds
+    // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+    await page.goto("/projects/CORE/issues");
+    await expect(
+      page.getByTestId("issues-table-scroll").locator("[data-issue-row]").first()
+    ).toBeVisible();
     await page.route(new RegExp(`/api/v1/issues/${target.key}/summary$`), async (route) => {
       await referenceHeld.promise;
       await route.continue();
     });
-    await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
+    await navigateInApp(page, `/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);

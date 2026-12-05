@@ -72,6 +72,7 @@ import {
   rotateLiveSockets,
 } from "./api";
 import { issueReferenceName } from "./reference-surfaces";
+import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, type Response, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
@@ -755,7 +756,18 @@ test("unknown event types refresh only their issue over eight events per minute"
         });
       }
     );
-    await page.goto(`/issues/${shown.key}/conversation`);
+    // A cold load's landing carries the summary of each issue the message cites
+    // (`page.issue.cited`), so the page sends no read of the unrelated one for the control to see.
+    // The row reads the Conversation reached in the app from the project's issues, whose landing
+    // seeds none of it, over the socket's route and the traffic watch set up above, so the claim
+    // still holds (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+    await page.goto("/projects/CORE/issues");
+    await expect(
+      page.getByTestId("issues-table-scroll").locator("[data-issue-row]").first()
+    ).toBeVisible();
+    await expect.poll(() => quietFor(0)).toBe(true);
+    gets.length = 0;
+    await navigateInApp(page, `/issues/${shown.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     // The reference to `changed` draws its status mark and its key, its title in its accessible
     // name, so the title each read of it brings is read through that name.

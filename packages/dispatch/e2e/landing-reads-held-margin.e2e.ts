@@ -2,9 +2,9 @@
  * Two rows over one cold landing of a project's document page holding an ask, a comment and
  * Referenced by rows, each with the margin's chunk held. The first holds the chunk 400 ms after
  * the landing has answered and requires the page to draw in at most two waves of reads. The
- * second holds the landing's answer and the chunk's answer each 1.5 s after the page asks for it,
- * and requires the page's content on screen within 700 ms of the landing's answer. Both measure a
- * cold landing against the real server, whose answers decide when each read can start, which a
+ * second holds the landing's answer and the chunk's answer each 3 s after the page asks for it,
+ * and requires the page's content on screen within 1,400 ms of the landing's answer. Both measure
+ * a cold landing against the real server, whose answers decide when each read can start, which a
  * recording cannot answer for.
  *
  * Why the first row exists. R9 of dispatch://INFRA-6276 binds every chunk the page draws with: a
@@ -87,16 +87,18 @@ const MARGIN_HOLD_MS = 400;
  *  the page asks for it. Started beside the landing read, the chunk is asked for as the landing
  *  is, so the two holds end together; asked for only once the landing has answered, the chunk
  *  answers this long after it. */
-const ANSWER_HOLD_MS = 1_500;
+const ANSWER_HOLD_MS = 3_000;
 
 /** The longest the second row lets the page's content come after the landing's answer, under half
  *  of `ANSWER_HOLD_MS`. With the margin's chunk started beside the landing read and nothing held,
  *  the document page holding an open ask drew its content 231.3 to 346.7 ms after the landing's
  *  answer and the one holding a comment that cites an issue 214.6 to 308.9 ms, in 20 runs each
- *  (Builds Job `infra-6276-browser-tdl2s`, at `55c4807a`); this is about twice the slowest of
- *  them. A chunk asked for only once the landing has answered puts the content at least
- *  `ANSWER_HOLD_MS` after that answer. */
-const CONTENT_AFTER_LANDING_MS = 700;
+ *  (Builds Job `infra-6276-browser-tdl2s`, at `55c4807a`); in one run of CI's browser lane, under
+ *  its load, the page drew its content 702.7 ms after that answer (run 47529072966, at
+ *  `cbccbb53`). This is about twice that run and four times the slowest of the 20. A chunk asked
+ *  for only once the landing has answered puts the content at least `ANSWER_HOLD_MS` after that
+ *  answer. */
+const CONTENT_AFTER_LANDING_MS = 1_400;
 
 /** The page both rows drive. */
 const PAGE = "document page holding an ask, a comment and Referenced by rows";
@@ -276,10 +278,10 @@ test("a document page whose margin's chunk comes after the landing draws in at m
 });
 
 // SLOW(>=2s): a cold landing in a Chromium context of its own, whose landing and margin's chunk
-// each answer 1.5 s after the page asks for them, so the page draws nothing of its own for that
+// each answer 3 s after the page asks for them, so the page draws nothing of its own for that
 // long. The hold is the measurement: it is what puts the chunk the entry did not start a whole
 // hold after the landing's answer.
-test("a document page draws its margin's content within 700 ms of the landing's answer when the landing and the margin's chunk each answer 1.5 s after they are asked for", async ({
+test("a document page draws its margin's content within 1,400 ms of the landing's answer when the landing and the margin's chunk each answer 3 s after they are asked for", async ({
   browser,
 }) => {
   const hub = await seedHub();

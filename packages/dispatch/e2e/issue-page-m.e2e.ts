@@ -2268,6 +2268,15 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
     try {
       const page = await context.newPage();
       await page.setViewportSize(size);
+      // A cold load's landing carries the summary of the issue the cited document is on
+      // (`page.issue.cited`), which names the link from its first draw. The row reads the history
+      // reached in the app from the project's issues, whose landing seeds none of it, so the
+      // names are read late, as held below, and the claim still holds
+      // (dispatch://INFRA-6276/comment/43354a04-3892-445d-a86f-ce3d2820aed3).
+      await page.goto("/projects/CORE/issues");
+      await expect(
+        page.getByTestId("issues-table-scroll").locator("[data-issue-row]").first()
+      ).toBeVisible();
       for (const read of [
         "**/api/v1/reference-targets?**",
         `**/api/v1/issues/${seeded.cited}/summary`,
@@ -2277,7 +2286,11 @@ test("a keyboard press of the history's Show more keeps the reference link it fo
           await route.continue();
         });
       }
-      await gotoIssue(page, `/issues/${seeded.key}/activity`);
+      const address = `/issues/${seeded.key}/activity`;
+      await navigateInApp(page, address);
+      // What `gotoIssue` waits for after its `goto`: the page's root, then its issue read.
+      await expect(issuePage(page), `${address} drew no [data-issue-page]`).toHaveCount(1);
+      await issueRead(page, address);
       await expect(marginShell(page), "/activity did not open Details").toBeVisible();
       await newestHistoryEntry(page);
       const more = historyShowMore(page);
