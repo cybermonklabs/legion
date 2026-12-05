@@ -289,16 +289,7 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	token, err := e.repoToken(ctx, owner, name, repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
 	if err != nil {
 		if errors.Is(err, githubapp.ErrNoChecksWrite) {
-			e.mu.Lock()
-			if e.permissionLogged == nil {
-				e.permissionLogged = map[string]bool{}
-			}
-			seen := e.permissionLogged[repo]
-			e.permissionLogged[repo] = true
-			e.mu.Unlock()
-			if !seen {
-				log.Error("dispatch: merge window: the App cannot write check runs; Checks write is required", "permission", "checks")
-			}
+			e.noChecksWrite(log, repo)
 			return nil, now.Add(time.Minute)
 		}
 		log.Error("dispatch: merge window: mint the repository's check token", "error", err)
@@ -333,6 +324,21 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	return published, time.Time{}
 }
 
+// noChecksWrite logs on log that the App cannot write repo's check runs, once until a pass of repo
+// next starts with its check token, which forgets the mark (permissionLogged).
+func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
+	e.mu.Lock()
+	if e.permissionLogged == nil {
+		e.permissionLogged = map[string]bool{}
+	}
+	seen := e.permissionLogged[repo]
+	e.permissionLogged[repo] = true
+	e.mu.Unlock()
+	if !seen {
+		log.Error("dispatch: merge window: the App cannot write check runs; Checks write is required", "permission", "checks")
+	}
+}
+
 // fingerprintOf is the hex SHA-256 of s and of what judges it: build, the rules it judges by
 // (verdictRules) and the conflict method it asks for (conflicts.MethodVersion). Two passes of one
 // snapshot judge alike only at one build, so another release judges a completed input again. Of
@@ -340,13 +346,14 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 // their count, and whether it was read; with no cap, nothing. An entry's state, position, merge
 // group and held mark move no verdict, so a change of them alone runs no pass.
 func fingerprintOf(build string, s Snapshot) string {
-	queue := make([]QueueEntry, len(s.Queue))
-	for k, entry := range s.Queue {
-		queue[k] = QueueEntry{Number: entry.Number}
-	}
-	s.Queue = queue
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
+	} else {
+		queue := make([]QueueEntry, len(s.Queue))
+		for k, entry := range s.Queue {
+			queue[k] = QueueEntry{Number: entry.Number}
+		}
+		s.Queue = queue
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -742,7 +749,7 @@ func (e *Evaluator) renew(p *publication) {
 	token, err := e.repoToken(p.ctx, p.owner, p.name, p.repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
 	switch {
 	case errors.Is(err, githubapp.ErrNoChecksWrite):
-		p.log.Error("dispatch: merge window: the App cannot write check runs; Checks write is required", "permission", "checks")
+		e.noChecksWrite(p.log, p.repo)
 		p.stop(e.clock().Now().Add(time.Minute))
 	case err != nil:
 		p.log.Error("dispatch: merge window: mint the repository's check token", "error", err)

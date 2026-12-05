@@ -99,9 +99,10 @@ type HeadVerdict struct {
 }
 
 // Evaluation is Evaluate's answer: the verdict of each head, and the admission list, the pull
-// requests every rule of the window but the queue cap frees, which an enqueuer or a page of the
-// repository's queue reads. While places are short, the list is in the order the cap gives them
-// places (admit); else it is in the order of the heads.
+// requests every rule of the window but the queue cap frees. The pass's log carries the list
+// (admissionLog), and it is what a later enqueuer or a page of the repository's queue would read.
+// While places are short, the list is in the order the cap gives them places (admit); else it is
+// in the order of the heads.
 type Evaluation struct {
 	Heads      []HeadVerdict
 	Admissions []Admission

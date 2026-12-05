@@ -82,8 +82,9 @@ func TestMergeWindowWorkerURLSetting(t *testing.T) {
 }
 
 // DISPATCH_MERGE_WINDOW_QUEUE_CAPS as the boot reads it: unset, no repository has a cap; each
-// entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, as that list names it, once, with a
-// cap of at least 1, and anything else stops startup, naming the setting and the entry.
+// entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, its name compared without regard to
+// case, once, with a cap of at least 1, and anything else stops startup, naming the setting and
+// the entry.
 func TestMergeWindowQueueCapsSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

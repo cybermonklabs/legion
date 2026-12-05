@@ -3,6 +3,7 @@ package mergewindow_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // newCapHarness is the harness with pull requests #1 (ACME-1 at P2), #2 (ACME-2 at P1) and #3
@@ -261,6 +263,51 @@ func TestTheEvaluatorReadsTheCheckTokenAgainBeforeARepositorysPatches(t *testing
 		if p.Token == first || !h.GitHub.Minted(p.Token) {
 			t.Fatalf("o/r's patch of %s carried the token minted an hour ago (%t) or one the fake did not mint", p.Head, p.Token == first)
 		}
+	}
+}
+
+// The evaluator logs that the App cannot write check runs once for a repository until a pass of it
+// starts with its check token, whichever mint finds Checks write gone. Here o/r's pass starts with
+// its token, and while o/s is judged the clock comes within a minute of that token's end and the
+// App loses Checks write, so the mint before o/r's patches (renew) is the one that finds it gone,
+// and logs. A minute later the next pass's mint at o/r's start finds it gone too, and logs nothing
+// more. The evaluator takes a client of its own then, as another process's would be, since the
+// first one keeps the grant it read before.
+func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newTwoRepositories(t)
+	h := x.h
+	var logged logtest.Buffer
+	h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+	noChecksWrite := func() int {
+		t.Helper()
+		logs := 0
+		for _, record := range logtest.JSONLines(t, logged.String()) {
+			if record["level"] == "ERROR" && record["permission"] == "checks" && record["repository"] == mergewindowtest.Repo {
+				logs++
+			}
+		}
+		return logs
+	}
+	h.Pass()
+	x.grow(mergewindowtest.Repo)
+	x.loading = func(repo string) {
+		if repo == "o/s" {
+			h.Clock.Advance(59*time.Minute + 30*time.Second)
+			h.GitHub.SetChecksPermission("read")
+			h.Evaluator.GitHub = h.GitHubClient()
+			x.loading = nil
+		}
+	}
+	h.Pass()
+	if logs := noChecksWrite(); logs != 1 {
+		t.Fatalf("the pass whose mint before o/r's patches found Checks write gone logged %d errors naming it for o/r, want one:\n%s", logs, logged.String())
+	}
+	h.Clock.Advance(time.Minute + time.Second)
+	h.Pass()
+	if logs := noChecksWrite(); logs != 1 {
+		t.Fatalf("after the next pass's mint at o/r's start found Checks write gone too, o/r has %d errors naming it, want still one:\n%s", logs, logged.String())
 	}
 }
 

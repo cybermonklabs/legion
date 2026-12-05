@@ -252,7 +252,8 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 	if err := tx.QueryRow(ctx, `select entries from merge_window_queues where repo = $1`, repo).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	var found []string
+	var found []int    // the entries the last record did not hold, by index
+	var heads []string // their heads
 	for k, entry := range entries {
 		if entry.Number == 0 {
 			continue
@@ -261,12 +262,13 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 			entries[k].AgainstHeld = last[at].AgainstHeld
 			continue
 		}
-		found = append(found, entry.Head)
+		found = append(found, k)
+		heads = append(heads, entry.Head)
 	}
 	if len(found) > 0 {
 		rows, err := tx.Query(ctx, `
 			select head_sha from merge_window_verdicts
-			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])`, repo, found)
+			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])`, repo, heads)
 		if err != nil {
 			return err
 		}
@@ -274,8 +276,8 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 		if err != nil {
 			return err
 		}
-		for k, entry := range entries {
-			if entry.Number != 0 && slices.Contains(found, entry.Head) && slices.Contains(held, entry.Head) {
+		for _, k := range found {
+			if slices.Contains(held, entries[k].Head) {
 				entries[k].AgainstHeld = true
 			}
 		}

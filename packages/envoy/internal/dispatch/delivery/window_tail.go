@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -60,7 +58,7 @@ type TailEntry struct {
 // read-only REPEATABLE READ transaction, as LoadWindowSnapshot reads them: one snapshot of the
 // database for every statement of the read. It writes nothing and dequeues nothing.
 func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("open the read-only transaction: %w", err)
 	}

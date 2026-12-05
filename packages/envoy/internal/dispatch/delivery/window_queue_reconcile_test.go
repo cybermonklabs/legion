@@ -531,6 +531,49 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	}
 }
 
+// An entry the last queue read held, its pull request at the same head, keeps whether it was put
+// in against a held verdict, and only an entry new to the queue is judged by the window's check at
+// its head: #7 was put in while the check at head-7 was no failure, the window then posts a
+// failure there, and #8 enters the queue at head-7. #8 was put in against a held verdict, and #7
+// still was not.
+func TestAnEntryTheLastReadHeldKeepsItsHeldMarkBesideANewEntryAtItsHead(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	read := func(step string, numbers ...int) []mergewindow.QueueEntry {
+		t.Helper()
+		queue := make([]any, len(numbers))
+		for k, n := range numbers {
+			queue[k] = map[string]any{"headCommit": nil, "pullRequest": map[string]any{"number": n, "headRefOid": "head-7"}, "state": "QUEUED", "position": k + 1}
+		}
+		fake.mu.Lock()
+		fake.queue = queue
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		s, err := LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+		if err != nil || s.QueueUnread != "" {
+			t.Fatalf("%s: the queue %+v, unread %q, %v; want it read", step, s.Queue, s.QueueUnread, err)
+		}
+		return s.Queue
+	}
+	if first := read("the read that finds #7", 7); !slices.Equal(first, []mergewindow.QueueEntry{{Number: 7, Position: 1, Head: "head-7", State: "QUEUED"}}) {
+		t.Fatalf("the first read recorded %+v, want #7 put in against no held verdict", first)
+	}
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
+		values ('acme/widgets', 'head-7', 1, 'failure', '', '', now())`); err != nil {
+		t.Fatal(err)
+	}
+	want := []mergewindow.QueueEntry{
+		{Number: 7, Position: 1, Head: "head-7", State: "QUEUED"},
+		{Number: 8, Position: 2, Head: "head-7", State: "QUEUED", AgainstHeld: true},
+	}
+	if got := read("the read that finds #8 at #7's head", 7, 8); !slices.Equal(got, want) {
+		t.Fatalf("a read that finds #8 new at #7's head, whose check is now a failure, recorded %+v; want %+v: #7 still put in against no held verdict, #8 against one", got, want)
+	}
+}
+
 // tornRead is a pool on which a queue read commits, once, between a window read's statements:
 // torn runs before the first statement that reads the queue record, whether that statement runs
 // on the pool itself or in a transaction the pool opened.

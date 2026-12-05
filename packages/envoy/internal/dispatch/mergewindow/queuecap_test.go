@@ -648,7 +648,7 @@ func TestQueueCapFingerprintHashesOnlyTheQueueFactsAVerdictReads(t *testing.T) {
 	for _, limit := range []int{0, 3} {
 		s := capped(limit, inQueue(1, 2), queuedPulls(1, 2)...)
 		moved := capped(limit, inQueue(1, 2), queuedPulls(1, 2)...)
-		moved.Queue[0].State, moved.Queue[0].Position, moved.Queue[0].Group, moved.Queue[1].AgainstHeld = "AWAITING_CHECKS", 1, "g1", true
+		moved.Queue[0].State, moved.Queue[0].Position, moved.Queue[0].Group, moved.Queue[1].AgainstHeld = "AWAITING_CHECKS", 5, "g1", true
 		if mergewindow.FingerprintOf("build", s) != mergewindow.FingerprintOf("build", moved) {
 			t.Fatalf("at a cap of %d, a change of an entry's state, position, group and held mark moved the fingerprint", limit)
 		}

@@ -891,8 +891,9 @@ func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
 	}
 }
 
-// windowCapture is one of testdata/window_*.json, an answer of GitHub's that TestWindowReconcileLive
-// captured from cybermonklabs/legion: the request's variables, and GitHub's response.
+// windowCapture is one of testdata/window_*.json, an answer of GitHub's captured from
+// cybermonklabs/legion, by TestWindowReconcileLive or, for the queue (window_queue.json), by hand
+// through `gh api graphql --input -`: the request's variables, and GitHub's response.
 func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "window_"+kind+".json"))
@@ -911,13 +912,14 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 	return capture.Request.Variables, capture.Response
 }
 
-// The reconcile reads GitHub's own answers as TestWindowReconcileLive captured them from
-// cybermonklabs/legion (testdata/window_*.json): its merge queue, the first page of its approval
-// search, served as the last, a direct read of a merged pull request, and its branch rules. Each
-// searched pull request is recorded at its head with each of its opinionated reviews, each queue
-// entry is queued, its head commit, where GitHub builds it a merge group, a merge group, and the
-// queue is recorded whole, each entry with its place and its state; the rules give ci-ok, pr-title
-// and the CodeQL tool, and the merged pull request leaves the retained set.
+// The reconcile reads GitHub's own answers as they were captured from cybermonklabs/legion
+// (testdata/window_*.json), the queue by hand through `gh api graphql --input -` and the rest by
+// TestWindowReconcileLive: its merge queue, the first page of its approval search, served as the
+// last, a direct read of a merged pull request, and its branch rules. Each searched pull request
+// is recorded at its head with each of its opinionated reviews, each queue entry is queued, its
+// head commit, where GitHub builds it a merge group, a merge group, and the queue is recorded
+// whole, each entry with its place and its state; the rules give ci-ok, pr-title and the CodeQL
+// tool, and the merged pull request leaves the retained set.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1076,9 +1078,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			t.Fatalf("recorded entry %d = %+v, want #%d at position %d, %s, head commit %q", k, got, entry.Pull.Number, entry.Position, entry.State, entry.Head.OID)
 		}
 	}
-	read, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
-	if err != nil || read.Repository == nil || !slices.Equal(read.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("the repository = %+v, %v; want the required CodeQL, ci-ok and pr-title", read.Repository, err)
+	if recorded.Repository == nil || !slices.Equal(recorded.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
+		t.Fatalf("the repository = %+v; want the required CodeQL, ci-ok and pr-title", recorded.Repository)
 	}
 	var left int
 	if err := pool.QueryRow(ctx, `select count(*) from pull_request_reviews where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&left); err != nil || left != 0 {

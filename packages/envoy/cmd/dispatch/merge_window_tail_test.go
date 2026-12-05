@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -24,6 +25,27 @@ func runTail(env map[string]string, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	code := runSubcommand(context.Background(), append([]string{"merge-window-tail"}, args...), envGetter(env), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
+}
+
+// seedTailQueue writes acme/widgets into database as a complete read and a queue read left it a
+// minute ago: #7 at place 1, whose merge group GitHub builds, #8 queued at place 2, an entry GitHub
+// names no pull request for at place 3, and #9 at place 4, put in against a held verdict. It
+// answers when both reads began, to the second.
+func seedTailQueue(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', $1);
+		`, read); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into merge_window_queues (repo, read_at, entries) values ('acme/widgets', $1,
+			'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"}, {"number": 8, "head": "head-8", "position": 2, "state": "QUEUED"},
+			  {"position": 3, "state": "QUEUED"}, {"number": 9, "head": "head-9", "position": 4, "state": "QUEUED", "against_held": true}]')`, read); err != nil {
+		t.Fatal(err)
+	}
+	return read
 }
 
 // `envoy-dispatch merge-window-tail` takes one repository the merge window serves, refusing
@@ -73,18 +95,7 @@ func TestMergeWindowTailRefusesBadArguments(t *testing.T) {
 func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', $1);
-		`, read); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_window_queues (repo, read_at, entries) values ('acme/widgets', $1,
-			'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"}, {"number": 8, "head": "head-8", "position": 2, "state": "QUEUED"},
-			  {"position": 3, "state": "QUEUED"}, {"number": 9, "head": "head-9", "position": 4, "state": "QUEUED", "against_held": true}]')`, read); err != nil {
-		t.Fatal(err)
-	}
+	read := seedTailQueue(t, database)
 	env := map[string]string{"DATABASE_URL": database.Pool.Config().ConnString(), "DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3"}
 	code, stdout, stderr := runTail(env, "acme/widgets")
 	if code != 0 || stderr != "" {
@@ -146,18 +157,7 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', $1);
-		`, read); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into merge_window_queues (repo, read_at, entries) values ('acme/widgets', $1,
-			'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"}, {"number": 8, "head": "head-8", "position": 2, "state": "QUEUED"},
-			  {"position": 3, "state": "QUEUED"}, {"number": 9, "head": "head-9", "position": 4, "state": "QUEUED", "against_held": true}]')`, read); err != nil {
-		t.Fatal(err)
-	}
+	seedTailQueue(t, database)
 	settings := map[string]string{
 		"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets,acme/gadgets",
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",

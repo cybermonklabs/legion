@@ -26,6 +26,9 @@ type windowStore interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
+// windowSnapshotTx is LoadWindowSnapshot's and ReadWindowTail's transaction: read-only, REPEATABLE READ.
+var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
+
 // LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
 // (WindowSnapshotInput), with the rank of each issue the pull requests name. It reads in one
 // read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one
@@ -33,7 +36,7 @@ type windowStore interface {
 // between two of its statements changes neither, rather than leaving facts older than the record,
 // which BuildSnapshot would take for a record a later queue fact contradicts.
 func LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
