@@ -171,7 +171,7 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 						closeRequest()
 					}
 					(&server{}).writeHandlerError(w, r, test.err)
-				}))
+				}), nil)
 				request := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil).WithContext(ctx)
 				if encoding != "" {
 					request.Header.Set("Accept-Encoding", encoding)

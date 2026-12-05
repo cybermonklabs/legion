@@ -9,7 +9,7 @@ import (
 )
 
 // cloneTiming covers the per-test database alone, from its first admin Acquire through
-// store.Open (or through the JIT statement for Empty, which opens no pool).
+// store.Open (or through its production settings' statements for Empty, which opens no pool).
 type cloneTiming struct {
 	start, end         time.Time
 	wait, create, open time.Duration

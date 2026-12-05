@@ -94,7 +94,7 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	sweeper := newEditNoticeSweeper(t, counted, nil)
 	leases := excerptLeases(t, counted)
-	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
+	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil, 0) })
 
 	storetest.AwaitQuiet(t, counter, time.Second, 10*time.Second)
 	if counter.Count() == 0 {

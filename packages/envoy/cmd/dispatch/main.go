@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -68,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -138,6 +140,13 @@ var processBuild = sync.OnceValue(func() string {
 
 type bootConfig struct {
 	DatabaseURL string
+	Roles       dispatchroles.Set
+	PoolSizes   store.PoolSizes
+	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
+	// resolveConnectionBudget read them: the budget holds the process count at this role set's
+	// pool sizes, or resolveBootConfig refuses before anything connects. The zero value is neither
+	// set: no budget. main logs it once (logConnectionBudget).
+	ConnectionBudget connectionBudget
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one.
 	AgentTokens *auth.SharedAgentTokens
@@ -198,6 +207,7 @@ type bootConfig struct {
 	NATSReplicas     int
 	StreamMaxBytes   int64
 	TestHooksEnabled bool
+	ExtraLeaseCaller string
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
@@ -244,6 +254,8 @@ type bootConfig struct {
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
+	// LeaseInterval overrides the pace of leased background loops without their own interval hook.
+	LeaseInterval time.Duration
 	// MaintenanceSweepInterval is how often the maintenance sweep runs - the Idempotency-Keys and
 	// spent DPoP proofs past their windows, and the deliveries a process that died left owed -
 	// zero for api.MaintenanceSweepInterval's minute; only
@@ -447,6 +459,33 @@ func main() {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	if boot.ConnectionBudget.Budget == 0 {
+		// A configured connection budget already checked the sizes before using them.
+		if err := boot.PoolSizes.Check(boot.Roles); err != nil {
+			slog.Error("dispatch: check pool sizes", "error", err)
+			os.Exit(1)
+		}
+	}
+	runner := jobRunner{roles: boot.Roles}
+	leaseCallers := store.NewLeaseCallers(boot.Roles)
+	leases, err := reserveBootLeases(boot.Roles, leaseCallers)
+	if err != nil {
+		slog.Error("dispatch: reserve the lease pool", "error", err)
+		os.Exit(1)
+	}
+	if boot.ExtraLeaseCaller != "" {
+		if _, err := leaseCallers.For(boot.ExtraLeaseCaller); err != nil {
+			slog.Error("dispatch: reserve the extra test lease caller", "error", err)
+			os.Exit(1)
+		}
+	}
+	declaredCallers := leaseCallersOf(boot.Roles)
+	if err := leaseCallers.Complete(declaredCallers); err != nil {
+		slog.Error("dispatch: check the lease callers", "error", err)
+		os.Exit(1)
+	}
+	logConnectionBudget(boot.ConnectionBudget)
+
 	// Dispatch's Google Cloud identity at the listener needs a metadata server, decided once here:
 	// a machine with none refuses to start, naming the setting, and a metadata server that does
 	// not answer later fails only the call it was asked for, which its delivery tries again.
@@ -503,7 +542,7 @@ func main() {
 	} else {
 		slog.Info("dispatch: loaded github app", "slug", appCfg.Slug, "client_id", appCfg.ClientID, "source", appSource.String())
 	}
-	if boot.DevSignIn {
+	if boot.DevSignIn && boot.Roles.Has(dispatchroles.API) {
 		cookies := "cookies are valid on this process only"
 		if boot.DevSignInSharedKey != "" {
 			cookies = "cookies are valid on every process given this DISPATCH_DEV_SIGNIN_SHARED_KEY"
@@ -515,9 +554,12 @@ func main() {
 	defer cancel()
 	// The profiler binds first, before NATS, migrations and the rest of boot, so a slow or hung
 	// boot can be profiled and a port clash refuses the boot before anything connects.
-	if _, err := startPprof(ctx, boot.PprofAddr); err != nil {
-		slog.Error("dispatch: pprof", "error", err)
-		os.Exit(1)
+	if runner.allows(jobPprof) && boot.PprofAddr != "" {
+		if _, err := startPprof(ctx, boot.PprofAddr); err != nil {
+			slog.Error("dispatch: pprof", "error", err)
+			os.Exit(1)
+		}
+		runner.recordJob(jobPprof)
 	}
 
 	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
@@ -527,35 +569,37 @@ func main() {
 	var natsClient *bus.Client
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
-	} else {
+	} else if runner.allows(jobNATSStreamKeeper) {
 		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
 		}
 		defer closeNATSOnExit("publisher", natsClient.Close)
+		runner.recordJob(jobNATSStreamKeeper)
 	}
 
-	// The live agent conversation relay takes a connection of its own: a viewer's core
-	// subscription must not be lost to the publisher client replacing a shared one, and this
-	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
+	// The API's live agent conversation relay uses its own NATS connection so replacing the
+	// publisher connection cannot drop a viewer's core subscription. The relay never touches
+	// JetStream. With test hooks and no NATS, the e2e harness publishes into a local stream.
 	var agentStream agentstream.Source
-	if natsClient == nil {
-		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
+	if boot.Roles.Has(dispatchroles.API) {
+		if natsClient == nil {
+			if boot.TestHooksEnabled {
+				agentStream = agentstream.NewMemory()
+				slog.Info("dispatch: agent conversation relay served from the test hook")
+			} else {
+				slog.Info("dispatch: agent conversation relay off: it needs NATS")
+			}
 		} else {
-			slog.Info("dispatch: agent conversation relay off: it needs NATS")
+			streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+			if err != nil {
+				slog.Error("dispatch: connect the agent conversation relay", "error", err)
+				os.Exit(1)
+			}
+			defer closeNATSOnExit("agent-stream", streamConn.Close)
+			agentStream = agentstream.NewNATS(streamConn)
 		}
-	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
-		if err != nil {
-			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
-		}
-		defer closeNATSOnExit("agent-stream", streamConn.Close)
-		agentStream = agentstream.NewNATS(streamConn)
 	}
 
 	// A person's targeted message to a session that neither the listener's registry nor its
@@ -575,7 +619,8 @@ func main() {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := store.Open(ctx, boot.DatabaseURL, store.WithRoles(boot.Roles),
+		store.WithPoolSizes(boot.PoolSizes), store.WithLeaseCallers(leaseCallers))
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
@@ -742,9 +787,11 @@ func main() {
 	// until then what needs one answers 503 (SIGNIN_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE) while
 	// everything else serves; /healthz reports each as `signin` and `service_tokens`.
 	signIn := signInFlow(boot)
-	if signIn != nil {
+	var issuerHealth issuers
+	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
-		go signIn.Run(ctx)
+		runner.startJob(jobSignIn, func() { signIn.Run(ctx) })
+		issuerHealth.signIn = signIn
 	}
 
 	people, signingKey, err := openPeople(boot, dataDir, database.Pool, signIn)
@@ -770,6 +817,7 @@ func main() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
+	logProcessRoles(ctx, boot, len(declaredCallers), documentService.ProcessID())
 	// The restoration below schedules settlements, whose version writes carry approvals, before
 	// the API is built: the form of The Spec is built first, and sets its gate on the service, so
 	// no carry passes it (api.NewSpecForm). The form reads links against the service's own list of
@@ -784,10 +832,14 @@ func main() {
 	fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
 	renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout)
 
-	serviceTokens := serviceTokenVerifier(boot)
-	if serviceTokens != nil {
-		logServiceTokens(boot)
-		go serviceTokens.Run(ctx)
+	var serviceTokens *oidc.LazyVerifier
+	if runner.allows(jobServiceTokens) {
+		serviceTokens = serviceTokenVerifier(boot)
+		if serviceTokens != nil {
+			logServiceTokens(boot)
+			runner.startJob(jobServiceTokens, func() { serviceTokens.Run(ctx) })
+			issuerHealth.serviceTokens = serviceTokens
+		}
 	}
 
 	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
@@ -876,19 +928,23 @@ func main() {
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
 	built.Metrics = met
+	// The process's one ledger of each caller's database time: every access line the router and
+	// the API write charges its db_ms to the request's caller, counted by caller kind on met, and
+	// its share loop (shares.Run, below) logs each caller above a tenth of each minute.
+	shares := accesslog.NewShares(met, clock.Real())
+	built.Shares = shares
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 
 	// Two or more envoy-dispatch processes serve one Postgres and one NATS, so each background
 	// loop below either runs once overall or is deliberately per-process. The ones that must run
-	// once overall take a named lease on this pool for the length of their pass (duty.Exclusive):
-	// a lease is a session-level advisory lock on a connection of its own, so it needs a pool the
-	// shared one's request connections are not spent on. A boot that cannot open it is a boot
-	// whose loops would each run everywhere, so it ends here.
+	// once overall take a named lease for the length of their pass (duty.Exclusive):
+	// a lease is a session-level advisory lock on a connection of its own, so it needs a pool
+	// separate from the shared one. Boot reserves these connections before it opens any pools.
 	//
-	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
+	// A database nobody writes costs the woken loops nothing after their first pass. The other
+	// loops take timers, for work no change in Dispatch's database announces:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener below says their work may have changed, or when a due time their last
 	//     pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the reference
@@ -905,9 +961,8 @@ func main() {
 	//     before the change that woke this one. The suggestion-outcome loop takes none: each of its
 	//     pages runs in a transaction holding the suggestion_outcome_cursor row for update, which
 	//     serialises two processes woken by one commit, the first pass on a database included
-	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
-	//     their window, and the deliveries a process that died left owed - keeps a timer of its
-	//     own below, because no wake announces either: a death commits nothing.
+	//     (api/suggestion_outcomes.go). The maintenance and delivery resume loops keep their
+	//     own timers below, because no wake announces their work.
 	//   - boot passes, which run once at start: the embedding coverage pass (embedqueue.Run starts
 	//     it, and repeats its identity steps and its record of issues' inputs every 10 minutes for
 	//     as long as the process runs), the task progress reconciliation (retrying, briefly,
@@ -935,15 +990,15 @@ func main() {
 	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
 	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
-	//     minute, which joinRegistry starts below), the keyed writes' maintenance sweep
-	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
+	//     minute, which joinRegistry starts below), the maintenance and delivery resume loops
+	//     (every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
 	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
 	//     first pass of a display parser version runs until every stored text has a tree at it),
 	//     each recording its passes in duty_passes like the timers above; each tick sends its
 	//     statements whether or not anything is owed. The search items worker
-	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     eighth, and the one not leased: it runs in every process and records no pass, because
+	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) records no
+	//     pass and takes no session lease, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
 	//     batch at a time.
@@ -993,115 +1048,6 @@ func main() {
 	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
 	//     renameRepositories above, repairIssueAsks after the parent status fix below, and the
 	//     embedding coverage pass (two processes' passes at once leave what one leaves).
-	leaseCallers, err := database.Pool.Leases()
-	if err != nil {
-		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
-		os.Exit(1)
-	}
-	// reserve takes the lease pool's connection for one caller, by a name that says which caller
-	// it is, and ends the process if that name has reserved one already. Every caller reserves
-	// just below, before any loop starts and whether or not this configuration runs its loop, so
-	// every configuration reserves the same callers; leaseCallers.Complete then checks them
-	// against the pool's size while nothing of this process is yet at work.
-	//
-	// The check sees only callers that reserve. For hands every name the same pool, so a
-	// goroutine added inside a caller that has reserved already, or one reservation variable
-	// passed to a second consumer, takes a connection nothing counted, and the count still
-	// matches. Each caller that can hold a connection while another does needs a reserve of its
-	// own here.
-	reserve := func(name string) duty.Leases {
-		leases, err := leaseCallers.For(name)
-		if err != nil {
-			slog.Error("dispatch: reserve a connection of the lease pool", "caller", name, "error", err)
-			os.Exit(1)
-		}
-		return leases
-	}
-
-	// Every caller's connection, taken here, before the first loop below starts. Each
-	// reservation goes to the one consumer named after it.
-	settlementResumptionLeases := reserve("settlement resumption")
-	searchTermStatsLeases := reserve("search term statistics")
-	referenceExcerptLeases := reserve("reference excerpts")
-	documentCompactionLeases := reserve("document compaction")
-	editNoticesLeases := reserve("edit notices")
-	blockIndexLeases := reserve("block index")
-	// The reference forms drain's, a caller of its own beside the block index's: the two passes
-	// run on their own goroutines under their own leases, so each can hold a connection while the
-	// other does.
-	refsFormsLeases := reserve("refs forms")
-	issueAskRepairLeases := reserve("issue ask repair")
-	// The webhook redelivery sweep's and the CI reconcile pass's, reserved whether or not this
-	// configuration runs them, as every caller's here is: the count the pool is sized for is the
-	// same in every configuration.
-	redeliverLeases := reserve("webhook redelivery")
-	ciReconcileLeases := reserve("CI reconcile")
-	windowReconcileLeases := reserve("merge window reconcile")
-	// The merge window's evaluator (mergewindow.Run), apart from its reconcile: a reconcile pass
-	// holds its lease for minutes of GitHub reads while the evaluator judges and posts beside it.
-	mergeWindowLeases := reserve("merge window")
-	// The CI verify loop's (cireconcile.Reconciler.Verify), apart from the reconcile pass's: a
-	// reconcile pass holds its lease connection for up to five minutes while a verify pass that has
-	// requests to answer holds another under its own lease.
-	ciVerifyLeases := reserve("CI verify")
-	architectureImportLeases := reserve("architecture import")
-	deliveryReconcileLeases := reserve("delivery reconcile")
-	maintenanceSweepLeases := reserve("maintenance sweep")
-	// The registry's prune (processes.RunPrune), which the registration below starts: reserved
-	// here so that this process's count is the same whether or not the registry admits it.
-	registryPruneLeases := reserve("process registry prune")
-	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
-	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
-	// reserves a caller of its own here as the loops do.
-	embeddingProjectKeyFillLeases := reserve("embeddings project key fill")
-	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
-	// it holds its connection for the whole of its one pass over every searchable item and gives
-	// it back for good once its record reads done, so it reserves a caller of its own here. The
-	// search items worker beside it takes no lease and so no caller: it writes through the shared
-	// pool, its batches serialised by their own transaction lock.
-	searchItemsFillLeases := reserve("search items fill")
-	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
-	// that this process's count is the same whether or not it has work to do.
-	textTreeFillLeases := reserve("text tree fill")
-	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, below): it
-	// takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is reserved here so that this
-	// process's count is the same with the setting off.
-	parentStatusFixLeases := reserve("parent status fix")
-	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
-	// that this process's count is the same whatever work it finds.
-	legionFactsLeases := reserve("Legion facts")
-	// The delivery intakes' six callers - a consumer lease, a hold and the hold's renewal per
-	// durable - whether or not this configuration starts them (delivery.ReserveIntakeLeases).
-	intakeLeases, err := delivery.ReserveIntakeLeases(leaseCallers)
-	if err != nil {
-		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
-		os.Exit(1)
-	}
-	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
-	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
-	legionIntakeLeases, err := legion.ReserveLeases(leaseCallers)
-	if err != nil {
-		slog.Error("dispatch: reserve the lease pool for the Legion state intake", "error", err)
-		os.Exit(1)
-	}
-	// The keyword fill's two callers - its own goroutine's hold statements, batches and reads, and
-	// its hold's renewal (textversions.ReserveLeases).
-	textVersionsLeases, err := textversions.ReserveLeases(leaseCallers)
-	if err != nil {
-		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
-		os.Exit(1)
-	}
-	// Every caller of the lease pool has reserved its connection now, so the count is this
-	// process's real one: a caller short of a connection would wait for one for as long as the
-	// longest pass - minutes, for the compaction - with an intake's hold reported lost
-	// meanwhile, and a connection short of a caller is one the process opens and nothing uses.
-	// Either is a wiring mistake, so the process refuses to serve rather than run short. Nothing
-	// has started yet - no loop, no intake, no listener - so this exit has nothing to stop.
-	if err := leaseCallers.Complete(); err != nil {
-		slog.Error("dispatch: the lease pool's callers are not its connections", "error", err)
-		os.Exit(1)
-	}
-
 	// R25's one-time fix, with DISPATCH_PARENT_STATUS_RULE on (api.RunParentStatusFixAtBoot): one
 	// process unlinks each open issue from its done parent and moves each not-started ancestor of an
 	// issue in work to in_progress, under the lease parent-status-fix, and then records that it ran.
@@ -1111,7 +1057,7 @@ func main() {
 	// as one during the registry's admission wait below is; a step that fails ends the boot with no
 	// record, and the next boot plans again from what stands.
 	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
-		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
+		api.Deps{Store: database, Docs: documentService, Events: broker}, leases.parentStatusFix, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("dispatch: stopped while waiting for the parent status fix")
@@ -1146,12 +1092,10 @@ func main() {
 	// parent status fix, before which nothing writes.
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 
-	// The outbox runs only with NATS, so a process with NATS disabled never publishes
-	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
-	// closed once its Run has returned - its last batch recorded and its hold released - which
-	// shutdown waits for before it closes the pool; it stays nil with no outbox.
+	// The outbox runs only with NATS and the worker role. Else the publisher and its wait are nil.
+	// Shutdown waits for its last batch and release of its hold before closing the pool.
 	var outboxPublisher *outbox.Outbox
-	var outboxStopped chan struct{}
+	var outboxStopped <-chan struct{}
 	// The API server's writer of an issue message, which the outbox posts the message about the
 	// events a role did not take with (outbox.Deps.PostIssueMessage). The outbox starts before the
 	// API server is registered (routes.New, below), so it reads the writer from here once that has
@@ -1168,7 +1112,7 @@ func main() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
-	if natsClient != nil {
+	if natsClient != nil && runner.allows(jobOutboxPublisher) {
 		outboxPool, err := database.Pool.Outbox()
 		if err != nil {
 			slog.Error("dispatch: open the events outbox's pool", "error", err)
@@ -1179,10 +1123,12 @@ func main() {
 		// by the windows this deployment gave its listeners (roleHolderWindows).
 		holders := roles.NewBuckets(natsClient, boot.RoleHolderWindows)
 		outboxPublisher = outbox.New(outbox.Deps{
-			Store:      &store.Store{Pool: outboxPool},
-			Publisher:  natsClient,
-			Broker:     broker,
-			Listen:     database.Pool.Listener,
+			Store:     &store.Store{Pool: outboxPool},
+			Publisher: natsClient,
+			Broker:    broker,
+			Listen: func(ctx context.Context) (*pgx.Conn, error) {
+				return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
+			},
 			RoleClaims: holders,
 			Sessions:   holders,
 			KeptLanes:  natsClient,
@@ -1197,18 +1143,14 @@ func main() {
 			RoleForwardsHeld: outboxRoleForwardsHeld,
 			Metrics:          met,
 		})
-		outboxStopped = make(chan struct{})
-		go func() {
-			defer close(outboxStopped)
-			outboxPublisher.Run(ctx)
-		}()
+		outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() { outboxPublisher.Run(ctx) })
 	}
 
 	// This process's one shared LISTEN connection. Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
-	// still hold listener connections of their own (store.Pool.Listener).
+	// still open listener connections of their own when subscribed (store.Pool.Dedicated).
 	//
 	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
 	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
@@ -1221,13 +1163,19 @@ func main() {
 			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
 		},
 	}
+	wakeFor := func(id jobID, channel string) <-chan struct{} {
+		if runner.allows(id) {
+			return listenerHub.Wake(channel)
+		}
+		return nil
+	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	if embedder != nil {
-		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
+		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
 	}
-	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
-	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
-	eventsWake := listenerHub.Wake(api.EventsChannel)
+	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
+	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
+	eventsWake := wakeFor(jobSuggestionOutcomeSweep, api.EventsChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
 	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
 	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
@@ -1236,38 +1184,49 @@ func main() {
 	// its issue's key on workflowstore.PlansChannel and a run write on workflowstore.RunsChannel,
 	// which the consumer's workflow feed takes, and each connection of this hub owes the feed the
 	// compare that finds a signal sent while it had none (legionfacts.ListenForWorkflow).
-	factsEventsWake := listenerHub.Wake(api.EventsChannel)
-	factsStateWake := listenerHub.Wake(legion.StateChannel)
-	factsChangesWake := listenerHub.Wake(delivery.ChangesChannel)
-	factsWorkflow := legionfacts.ListenForWorkflow(listenerHub)
+	factsEventsWake := wakeFor(jobLegionFacts, api.EventsChannel)
+	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
+	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
+	var factsWorkflow *legionfacts.WorkflowSignals
+	if runner.allows(jobLegionFacts) {
+		factsWorkflow = legionfacts.ListenForWorkflow(listenerHub)
+	}
 	// The block schema's own wake. It is a Wake and not a Handle because the reinstall reads
 	// the store, which a handler on Run's goroutine must not do (schemanodes.Installer).
-	schemaWake := schemanodes.RegisterWake(listenerHub)
+	var schemaWake <-chan struct{}
+	if runner.allows(jobSchemaInstaller) {
+		schemaWake = schemanodes.RegisterWake(listenerHub)
+	}
 	if natsClient != nil && appCtx.GitHub() != nil {
-		settingsWake = listenerHub.Wake(delivery.SettingsChannel)
+		settingsWake = wakeFor(jobDeliveryIntakes, delivery.SettingsChannel)
 	}
 	if natsClient != nil {
-		legionSettingsWake = listenerHub.Wake(legion.SettingsChannel)
+		legionSettingsWake = wakeFor(jobLegionIntake, legion.SettingsChannel)
 	}
 	if appCfg != nil {
-		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
+		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
 	}
 	var windowRefreshWake <-chan struct{}
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
-		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
+		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
 		// The evaluator wakes on writes of window facts and on events, which carry priority,
 		// board rank or issue link changes.
-		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
+		if runner.allows(jobMergeWindow) {
+			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
+		}
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
-	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
-	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
+	if !boot.SearchFillOff {
+		textVersionsEventsWake = wakeFor(jobKeywordFill, api.EventsChannel)
+		textVersionsReleasedWake = wakeFor(jobKeywordFill, duty.HoldReleasedChannel)
+	}
 
-	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
+	// In a worker, embedqueue.Run no-ops if there is no embedder. The worker's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
 	// to embed needs no other wiring change and no person-run step to cover existing content.
 	// It gets a rate-limited wrapper around the same client api.Deps holds unwrapped above
@@ -1283,7 +1242,9 @@ func main() {
 	// below; it embeds and drops only while its embedder's identity is the active one, which every
 	// process decides from the live registry rows (embedqueue, active.go), so a process configured
 	// with another embedder than the fleet's leaves the vectors as they are.
-	go embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
+	runner.startJob(jobEmbeddingQueue, func() {
+		embedqueue.Run(ctx, embedqueue.Deps{Store: database, Embedder: embedder, Wake: embeddingsWake}.Paced())
+	})
 	// The block schema the store holds, read again each time a supertag write announces itself.
 	// A read that fails, and a value the install refuses, leaves the installed schema in place
 	// and is read again; a store a newer build migrated is installed at this build's own
@@ -1294,16 +1255,18 @@ func main() {
 	// no longer holds. The registration is made further down, once this process holds its
 	// listener, so the installer reaches it through registered.
 	var registered atomic.Pointer[processes.Registration]
-	go (&schemanodes.Installer{
-		Store: database.Pool,
-		Wake:  schemaWake,
-		OnSwitch: func() {
-			if registration := registered.Load(); registration != nil {
-				refreshRegistrySchema(ctx, registration)
-			}
-			documentService.CloseDocumentSockets()
-		},
-	}).Run(store.WithTransactionTracking(ctx))
+	runner.startJob(jobSchemaInstaller, func() {
+		(&schemanodes.Installer{
+			Store: database.Pool,
+			Wake:  schemaWake,
+			OnSwitch: func() {
+				if registration := registered.Load(); registration != nil {
+					refreshRegistrySchema(ctx, registration)
+				}
+				documentService.CloseDocumentSockets()
+			},
+		}).Run(store.WithTransactionTracking(ctx))
+	})
 	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
 	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
 	// functions set it from the deploy on, and this labels the rows stored before it, in
@@ -1319,8 +1282,8 @@ func main() {
 	// (api/search.go, meaningProjectScope), and every batch moves rows onto the faster predicate
 	// the pass exists for. A failure is logged and the process serves on, for the same reason.
 	//
-	// Here, among the loops, and not beside the document_search fill above, because it needs the
-	// lease pool, which is opened below that: one process of a roll fills and the other skips,
+	// Here, among the loops, and not beside the document_search fill above, because a worker
+	// holds the lease for the pass: one process of a roll fills and the other skips,
 	// since two of them would each pay the same hours for one result. The process that skipped
 	// tries again every five minutes until the labelling is over, so a holder killed mid-pass
 	// costs the fill that wait rather than lasting until something next boots (runLeasedFill in
@@ -1328,34 +1291,42 @@ func main() {
 	// passes through, says why the retry is written there and not taken from duty's loops). It and
 	// the search items fill are the leased callers here that stop of their own accord, so each
 	// one's goroutine and its connection of the lease pool go back for good once its pass is over.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	runner.startJob(jobEmbeddingProjectKeyFill, func() {
+		api.RunEmbeddingProjectKeyFill(ctx, database, leases.jobs[jobEmbeddingProjectKeyFill], boot.LeaseInterval)
+	})
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, for the indexes a later release builds on the filled table;
 	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
 	// and stopping with ctx as they do.
 	//
-	// The worker runs in every process with no lease: every second it drains the queue the
+	// The worker runs on each worker process with no lease: every second it drains the queue the
 	// triggers fill inside each person's write, at once again while a batch is full, and each of
 	// its batches takes the one transaction lock the fill's batches take, so two processes'
 	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
-	go api.RunSearchItemsWorker(ctx, database)
+	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database) })
 	// The fill writes the row of every item stored before the triggers, once, in the background
 	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
 	// over every item, and one process of a roll makes it under the lease search-items-fill while
 	// the other tries again every five minutes until the fill's record reads done. A database
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
-	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	runner.startJob(jobSearchItemsFill, func() {
+		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
+	})
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no
 	// lease: each short batch serializes on the triggers' advisory transaction lock and the
 	// singleton cursor row, so processes booting together share the work and exit as soon as
-	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill).
-	go api.RunPriorityMembersFill(ctx, database)
+	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill). Until it is done, the
+	// priorities read walks the tuples itself, so a process that does not run the fill reads the
+	// same answer.
+	runner.startJob(jobPriorityMembersFill, func() { api.RunPriorityMembersFill(ctx, database) })
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
-	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
+	runner.startJob(jobSettlementResumption, func() {
+		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
+	})
 	// The document rooms' room sync, registered on the hub above and run beside it: a document
 	// written by another process is announced over Postgres, and the room this process holds for
 	// it catches up from the stored updates within that round trip, so its browsers see the write
@@ -1363,54 +1334,66 @@ func main() {
 	// every room-sync handler is registered before the line that starts it. Both stop with ctx,
 	// like the loops beside them; the service's NOTIFY sender stays open until
 	// documentService.Shutdown has drained the rooms.
-	runRoomSync := documentService.RegisterRoomSync(listenerHub)
-	go runRoomSync(ctx)
-	go listenerHub.Run(ctx)
+	if runner.allows(jobRoomSync) {
+		runRoomSync := documentService.RegisterRoomSync(listenerHub)
+		runner.startJob(jobRoomSync, func() { runRoomSync(ctx) })
+	}
+	runner.startJob(jobListenerHub, func() { listenerHub.Run(ctx) })
 	// Every live window each document socket this process serves that is writable is
 	// checked again against the live server processes' schema numbers (registered below), and one
 	// the fleet no longer admits closes with contracts.DocumentAdmissionRevokedCloseCode, once the
 	// message in flight on it is out, on which the provider reconnects and is admitted again
 	// (docs.Service.authorize).
-	go documentService.RunSchemaAdmission(ctx)
+	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at
 	// boot and every ten minutes.
-	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
+	runner.startJob(jobTermStatisticsRefresh, func() {
+		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, api.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
+	})
 	// Issues whose spec's task count is not their latest version's - every row the migration that
 	// added the count columns found, and any the task this one replaces versions while both run -
 	// are counted again once at start, so their progress shows without anyone editing them
 	// (LEGION-542). Every version write records its count in its own transaction, so no timer
 	// follows: only rows another writer held during the pass are retried, briefly.
-	go documentService.RunTaskProgressReconciliation(ctx)
+	runner.startJob(jobTaskProgressReconciliation, func() { documentService.RunTaskProgressReconciliation(ctx) })
 	// The references route serves each document mention's stored excerpt; this fills the ones no
 	// version write stored: every mention indexed before migration 0092, and each rebuild-refs
 	// inserts (LEGION-531), woken by the refs trigger that announces each mention left owed.
-	go documentService.RunReferenceExcerptReconciliation(ctx, referenceExcerptLeases, excerptsWake)
+	runner.startJob(jobReferenceExcerptReconciliation, func() {
+		documentService.RunReferenceExcerptReconciliation(ctx, leases.jobs[jobReferenceExcerptReconciliation], excerptsWake, boot.LeaseInterval)
+	})
 	// Documents the compaction queues let go - every room a restart, a Shutdown or a Quiesce
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
 	// (INFRA-593).
-	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
+	runner.startJob(jobCompactionSweep, func() {
+		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
+	})
 	// Every stored text written before INFRA-635 stored display trees, and every stored text at
 	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
 	// reader to open it; the same pass drops the trees of every version before the two newest,
 	// which is what lets a rolling deploy and a rollback read each other's rows.
-	go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
+	runner.startJob(jobDisplayTreeFill, func() { texttreefill.Run(ctx, database.Pool, leases.jobs[jobDisplayTreeFill], boot.LeaseInterval) })
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
 	// is woken by the trigger that announces each notice given a due time, and waits for the
 	// earliest one.
-	go documentService.RunEditNotices(ctx, editNoticesLeases, editNoticesWake)
+	runner.startJob(jobEditNotices, func() {
+		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
+	})
 	// The block index: each document version no block-aware write indexed - every document at
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
 	// a build indexed without the block grammar.
-	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
+	runner.startJob(jobBlockIndexReconciliation, func() {
+		documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], boot.LeaseInterval)
+	})
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, and the catch-up of what a process of another build
 	// writes while one lives.
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
-		go decisionStep.Run(ctx)
+		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx) })
 	}
 	// The reference forms drain: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
@@ -1418,10 +1401,14 @@ func main() {
 	// interval: a period a process of the previous release served under the block index's lease
 	// would otherwise drain none of it, and a document's row is settled only by this build's own
 	// index of the document.
-	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
+	runner.startJob(jobRefsFormsReconciliation, func() {
+		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
+	})
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
-	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	runner.startJob(jobIssueAskRepair, func() {
+		api.RunIssueAskRepair(ctx, appCtx.APIDeps(), leases.jobs[jobIssueAskRepair], boot.LeaseInterval)
+	})
 
 	// Each of the four loops below that reads GitHub under a lease records its newest attempt in
 	// the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass ends, and
@@ -1433,28 +1420,31 @@ func main() {
 		recordGitHubRead githubreads.Recorder
 		gitHubReadCopy   *githubreads.Copy
 	)
-	if appCfg != nil {
+	if appCfg != nil && runner.allows(jobGitHubReadsCopy) {
 		attempts := store.NewGitHubReadAttempts(database.Pool)
 		recordGitHubRead = attempts.Record
 		gitHubReadCopy = &githubreads.Copy{}
-		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
+		runner.startJob(jobGitHubReadsCopy, func() { gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default()) })
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
-	if err != nil {
-		slog.Error("dispatch: open webhook redelivery", "error", err)
-		os.Exit(1)
-	}
-	redeliveryInterval := redeliver.Interval
-	if boot.RedeliveryInterval > 0 {
-		redeliveryInterval = boot.RedeliveryInterval
-	}
-	if sweeper != nil {
-		sweeper.GitHubReads = recordGitHubRead
-		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval)
-		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
-	} else {
-		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
+	var sweeper *redeliver.Sweeper
+	if runner.allows(jobWebhookRedelivery) {
+		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
+		if err != nil {
+			slog.Error("dispatch: open webhook redelivery", "error", err)
+			os.Exit(1)
+		}
+		redeliveryInterval := redeliver.Interval
+		if boot.RedeliveryInterval > 0 {
+			redeliveryInterval = boot.RedeliveryInterval
+		}
+		if sweeper != nil {
+			sweeper.GitHubReads = recordGitHubRead
+			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval)
+			runner.startJob(jobWebhookRedelivery, func() { sweeper.Run(ctx, redeliveryInterval, leases.jobs[jobWebhookRedelivery]) })
+		} else {
+			slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
+		}
 	}
 
 	// A webhook that never arrived leaves a head's record behind GitHub. Every interval one
@@ -1475,19 +1465,25 @@ func main() {
 	// free when the next pass is due. ciInstance is filled in once this process is registered,
 	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
-	// The CI reconciler's writers share one verify requests watch for the process's life.
-	ciVerifyWatch := newCIVerifyWatch()
 	var exitDeadline time.Time
-	// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
-	// opened. End the watch while its publisher can still delete the consumer, then close the
-	// agent-stream connection, then the publisher.
-	// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
-	// serving path. Passing it as a defer argument would capture zero during boot.
-	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
-	if err != nil {
-		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		os.Exit(1)
+	var reconciler *cireconcile.Reconciler
+	if runner.allows(jobCIReconcile) || runner.allows(jobCIVerify) {
+		// The CI reconciler's writers share one verify requests watch for the process's life.
+		ciVerifyWatch := newCIVerifyWatch()
+		// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
+		// opened. End the watch while its publisher can still delete the consumer, then close the
+		// agent-stream connection, then the publisher.
+		// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
+		// serving path. Passing it as a defer argument would capture zero during boot.
+		defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
+		reconciler, err = ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+		if err != nil {
+			slog.Error("dispatch: open the CI reconcile pass", "error", err)
+			os.Exit(1)
+		}
+		if reconciler == nil {
+			slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
+		}
 	}
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
@@ -1503,29 +1499,32 @@ func main() {
 		// The period argument is what makes one process serve each period (duty_passes): the
 		// lease alone only keeps two passes from overlapping, and the App's budget pays for every
 		// pass that runs.
-		go duty.RunLeased(ctx, ciReconcileLeases, cireconcile.Lease, ciReconcileInterval, ciReconcileFirstTick, reconciler.Pass)
+		runner.startJob(jobCIReconcile, func() {
+			duty.RunLeased(ctx, leases.jobs[jobCIReconcile], cireconcile.Lease, ciReconcileInterval, ciReconcileFirstTick, reconciler.Pass)
+		})
 		// A listener with ENVOY_CI_VERIFY on publishes a head's settlement only after this loop has
 		// read the head from GitHub after it asked, and every listener asks it to read a head it
 		// holds on a run whose end may be lost (cistore's read requests). It lists both kinds of
 		// request every VerifyInterval with no lease, and answers any it finds under a lease of its
 		// own (VerifyLeases), so a pass with nothing to answer takes no lease connection and logs
 		// nothing, and a reconcile pass that runs for minutes holds none back.
-		reconciler.VerifyLeases = ciVerifyLeases
-		go duty.RunWoken(ctx, duty.WokenLoop{
-			MinGap: cireconcile.VerifyInterval,
-			Pass:   reconciler.Verify,
+		reconciler.VerifyLeases = leases.jobs[jobCIVerify]
+		reconciler.VerifyEvery = boot.LeaseInterval
+		runner.startJob(jobCIVerify, func() {
+			duty.RunWoken(ctx, duty.WokenLoop{MinGap: cmp.Or(boot.LeaseInterval, cireconcile.VerifyInterval), Pass: reconciler.Verify})
 		})
-	} else {
-		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
 	switch {
+	case !runner.allows(jobMergeWindowReconcile):
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
-		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
+		runner.startJob(jobMergeWindowReconcile, func() {
+			window.Run(ctx, leases.jobs[jobMergeWindowReconcile], windowRefreshWake, boot.LeaseInterval)
+		})
 		// The window's evaluator posts the merge-window check run to each head whose verdict
 		// changed, through the App, asking the conflict worker for the answers it lacks.
 		evaluator := &mergewindow.Evaluator{
@@ -1539,41 +1538,52 @@ func main() {
 			},
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))
-		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
+		runner.startJob(jobMergeWindow, func() {
+			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
+		})
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
+	runner.startJob(jobArchitectureImport, func() {
+		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart || boot.LeaseInterval > 0, cmp.Or(boot.LeaseInterval, architecture.SyncInterval))
+	})
 
 	// The GitHub rate reading: every 10 minutes, and once in the last minute before each counter
 	// resets, one github_rate_reading line for each installation of the App, through a JSON logger
 	// of its own, so a log store reads the line's fields where the rest of the log is text. It reads
 	// with the API's client, which counts on gitHubCalls with the CI reconcile's, and needs the
 	// App's private key.
-	if gitHub := appCtx.GitHub(); gitHub != nil {
-		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
-		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
-			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset))
-	} else {
-		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
+	if runner.allows(jobGitHubRateReading) {
+		if gitHub := appCtx.GitHub(); gitHub != nil {
+			slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
+			runner.startJob(jobGitHubRateReading, func() {
+				runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+					cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset))
+			})
+		} else {
+			slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
+		}
 	}
 
 	// LEGION-567: the delivery timeline's 5-minute GitHub-App reconcile runs regardless of NATS
 	// (it never touches it); the NATS consumer that catches events between reconcile passes needs
 	// a client, exactly like the outbox above. Both take the event broker: each writes
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
-	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
-	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
-	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
-	if boot.ReconcileAtStart {
-		reconcile.FirstPassAtStart()
+	var reconcile *delivery.Reconcile
+	if runner.allows(jobDeliveryReconcile) {
+		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
+		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
+		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
+		if boot.ReconcileAtStart {
+			reconcile.FirstPassAtStart()
+		}
+		if boot.DeliveryReconcileInterval > 0 {
+			reconcile.TickEvery(boot.DeliveryReconcileInterval)
+		}
+		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
-	if boot.DeliveryReconcileInterval > 0 {
-		reconcile.TickEvery(boot.DeliveryReconcileInterval)
-	}
-	go reconcile.Run(ctx, deliveryReconcileLeases)
 	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
 	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of
@@ -1587,7 +1597,7 @@ func main() {
 	// hold its durable before this process serves anything. With no NATS client there is nothing
 	// to wait for.
 	waitIntakes := func() {}
-	if natsClient != nil {
+	if natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake)) {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
 		// intake a third, so each takes a client of its own (delivery.StartIntakes,
 		// legion.StartIntake). Their Runs begin stopping at the signal beside the HTTP drain and
@@ -1608,10 +1618,17 @@ func main() {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
-		if err != nil {
-			slog.Error("dispatch delivery: connect NATS", "error", err)
-			os.Exit(1)
+		stopIntakes := func() {}
+		if runner.allows(jobDeliveryIntakes) {
+			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos)
+			if err != nil {
+				slog.Error("dispatch delivery: connect NATS", "error", err)
+				os.Exit(1)
+			}
+			stopIntakes = stop
+			if appCtx.GitHub() != nil {
+				runner.recordJob(jobDeliveryIntakes)
+			}
 		}
 		// dispatch://INFRA-3931: each project whose legion_settings row names a Legion daemon has
 		// its observations written from the state events that daemon publishes, which the Legion
@@ -1620,12 +1637,17 @@ func main() {
 		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake)
-		if err != nil {
-			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
-			cancel()
-			stopIntakes()
-			os.Exit(1)
+		stopLegionIntake := func() {}
+		if runner.allows(jobLegionIntake) {
+			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake)
+			if err != nil {
+				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
+				cancel()
+				stopIntakes()
+				os.Exit(1)
+			}
+			stopLegionIntake = stop
+			runner.recordJob(jobLegionIntake)
 		}
 		waitIntakes = func() {
 			stopIntakes()
@@ -1635,7 +1657,7 @@ func main() {
 		// before serving unwinds past it, so the intakes are stopped here too; after shutdown has
 		// waited for them, this returns at once.
 		defer stopIntakesOnExit(cancel, waitIntakes)
-	} else {
+	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) {
 		slog.Info("dispatch: no NATS client — the delivery intakes and the Legion state intake are idle; the delivery reconcile alone still runs")
 	}
 
@@ -1653,7 +1675,7 @@ func main() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 	})
 
-	routesHandler, background := routes.New(appCtx)
+	routesHandler, background := routes.New(appCtx, boot.Roles)
 	postSystemMessage.Store(&background.PostSystemMessage)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
@@ -1673,41 +1695,41 @@ func main() {
 	// nothing, and a serving fill commits or rolls back its batch in flight and releases its hold
 	// through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts no fill at all:
 	// the process says so once, with whether each table the fill writes holds a row
-	// (searchFillTableRows), and fillStopped is closed from the start, so nothing waits for it.
+	// (searchFillTableRows). A process that does not start the job has nothing to wait for.
 	serving := make(chan struct{})
-	fillStopped := make(chan struct{})
-	if boot.SearchFillOff {
-		close(fillStopped)
-		bounds := searchFillBounds(boot.SearchFillLockTimeout)
-		if boot.SearchFillReadTimeout > 0 {
-			bounds.client = boot.SearchFillReadTimeout
-		}
-		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
-			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
-	} else {
-		go func() {
-			defer close(fillStopped)
-			if err := textversions.Run(ctx, textversions.Config{
-				Leases:       textVersionsLeases,
-				Horizon:      background.EventHorizon(),
-				Latency:      answersLatency,
-				Serving:      serving,
-				Events:       textVersionsEventsWake,
-				Released:     textVersionsReleasedWake,
-				StandbyRetry: boot.SearchFillStandbyRetry,
-			}); err != nil {
-				slog.Error("dispatch: start the keyword fill", "error", err)
+	var fillStopped <-chan struct{}
+	if runner.allows(jobKeywordFill) {
+		if boot.SearchFillOff {
+			bounds := searchFillBounds(boot.SearchFillLockTimeout)
+			if boot.SearchFillReadTimeout > 0 {
+				bounds.client = boot.SearchFillReadTimeout
 			}
-		}()
+			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
+				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
+		} else {
+			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
+				if err := textversions.Run(ctx, textversions.Config{
+					Leases:       leases.keywordFill,
+					Horizon:      background.EventHorizon(),
+					Latency:      answersLatency,
+					Serving:      serving,
+					Events:       textVersionsEventsWake,
+					Released:     textVersionsReleasedWake,
+					StandbyRetry: boot.SearchFillStandbyRetry,
+				}); err != nil {
+					slog.Error("dispatch: start the keyword fill", "error", err)
+				}
+			})
+		}
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
-	waitFill := func() { <-fillStopped }
+	waitFill := func() { waitForJob(fillStopped) }
 	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
 	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
 	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes
 	// less the recount's bound (coverageRecountTimeout) after the one before started, or at a random
 	// time from 10 minutes up to that while the bound is under a minute, so a write the triggers
-	// missed is counted within 11 minutes. It starts at every start, with an embedder or with none,
+	// missed is counted within 11 minutes. It starts in a worker with an embedder or with none,
 	// since the counts follow every write whatever embeds; its goroutine starts here, but like the
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
@@ -1727,21 +1749,30 @@ func main() {
 	if boot.CoverageFillFailures > 0 {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
-	countsStopped := make(chan struct{})
-	go func() {
-		defer close(countsStopped)
+	countsStopped := runner.startTrackedJob(jobSearchCoverageCounts, func() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+	})
+	waitCounts := func() { waitForJob(countsStopped) }
+	// The share loop logs, at each UTC minute boundary, a line for each caller that held more than
+	// a tenth of the database time this process charged in the minute that ended
+	// (accesslog.Shares.Run). It sends no statement and holds nothing; once ctx is cancelled it
+	// returns at once and logs nothing more. Every way out from here waits for it (waitShares).
+	sharesStopped := make(chan struct{})
+	go func() {
+		defer close(sharesStopped)
+		shares.Run(ctx)
 	}()
-	waitCounts := func() { <-countsStopped }
-	// exitAfterIntakes ends a process that started its intakes, its keyword fill and its counts
-	// loop and will not serve: it cancels ctx, waits for all three to stop, which releases the
-	// intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run on an
-	// os.Exit, so every exit here goes through this.
+	waitShares := func() { <-sharesStopped }
+	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
+	// and its share loop and will not serve: it cancels ctx, waits for all four to stop, which
+	// releases the intakes' holds, and exits 1. The deferred stop (stopIntakesOnExit) does not run
+	// on an os.Exit, so every exit here goes through this.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitShares()
 		os.Exit(1)
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
@@ -1750,7 +1781,9 @@ func main() {
 	// does, since event ids are not commit order; it takes no lease: each of its pages holds the
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
-	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	runner.startJob(jobSuggestionOutcomeSweep, func() {
+		api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	})
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part
 	// at its own clock. The consumer recomputes an issue when one of its five inputs moves - the
@@ -1761,38 +1794,43 @@ func main() {
 	// transaction, so two processes woken by one commit must not run a pass at once. It reads the
 	// event log up to the safe horizon of the same events.Horizon the suggestion sweep above
 	// reads, for the same reason.
-	go legionfacts.Run(ctx, legionfacts.Deps{
-		Pool:         database.Pool,
-		Build:        processBuild(),
-		Horizon:      background.EventHorizon(),
-		Leases:       legionFactsLeases,
-		Events:       factsEventsWake,
-		Observations: factsStateWake,
-		Deliveries:   factsChangesWake,
-		Workflow:     factsWorkflow,
+	runner.startJob(jobLegionFacts, func() {
+		legionfacts.Run(ctx, legionfacts.Deps{
+			Pool:         database.Pool,
+			Build:        processBuild(),
+			Horizon:      background.EventHorizon(),
+			Leases:       leases.jobs[jobLegionFacts],
+			LeaseRetry:   boot.LeaseInterval,
+			Events:       factsEventsWake,
+			Observations: factsStateWake,
+			Deliveries:   factsChangesWake,
+			Workflow:     factsWorkflow,
+		})
 	})
-	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
-	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
-	// timer and not a woken loop because no commit announces either, and it starts here because
-	// it resumes those deliveries through the API server built just above.
+	// Both timers tick at the same interval, but neither waits for the other's lease.
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	runner.startJob(jobMaintenanceSweep, func() {
+		api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
+	})
+	runner.startJob(jobDeliveryResume, func() {
+		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.ResumeDeliveries)
+	})
 	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
 	// loop this process did not start, for want of NATS or of the App's private key, is a read it
 	// does not run.
 	var reads *gitHubReads
-	if appCfg != nil {
+	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
 			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
-			githubreads.DeliveryReconcile:  reconcile.HasApp(),
+			githubreads.DeliveryReconcile:  reconcile != nil && reconcile.HasApp(),
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuerHealth, reads)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -1825,7 +1863,7 @@ func main() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
-	}, registryPruneLeases, announcer)
+	}, leases.jobs[jobRegistryPrune], boot.LeaseInterval, announcer, &runner)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
 		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
@@ -1834,17 +1872,20 @@ func main() {
 			waitIntakes()
 			waitFill()
 			waitCounts()
+			waitShares()
 			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 			return
 		}
 		slog.Error("dispatch: register this server process", "error", err)
 		exitAfterIntakes()
 	}
+	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	// From here a reinstall that moves the schema refreshes this row before it closes the
 	// document sockets; the refresh after it covers a reinstall that came after the registration
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
+	registerPoolMetrics(met, database.Pool, registration)
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
@@ -1855,12 +1896,13 @@ func main() {
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
 	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool.
+	// statement in flight rolls back through the pool, and the share loop.
 	waitBackground := func() {
 		background.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitShares()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	exitDeadline, err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
@@ -2090,6 +2132,17 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 	}
+	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
+	if err != nil {
+		return bootConfig{}, fmt.Errorf("DISPATCH_ROLES: %w", err)
+	}
+	boot.Roles = set
+	if boot.PoolSizes, err = readPoolSizes(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER"); boot.ExtraLeaseCaller != "" && !boot.TestHooksEnabled {
+		return bootConfig{}, errors.New("DISPATCH_TEST_EXTRA_LEASE_CALLER requires DISPATCH_TEST_HOOKS=1")
+	}
 	if boot.DatabaseURL == "" {
 		return bootConfig{}, errors.New("DATABASE_URL required")
 	}
@@ -2098,6 +2151,13 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err := pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL); err != nil {
 		return bootConfig{}, err
 	}
+	// Before anything connects: main opens no pool, listener or migration until this function has
+	// answered, so a budget the processes pass refuses the boot with no connection opened.
+	budget, err := resolveConnectionBudget(env, boot.Roles, boot.PoolSizes)
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.ConnectionBudget = budget
 	if boot.GitHubAPIBase != "" {
 		if err := gitHubAPIBaseRefusal(boot.GitHubAPIBase); err != nil {
 			return bootConfig{}, err
@@ -2173,6 +2233,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
+		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
 		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},
@@ -3306,8 +3367,8 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 //
 // Where a sign-in issuer is configured, `signin` reports whether its discovery document has been
 // read, and where a service-account token issuer is, `service_tokens` reports the same of that
-// one; each is null when not configured. Neither decides `ok`: a process whose issuer is down
-// serves agents and the people whose confirmation stands, answers only what needs the issuer 503,
+// one; each is null when its discovery loop does not run. Neither decides `ok`: a process whose
+// issuer is down serves agents and people whose confirmation stands, answers only what needs the issuer 503,
 // and discovers it in the background (oidc.CodeFlow.Run, oidc.LazyVerifier.Run), so failing the
 // probe would take that service away for an outage it serves through. A deploy check that needs
 // sign-in asserts `signin: true` itself.
@@ -3315,9 +3376,10 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // Where a GitHub App is configured, `github` names each GitHub read Dispatch makes under a lease
 // (githubreads), `webhook_redelivery`, `architecture_import`, `delivery_reconcile` and
 // `ci_reconcile` in that order, each with its newest attempt's `state`, `at` and `cause`; with no
-// App it is null. The state is `succeeded` when that attempt sent GitHub requests and noted no
-// failure, `failed` when it noted one, `no_attempt` while the record holds none, `unknown` before
-// this process has read the record, and `off` where this process does not run the read (no App
+// App or in a process without the worker role, it is null. The state is `succeeded` when the
+// attempt sent GitHub requests and noted no failure, `failed` when it noted one, `no_attempt`
+// while the record holds none, `unknown` before this process has read the record, and `off`
+// where this process does not run the read (no App
 // private key, or no NATS for the redelivery sweep and the CI reconcile). `at` is when a
 // succeeded or failed attempt was recorded, by the database's clock, and `cause` a failed one's
 // first failure, cut to githubreads.CauseLimit bytes; each is null where the state carries none.

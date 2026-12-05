@@ -47,7 +47,7 @@ func TestTwoResumptionRunnersResumeAnOwedSettlementOncePerPeriod(t *testing.T) {
 	}{{first, firstLeases}, {other, secondLeases}} {
 		go func() {
 			defer func() { done <- struct{}{} }()
-			runner.service.RunSettlementResumption(runCtx, runner.leases)
+			runner.service.RunSettlementResumption(runCtx, runner.leases, 0)
 		}()
 	}
 	ran := func() int {

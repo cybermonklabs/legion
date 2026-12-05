@@ -72,6 +72,50 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 	}
 }
 
+func TestWindowRefreshUnreadMarksRespectStartTime(t *testing.T) {
+	t.Parallel()
+	for _, lane := range []string{"approvals", "reviews"} {
+		t.Run(lane, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			r := &WindowReconcile{pool: pool}
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			started := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+			for i, offset := range []time.Duration{-time.Second, 0, time.Second} {
+				number := 7 + i
+				recordWindowApproval(t, r, "alice", number, number)
+				if _, err := pool.Exec(ctx, `
+					update pull_request_window_facts set updated_at = $3, unread = '{}'
+					where repo = $1 and number = $2
+				`, repo.full, number, started.Add(offset)); err != nil {
+					t.Fatalf("stamp #%d's clean facts: %v", number, err)
+				}
+			}
+			if lane == "approvals" {
+				err = r.markApprovalsUnread(ctx, started, repo.full)
+			} else {
+				err = r.markReviewsUnread(ctx, repo, started, 7, 8, 9)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for number, want := range map[int]bool{7: true, 8: false, 9: false} {
+				var unread bool
+				if err := pool.QueryRow(ctx, `
+					select $3 = any(unread) from pull_request_window_facts where repo = $1 and number = $2
+				`, repo.full, number, mergewindow.UnreadReviews).Scan(&unread); err != nil {
+					t.Fatalf("read #%d's facts: %v", number, err)
+				}
+				if unread != want {
+					t.Errorf("#%d's reviews unread = %t, want %t", number, unread, want)
+				}
+			}
+		})
+	}
+}
+
 // A refused writers-only read leaves #7's reviews unread only until a read answers them, also once
 // the approval it was to confirm is gone: alice's approval is dismissed, so the search no longer
 // returns #7 and Dispatch holds no approval of it, and the complete pass still reads #7 directly.
@@ -131,8 +175,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sibling.Close(context.Background())
-	const leaseNamespace = int32(0x4C4F4F50)
-	if _, err := sibling.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
 	leases, err := r.pool.Leases()
@@ -144,7 +187,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
+	go func() { defer close(done); r.Run(ctx, lease, nil, 0) }()
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "a refused attempt at the boot pass", func() (bool, bool) {
 		for _, record := range loggedRecords(&buffer) {
@@ -164,7 +207,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 	if n := passes(); n != 0 {
 		t.Fatalf("%d repositories read while the sibling held the lease, want none", n)
 	}
-	if _, err := sibling.Exec(ctx, `select pg_advisory_unlock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+	if _, err := sibling.Exec(ctx, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, windowReconcileLease); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the owed pass once the sibling let the lease go", func() bool { return passes() > 0 })
@@ -446,7 +489,7 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 	lease := windowReconcileLeaseOf(t, r)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
+	go func() { defer close(done); r.Run(ctx, lease, nil, 0) }()
 	defer func() { cancel(); <-done }()
 	testwait.Eventually(t, "the refresh after the failed scheduled pass", func() bool {
 		return slices.Equal(windowReviewLines(t, r), []string{"#7 alice APPROVED"})
@@ -492,7 +535,7 @@ func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing
 	lease := windowReconcileLeaseOf(t, r)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
+	go func() { defer close(done); r.Run(ctx, lease, nil, 0) }()
 	defer func() { cancel(); <-done }()
 	testwait.Eventually(t, "the pending refresh after another process served the period", func() bool {
 		return slices.Equal(windowReviewLines(t, r), []string{"#7 alice APPROVED"})
@@ -506,7 +549,9 @@ func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing
 }
 
 // windowFirstBackend hands on pids, once, the backend of the first statement naming table on the
-// pool it traces (storetest.Traced): the one connection the call under test waits on.
+// pool it traces (storetest.Traced): the one connection the call under test waits on. A statement
+// sent in a batch counts as the batch starts, as a lock-wait helper sends its lock
+// (store.ExecLockWait).
 type windowFirstBackend struct {
 	table string
 	pids  chan uint32
@@ -514,15 +559,33 @@ type windowFirstBackend struct {
 
 func (b windowFirstBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, b.table) {
-		select {
-		case b.pids <- conn.PgConn().PID():
-		default:
-		}
+		b.handOn(conn)
 	}
 	return ctx
 }
 
 func (windowFirstBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b windowFirstBackend) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil && slices.ContainsFunc(data.Batch.QueuedQueries, func(q *pgx.QueuedQuery) bool {
+		return strings.Contains(q.SQL, b.table)
+	}) {
+		b.handOn(conn)
+	}
+	return ctx
+}
+
+func (windowFirstBackend) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (windowFirstBackend) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// handOn hands on conn's backend unless pids already holds one.
+func (b windowFirstBackend) handOn(conn *pgx.Conn) {
+	select {
+	case b.pids <- conn.PgConn().PID():
+	default:
+	}
+}
 
 type windowPauseEventWrite struct {
 	beforeWrite func()
@@ -623,7 +686,11 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.markReviewsUnread(t.Context(), repo, 7); err != nil {
+			started, err := r.windowClock(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.markReviewsUnread(t.Context(), repo, started, 7); err != nil {
 				t.Fatal(err)
 			}
 		}, true, 0, true, true},

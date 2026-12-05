@@ -794,7 +794,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	accesslog.HandlerFunc(searchorigin.V2SearchResults.String(), func(_ http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindBrokerToken, searcher)
 		origin = searchorigin.FromRoute(r, searchorigin.V2SearchResults)
-	}).ServeHTTP(httptest.NewRecorder(), sent)
+	}, nil).ServeHTTP(httptest.NewRecorder(), sent)
 	kinds, known := parseSearchKinds([]string{"issue", "document", "comment", "message"})
 	if !known {
 		t.Fatal("the four kinds of the exact worst case do not parse")

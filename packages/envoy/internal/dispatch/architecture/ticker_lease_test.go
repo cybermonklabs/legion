@@ -42,7 +42,7 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 	}()
 	testwait.Receive(t, "the other caller to take the architecture-import lease", taken)
 
-	syncAllLeased(ctx, importer, leases, time.Now())
+	syncAllLeased(ctx, importer, leases, time.Now(), SyncInterval)
 	if trees, blobs := fake.reads(); trees != 0 || blobs != 0 {
 		t.Fatalf("the pass read %d trees and %d blobs under a lease held elsewhere; want none", trees, blobs)
 	}
@@ -55,7 +55,7 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 	}
 
 	// The lease is the pass's, not the process's: the next pass takes it and imports.
-	syncAllLeased(ctx, importer, leases, time.Now())
+	syncAllLeased(ctx, importer, leases, time.Now(), SyncInterval)
 	if trees, _ := fake.reads(); trees == 0 {
 		t.Fatal("the pass read no tree with the lease free")
 	}
@@ -84,11 +84,11 @@ func TestTwoImportTicksTheShortestWaitApartBothImport(t *testing.T) {
 	first := time.Unix(0, time.Now().UnixNano()/interval*interval)
 	second := first.Add(SyncInterval - SyncInterval/10 + 1)
 
-	syncAllLeased(ctx, importer, leases, first)
+	syncAllLeased(ctx, importer, leases, first, SyncInterval)
 	if _, heads := fake.lookups(); heads != 1 {
 		t.Fatalf("the first tick looked the branch head up %d times, want once: the tick imports", heads)
 	}
-	syncAllLeased(ctx, importer, leases, second)
+	syncAllLeased(ctx, importer, leases, second, SyncInterval)
 	if _, heads := fake.lookups(); heads != 2 {
 		t.Fatalf("two ticks %v apart looked the branch head up %d times, want twice: the second tick is due more than a lease period after the first, in a period no pass has served, and imports too", second.Sub(first), heads)
 	}

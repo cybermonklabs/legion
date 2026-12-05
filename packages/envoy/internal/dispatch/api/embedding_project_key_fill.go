@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 // row the first had already labelled for no row of its own.
 //
 // Lower case and hyphenated, saying what the pass does rather than which release wanted it, as
-// every other lease name is (they are listed in store.LeasePoolSize's comment).
+// every other lease name is (cmd/dispatch/roles.go lists them).
 const embeddingProjectKeyFillLease = "embeddings-project-key-fill"
 
 // embeddingProjectKeyFillRetry is how long a process waits before trying for the lease again
@@ -46,18 +47,19 @@ const embeddingProjectKeyFillRetry = 5 * time.Minute
 // (store.FillEmbeddingProjectKeys) and duty's "leased pass skipped" for each try that found the
 // lease held. It stops for good on the progress row not being there to read
 // (store.ErrEmbeddingProjectKeyProgressGone).
-func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases)
+func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
+	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases, retry)
 }
 
 // runEmbeddingProjectKeyFillOn is RunEmbeddingProjectKeyFill with its wait between tries on c, so
 // a test moves a fake to the next try.
-func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, retry time.Duration) {
+	retry = cmp.Or(retry, embeddingProjectKeyFillRetry)
 	runLeasedFill(ctx, c, leases, leasedFill{
 		lease:          embeddingProjectKeyFillLease,
 		fill:           database.FillEmbeddingProjectKeys,
 		done:           database.EmbeddingProjectKeyFillDone,
-		retry:          embeddingProjectKeyFillRetry,
+		retry:          retry,
 		gone:           store.ErrEmbeddingProjectKeyProgressGone,
 		table:          "embeddings_project_key_backfill",
 		failedLine:     "dispatch: the embeddings project_key fill failed",

@@ -110,7 +110,7 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 		t.Fatalf("record the live proof: %v", err)
 	}
 
-	deleted, err := proofs.Sweep(ctx)
+	deleted, err := proofs.Sweep(ctx, func() bool { return false })
 	if err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}

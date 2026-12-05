@@ -55,8 +55,8 @@ type Listener struct {
 	// caller forgets to set; the five Dispatch call sites set it all the same, so each reads at
 	// its own site which subsystem it is.
 	Owner string
-	// Dial opens the connection the listener hijacks for itself: a caller passes
-	// store.Pool.Listener, a test a proxy's dial.
+	// Dial opens the listener's connection. In Dispatch, production callers use
+	// store.Pool.Dedicated with the listener's name; a test may use a proxy's dial.
 	Dial func(ctx context.Context) (*pgx.Conn, error)
 	// Channels are the channels one LISTEN statement names, spliced into it as written: they are
 	// the caller's own package constants, never a value read from the database or a request.

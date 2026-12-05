@@ -262,9 +262,12 @@ func (block *namedBlock) nodeID() *string {
 // lock, the order recordPendingMessageDelivery takes them in, so the index of that parent the
 // transaction may queue (planReplyBlock) and the reply's own writes run under it. It is not FOR
 // UPDATE: the reply's insert then takes the row FOR KEY SHARE through its foreign key, which this
-// lock does not block.
+// lock does not block. The wait lifts the session's default statement_timeout and keeps any
+// bound the transaction set of its own (store.WriteBatch.QueueLockWait): a writer of the message
+// ahead - a delivery's claim or accept, or another reply - holds the row through its whole
+// transaction.
 func queueReplyParentMessageLock(b *store.WriteBatch, id string) {
-	b.Queue("", `select 1 from messages where id = $1 for no key update`, id)
+	b.QueueLockWait("", `select 1 from messages where id = $1 for no key update`, id)
 }
 
 // lockReplyParentMessage takes queueReplyParentMessageLock's lock at once, in a transaction that

@@ -667,7 +667,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runSearchItemsFillOn(fillCtx, fake, database, leases)
+		runSearchItemsFillOn(fillCtx, fake, database, leases, 0)
 	}()
 
 	// Its first try is made as the loop starts, with no move of the clock. A try that finds the
@@ -794,7 +794,7 @@ func searchItemsFillStopsWhenItsRecordIsGone(t *testing.T, gone string) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runSearchItemsFillOn(fillCtx, fake, database, leases)
+		runSearchItemsFillOn(fillCtx, fake, database, leases, 0)
 	}()
 	errorLines := func() []string {
 		var failures []string

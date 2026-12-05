@@ -158,7 +158,11 @@ func (s *server) fixParentStatuses(ctx context.Context) error {
 			moved++
 		}
 	}
-	if _, err := pool.Exec(ctx, `insert into parent_status_fix (unlinked, moved) values ($1, $2)`, unlinked, moved); err != nil {
+	// A pass whose lease connection died while it ran writes this record late, after another
+	// process that took the lease has recorded its own pass: the record is one row, and that
+	// process's steps were claims under each issue's lock, so the late record writes nothing
+	// rather than failing this process's boot.
+	if _, err := pool.Exec(ctx, `insert into parent_status_fix (unlinked, moved) values ($1, $2) on conflict do nothing`, unlinked, moved); err != nil {
 		return fmt.Errorf("record the parent status fix: %w", err)
 	}
 	slog.Info("dispatch: the parent status fix ran", "unlinked", unlinked, "moved", moved)

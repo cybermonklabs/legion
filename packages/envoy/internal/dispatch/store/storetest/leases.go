@@ -5,8 +5,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -25,8 +23,8 @@ func Leases(t testing.TB, pool *store.Pool) *store.LeasePool {
 	return leases
 }
 
-// RawLeases reserves one connection and returns the underlying pool for hold or intake SQL.
-func RawLeases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
+// RawLeases reserves one connection and returns the untracked pool for hold or intake SQL.
+func RawLeases(t testing.TB, pool *store.Pool) *store.RawLeasePool {
 	t.Helper()
 	callers, name := leaseCaller(t, pool)
 	leases, err := callers.ForAll(name)

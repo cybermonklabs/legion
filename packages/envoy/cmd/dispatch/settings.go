@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -49,6 +50,28 @@ type setting struct {
 var settings = []setting{
 	{Name: "DATABASE_URL", Required: "yes",
 		Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `stored-order`, `delivery-audit` and `project-owner` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written."},
+	{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
+		Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
+	{Name: "DISPATCH_POOL_SIZE_SHARED", Default: "`64`", Required: "no",
+		Description: "Shared pool size, default 64 and minimum 2: the decision step holds one shared connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no",
+		Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no",
+		Description: "Document room appends pool size, default 8 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_COMPACTION", Default: "`2`", Required: "no",
+		Description: "Document compaction pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_EVENT_HORIZON", Default: "`2`", Required: "no",
+		Description: "Event horizon pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_OUTBOX", Default: "`2`", Required: "no",
+		Description: "Outbox pool size, default 2 and minimum 2. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_TEXT_TREES", Default: "`2`", Required: "no",
+		Description: "Display tree fill pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_LEASES", Default: "the number of lease callers the process's roles declare", Required: "no",
+		Description: "Lease pool size. The number of lease callers the process's roles declare is both the default and minimum. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_CONNECTION_BUDGET", Required: "no",
+		Description: "The most connections to Postgres that the processes of a role entry may hold together, a positive integer; it needs `DISPATCH_CONNECTION_PROCESSES`, and is set with it. Before it opens any connection, the server multiplies those processes by the connection demand of its roles at its configured pool sizes. It refuses to start when the product is above the budget, naming the budget, the processes, the connections of one process and the product; at or below it, it starts and logs one `dispatch: connection budget` line naming the four. With neither set nothing is checked, and the server logs `dispatch: no connection budget is set` once. Set without `DISPATCH_CONNECTION_PROCESSES`, or set to a value that is not a positive integer, it refuses startup; empty is unset."},
+	{Name: "DISPATCH_CONNECTION_PROCESSES", Required: "no",
+		Description: "The most processes of the same role entry that can hold connections to Postgres at one time, a positive integer: during a rolling update, the new replicas, the surge pods and the old pods still in their grace period. It needs `DISPATCH_CONNECTION_BUDGET`, and is set with it: the server refuses to start when these processes, at the demand of its roles and pool sizes, pass that budget. Set without `DISPATCH_CONNECTION_BUDGET`, or set to a value that is not a positive integer, it refuses startup; empty is unset."},
 	{Name: "DISPATCH_FILE_STORE_BUCKET", Required: "no",
 		Description: "Bucket uploaded files (images, attachments) are stored in, keyed by their SHA-256. `gs://<bucket>` is a Google Cloud Storage bucket, reached with Application Default Credentials (on GKE the pod's Workload Identity principal), which needs `storage.objects.create` and `storage.objects.get` on it and nothing more; any other value is an S3 bucket's name, and the AWS SDK finds its region and credentials itself (`AWS_*`, the shared config files, the task role). `backfill-files` reads it too and opens the same store. Unset, every upload's bytes stay in Postgres, as before the bucket existed."},
 	{Name: "DISPATCH_AGENT_TOKEN", Required: "yes",
@@ -219,6 +242,8 @@ var settings = []setting{
 		Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER` and the `DISPATCH_AZURE_*` settings."},
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 		Description: "Set to `1` to mount the end-to-end tests' hook routes; never in a real deployment."},
+	{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
+		Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller. Refused without `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
 		Description: "Document settlement delay for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_MARK_WAIT", Default: "`1s`", Required: "no",
@@ -256,8 +281,10 @@ var settings = []setting{
 		Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+	{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",
+		Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
-		Description: "How often a test process's maintenance sweep runs - the Idempotency-Keys and spent DPoP proofs past their windows, and the deliveries a process that died left owed - in place of the minute a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		Description: "How often a test process runs the maintenance sweep and the separate delivery resume loop, in place of the production interval of one minute. A positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`5s`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the five seconds a deployment runs it at; the live window a heartbeat is judged by stays three of it, so no run can set a window shorter than its own heartbeat, and a process refused at boot waits that window and one heartbeat for its refuser to lapse. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", Required: "no",
@@ -280,6 +307,24 @@ var settings = []setting{
 		Description: "How long before a counter's reset a test process's GitHub rate reading takes its before-reset pass, in place of the forty-five seconds a deployment leads by; a positive Go duration of at most `60s`, the last minute before a reset, since a pass due earlier than that marks no reset tried and the process would read GitHub again at once, for an end-to-end test that waits for the before-reset reading. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_OIDC_DISCOVERY_RETRY", Default: "`1s` first wait, `5s` spacing", Required: "no",
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait. Set only with `DISPATCH_TEST_HOOKS=1`."},
+}
+
+func readPoolSizes(env settingValues) (store.PoolSizes, error) {
+	var sizes store.PoolSizes
+	for _, pool := range sizes.Settings() {
+		if _, set := env.lookup(pool.Setting); !set {
+			continue
+		}
+		n, err := positiveSetting(env, pool.Setting)
+		if err != nil {
+			return store.PoolSizes{}, err
+		}
+		if n == 0 {
+			return store.PoolSizes{}, fmt.Errorf("%s requires a positive integer", pool.Setting)
+		}
+		*pool.Size = new(n)
+	}
+	return sizes, nil
 }
 
 // removedSettings are the variables a release stopped reading, each with what replaced it. None is

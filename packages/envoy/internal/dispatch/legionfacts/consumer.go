@@ -1,6 +1,7 @@
 package legionfacts
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -146,6 +147,8 @@ type Deps struct {
 	Build string
 	// Leases is the pool a pass takes its lease connection from (duty.Exclusive).
 	Leases duty.Leases
+	// LeaseRetry is the retry interval for the lease. Zero uses PassRetry.
+	LeaseRetry time.Duration
 	// Events is signalled when an event commits, whichever process wrote it: in the server the
 	// pglisten.Hub wake on api.EventsChannel.
 	Events <-chan struct{}
@@ -268,7 +271,8 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 		sched.started = sched.now()
 	}
 	ctx = store.WithTransactionTracking(ctx)
-	held := &duty.Backoff{First: horizonRetry, Max: PassRetry}
+	retry := cmp.Or(deps.LeaseRetry, PassRetry)
+	held := &duty.Backoff{First: min(horizonRetry, retry), Max: retry}
 	// The loop's timer and each due time a pass answers read one clock (duty.WokenLoop.Clock), so
 	// a retry the pass asks for falls where the loop's timer waits for it.
 	loopClock := clock.Real()
@@ -276,20 +280,20 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 		Lease:  Lease,
 		Leases: deps.Leases,
 		Wake:   duty.MergeWakes(ctx, deps.Events, deps.Observations, deps.Deliveries, deps.Workflow.wakes()),
-		Retry:  PassRetry,
+		Retry:  retry,
 		Clock:  loopClock,
-		Pass:   func(ctx context.Context) time.Time { return runPass(ctx, deps, sched, held, loopClock) },
+		Pass:   func(ctx context.Context) time.Time { return runPass(ctx, deps, sched, retry, held, loopClock) },
 	})
 }
 
 // runPass is one pass as the loop runs it (pass), and the due time it answers the loop, on c, the
 // clock the loop's timer runs on (duty.WokenLoop.Clock), rather than sched's, which a test stands
-// still: PassRetry on for a pass that failed, as the suggestion outcomes retry theirs, held's next
-// wait on for a pass that held an input back (PassRetry), and the zero time for every other pass,
+// still: retry on for a pass that failed, as the suggestion outcomes retry theirs, held's next
+// wait on for a pass that held an input back, and the zero time for every other pass,
 // which begins held's waits again. A failed pass left its cursors where they were, so the event
 // whose wake started it is still unread, and with no retry it would wait for an unrelated wake. A
 // pass whose context ended answers the zero time: the loop is stopping.
-func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff, c clock.Clock) time.Time {
+func runPass(ctx context.Context, deps Deps, sched schedule, retry time.Duration, held *duty.Backoff, c clock.Clock) time.Time {
 	changed, heldBack, err := pass(ctx, deps, sched)
 	if ctx.Err() != nil {
 		return time.Time{}
@@ -299,7 +303,7 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 	}
 	if err != nil {
 		slog.Warn("dispatch: the Legion facts pass failed", "error", err)
-		return c.Now().Add(PassRetry)
+		return c.Now().Add(retry)
 	}
 	if heldBack {
 		return c.Now().Add(held.Next())

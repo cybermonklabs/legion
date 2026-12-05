@@ -2,6 +2,7 @@ package legion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -480,6 +482,56 @@ func TestAReadOfADaemonNoSettingNamesRecordsNothing(t *testing.T) {
 	if rows := readRecords(t, database, "INFRA"); len(rows) != 1 {
 		t.Errorf("legion_reads = %v, want the one read made while the setting named the daemon", rows)
 	}
+}
+
+func TestAWholeReadOfAnIntakeThatLostItsHoldRecordsNothing(t *testing.T) {
+	ctx := t.Context()
+	daemon := newFakeDaemon(t, stateOf("planning", "planner"))
+	database, setting := configured(t, daemon.URL)
+	pool := database.Pool
+	take := func() (*Intake, *duty.Hold) {
+		t.Helper()
+		intake := NewIntake(nil, pool, nil, nil)
+		name, holder := intake.durable.HoldIdentity()
+		hold, err := duty.TryHold(ctx, pool, name, holder, duty.HoldOptions{TTL: time.Minute, Renew: 30 * time.Second})
+		if err != nil || hold == nil {
+			t.Fatalf("take the intake's hold: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := hold.Release(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+		return intake, hold
+	}
+	previous, previousHold := take()
+	oldRead := fetchWhole(ctx, setting, time.Now(), time.Now)
+	if oldRead.failure != nil {
+		t.Fatalf("fetch the former holder's read: %v", oldRead.failure)
+	}
+	if err := previousHold.Lapse(ctx); err != nil {
+		t.Fatal(err)
+	}
+	successor, _ := take()
+	daemon.serves(daemonState("INFRA", 10, planning("INFRA")))
+	newRead := fetchWhole(ctx, setting, time.Now(), time.Now)
+	owed := readOf(setting, ReadReasonStart)
+	if recorded, err := successor.finishWhole(ctx, owed, newRead); err != nil || recorded == nil || recorded.failure != nil {
+		t.Fatalf("record the successor's read: %+v, %v", recorded, err)
+	}
+	requireLastSeq(t, database, "INFRA", 10)
+	before := observations(t, database, "INFRA")
+
+	if recorded, err := previous.finishWhole(ctx, owed, oldRead); recorded != nil || !errors.Is(err, errWholeReadHoldLost) {
+		t.Errorf("record the former holder's read: %+v, %v; want a lost hold", recorded, err)
+	}
+	if after := observations(t, database, "INFRA"); !slices.Equal(after, before) {
+		t.Errorf("observations after the former holder wrote = %v, want %v", after, before)
+	}
+	if rows := readRecords(t, database, "INFRA"); len(rows) != 1 {
+		t.Errorf("legion_reads = %v, want only the successor's read", rows)
+	}
+	requireLastSeq(t, database, "INFRA", 10)
 }
 
 // TestPruneReadsDropsTheReadsPastTheirRetention: legion_reads gains a row per whole read and per

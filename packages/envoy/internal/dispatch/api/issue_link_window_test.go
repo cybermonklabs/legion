@@ -107,7 +107,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil)
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(listenerDone); hub.Run(ctx) }()
-	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, wake) }()
+	go func() { defer close(runnerDone); reconcile.Run(ctx, lease, wake, 0) }()
 	t.Cleanup(func() { cancel(); <-runnerDone; <-listenerDone })
 	boot := testwait.Until(t, "the window reconcile's complete pass at its start", func() (time.Time, bool) {
 		at := readAt()

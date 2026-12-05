@@ -1,9 +1,12 @@
 package store
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 // reserveLeaseCallers reserves count callers of the lease pool, each under a name of its own, and
@@ -21,45 +24,72 @@ func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []strin
 	return names
 }
 
-// The lease pool has one connection per caller that can be inside a lease or a hold statement at
-// the same moment, and the reservations are what holds the two together: exactly LeasePoolSize
-// callers pass, one more (a leased loop added without a connection) and one fewer (a connection
-// added without a caller) fail, so neither can be merged in silently.
+// A default all-role lease pool has one connection for each declared caller.
 func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
-	database := openTestStore(t)
-
-	short, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
+	declared := make([]string, LeasePoolSize)
+	for i := range declared {
+		declared[i] = "caller " + strconv.Itoa(i)
 	}
-	reserveLeaseCallers(t, short, LeasePoolSize-1)
-	if err := short.Complete(); err == nil {
-		t.Errorf("%d callers of a lease pool of %d passed the check: a connection nothing reserved is one the process opens and nothing uses", LeasePoolSize-1, LeasePoolSize)
+	for _, count := range []int{LeasePoolSize - 1, LeasePoolSize, LeasePoolSize + 1} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			callers := NewLeaseCallers(roles.All)
+			names := reserveLeaseCallers(t, callers, count)
+			err := callers.Complete(declared)
+			if (err == nil) != (count == len(declared)) {
+				t.Fatalf("Complete with %d reservations and %d declared: %v", count, len(declared), err)
+			}
+			if err != nil {
+				checkLeaseRefusal(t, err, roles.All, names, declared)
+			}
+		})
 	}
+}
 
-	exact := leaseCallersOfANewPool(t)
-	reserveLeaseCallers(t, exact, LeasePoolSize)
-	if err := exact.Complete(); err != nil {
-		t.Errorf("%d callers of a lease pool of %d failed the check: %v", LeasePoolSize, LeasePoolSize, err)
+func TestCompleteRefusesReservationsThatDifferFromTheDeclaredCallers(t *testing.T) {
+	set := roles.Of(roles.API, roles.Rooms)
+	for _, tc := range []struct {
+		name               string
+		reserved, declared []string
+		missing, extra     []string
+	}{
+		{name: "reordered", reserved: []string{"renewal", "hold"}, declared: []string{"hold", "renewal"}},
+		{name: "duplicate declaration", reserved: []string{"hold"}, declared: []string{"hold", "hold"}},
+		{name: "missing", reserved: []string{"hold"}, declared: []string{"hold", "renewal"}, missing: []string{"renewal"}},
+		{name: "extra", reserved: []string{"hold", "cleanup"}, declared: []string{"hold"}, extra: []string{"cleanup"}},
+		{name: "substitution", reserved: []string{"hold", "cleanup"}, declared: []string{"hold", "renewal"}, missing: []string{"renewal"}, extra: []string{"cleanup"}},
+		{name: "empty"},
+		{name: "nothing declared", reserved: []string{"cleanup"}, extra: []string{"cleanup"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callers := NewLeaseCallers(set)
+			if len(tc.reserved) != 0 {
+				if _, err := callers.ForAll(tc.reserved...); err != nil {
+					t.Fatalf("reserve %q: %v", tc.reserved, err)
+				}
+			}
+			err := callers.Complete(tc.declared)
+			if len(tc.missing)+len(tc.extra) == 0 {
+				if err != nil {
+					t.Errorf("Complete refused matching sets: %v", err)
+				}
+				return
+			}
+			checkLeaseRefusal(t, err, set, tc.reserved, tc.declared,
+				fmt.Sprintf("missing: %q", tc.missing), fmt.Sprintf("undeclared: %q", tc.extra))
+		})
 	}
+}
 
-	over := leaseCallersOfANewPool(t)
-	names := reserveLeaseCallers(t, over, LeasePoolSize+1)
-	err = over.Complete()
+func checkLeaseRefusal(t *testing.T, err error, set roles.Set, reserved, declared []string, parts ...string) {
+	t.Helper()
+	parts = append(parts, fmt.Sprintf("roles %s", set),
+		fmt.Sprintf("%d reserved, %d declared", len(reserved), len(declared)), fmt.Sprintf("reserved: %q", reserved))
 	if err == nil {
-		t.Fatalf("%d callers of a lease pool of %d passed the check: the one without a connection waits for one for as long as the longest pass", LeasePoolSize+1, LeasePoolSize)
+		t.Fatalf("Complete accepted %q with declared callers %q", reserved, declared)
 	}
-	// The error says how many callers reserved a connection, how many the pool has, and which
-	// callers they are, so whoever reads it can tell the caller that was added from the ones
-	// the count was taken for.
-	for _, want := range []string{strconv.Itoa(LeasePoolSize + 1), strconv.Itoa(LeasePoolSize)} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal %q does not name %s, the callers reserved and the pool's connections", err, want)
-		}
-	}
-	for _, name := range names {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("the refusal %q does not name the reserved caller %q", err, name)
+	for _, part := range parts {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("refusal %q does not contain %q", err, part)
 		}
 	}
 }
@@ -67,7 +97,7 @@ func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 // Two callers cannot share one connection, so a name already reserved is refused: a second
 // reservation under one name would count two callers as one.
 func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
-	callers := leaseCallersOfANewPool(t)
+	callers := NewLeaseCallers(roles.All)
 	if _, err := callers.For("document compaction"); err != nil {
 		t.Fatalf("reserve the first caller: %v", err)
 	}
@@ -93,18 +123,10 @@ func TestTheLeasePoolKeepsOneRegistryPerPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the lease pool again: %v", err)
 	}
+	if first != second {
+		t.Fatal("Leases returned a different registry")
+	}
 	if got := second.Reserved(); len(got) != 1 || got[0] != "the first caller" {
 		t.Errorf("the second registry holds %q, want the reservation the first took", got)
 	}
-}
-
-// leaseCallersOfANewPool opens a database of its own and returns its lease pool's registry, so a
-// test can reserve a set of callers that no other set is counted with.
-func leaseCallersOfANewPool(t *testing.T) *LeaseCallers {
-	t.Helper()
-	callers, err := openTestStore(t).Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
-	return callers
 }

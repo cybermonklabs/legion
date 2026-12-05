@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -661,7 +662,12 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 		{"the analyze", `analyze issues; analyze issue_facts; analyze issue_filings`},
 	} {
 		started := time.Now()
-		if _, err := pool.Exec(ctx, part.statement); err != nil {
+		// Each part runs with statement_timeout off; the deletions under test keep the
+		// role's default.
+		if err := storetest.WithoutStatementTimeout(ctx, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, part.statement)
+			return err
+		}); err != nil {
 			t.Fatalf("seed the project's issues, rows and filings (%s): %v", part.name, err)
 		}
 		parts = append(parts, fmt.Sprintf("%s %s", part.name, time.Since(started).Round(time.Millisecond)))

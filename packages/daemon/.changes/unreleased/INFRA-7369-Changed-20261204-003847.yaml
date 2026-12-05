@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The worker image''s test Postgres (`legion-testpg`) allows 1023 connections, up from 1015, because a Dispatch server running every role at the default pool sizes opens up to 125 connections (one more for the delivery resume''s own lease) and a Dispatch test suite runs up to eight servers against one Postgres.'
+time: 2026-12-04T00:38:47Z
+custom:
+    Issue: INFRA-7369

@@ -30,16 +30,15 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // Two runs each at 4, 6 and 8, interleaved in one 4-CPU pod with Postgres in it, CI's service
 // flags and no test failing: package 243.6/291.3 s, 251.0/226.7 s and 236.9/237.8 s, using 8-19%
 // of the CPUs. The server cost is connections: 8 x ConnectionsPerProcess + SuiteHeadroom + 3
-// reserved = 1015, the 1015 every CI lane's service allows
-// (.github/scripts/postgres-service-settings.sh).
+// reserved = 1023, which every CI lane's service allows (.github/scripts/postgres-service-settings.sh).
 //
-// The peak of each binary of cmd/dispatch with a tag: 3 with multiprocess
-// (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables); 2 with twobuild and with
-// basebuild. A test that comes to need more than this is refused by name, and this number is
-// raised to what it runs.
+// The peak of each binary of cmd/dispatch with a tag: 6 with multiprocess
+// (TestEachRoleBootsAloneOnItsOwnPoolsAndCallers); 2 with twobuild and with basebuild.
+// The slot limit must cover the largest peak.
 const MaxProcessesAtOnce = 8
 
-// RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.
+// RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together at the
+// default pool sizes.
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each

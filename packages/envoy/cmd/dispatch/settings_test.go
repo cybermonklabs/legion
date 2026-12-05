@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -182,6 +183,47 @@ func bootEnvironment(overrides map[string]string) settingValues {
 	return envGetter(signInEnvironment(overrides))
 }
 
+// These pairs state which field each setting must configure, independently of the store table.
+var poolSizeFields = [...]struct {
+	setting string
+	field   func(*store.PoolSizes) **int
+}{
+	{"DISPATCH_POOL_SIZE_SHARED", func(s *store.PoolSizes) **int { return &s.Shared }},
+	{"DISPATCH_POOL_SIZE_ROOMS", func(s *store.PoolSizes) **int { return &s.Rooms }},
+	{"DISPATCH_POOL_SIZE_ROOM_APPENDS", func(s *store.PoolSizes) **int { return &s.RoomAppends }},
+	{"DISPATCH_POOL_SIZE_COMPACTION", func(s *store.PoolSizes) **int { return &s.Compaction }},
+	{"DISPATCH_POOL_SIZE_EVENT_HORIZON", func(s *store.PoolSizes) **int { return &s.EventHorizon }},
+	{"DISPATCH_POOL_SIZE_OUTBOX", func(s *store.PoolSizes) **int { return &s.Outbox }},
+	{"DISPATCH_POOL_SIZE_TEXT_TREES", func(s *store.PoolSizes) **int { return &s.TextTrees }},
+	{"DISPATCH_POOL_SIZE_LEASES", func(s *store.PoolSizes) **int { return &s.Leases }},
+}
+
+func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing.T) {
+	t.Parallel()
+	unset := resolveWith(t, nil)
+	for _, row := range poolSizeFields {
+		t.Run(row.setting, func(t *testing.T) {
+			if got := *row.field(&unset.PoolSizes); got != nil {
+				t.Errorf("unset = %d, want no override", *got)
+			}
+			boot := resolveWith(t, map[string]string{row.setting: "81"})
+			for _, field := range poolSizeFields {
+				got := *field.field(&boot.PoolSizes)
+				if field.setting == row.setting {
+					if got == nil || *got != 81 {
+						t.Errorf("%s=81 did not configure its pool's size", row.setting)
+					}
+				} else if got != nil {
+					t.Errorf("%s=81 also set %s to %d", row.setting, field.setting, *got)
+				}
+			}
+			for _, invalid := range []string{"0", "-1", "1.5", "x"} {
+				refusedWith(t, map[string]string{row.setting: invalid}, row.setting)
+			}
+		})
+	}
+}
+
 // listenerBearers serves GET /api/v1/agents with Dispatch resolved from overrides against a listener
 // stand-in that answers 401 to every bearer but taken, and returns every Authorization it received.
 func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
@@ -260,7 +302,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, roles.All)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay, mention sender) to end once the test's lifetime ended", background.Wait)
 	})
@@ -535,6 +577,19 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 
 	cases := map[string]func(t *testing.T){
+		"DISPATCH_ROLES": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker"}); boot.Roles.String() != "worker" {
+				t.Errorf("DISPATCH_ROLES=worker: roles = %v", boot.Roles)
+			}
+		},
+		"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
+			const name = "DISPATCH_TEST_EXTRA_LEASE_CALLER"
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "extra test caller"})
+			if boot.ExtraLeaseCaller != "extra test caller" {
+				t.Errorf("%s did not reach the lease setup: got %q", name, boot.ExtraLeaseCaller)
+			}
+			refusedWith(t, map[string]string{name: "extra test caller"}, name+" requires DISPATCH_TEST_HOOKS=1")
+		},
 		"DISPATCH_MERGE_WINDOW_REPOS":      TestMergeWindowRepositoriesSetting,
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": TestMergeWindowWorkerURLSetting,
 		"DISPATCH_CLOSE_PULL_REQUESTS":     TestTheCloseSettingIsOffUnlessOn,
@@ -548,6 +603,12 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if code := runSubcommand(context.Background(), []string{"census"}, envGetter(unreachable), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "census: connect") {
 				t.Errorf("census with an unreachable DATABASE_URL: exit %d, stderr %q, want a connect failure", code, stderr.String())
 			}
+		},
+		"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
+			connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_BUDGET")
+		},
+		"DISPATCH_CONNECTION_PROCESSES": func(t *testing.T) {
+			connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_PROCESSES")
 		},
 		"DISPATCH_AGENT_TOKEN": func(t *testing.T) {
 			refusedWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": ""}, "DISPATCH_AGENT_TOKEN required")
@@ -2228,6 +2289,21 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 		},
+		"DISPATCH_TEST_LEASE_INTERVAL": func(t *testing.T) {
+			const name = "DISPATCH_TEST_LEASE_INTERVAL"
+			if boot := resolveWith(t, nil); boot.LeaseInterval != 0 {
+				t.Errorf("%s unset: LeaseInterval = %v, want 0", name, boot.LeaseInterval)
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"})
+			if boot.LeaseInterval != 2*time.Second {
+				t.Errorf("%s: LeaseInterval = %v, want 2s", name, boot.LeaseInterval)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+					fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+			}
+			refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.MaintenanceSweepInterval != 0 {
 				t.Errorf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL unset: MaintenanceSweepInterval = %v, want 0 (api.MaintenanceSweepInterval's minute)", boot.MaintenanceSweepInterval)
@@ -2646,6 +2722,14 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// into a document that holds none, is TestAProcessCreatesAStagedElementOnlyWhenTold,
 			// whose two process boots run beside the package's other tests.
 		},
+	}
+	for _, row := range poolSizeFields {
+		cases[row.setting] = func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{row.setting: "89"})
+			if n := *row.field(&boot.PoolSizes); n == nil || *n != 89 {
+				t.Errorf("%s did not reach its pool size", row.setting)
+			}
+		}
 	}
 	for _, row := range settings {
 		test, ok := cases[row.Name]

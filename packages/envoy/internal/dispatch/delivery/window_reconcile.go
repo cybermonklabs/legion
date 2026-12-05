@@ -199,9 +199,10 @@ const (
 // Run runs the reconcile until ctx ends, as one woken loop (duty.RunWoken) on this goroutine and
 // the one lease connection leases reserves for it, so the complete passes and the refreshes share
 // one connection, one lease and one GraphQL pace (query, githubapp.GraphQLWait), and never run at
-// once. No attempt starts sooner than windowWakeGap after the last one began.
+// once. A nonzero interval sets both the complete-pass period and the minimum attempt gap.
+// Zero uses WindowReconcileInterval for the period and windowWakeGap for the gap.
 //
-//   - A complete Pass at start and every WindowReconcileInterval after, under duty.Exclusive with
+//   - A complete Pass at start and every interval after, under duty.Exclusive with
 //     that period, so one process serves each period. A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
 //     served it (duty.PeriodServed): the lease is shared with the refreshes, so a lease held
@@ -222,9 +223,13 @@ const (
 //     wake no process heard. A refresh that fails is not tried again on its own. An approval it did
 //     not read has its reviews unread until a complete pass reads it; another read waits for the
 //     next wake or pass.
-func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || len(r.repos) == 0 {
 		return
+	}
+	gap := interval
+	if interval == 0 {
+		interval, gap = WindowReconcileInterval, windowWakeGap
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -242,30 +247,30 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	due := time.Now()
 	var owed time.Time
 	retry := func() time.Time {
-		if again := time.Now().Add(duty.Jittered(windowWakeGap)); again.Before(due) {
+		if again := time.Now().Add(duty.Jittered(gap)); again.Before(due) {
 			return again
 		}
 		return due
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:   wake,
-		MinGap: windowWakeGap,
+		MinGap: gap,
 		Pass: func(ctx context.Context) time.Time {
 			if now := time.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(WindowReconcileInterval)
+					due = due.Add(interval)
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, interval, pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return due
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, interval); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}
@@ -316,6 +321,10 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
 	defer cancel()
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		return err
+	}
 	var errs []error
 	var cost windowPassCost
 	ends := func(err error) bool {
@@ -346,7 +355,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 				stopped = r.repos[i:]
 				break
 			}
-			if err := r.markApprovalsUnread(ctx, full); err != nil {
+			if err := r.markApprovalsUnread(ctx, started, full); err != nil {
 				errs = append(errs, fmt.Errorf("merge window approvals %s: %w", full, err))
 			}
 			continue
@@ -362,7 +371,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			}
 		}
 		if queueDue {
-			if _, err := r.readQueue(readCtx, repo, &cost); err != nil {
+			if _, ok, err := r.readQueue(readCtx, repo, &cost); !ok && err != nil {
 				errs = append(errs, fmt.Errorf("merge window queue %s: %w", full, err))
 				if ends(err) {
 					stopped = r.repos[i+1:]
@@ -379,7 +388,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		}
 	}
 	if len(stopped) > 0 {
-		if err := r.markApprovalsUnread(ctx, stopped...); err != nil {
+		if err := r.markApprovalsUnread(ctx, started, stopped...); err != nil {
 			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
 		}
 	}
@@ -393,20 +402,20 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 }
 
 // markApprovalsUnread marks unread the reviews of each open pull request of repos that holds an
-// approval no writers-only read has answered, after a refresh stopped before reading them. It
-// writes on a context of its own, as markReviewsUnread does, and leaves updated_at as it is: the
-// mark is no read of the pull request, and only an answered read clears it.
-func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...string) error {
+// approval no writers-only read has answered, after a refresh stopped before reading them.
+// Facts written since the refresh began stand. This mark leaves updated_at as it is: it is no
+// read of the pull request, and only an answered read clears it.
+func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, started time.Time, repos ...string) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := r.pool.Exec(writeCtx, `
 		update pull_request_window_facts f set unread = `+unreadEdit("$2", "$3")+`
-		where f.repo = any($1::text[]) and not ($4 = any(f.unread))
+		where f.repo = any($1::text[]) and not ($4 = any(f.unread)) and f.updated_at < $5
 			and exists (select from pull_request_reviews r
 				where r.repo = f.repo and r.number = f.number and r.state = 'APPROVED' and not r.write_access)
 			and not exists (select from pull_request_heads h
 				where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state <> 'open')`,
-		repos, windowNames(mergewindow.UnreadReviews), windowNames(), mergewindow.UnreadReviews)
+		repos, windowNames(mergewindow.UnreadReviews), windowNames(), mergewindow.UnreadReviews, started)
 	return err
 }
 
@@ -453,8 +462,8 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	queue, err := r.readQueue(ctx, repo, cost)
-	if err != nil {
+	queue, ok, err := r.readQueue(ctx, repo, cost)
+	if !ok {
 		return err
 	}
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
@@ -485,14 +494,20 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		full, queue.started, windowReplayHorizon); err != nil {
 		return err
 	}
+	return r.writeRepository(ctx, full, queue, required, prior)
+}
+
+func (r *WindowReconcile) writeRepository(ctx context.Context, full string, queue windowQueue, required []string, prior string) error {
 	// read_at is when the complete read began, the oldest moment a fact it wrote is as of. The
-	// base moves only if no push event moved it since the pass began.
-	_, err = r.pool.Exec(ctx, `
+	// base moves only if no push event moved it since the pass began. A later complete read
+	// may already have committed; in that case none of this read's values replace it.
+	_, err := r.pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, $2, $3, $4, $5)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 then excluded.base_sha else merge_window_repositories.base_sha end,
-			required_checks = excluded.required_checks, read_at = excluded.read_at`,
+			required_checks = excluded.required_checks, read_at = excluded.read_at
+		where merge_window_repositories.read_at < excluded.read_at`,
 		full, queue.branch, queue.base, required, queue.started, prior)
 	return err
 }
@@ -511,13 +526,13 @@ type windowGraphQLError struct {
 // returns beside the data refuses the whole read unless it names one pull request's part of it
 // (acceptWindowErrors).
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
-	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
-	if err != nil {
-		return time.Time{}, err
-	}
 	started, err := r.windowClock(ctx)
 	if err != nil {
 		return time.Time{}, err
+	}
+	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
+	if err != nil {
+		return started, err
 	}
 	begin := r.now()
 	body, status, header, err := r.github.GraphQL(ctx, token, query, vars)
@@ -890,26 +905,26 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 			answered, err = repo.spelledAs(data.Repository.NameWithOwner)
 		}
 		if err != nil {
-			return errors.Join(err, r.markReviewsUnread(ctx, repo, numbers[start:]...))
+			return errors.Join(err, r.markReviewsUnread(ctx, repo, started, numbers[start:]...))
 		}
 		for i, number := range batch {
 			left := numbers[start+i:]
 			pull := data.Repository.Pulls["p"+strconv.Itoa(i)]
 			if pull == nil {
 				if err := r.markUnread(ctx, repo, number, started, mergewindow.UnreadState, mergewindow.UnreadReviews); err != nil {
-					return errors.Join(err, r.markReviewsUnread(ctx, repo, left...))
+					return errors.Join(err, r.markReviewsUnread(ctx, repo, started, left...))
 				}
 				continue
 			}
 			if pull.Number != number {
-				return errors.Join(fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number), r.markReviewsUnread(ctx, repo, left...))
+				return errors.Join(fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number), r.markReviewsUnread(ctx, repo, started, left...))
 			}
 			wrote, err := r.readPull(ctx, answered, *pull, started, cost)
 			if err != nil {
 				if wrote {
 					left = left[1:]
 				}
-				return errors.Join(err, r.markReviewsUnread(ctx, repo, left...))
+				return errors.Join(err, r.markReviewsUnread(ctx, repo, started, left...))
 			}
 		}
 	}
@@ -918,20 +933,18 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 
 // markReviewsUnread marks the reviews of numbers unread after a read of them failed, as
 // readQueue's failure write marks the queue: on a context of its own, so a read cut short by its
-// deadline still marks its pull requests, and over whatever an event wrote since the read began,
-// since no other read of the reviews runs while this one holds the lease and no event clears them
-// from unread. The opinions Dispatch holds stay as they are; the next writers-only read that
-// answers clears the mark.
-func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo, numbers ...int) error {
-	if len(numbers) == 0 {
+// deadline can still mark facts that predate the read. A later write to a fact stands. The
+// opinions Dispatch holds stay as they are; the next writers-only read that answers clears the mark.
+func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo, started time.Time, numbers ...int) error {
+	if started.IsZero() || len(numbers) == 0 {
 		return nil
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	_, err := r.pool.Exec(writeCtx, `
 		update pull_request_window_facts set unread = `+unreadEdit("$3", "$4")+`
-		where repo = $1 and number = any($2::integer[]) and not (unread && $3::text[])`,
-		repo.full, numbers, windowNames(mergewindow.UnreadReviews), windowNames())
+		where repo = $1 and number = any($2::integer[]) and not (unread && $3::text[]) and updated_at < $5`,
+		repo.full, numbers, windowNames(mergewindow.UnreadReviews), windowNames(), started)
 	return err
 }
 
@@ -965,7 +978,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		}
 		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
 			map[string]any{"owner": repo.owner, "name": repo.name, "number": p.Number, "cursor": *cursor}, &data, cost); err != nil {
-			return false, errors.Join(err, r.markReviewsUnread(ctx, repo, p.Number))
+			return false, errors.Join(err, r.markReviewsUnread(ctx, repo, started, p.Number))
 		}
 		if data.Repository == nil || data.Repository.Pull == nil {
 			return false, r.markUnread(ctx, repo, p.Number, started, mergewindow.UnreadReviews)
@@ -1210,6 +1223,14 @@ const lockParkableLinkReads = `
 	from (select distinct ` + headLinkReadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
+// lockParkableLinkReadsOf takes, for the rest of tx, the link read's lock of each pull request of
+// repo that numbers names, in lock-key order (lockParkableLinkReads). A head write of any of them
+// (UpsertPullRequestHead) holds its lock to its commit. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
+	return store.ExecLockWait(ctx, tx, lockParkableLinkReads, repo, numbers)
+}
+
 // The park takes the same transaction advisory lock as the head writer, in lock-key order
 // for all candidates before locking any owed row. A fresh snapshot then sees any head writes
 // that committed first. If the park commits first, the head writer can see the parked entry.
@@ -1230,7 +1251,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 		return err
 	}
 	if len(numbers) > 0 {
-		if _, err := tx.Exec(ctx, lockParkableLinkReads, repo.full, numbers); err != nil {
+		if err := lockParkableLinkReadsOf(ctx, tx, repo.full, numbers); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `

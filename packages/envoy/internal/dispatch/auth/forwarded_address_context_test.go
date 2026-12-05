@@ -61,7 +61,7 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 	}{
 		{"the access log's address", func(t *testing.T) any {
 			before := len(logtest.JSONLines(t, logged.String()))
-			accesslog.HandlerFunc("/api/v1/whoami", func(http.ResponseWriter, *http.Request) {})(httptest.NewRecorder(), resolved(t, "/api/v1/whoami"))
+			accesslog.HandlerFunc("/api/v1/whoami", func(http.ResponseWriter, *http.Request) {}, nil)(httptest.NewRecorder(), resolved(t, "/api/v1/whoami"))
 			return loggedAddress(t, before, accesslog.Message)
 		}},
 		{"the previous-token line's address", func(t *testing.T) any {

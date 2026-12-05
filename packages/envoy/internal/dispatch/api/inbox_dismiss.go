@@ -134,6 +134,17 @@ const inboxDismissLockAgentRoots = `
 	order by id
 	for update`
 
+// lockInboxAgentRoots takes roots, the roots of the Agent threads a dismissal or a marks request
+// writes for, in tx (inboxDismissLockAgentRoots), a wait that lifts only the session's default
+// statement_timeout and so keeps the Inbox transaction's own bound (boundInboxStatements,
+// store.ExecLockWait): a session's reply ahead holds its root through its whole transaction.
+func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
+	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentRoots, roots); err != nil {
+		return fmt.Errorf("lock the agent threads' roots: %w", err)
+	}
+	return nil
+}
+
 // inboxDismissCheckAgentRoots answers which of the Agent threads a dismissal read it may still
 // write a mark for. It runs as a statement of its own, after the root lock above has been given
 // and before the first write, so its snapshot holds every reply that committed while this
@@ -253,6 +264,17 @@ const (
 	where login = $1 and message_id = any($2::uuid[])
 	returning message_id::text`
 )
+
+// lockInboxAgentThreads takes login's dismissal rows of the Agent threads of roots in tx
+// (inboxDismissLockAgentThreads), a wait that keeps the Inbox transaction's own bound as
+// lockInboxAgentRoots does: another dismissal or restore of the caller's ahead holds them through
+// its whole transaction.
+func lockInboxAgentThreads(ctx context.Context, tx pgx.Tx, login string, roots []string) error {
+	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentThreads, login, roots); err != nil {
+		return fmt.Errorf("lock the caller's agent threads: %w", err)
+	}
+	return nil
+}
 
 // inboxDismissRequest is the body: either the row ids to change, with what the page drew in each
 // of them (seen_replies), or the list's own narrowing (inboxThreadFilters, api/inbox_read.go,
@@ -714,8 +736,8 @@ func (s *server) dismissInboxThreadsIn(
 		// trigger of 20261105093507, so whichever of the two runs first the thread ends in the
 		// Inbox, and a `for update` held over the rest of the transaction would stop that
 		// thread's replies for nothing.
-		if _, err := tx.Exec(ctx, inboxDismissLockAgentRoots, read.agentRoots); err != nil {
-			return 0, nil, fmt.Errorf("lock the agent threads' roots: %w", err)
+		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
+			return 0, nil, err
 		}
 		// Which of those roots the dismissal may still write, read once the lock has been given
 		// and before the first write (inboxDismissCheckAgentRoots). The roots it does not answer
@@ -880,8 +902,8 @@ func (read *inboxReadThreads) keepAgentRoots(keep map[string]struct{}) {
 func (s *server) dismissInboxAgentThreads(
 	ctx context.Context, tx pgx.Tx, login string, plan inboxDismissPlan, read inboxReadThreads,
 ) ([]string, int, error) {
-	if _, err := tx.Exec(ctx, inboxDismissLockAgentThreads, login, read.agentRoots); err != nil {
-		return nil, 0, fmt.Errorf("lock the caller's agent threads: %w", err)
+	if err := lockInboxAgentThreads(ctx, tx, login, read.agentRoots); err != nil {
+		return nil, 0, err
 	}
 	args := inboxMarkArgs(login, plan.writeMark(), read.agentRoots)
 	rows, err := tx.Query(ctx, plan.markAgentThreads, args...)

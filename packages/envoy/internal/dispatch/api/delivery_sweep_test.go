@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -16,9 +17,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -536,8 +540,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	}
 }
 
-// The maintenance loop's pass is what runs the sweep: started as cmd/dispatch starts it, with the
-// server's resume, it sends what a dead process owed without anybody asking.
+// The delivery resume loop sends what a dead process owed without anybody asking.
 func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -567,19 +570,19 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+		runDeliveryResumeOn(ctx, ticks, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
 	}()
 	// The loop's first pass is one interval after its start, on the clock the test moves.
 	first := start.Add(MaintenanceSweepInterval)
-	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+	ticks.AwaitArmedAt(t, "the delivery resume loop's first tick", first)
 	ticks.Set(first)
-	testwait.Until(t, "the maintenance loop's send of the owed attempt (the keys the listener was sent)", func() ([]string, bool) {
+	testwait.Until(t, "the delivery resume loop's send of the owed attempt (the keys the listener was sent)", func() ([]string, bool) {
 		keys := keysOf(sends)
 		return keys, len(keys) > 0
 	})
 	stop()
-	testwait.Receive(t, "the maintenance loop's return once its context ended", done)
-	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.wait)
+	testwait.Receive(t, "the delivery resume loop's return once its context ended", done)
+	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the delivery resume loop stopped", served.detached.wait)
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
 		t.Fatalf("the loop sent %v, want the owed attempt of %s", keys, id)
 	}
@@ -1032,5 +1035,392 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	}
 	if failed := rig.count(`select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'failed'`, gone); failed != 1 {
 		t.Fatalf("%d attempts of the stranded mention are failed, want its one", failed)
+	}
+}
+
+// startResumeSweep runs exactly one pass under the actual lease, beginning at the next fake tick.
+func startResumeSweep(t *testing.T, ticks *clocktest.Fake, interval time.Duration, leases duty.Leases, resume func(context.Context) error) <-chan error {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "the single resume pass to release its lease", finished)
+	})
+	answer := make(chan error, 1)
+	first := ticks.Now().Add(interval)
+	go func() {
+		defer close(finished)
+		var err error
+		runDeliveryResumeOn(ctx, ticks, interval, leases, func(ctx context.Context) error {
+			defer stop()
+			err = resume(ctx)
+			return err
+		})
+		answer <- err
+	}()
+	ticks.AwaitArmedAt(t, "the resume loop's first tick", first)
+	ticks.Set(first)
+	return answer
+}
+
+func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
+	t.Parallel()
+	listener, _, started, release := stallingSweepListener(t)
+	defer release()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clocktest.Held(),
+	})
+	rig := sweepRig{t: t, database: database}
+	issue := createTestIssue(t, handler, "RESUME", "Stalled delivery")
+	rig.strandMessages(issue, broadcastDeliveryWorkers+1, "5 minutes")
+	ticks := clocktest.New(time.Now())
+	deliveryDone := startResumeSweep(t, ticks, MaintenanceSweepInterval, sweepLeases(t, database), served.resumeOwedDeliveries)
+	for range broadcastDeliveryWorkers {
+		testwait.Receive(t, "each resume worker's send to stall", started)
+	}
+
+	ctx := context.Background()
+	held, err := duty.LeaseHeld(ctx, database.Pool, DeliveryResumeLease)
+	if err != nil || !held {
+		t.Fatalf("delivery-resume is held during the send = %t, %v; want true", held, err)
+	}
+	second := storetest.SecondProcess(t, database)
+	maintenanceLeases := sweepLeases(t, second)
+	ticks.Advance(time.Second) // Give the second runner a different ticker phase.
+	next := ticks.Now().Add(MaintenanceSweepInterval)
+	runSweep(t, func(ctx context.Context) {
+		runMaintenanceSweepOn(ctx, ticks, second.Pool, MaintenanceSweepInterval, maintenanceLeases)
+	})
+	for range 2 {
+		rig.exec(seedExpiredSweepKeys, 1)
+		ticks.AwaitArmedAt(t, "the other runner's maintenance tick", next)
+		ticks.Set(next)
+		testwait.Until(t, "maintenance to delete the key while the resume's send is held", func() (int, bool) {
+			left := rig.count(`select count(*) from request_keys where idempotency_key = 'sweep-1'`)
+			return left, left == 0
+		})
+		next = next.Add(MaintenanceSweepInterval)
+	}
+	release()
+	if err := testwait.Receive(t, "the delivery resume to finish", deliveryDone); err != nil {
+		t.Fatal(err)
+	}
+	if left := rig.count(`select count(*) from message_deliveries where state = 'pending'`); left != 1 {
+		t.Errorf("pending attempts after the stalled pass crosses its cutoff: %d, want the unstarted attempt", left)
+	}
+}
+
+type resumeSweepTraceKey struct{}
+
+func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, after       string
+		mentions, settled int
+	}{
+		{name: "before a read", after: "from message_deliveries d"},
+		{name: "inside a settle round", after: "commit", mentions: 100, settled: 40},
+		{name: "between settle rounds", after: "commit", mentions: 101, settled: 100},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ticks := clocktest.New(time.Now())
+			var crossed bool
+			var seen int
+			var late []string
+			trace := &sweepQueryTrace{
+				match: func(ctx context.Context, sql string) bool {
+					return ctx.Value(resumeSweepTraceKey{}) == true && sql != "rollback"
+				},
+				start: func(sql string) {
+					if crossed {
+						late = append(late, sql)
+					}
+				},
+				end: func(sql string, data pgx.TraceQueryEndData) {
+					matched := sql == test.after || (test.settled == 0 && strings.Contains(sql, test.after))
+					if !crossed && data.Err == nil && matched {
+						seen++
+						if seen == max(1, test.settled) {
+							crossed = true
+							ticks.Advance(MaintenanceSweepInterval)
+						}
+					}
+				},
+			}
+			listener, sends := newBroadcastListener(t, agentSessions)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.URL, clock: clocktest.Held(), tracer: trace,
+			})
+			rig := sweepRig{t: t, database: database}
+			issue := createTestIssue(t, handler, "CUT", "Resume cutoff")
+			if test.mentions > 0 {
+				rig.strandMentions(issue, test.mentions, "10 minutes", false)
+			}
+			rig.strandMessages(issue, 1, "5 minutes")
+			done := startResumeSweep(t, ticks, MaintenanceSweepInterval, sweepLeases(t, database), func(ctx context.Context) error {
+				// Exclude statements made by the lease and other background work.
+				return served.resumeOwedDeliveries(context.WithValue(ctx, resumeSweepTraceKey{}, true))
+			})
+			if err := testwait.Receive(t, "the pass to leave the remaining attempts owed", done); err != nil {
+				t.Fatal(err)
+			}
+			if !crossed || len(late) != 0 {
+				t.Errorf("cutoff crossed=%t; %d statements started after it", crossed, len(late))
+				if len(late) != 0 {
+					t.Logf("first late statement: %s", late[0])
+				}
+			}
+			if pending := rig.count(`select count(*) from comment_deliveries where state = 'pending'`); pending != test.mentions-test.settled {
+				t.Errorf("pending mention attempts: %d, want %d", pending, test.mentions-test.settled)
+			}
+			if keys := keysOf(sends); len(keys) != 0 {
+				t.Errorf("listener received %v, want no sends", keys)
+			}
+		})
+	}
+	t.Run("in the feed loop", func(t *testing.T) {
+		t.Parallel()
+		listener, sends, started, release := stallingSweepListener(t)
+		defer release()
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+			envoyURL: listener.URL, clock: clocktest.Held(),
+		})
+		rig := sweepRig{t: t, database: database}
+		issue := createTestIssue(t, handler, "FEED", "Delivery workers at the cutoff")
+		rig.strandMessages(issue, 100, "5 minutes")
+		rig.strandKeyedSends(issue, 100, "5 minutes")
+		rig.strandMentions(issue, 100, "5 minutes", true)
+		ticks := clocktest.New(time.Now())
+		done := startResumeSweep(t, ticks, MaintenanceSweepInterval, sweepLeases(t, database), served.resumeOwedDeliveries)
+		for range broadcastDeliveryWorkers {
+			testwait.Receive(t, "each worker to be busy with an owed send", started)
+		}
+		ticks.Advance(MaintenanceSweepInterval)
+		release()
+		if err := testwait.Receive(t, "the pass to finish its started sends", done); err != nil {
+			t.Fatal(err)
+		}
+		if keys := keysOf(sends); len(keys) != broadcastDeliveryWorkers {
+			t.Errorf("listener received %d sends, want %d", len(keys), broadcastDeliveryWorkers)
+		}
+	})
+}
+
+// settlementLockTrace lets the owner lock run under lock_timeout alone and records its result.
+type settlementLockTrace struct {
+	t      *testing.T
+	wall   clock.Clock
+	result chan error
+}
+
+func (*settlementLockTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*settlementLockTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	queries := data.Batch.QueuedQueries
+	if sweepCutoffFrom(ctx).clock != tr.wall || len(queries) != 1 || queries[0].SQL != store.OwnerLockStatement {
+		return ctx
+	}
+	// settlementBatch sends one statement at a time and sets both bounds before each.
+	// Turn off statement_timeout after that setup so it cannot beat lock_timeout.
+	// The next statement gets a fresh bound, or rollback clears the local setting.
+	if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		tr.t.Errorf("isolate the owner lock's timeout: %v", err)
+	}
+	return ctx
+}
+
+func (tr *settlementLockTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if sweepCutoffFrom(ctx).clock == tr.wall && data.SQL == store.OwnerLockStatement {
+		select {
+		case tr.result <- data.Err:
+		default:
+			tr.t.Error("the cutoff pass returned more than one owner-lock result")
+		}
+	}
+}
+
+func (*settlementLockTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T) {
+	t.Parallel()
+	for _, superseded := range []bool{false, true} {
+		name := "undeliverable"
+		if superseded {
+			name = "superseded"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wall := clock.Real()
+			lockResult := make(chan error, 1)
+			trace := &settlementLockTrace{t: t, wall: wall, result: lockResult}
+			listener, _ := newBroadcastListener(t, agentSessions)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.URL, clock: clocktest.Held(), tracer: trace,
+			})
+			rig := sweepRig{t: t, database: database}
+			issue := createTestIssue(t, handler, "LOCK", "Owner held at the cutoff")
+			id := rig.strandMentions(issue, 1, "10 minutes", superseded)[0]
+			if superseded {
+				rig.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+					values ($1, 'session:s1', 2, 'steer', 's1', 'sent')`, id)
+			}
+			ctx := context.Background()
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+				t.Fatal(err)
+			}
+			ticks := clocktest.New(time.Now())
+			leases := sweepLeases(t, database)
+			var cutoff sweepCutoff
+			done := startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, func(ctx context.Context) error {
+				// Drive a real PostgreSQL timeout without advancing the loop's fake client
+				// deadline. The outer timeout only guards a missing server timeout.
+				ctx, stop := context.WithTimeout(ctx, 5*time.Second)
+				defer stop()
+				cutoff = sweepCutoff{clock: wall, at: wall.Now().Add(time.Second)}
+				return served.resumeOwedDeliveries(context.WithValue(ctx, sweepCutoffKey{}, cutoff))
+			})
+			if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the resume's settlement", done); early {
+				t.Fatalf("pass returned while the owner lock was held: %v", err)
+			}
+			if err := testwait.Receive(t, "the interrupted settlement to roll back", done); err != nil {
+				t.Fatal(err)
+			}
+			var pgErr *pgconn.PgError
+			// The pass has returned, so the tracer must already have seen the lock's reply.
+			select {
+			case err = <-lockResult:
+			default:
+				t.Fatal("pgx did not trace Postgres' answer to the blocked owner lock")
+			}
+			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Message, "due to lock timeout") {
+				t.Fatalf("the owner lock returned %v, want Postgres lock_timeout (55P03)", err)
+			}
+			if err := wall.Sleep(ctx, cutoff.at.Sub(wall.Now())); err != nil {
+				t.Fatal(err)
+			}
+			if pending := rig.count(`select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = 'pending'`, id); pending != 1 {
+				t.Fatalf("pending attempts after the cutoff: %d, want 1", pending)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			done = startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+			if err := testwait.Receive(t, "the next pass to settle the attempt", done); err != nil {
+				t.Fatal(err)
+			}
+			if failed := rig.count(`select count(*) from comment_deliveries where comment_id = $1 and attempt = 1 and state = 'failed'`, id); failed != 1 {
+				t.Errorf("failed attempts after the next pass: %d, want 1", failed)
+			}
+		})
+	}
+}
+
+// stallingSweepListener signals that a worker has reached its send, and records a successful
+// receipt only when the test releases it.
+func stallingSweepListener(t *testing.T) (*httptest.Server, *broadcastListener, <-chan struct{}, func()) {
+	t.Helper()
+	release, letGo := heldUntilReleased(t)
+	started := make(chan struct{}, broadcastDeliveryWorkers)
+	listener, sends := newBroadcastListener(t, agentSessions, func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		return false
+	})
+	return listener, sends, started, letGo
+}
+
+func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T) {
+	t.Parallel()
+	listener, sends, started, release := stallingSweepListener(t)
+	defer release()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clocktest.Held(),
+	})
+	rig := sweepRig{t: t, database: database}
+	issue := createTestIssue(t, handler, "SEND", "Started send survives the cutoff")
+	rig.strandMessages(issue, broadcastDeliveryWorkers+1, "5 minutes")
+	ticks := clocktest.New(time.Now())
+	done := startResumeSweep(t, ticks, MaintenanceSweepInterval, sweepLeases(t, database), served.resumeOwedDeliveries)
+	for range broadcastDeliveryWorkers {
+		testwait.Receive(t, "the listener to receive each worker's send before the cutoff", started)
+	}
+	ticks.Advance(MaintenanceSweepInterval)
+	if held, err := duty.LeaseHeld(context.Background(), database.Pool, DeliveryResumeLease); err != nil || !held {
+		t.Fatalf("resume lease while the send is still stalled after the cutoff = %t, %v; want true", held, err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the pass returned %v before the send answered", err)
+	default:
+	}
+	release()
+	if err := testwait.Receive(t, "the pass to return once the send settles", done); err != nil {
+		t.Fatal(err)
+	}
+	if keys := keysOf(sends); len(keys) != broadcastDeliveryWorkers {
+		t.Errorf("listener receipt keys: %v, want one for each of the %d sends started before cutoff", keys, broadcastDeliveryWorkers)
+	}
+	if sent := rig.count(`select count(*) from message_deliveries where attempt = 1 and state = 'sent'`); sent != broadcastDeliveryWorkers {
+		t.Errorf("the pass returned with %d sent attempts, want %d", sent, broadcastDeliveryWorkers)
+	}
+}
+
+func TestOwedDeliveriesAStoppedResumePassLeavesAreSentOnceByTheNext(t *testing.T) {
+	t.Parallel()
+	listener, sends, started, release := stallingSweepListener(t)
+	defer release()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clocktest.Held(),
+	})
+	rig := sweepRig{t: t, database: database}
+	issue := createTestIssue(t, handler, "OWED", "The next pass sends what is left")
+	ids := rig.strandMessages(issue, 12, "5 minutes")
+	ticks := clocktest.New(time.Now())
+	leases := sweepLeases(t, database)
+	done := startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+	for range broadcastDeliveryWorkers {
+		testwait.Receive(t, "the first pass to hand out one send per worker", started)
+	}
+	ticks.Advance(MaintenanceSweepInterval)
+	release()
+	if err := testwait.Receive(t, "the first pass to finish", done); err != nil {
+		t.Fatal(err)
+	}
+	if left := rig.count(`select count(*) from message_deliveries where state = 'pending'`); left != len(ids)-broadcastDeliveryWorkers {
+		t.Errorf("pending attempts after the first pass: %d, want %d", left, len(ids)-broadcastDeliveryWorkers)
+	}
+	done = startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+	if err := testwait.Receive(t, "the next pass to send what is left", done); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, len(ids))
+	for i, id := range ids {
+		want[i] = id + ":steer"
+	}
+	slices.Sort(want)
+	if keys := keysOf(sends); !slices.Equal(keys, want) {
+		t.Errorf("listener receipt keys: %v, want each key once: %v", keys, want)
+	}
+	if sent := rig.count(`select count(*) from message_deliveries where attempt = 1 and state = 'sent'`); sent != len(ids) {
+		t.Errorf("original attempts in state sent: %d, want %d", sent, len(ids))
+	}
+	if total := rig.count(`select count(*) from message_deliveries`); total != len(ids) {
+		t.Errorf("attempt rows across both passes: %d, want %d", total, len(ids))
 	}
 }

@@ -1048,7 +1048,7 @@ func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 	wake := hub.Wake(MergeWindowRefreshChannel)
 	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
 	go func() { defer close(listenerDone); hub.Run(ctx) }()
-	go func() { defer close(runnerDone); r.Run(ctx, lease, wake) }()
+	go func() { defer close(runnerDone); r.Run(ctx, lease, wake, 0) }()
 	t.Cleanup(func() { cancel(); <-runnerDone; <-listenerDone })
 	readAt := func() (time.Time, bool) {
 		read, err := ReadWindow(ctx, r.pool, "acme/widgets")

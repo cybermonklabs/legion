@@ -744,7 +744,7 @@ func TestAFailedPassAsksForAnotherARetryOn(t *testing.T) {
 	}
 
 	asked := time.Now()
-	due := runPass(t.Context(), run.deps, run.sched, &duty.Backoff{First: horizonRetry, Max: PassRetry}, clock.Real())
+	due := runPass(t.Context(), run.deps, run.sched, PassRetry, &duty.Backoff{First: horizonRetry, Max: PassRetry}, clock.Real())
 	answered := time.Now()
 	if due.Before(asked.Add(PassRetry)) || due.After(answered.Add(PassRetry)) {
 		t.Errorf("the loop's pass over a table that refuses every write asks for its next %s after it was asked for, want PassRetry (%s) after it answered",
@@ -834,7 +834,7 @@ func TestAPassBelowAnOpenWriteWaitsForNothingAndAsksForAnotherSoon(t *testing.T)
 	for i, want := range []time.Duration{horizonRetry, 2 * horizonRetry} {
 		within, cancel := bounded()
 		asked := time.Now()
-		due := runPass(within, run.deps, run.sched, retry, clock.Real())
+		due := runPass(within, run.deps, run.sched, PassRetry, retry, clock.Real())
 		answered := time.Now()
 		cancel()
 		waits = append(waits, due.Sub(answered))

@@ -178,7 +178,7 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	resumed := make(chan struct{})
 	go func() {
 		defer close(resumed)
-		service.RunSettlementResumption(resumption, leases)
+		service.RunSettlementResumption(resumption, leases, 0)
 	}()
 	t.Cleanup(func() {
 		stop()

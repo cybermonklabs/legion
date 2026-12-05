@@ -166,8 +166,8 @@ func (s *Store) fillPriorityMembersBatch(ctx context.Context, batchSize int) (in
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := tx.Exec(ctx, lockPriorityMembersQuery); err != nil {
-		return 0, false, fmt.Errorf("take the priority_members lock: %w", err)
+	if err := lockPriorityMembers(ctx, tx); err != nil {
+		return 0, false, err
 	}
 	var cursor string
 	var done bool
@@ -211,4 +211,15 @@ func (s *Store) fillPriorityMembersBatch(ctx context.Context, batchSize int) (in
 		return 0, false, fmt.Errorf("commit a priority_members fill batch: %w", err)
 	}
 	return int64(len(keys)), finished, nil
+}
+
+// lockPriorityMembers takes the priority_members lock (lockPriorityMembersQuery) in tx, a wait
+// that lifts only the session's default statement_timeout and keeps any bound the transaction set
+// of its own (ExecLockWait): the priority_members triggers' recompute, at the commit of a writer
+// of a source row, and another fill batch hold it through their whole transaction.
+func lockPriorityMembers(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, lockPriorityMembersQuery); err != nil {
+		return fmt.Errorf("take the priority_members lock: %w", err)
+	}
+	return nil
 }
