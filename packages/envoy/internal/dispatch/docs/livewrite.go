@@ -72,9 +72,9 @@ type liveWrite struct {
 	issueRoom bool
 	// followsUnsettled is whether opening the write took over a settlement of the document that an
 	// earlier write had armed and that had not run yet (openLiveWrite, takeOverSettlementLocked):
-	// the write is one of a run of writes inside the settle delay. Such a write publishes into the
-	// room it loads where no room holds the document (publishLiveWrite), so the run's next write
-	// forks that room rather than the stored history.
+	// the write is one of a run of writes inside the settle delay. Such a write to an issue room
+	// publishes into the room it loads where no room holds the document (publishLiveWrite,
+	// publishLoadsRoom), so the run's next write forks that room rather than the stored history.
 	followsUnsettled bool
 	// clientID authors every item the transaction writes, on fork: the document as the
 	// transaction's one read of it found it, with the transaction's updates applied (forkLive). A
@@ -787,17 +787,17 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 // a second copy of the document for as long as the write runs, and the write's publish loads none
 // either, which would hold the document with no reader in it (publishLiveWrite, audit finding 11):
 // the publish arms the document's settlement instead (scheduleSettle), and the room loads when that
-// settlement's warm-up runs (settlement.take), when a browser opens the document, or at the publish
-// of the next write of a run of writes that keeps putting that settlement off (publishLoadsRoom),
-// from the store, which after the commit holds the write. A browser's room load takes no lock the
-// write holds (onLoadDocument), so a room can load while this reads the store: a room found once
-// the read is done, and not behind head, is forked from instead (warmFork), and the copy read from
-// the store is dropped undecoded, so the document is never held both in a room and in a fork read
-// from the store. A room that loads after that and before the publish meets the write at its
-// publish, which publishes into a room this process holds, resident or still loading (roomHeld). A
-// comment's anchor on a closed issue keeps the store's copy whatever room it finds
-// (closedIssueCommentMark), as readFork sent it here for: a warm fork would make it store the
-// room's own updates, which the gate refuses on a closed issue.
+// settlement's warm-up runs (settlement.take), when a browser opens the document, or, in an issue
+// room, at the publish of the next write of a run of writes that keeps putting that settlement off
+// (publishLoadsRoom), from the store, which after the commit holds the write. A browser's room
+// load takes no lock the write holds (onLoadDocument), so a room can load while this reads the
+// store: a room found once the read is done, and not behind head, is forked from instead
+// (warmFork), and the copy read from the store is dropped undecoded, so the document is never
+// held both in a room and in a fork read from the store. A room that loads after that and before
+// the publish meets the write at its publish, which publishes into a room this process holds,
+// resident or still loading (roomHeld). A comment's anchor on a closed issue keeps the store's
+// copy whatever room it finds (closedIssueCommentMark), as readFork sent it here for: a warm fork
+// would make it store the room's own updates, which the gate refuses on a closed issue.
 //
 // What an upload's version takes out (uploadCapture) is what this read held: the stored updates
 // through the head it loaded (forkHold), and no in-flight credit (forkSeq 0), since a credit no
@@ -1174,10 +1174,18 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 // loads the room, and the run's next write forks it (warmFork). The run's first write loads none
 // (audit finding 11), and marks the state so the next write of the run does. A write of a closed
 // issue's document loads none either: a comment's anchor there forks the store whatever room it
-// finds (closedIssueCommentMark), and the settlement loads the room it saves. Its caller holds the
+// finds (closedIssueCommentMark), and the settlement loads the room it saves.
+//
+// Only a write to an issue room loads it (liveWrite.issueRoom). A document that is its own room
+// is the one an upload past the decode cap rebuilds, and only while no process holds a room of
+// it (rebuildUpload): a room this process loaded for a run, with no browser in it, would refuse
+// that upload as open here until the idle sweep evicts it
+// (TestAnUploadPastTheDecodeCapRebuildsTheDocument, whose comment's mark and margin record are
+// two writes of such a run). An upload to an issue room keeps the decode cap's refusal
+// (recordLiveOperation), so the room a run loads there holds off no rebuild. Its caller holds the
 // write's slot, under which openLiveWrite read the mark.
 func (s *Service) publishLoadsRoom(write *liveWrite) bool {
-	loads := write.followsUnsettled && !write.ownerClosed
+	loads := write.followsUnsettled && !write.ownerClosed && write.issueRoom
 	state := write.state
 	state.mu.Lock()
 	state.coldPublished = !loads

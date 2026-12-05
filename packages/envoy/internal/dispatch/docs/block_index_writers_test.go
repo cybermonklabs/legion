@@ -593,7 +593,7 @@ var indexPasses = map[string]string{
 	// run's change of the comment is named (changed_by_run), as an edit of an ask's words names
 	// the ask's. Neither reads a row of either side to decide what the other says.
 	"api/comment_actions.go#editCommentAs": "the edit request's own body, the comment's row it locked and the comment's own event",
-	"api/asks.go#editAsk":                  "the edit request's own body, the ask's row it locked and the ask's own event",
+	"api/asks.go#rewordAsk":                "the edit request's own body, the ask's row it locked and the ask's own event",
 	// A comment's anchor block (T17b of the issue-tree plan): the anchored_in its
 	// comments.anchor's block_id projects, kept by each write that moves the anchor's block or its
 	// orphan flag. An accept, a reject or a delete that finds a suggestion's mark gone writes the
@@ -698,6 +698,14 @@ var indexPasses = map[string]string{
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
+	// A file or an image at a role's slug converted into that role's document, or on a converted
+	// issue a document a release before left there with no role: on a converted issue the
+	// document's node, written a query node of the role's query with its part_of the issue, from
+	// the row its upload converts and the query its caller names, and on either kind of issue the
+	// retraction of each value of a file's bytes its node states, which it reads off the store only
+	// to retract it, caused by the event its caller appends. It mends neither side of a projection
+	// from the other.
+	"docs/new_document.go#QueueConvertedDocument": "the row the upload converts, the role's query its caller names, the values of a file's bytes the store holds at its node, and the event its caller appends",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
 	// constraint - written with their tuples and their author in one store write (graphstore.Write)
 	// from the request alone: they have no projection row, so there is no side of one to read. It

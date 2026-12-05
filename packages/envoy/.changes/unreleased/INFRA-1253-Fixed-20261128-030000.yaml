@@ -1,13 +1,17 @@
 kind: Fixed
 body: |-
-  A run of writes to a document that no browser has open, and that this server process holds no
-  room for (an agent's edits one after another, or comments anchored in its text one after
-  another), no longer reads and decodes the document's whole stored history on every write. The
-  run's second write now loads the document's room, and the writes after it are made on that room,
-  so a write's cost no longer grows with the writes before it. Before, the room loaded only when
-  the document's settlement ran, which every write of the run put off again. On a spec of 1,393
+  A run of writes to a document of a converted issue, which is edited in its issue's room, no
+  longer reads and decodes the room's whole stored history on every write, where no browser has
+  the document open and this server process holds no room for it (an agent's edits one after
+  another, or comments anchored in its text one after another). The run's second write now loads
+  the issue's room, and the writes after it are made on that room, so a write's cost no longer
+  grows with the writes before it. Before, the room loaded only when the document's settlement
+  ran, which every write of the run put off again. On the spec of a converted issue, with 1,393
   requirements, the mark of each of comments 2,201 to 2,400 took 512 ms that way, against 45 ms on
-  the room. A single write still loads no room.
+  the room. A single write still loads no room. A document that is its own room still reads its
+  stored history on each write of a run: an upload's rebuild of such a document is refused while
+  this process holds its room, so a room loaded for the run would refuse that upload for as long
+  as it stays loaded.
 time: 2026-11-28T03:00:00Z
 custom:
     Issue: INFRA-1253
