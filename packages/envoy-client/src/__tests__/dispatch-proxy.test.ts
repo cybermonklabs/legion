@@ -2403,6 +2403,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   artifactAsk: "ask",
   editAsk: "edit-ask",
   resolveAsk: "resolve-ask",
+  answerAsk: "answer",
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",

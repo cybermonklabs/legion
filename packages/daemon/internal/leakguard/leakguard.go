@@ -164,6 +164,13 @@ type Options struct {
 	// it with a stand-in of its own: no shipped binary sets it, and cmd/legion's test binary sets
 	// the value it passes from LEGION_CMD_TEST_CURL (its TestMain).
 	Curl string
+	// BeforeCurl runs at CurlGet's request boundary, after its local checks and before curl
+	// starts. path is the REST path without its leading slash. An error refuses the read
+	// without starting curl or calling finish. Otherwise, a non-nil finish runs once with the
+	// actual output and process error, even after cancellation. A response with Exit -1 means
+	// curl never started; Status 0 means it printed no HTTP answer. A hook can reserve before
+	// the request and finish or refund that reservation afterward. Nil changes nothing.
+	BeforeCurl func(ctx context.Context, path string) (finish func(CurlResponse, error), err error)
 	// Stderr receives Guard.Push's diagnostics about a fork parent it could not read or a
 	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
 	Stderr io.Writer
