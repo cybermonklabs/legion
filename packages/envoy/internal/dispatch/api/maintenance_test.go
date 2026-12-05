@@ -65,19 +65,15 @@ func (c maintenanceTickClock) WithDeadline(ctx context.Context, at time.Time) (c
 // sweepQueryTrace lets a test move the loop's clock between statements, without moving the
 // database clock that measures the age of its fixtures. Only a matched statement is observed.
 type sweepQueryTrace struct {
-	match  func(context.Context, string) bool
-	before func(context.Context, *pgx.Conn)
-	start  func(string)
-	end    func(string, pgx.TraceQueryEndData)
+	match func(context.Context, string) bool
+	start func(string)
+	end   func(string, pgx.TraceQueryEndData)
 }
 
-func (tr *sweepQueryTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (tr *sweepQueryTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	sql := strings.TrimSpace(data.SQL)
 	if !tr.match(ctx, sql) {
 		return ctx
-	}
-	if tr.before != nil {
-		tr.before(ctx, conn)
 	}
 	if tr.start != nil {
 		tr.start(sql)

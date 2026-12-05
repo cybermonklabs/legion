@@ -450,7 +450,7 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	results := q.SendBatch(ctx, batch)
 	held, legacy, err := level.waitFor(results, owners, keys)
 	if err != nil {
-		results.Close()
+		_ = results.Close()
 		return nil, false, level.failed(owners, err)
 	}
 	if legacy && len(held) > 0 {
@@ -624,19 +624,19 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 		results := q.SendBatch(ctx, batch)
 		if waits {
 			if err := readBeforeBound(results); err != nil {
-				results.Close()
+				_ = results.Close()
 				return nil, locks[0].failed(err)
 			}
 		}
 		for _, lock := range locks {
 			if err := lock.take(results, level, taken); err != nil {
-				results.Close()
+				_ = results.Close()
 				return nil, lock.failed(err)
 			}
 		}
 		if waits {
 			if _, err := results.Exec(); err != nil {
-				results.Close()
+				_ = results.Close()
 				return nil, locks[len(locks)-1].failed(err)
 			}
 		}

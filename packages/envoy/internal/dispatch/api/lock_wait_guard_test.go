@@ -68,6 +68,7 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/graphcensus/backfill_fence.go":      {"lockBlockIndexRow"},
 	"internal/dispatch/graphstore/scope.go":                {"lockScopeNodes"},
 	"internal/dispatch/legion/store.go":                    {"QueueLockObservations"},
+	"internal/dispatch/legion/whole_read.go":               {"lock"},
 	"internal/dispatch/legionfacts/feeds.go":               {"lockCursors"},
 	"internal/dispatch/mergewindow/evaluator_state.go":     {"lockPostBudget"},
 	"internal/dispatch/prioritystore/rank.go":              {"lockRankAllocation"},

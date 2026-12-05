@@ -321,12 +321,17 @@ func (hold wholeReadHold) lock(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	var mine bool
-	err := tx.QueryRow(ctx, `
-		with held as materialized (
-			select holder, expires_at from duty_holds where name = $1 for share
-		)
-		select holder = $2 and expires_at > clock_timestamp() from held`,
-		hold.name, hold.holder).Scan(&mine)
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.QueueLockWait("", `
+			with held as materialized (
+				select holder, expires_at from duty_holds where name = $1 for share
+			)
+			select holder = $2 and expires_at > clock_timestamp() from held`,
+			hold.name, hold.holder).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&mine)
+		})
+		return nil
+	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return errWholeReadHoldLost

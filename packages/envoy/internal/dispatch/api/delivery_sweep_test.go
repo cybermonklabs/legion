@@ -1208,6 +1208,45 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 	})
 }
 
+// settlementLockTrace lets the owner lock run under lock_timeout alone and records its result.
+type settlementLockTrace struct {
+	t      *testing.T
+	wall   clock.Clock
+	result chan error
+}
+
+func (*settlementLockTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*settlementLockTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	queries := data.Batch.QueuedQueries
+	if sweepCutoffFrom(ctx).clock != tr.wall || len(queries) != 1 || queries[0].SQL != store.OwnerLockStatement {
+		return ctx
+	}
+	// settlementBatch sends one statement at a time and sets both bounds before each.
+	// Turn off statement_timeout after that setup so it cannot beat lock_timeout.
+	// The next statement gets a fresh bound, or rollback clears the local setting.
+	if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		tr.t.Errorf("isolate the owner lock's timeout: %v", err)
+	}
+	return ctx
+}
+
+func (tr *settlementLockTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if sweepCutoffFrom(ctx).clock == tr.wall && data.SQL == store.OwnerLockStatement {
+		select {
+		case tr.result <- data.Err:
+		default:
+			tr.t.Error("the cutoff pass returned more than one owner-lock result")
+		}
+	}
+}
+
+func (*settlementLockTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T) {
 	t.Parallel()
 	for _, superseded := range []bool{false, true} {
@@ -1219,19 +1258,7 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			t.Parallel()
 			wall := clock.Real()
 			lockResult := make(chan error, 1)
-			trace := &sweepQueryTrace{
-				match: func(ctx context.Context, sql string) bool {
-					return sweepCutoffFrom(ctx).clock == wall && sql == strings.TrimSpace(store.OwnerLockStatement)
-				},
-				before: func(ctx context.Context, conn *pgx.Conn) {
-					// Postgres starts the equal-length statement_timeout first. Disable it only
-					// for this owner lock so the test proves that lock_timeout can stop it.
-					if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-						t.Errorf("isolate the owner lock's timeout: %v", err)
-					}
-				},
-				end: func(_ string, data pgx.TraceQueryEndData) { lockResult <- data.Err },
-			}
+			trace := &settlementLockTrace{t: t, wall: wall, result: lockResult}
 			listener, _ := newBroadcastListener(t, agentSessions)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 				envoyURL: listener.URL, clock: clocktest.Held(), tracer: trace,
@@ -1270,7 +1297,12 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 				t.Fatal(err)
 			}
 			var pgErr *pgconn.PgError
-			err = testwait.Receive(t, "Postgres' answer to the blocked owner lock", lockResult)
+			// The pass has returned, so the tracer must already have seen the lock's reply.
+			select {
+			case err = <-lockResult:
+			default:
+				t.Fatal("pgx did not trace Postgres' answer to the blocked owner lock")
+			}
 			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(pgErr.Message, "due to lock timeout") {
 				t.Fatalf("the owner lock returned %v, want Postgres lock_timeout (55P03)", err)
 			}
