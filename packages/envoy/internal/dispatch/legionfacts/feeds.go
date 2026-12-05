@@ -147,7 +147,9 @@ func readFeedHeads(ctx context.Context, q Querier, safe int64, checked time.Time
 // which the change cursor keeps for the lost-cursor rule (delivery.CursorLost): at is when the
 // change at position was recorded, nil where no change holds position, and readAt when a page
 // last read the change log to its end, the page's own reading of the clock where it did and the
-// cursor's earlier one where its page was full.
+// cursor's earlier one where its page was full. count and oldest are the events feed's alone:
+// how many events its page read and the oldest created_at among them, the zero time where it read
+// none, which the pass's end line takes once the page commits (readEventPage, pageLine).
 type feed struct {
 	position int64
 	ahead    int64
@@ -157,6 +159,8 @@ type feed struct {
 	filings  []filing
 	full     bool
 	held     bool
+	count    int
+	oldest   time.Time
 }
 
 // filing is one issue a session of the page filed whose stored filing the page can have moved
@@ -249,9 +253,14 @@ type touch struct {
 // move, api's putProjectDefaultRepository), moves no stored row: a row's repo is the repository its
 // issue's own chain names, or ':default' where none does (ReadRepos), which a reader takes as the
 // project's default repository at read time (DefaultRepo), so a default move rewrites no row.
+//
+// The page also answers how many events it read and the oldest created_at among them
+// (feed.count, feed.oldest), which its own select reads, so the pass's end line says how long the
+// page's events stood before the commit that passed the cursor over them (passLine) with no read
+// of its own.
 func readEventPage(ctx context.Context, q Querier, after, safe int64, limit int) (feed, error) {
 	rows, err := q.Query(ctx, `
-		select event.id, coalesce(issue.project_key, ''), coalesce(event.issue_key, ''),
+		select event.id, event.created_at, coalesce(issue.project_key, ''), coalesce(event.issue_key, ''),
 		       coalesce(event.payload -> 'changed' @> '["parent"]', false),
 		       coalesce(event.payload -> 'changed' @> '["repo"]', false),
 		       case when event.actor ->> 'kind' = 'session' then coalesce(event.actor ->> 'id', '') else '' end,
@@ -268,16 +277,19 @@ func readEventPage(ctx context.Context, q Querier, after, safe int64, limit int)
 	}
 	defer rows.Close()
 	page := feed{position: after}
-	count := 0
 	carried := map[string]map[string]bool{}
 	titles := map[string]bool{}
 	for rows.Next() {
 		var touched touch
+		var created time.Time
 		var session, title string
-		if err := rows.Scan(&page.position, &touched.project, &touched.issue, &touched.moved, &touched.repo, &session, &title); err != nil {
+		if err := rows.Scan(&page.position, &created, &touched.project, &touched.issue, &touched.moved, &touched.repo, &session, &title); err != nil {
 			return feed{}, fmt.Errorf("read the events after %d: %w", after, err)
 		}
-		count++
+		if page.count == 0 || created.Before(page.oldest) {
+			page.oldest = created
+		}
+		page.count++
 		if session != "" {
 			if carried[session] == nil {
 				carried[session] = map[string]bool{}
@@ -296,7 +308,7 @@ func readEventPage(ctx context.Context, q Querier, after, safe int64, limit int)
 	if err := rows.Err(); err != nil {
 		return feed{}, fmt.Errorf("read the events after %d: %w", after, err)
 	}
-	page.full = count == limit
+	page.full = page.count == limit
 	retitled, err := retitledSessions(ctx, q, after, carried)
 	if err != nil {
 		return feed{}, err
