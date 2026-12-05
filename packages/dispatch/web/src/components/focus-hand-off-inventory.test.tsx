@@ -174,6 +174,18 @@ test("ControlRow: a chip in the Filter panel arms the bar's hand-off", async () 
   expectArms(within(panel).getByRole("button", { name: "Remove Alpha filter" }));
 });
 
+// Below 640 px of the bar's width Clear filters stands in the Filter panel with the chips, and
+// its press arms the hand-off at the panel's root (`PanelTrigger`), which lands the focus once it
+// has gone with the chips.
+test("ControlRow: Clear filters in the narrow bar's Filter panel arms the panel's hand-off", async () => {
+  const user = userEvent.setup();
+  restores.push(layOutBar({ width: 390 }));
+  draw(<FilterRow names={["Alpha", "Beta"]} />);
+  await user.click(screen.getByRole("button", { name: "Filter · 2" }));
+  const panel = screen.getByRole("dialog", { name: "Filter" });
+  expectArms(within(panel).getByRole("button", { name: "Clear filters" }));
+});
+
 test("ControlRow: a page's action in the bar's line, which goes once it has run, arms the bar's hand-off", () => {
   draw(<FilterRow names={[]} />);
   expectArms(screen.getByRole("button", { name: "Archive all" }));
@@ -223,10 +235,11 @@ function Deploys(): ReactNode {
   const [globalFilter, setGlobalFilter] = useState("");
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 25 });
   const [rolledBack, setRolledBack] = useState<ReadonlySet<string>>(new Set());
-  const layout = useTableLayout("inventory-deploys", {
-    ids: ["deploy", "service"],
-    rowAttribute: "data-deploy-row",
-  });
+  const layout = useTableLayout(
+    "inventory-deploys",
+    { ids: ["deploy", "service"], rowAttribute: "data-deploy-row" },
+    sorting
+  );
   const state = { columnFilters, globalFilter, grouping, pagination, sorting };
   const model = useDataTable<Deploy>({
     columns: DEPLOY_COLUMNS,
@@ -846,14 +859,28 @@ function savedIssue(key: string): Issue {
 }
 
 /** The project List over `issues` at `search`, as `IssuesTable.test.tsx`'s `table()` draws it,
- *  in the shell's main content. `open` answers the listing of the open issues alone in place of
- *  `issues`, as a read the case holds out. */
+ *  in the shell's main content: the listing route as the server answers it, `open` leaving the
+ *  closed rows out and `status` keeping the rows in those statuses, a page of it as `limit` and
+ *  `offset` ask, and no Legion daemon. `open` answers the listing of the open issues alone in place
+ *  of `issues`, as a read the case holds out. */
 function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSummary[]>): void {
+  const answers =
+    (options: Parameters<typeof api.listIssues>[0] = {}) =>
+    (each: IssueSummary) =>
+      (!options.open || each.status !== "done") &&
+      (options.status === undefined || options.status.includes(each.status));
   answering(
     spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
       if (options.open && open) return open;
-      return issues.filter((each) => !options.open || each.status !== "done");
+      return issues.filter(answers(options));
     }),
+    spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+      const rows = issues.filter(answers(options));
+      const offset = options.offset ?? 0;
+      const limit = options.limit ?? rows.length;
+      return { issues: rows.slice(offset, offset + limit), limit, offset, total: rows.length };
+    }),
+    spyOn(api, "getLegionDaemon").mockResolvedValue(null),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" })
@@ -862,17 +889,19 @@ function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSumma
   scrollBoxHeight("issues-table-scroll");
   const client = plainClient();
   client.setQueryData(["whoami"], { event_head: "0", login: "alice", kind: "user" });
-  drawPage(<IssuesTable listing={{ project: "CORE" }} />, `/projects/CORE/issues${search}`, client);
+  drawPage(<IssuesTable project="CORE" />, `/projects/CORE/issues${search}`, client);
 }
 
-/** The List opened on its Done and Todo issues, its Status column filter opened, and the filter's
- *  text box, which holds the focus. */
-async function openStatusFilter(user: UserEvent, open?: Promise<IssueSummary[]>) {
-  drawList(
-    [issue("CORE-1"), issue("CORE-2", { status: "done" })],
-    "?status=done&status=todo",
-    open
-  );
+/** The List opened at `search`, its Status column filter opened, and the filter's text box, which
+ *  holds the focus. A view that picks Done and an open status reads both listings, and one that
+ *  picks Done alone reads the done issues and no open listing (`useTabReads`), so `open`, the held
+ *  read of the open issues, is a read that view has not made until a pick adds an open status. */
+async function openStatusFilter(
+  user: UserEvent,
+  open?: Promise<IssueSummary[]>,
+  search = "?status=done&status=todo"
+) {
+  drawList([issue("CORE-1"), issue("CORE-2", { status: "done" })], search, open);
   await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
   await user.click(screen.getByRole("button", { name: /^Filter Status/ }));
   const box = await screen.findByRole("combobox", { name: "Search Status" });
@@ -919,32 +948,6 @@ async function interruptedList(): Promise<HTMLElement> {
   return screen.findByRole("region", { name: "Interrupted table action" });
 }
 
-/** The List over CORE-1 with a New epic from it refused as a possible duplicate, so the List draws
- *  the duplicate's notice with Create anyway and Cancel new epic. */
-async function duplicateEpicList(user: UserEvent): Promise<HTMLElement> {
-  answering(
-    spyOn(api, "createIssue").mockImplementation(async (input) => {
-      if (!input.force) {
-        throw new ApiError(409, {
-          code: "POSSIBLE_DUPLICATE",
-          error: "Possible duplicate of CORE-9",
-        });
-      }
-      return savedIssue("CORE-9");
-    }),
-    spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1"))
-  );
-  // On the backlog: main's parent-status rule (bcc5d7e66d) needs no epic in work for it, so the
-  // create is the action's first write, with no question before it.
-  drawList([issue("CORE-1", { status: "backlog" })]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
-  await user.click(screen.getByRole("button", { name: "New epic from these" }));
-  const dialog = await screen.findByRole("dialog", { name: /epic/i });
-  await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Existing epic");
-  await user.click(within(dialog).getByRole("button", { name: "Create epic" }));
-  return screen.findByRole("alert");
-}
-
 /** Waits until the List has settled what its notice's press started: the notice gone, and the
  *  promises the press's writes and reads chained, which the case's stubs answer at once, run as
  *  far as they go inside `act` (`settle`), so nothing of them lands after the case. */
@@ -961,67 +964,48 @@ for (const press of ["Finish", "Dismiss"]) {
   });
 }
 
-for (const press of ["Create anyway", "Cancel new epic"]) {
-  test(`the List: the possible duplicate's ${press} arms the List's hand-off`, async () => {
-    const user = userEvent.setup();
-    const duplicate = await duplicateEpicList(user);
-    expectArms(within(duplicate).getByRole("button", { name: press }));
-    await noticeSettled(duplicate);
-  });
-}
-
 // The List's armed hand-off (`IssuesTable`): a column filter's pick that sends the List off to
 // read the issues it has not loaded takes the table's head away with the filter's own list, and
 // the List's hand-off walks back over the main content it was in (`walkBackInRegion`), from the
-// place the head left, to the control bar above the table, whose last control is the View menu,
-// never into the search box and never out to the navigation. By the pointer's pick, and by Enter
-// in the filter's text box.
+// place the head left, to the control bar above the table, whose last control is the Group by
+// menu, never into the search box and never out to the navigation. By the pointer's pick, and by
+// Enter in the filter's text box. The List opens on Done alone, which reads the done issues and no
+// open listing (`useTabReads`), and the pick adds Todo, an open status: the open listing is the
+// read the pick sends the List to make, which the case holds.
 for (const way of ["a pointer's pick", "Enter in its text box"]) {
-  test(`the List: a column filter pick by ${way} that sends the List to read its issues walks back to the toolbar's View menu`, async () => {
+  test(`the List: a column filter pick by ${way} that sends the List to read its issues walks back to the toolbar's Group by menu`, async () => {
     const user = userEvent.setup();
     const open = Promise.withResolvers<IssueSummary[]>();
-    await openStatusFilter(user, open.promise);
+    await openStatusFilter(user, open.promise, "?status=done");
     if (way === "a pointer's pick") {
-      await user.click(screen.getByRole("option", { name: /^Done/ }));
+      await user.click(screen.getByRole("option", { name: /^Todo/ }));
     } else {
-      await user.paste("Done");
+      await user.paste("Todo");
       await user.keyboard("{Enter}");
     }
     await screen.findByRole("status", { name: "Loading issues" });
     expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
-    const view = screen.getByRole("button", { name: /^View/ });
-    await waitFor(() => expect(view).toHaveFocus());
+    const groupBy = screen.getByRole("button", { name: /^Group by/ });
+    await waitFor(() => expect(groupBy).toHaveFocus());
     expect(screen.getByRole("link", { name: "Inbox" })).not.toHaveFocus();
     open.resolve([issue("CORE-1")]);
     await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-    expect(view).toHaveFocus();
+    expect(groupBy).toHaveFocus();
   });
 }
 
 // A notice's button that takes the notice away, by Enter, hands its focus on by the List's own
 // hand-off: the notices hold no other control, so it walks back over the main content to the
-// toolbar's nearest control before them that takes no typed text, the View menu, never into the
-// search box.
+// toolbar's nearest control before them that takes no typed text, the Group by menu, never into
+// the search box.
 for (const press of ["Finish", "Dismiss"]) {
-  test(`the List: the interrupted action's ${press} hands its focus to the toolbar's View menu`, async () => {
+  test(`the List: the interrupted action's ${press} hands its focus to the toolbar's Group by menu`, async () => {
     const user = userEvent.setup();
     const recovery = await interruptedList();
     act(() => within(recovery).getByRole("button", { name: press }).focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(recovery.isConnected).toBe(false));
-    await waitFor(() => expect(screen.getByRole("button", { name: /^View/ })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Group by/ })).toHaveFocus());
     await noticeSettled(recovery);
-  });
-}
-
-for (const press of ["Create anyway", "Cancel new epic"]) {
-  test(`the List: the possible duplicate's ${press} hands its focus to the toolbar's View menu`, async () => {
-    const user = userEvent.setup();
-    const duplicate = await duplicateEpicList(user);
-    act(() => within(duplicate).getByRole("button", { name: press }).focus());
-    await user.keyboard("{Enter}");
-    expect(screen.queryByRole("button", { name: press })).toBeNull();
-    await waitFor(() => expect(screen.getByRole("button", { name: /^View/ })).toHaveFocus());
-    await noticeSettled(duplicate);
   });
 }

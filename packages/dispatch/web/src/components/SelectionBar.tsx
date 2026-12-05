@@ -63,8 +63,8 @@ export interface SelectionBarProps {
   /** The bar's own element, for a page that reads it: where the page's keymap puts the reader on
    *  it, Escape from a control inside the bar focuses the bar itself when the press has left no
    *  row to return to; the project List arms the bar's hand-off at it for the press that answers
-   *  a dialog the bar opened (`IssuesTable`); and each page names it to its hand-off as the one
-   *  bar that covers its list (`MarkedList`'s `bar`). */
+   *  a dialog the bar opened (`IssueTableFrame`); and each page names it to its hand-off as the
+   *  one bar that covers its list (`MarkedList`'s `bar`). */
   readonly barRef?: RefObject<HTMLElement | null>;
   /** What one press does to every selected row. */
   readonly children: ReactNode;
@@ -302,18 +302,18 @@ export interface MarkedList {
  * the parked mark, or another leaving row the reader's key moved it into - or on the body because
  * the control that held it went with its row, the landing stays owed, as in Owed, and is made
  * once those rows have gone; the table is asked to draw its row again then. A row the list names
- * need not go: Take out of epic with no Epic filter keeps its rows listed. So where no row is
- * named leaving any more and the row the read found the focus in is still a row of the list, with
- * the focus still in it, that row did not go: the act's end stands, nothing lands, and that row's
- * later going owes nothing. Otherwise nothing of this follows the reader after that. A settle
- * before the read - a new landing owed, or the hook's unmount - ends it unmade. A window `blur`
- * ends the wait for a keyup or a pointerup without a read and removes its listeners, even if that
- * keyup or pointerup never comes.
+ * need not go: the project List's Start next names each row it moves up, and keeps its rows
+ * listed. So where no row is named leaving any more and the row the read found the focus in is
+ * still a row of the list, with the focus still in it, that row did not go: the act's end stands,
+ * nothing lands, and that row's later going owes nothing. Otherwise nothing of this follows the
+ * reader after that. A settle before the read - a new landing owed, or the hook's unmount - ends
+ * it unmade. A window `blur` ends the wait for a keyup or a pointerup without a read and removes
+ * its listeners, even if that keyup or pointerup never comes.
  *
  * **Handed on.** The page's own hand-off, or any move of the focus to a control that stays that
  * the hand-off did not make, ends what is owed, and the hand-off never takes the focus back from
- * such a control: on the project List, the question dialog of a Move to epic whose dry run is out
- * takes the focus while the bar's going, both marks unticked by the reader, owes a landing too.
+ * such a control: on the project List, the page's own move of the focus to the mark of a row that
+ * stays, while Start next's rows are leaving, keeps the focus there, and nothing lands.
  * A component's hand-off that a press on a row's mark armed moves nothing while a landing is
  * owed (Landed), so it hands nothing on.
  * Where the focus stands is noted once the landing is owed, and again
@@ -329,11 +329,11 @@ export interface MarkedList {
  * comes, before any landing, and what its read owes again is noted afresh.
  *
  * So a reader deep in a long list keeps their place, and the focus goes neither to the list's first
- * row nor to the page's body. A bar action that a dialog confirms, as the parent-status question
- * of the project List's Move to epic does, or that a dialog names, as its New epic from these
- * does, is handed on as any bar action is: the press that answers a dialog a bar action opened
- * arms the hand-off at the bar's root too (`IssuesTable`), as a pick in a list portalled out of
- * the bar is, so the bar's going after it is the reader's doing.
+ * row nor to the page's body. A bar action that a dialog confirms, as the project List's Start
+ * next does where it asks `Start these next?` first (`issues-table-actions.ts`), is handed on as
+ * any bar action is: the press that answers a dialog a bar action opened arms the hand-off at the
+ * bar's root too (`issues-table-frame.tsx`), as a pick in a list portalled out of the bar is, so
+ * the bar's going after it is the reader's doing.
  */
 export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
   // The ids of the list's rows, in order, as the last commit that drew the bar with the row
@@ -1120,12 +1120,13 @@ function markShown(
  * again from the page's first link. So does a bar its own press takes away after the reader's
  * press on a control outside it that the press holds while its write is out took the focus from
  * it, if that control goes too or stays and the focus is on the body (`focusOnDocument`).
- * Take out of epic's writes hold every row's Start next, and a click or a tap on a marked row's
- * one puts the focus on that Start next, on the row around it or on the body, and leaves the
- * press the cause (`repeatTookFocusFrom`). So does a bar that stays while the control holding
- * the focus goes from it: **Select all**, which the bar stops offering once it has run. The focus
- * goes to the first of these that applies, which the page's own hand-off focuses
- * (`useLastMarkedPlace`). The checkbox of the row the reader marked last, while the list holds it
+ * On the project List, the bar's Start next holds every row's Start next while its writes are out
+ * (`issues-table-actions.ts`'s `perform`). A click or a tap on a marked row's Start next then puts
+ * the focus on it, on the row around it or on the body, and leaves the press the cause
+ * (`repeatTookFocusFrom`). So does a bar that stays while the control holding the focus goes from
+ * it: **Select all**, which the bar stops offering once it has run. The focus goes to the first of
+ * these that applies, which the page's own hand-off focuses (`useLastMarkedPlace`). The checkbox
+ * of the row the reader marked last, while the list holds it
  * and no press is taking it away, out of sight or not. Else a row the reader can see: after a
  * press that took that row away, the row at its place, else the nearest before it, else the
  * nearest after it, read once those rows have gone and the list stands as the reader sees it;
@@ -1142,7 +1143,7 @@ function markShown(
  * press on the bar's own actions arms it at the bar's root (`armOnPress`), with the rows the page
  * names that are no rows by their markup (`rows`), and so do Escape from a control inside the bar
  * (`armOnBarKey`) and the project List's press that answers a dialog a bar action opened
- * (`IssuesTable`); a press on a row's mark arms it while the bar is drawn. A going with nothing
+ * (`IssueTableFrame`); a press on a row's mark arms it while the bar is drawn. A going with nothing
  * armed leaves the focus on the body and scrolls nothing.
  */
 export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactNode {
@@ -1190,12 +1191,12 @@ const BAR_LINE: Record<ControlSize, string> = {
  *  at the foot - its whole height and the 1rem under it - and unset while it is not. The foot
  *  inset writes it from the band of every bar at the foot that publishes under it, whatever its
  *  size (`useFootInset`'s `topProperty`). It is the project List's: from `sm` up the List keeps that
- *  much room at its end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its
- *  last rows scroll clear of the bar whatever lines the bar wraps onto. The Inbox's bar publishes
- *  its band under the Inbox's own property, which the Inbox reads for the room after its list, in
- *  the window or in its column (`Inbox`'s `INBOX_SELECTION_BAR_TOP_PROPERTY`), so its last row
- *  scrolls clear of its own bar too, and neither list keeps room for the other's bar. On the phone
- *  Inbox page the bar stands at the top and publishes no band. */
+ *  much room at its end, and never less than the 6rem it keeps with no bar (`IssueTableFrame`), so
+ *  its last rows scroll clear of the bar whatever lines the bar wraps onto. The Inbox's bar
+ *  publishes its band under the Inbox's own property, which the Inbox reads for the room after its
+ *  list, in the window or in its column (`Inbox`'s `INBOX_SELECTION_BAR_TOP_PROPERTY`), so its
+ *  last row scrolls clear of its own bar too, and neither list keeps room for the other's bar. On
+ *  the phone Inbox page the bar stands at the top and publishes no band. */
 export const SELECTION_BAR_TOP_PROPERTY = "--selection-bar-top";
 
 /** The bar's own box at each size. The comfortable size is the bar the Inbox draws. The compact
@@ -1295,14 +1296,14 @@ function DrawnBar({
   // can still be read inside it: the removal itself drops it onto the body. A focus that the
   // reader's press on a control outside the bar took from it, where the bar's press holds that
   // control while its write is out - a click or a tap on a marked row's Start next, held while
-  // Take out of epic's writes are out - is the bar's to hand on too: that press takes nothing but
-  // the hold, and the bar's press stays the cause (`armHandOff`). The armed press says so from
-  // its own events, whatever renders came between (`repeatTookFocusFrom`): the focus was in the
-  // bar as that press came, and has stayed since on that control, on the row around it, or on
-  // the body, where WebKit can leave it. The commit that takes the bar away can take that control
-  // away first, with its row - the List draws its table before its bar - and the focus with it.
-  // The bar's own element is what it went holding then, the element that holds the press, unless
-  // the reader had scrolled the element the focus was last on out of their sight
+  // the bar's own Start next has its writes out - is the bar's to hand on too: that press takes
+  // nothing but the hold, and the bar's press stays the cause (`armHandOff`). The armed press says
+  // so from its own events, whatever renders came between (`repeatTookFocusFrom`): the focus was
+  // in the bar as that press came, and has stayed since on that control, on the row around it, or
+  // on the body, where WebKit can leave it. The commit that takes the bar away can take that
+  // control away first, alone or with its row - the List draws its table before its bar - and the
+  // focus with it. The bar's own element is what it went holding then, the element that holds the
+  // press, unless the reader had scrolled the element the focus was last on out of their sight
   // (`focusedOutOfSight`).
   useLayoutEffect(() => {
     const node = ref.current;

@@ -88,6 +88,13 @@ var keyedWriteGuardAllowed = map[string]string{
 	// and an admission deletes the rows of every process that is no member, so a count a crash
 	// left behind is cleared rather than replayed.
 	"docs.Service.releaseConditionalEdit": "writes the queue's own count after the edit, which no key marks",
+	// The move of committed change rows from the change log's outbox into the log, which an eval
+	// write runs after its own transaction committed and marked the key (delivery.DrainAfterCommit,
+	// through evals.Store.drainChanges): the project create's seed reaches it. It moves rows any
+	// writer committed, never writes the request's own, and each row is moved once, so a repeat
+	// after a takeover moves only what is pending then; a failure is only logged, and the rows
+	// wait for the next drain.
+	"delivery.drainOneBatch": "moves committed change rows into the log after the write marked its key, each row once",
 }
 
 // keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside

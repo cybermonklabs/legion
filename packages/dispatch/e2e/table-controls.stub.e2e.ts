@@ -22,6 +22,8 @@ import { nextFrames } from "./frames";
 import { stubbed } from "./stub/stub-test";
 import {
   closeControlPanel,
+  displayInMore,
+  displayLabel,
   drawnControlNames,
   expectBarDesign,
   expectNoGrowth,
@@ -39,6 +41,7 @@ import {
   type PlaceholderRoom,
   pickInboxField,
   placeholderRoom,
+  projectBarControls,
   REMOVE_CHIP,
   resetScroll,
   STUBBABLE_SURFACES,
@@ -299,7 +302,7 @@ async function expectUnmovedFirstRow(
           await surface.shutOptions?.();
         }
         if (run === surface.display) {
-          await shutDisplayMenu(page, surface.root);
+          await shutDisplayMenu(page, surface.root, displayLabel(surface.name));
           await surface.shutOptions?.();
         }
       }
@@ -318,27 +321,31 @@ test("each page draws every shared control its design gives it, and no other @pr
     });
     // An issue's Artifacts tab draws its two actions as `bar-action`s where its bar is 640 px wide
     // or wider and as items of **More** below (R8), so the one of the two its bar's width does not
-    // give it is not looked for. The Inbox's bar below 640 px, the drawer's at every window this
-    // row drives, holds its display menu among **More**'s items, which **More** opens over the
-    // page rather than in the surface, so there **View** is read as an item of **More** instead.
-    // Below 640 px of a bar with a trigger its chips stand at the top of the Filter panel, which
-    // also opens over the page, so there the chip is read in the panel.
+    // give it is not looked for. The Inbox's bar and the project List's below 640 px, the drawer's
+    // at every window this row drives, hold their display menu among **More**'s items, which
+    // **More** opens over the page rather than in the surface, so there the display menu is read
+    // as an item of **More** instead (`displayInMore`). Below 640 px of a bar with a trigger its
+    // chips stand at the top of the Filter panel, which also opens over the page, so there the chip
+    // is read in the panel. A project page's Save view and **More** follow their bar's width and
+    // the view's state (`projectBarControls`).
     const readLayout = async () => {
       // Let the bar's ResizeObserver apply the layout for its new width after each UI change.
       await nextFrames(page);
       const width = await surface.row.evaluate((node) => node.getBoundingClientRect().width);
       const narrow = width < NARROW_BELOW;
-      const viewInMore = INBOXES.includes(name) && narrow;
+      const viewInMore = displayInMore(name, narrow);
       const chipsInPanel = narrow && SURFACE_CONTROLS[name].includes(CONTROL.panelTrigger);
       const notHere = narrow ? CONTROL.barAction : CONTROL.moreMenu;
+      const project = projectBarControls(name, narrow);
       const expected = [...SURFACE_CONTROLS[name]]
         .filter(
           (wanted) => (name !== "Artifacts tab" && name !== "priorities page") || wanted !== notHere
         )
+        .filter((wanted) => !project.absent.includes(wanted))
         .filter((wanted) => !viewInMore || wanted !== CONTROL.displayMenu)
         .filter((wanted) => !chipsInPanel || wanted !== CONTROL.chip)
         .sort();
-      return { chipsInPanel, expected, viewInMore, width };
+      return { chipsInPanel, expected, narrowed: project.narrowed, viewInMore, width };
     };
     const opened = await readLayout();
     if (opened.viewInMore) {
@@ -346,18 +353,20 @@ test("each page draws every shared control its design gives it, and no other @pr
       await expect(
         page
           .getByRole("menu", { name: "More" })
-          .getByRole("menuitem", { exact: true, name: "View" }),
-        `${name}: More holds no View`
+          .getByRole("menuitem", { exact: true, name: displayLabel(name) }),
+        `${name}: More holds no ${displayLabel(name)}`
       ).toBeVisible();
       await page.keyboard.press("Escape");
     }
     // Every control the page draws as it opens, read before anything is pressed, so a page
     // pointed at a copy of a control is named here rather than found missing by the act that
     // would have driven it. The chip and the selection bar are not among them: a chip is drawn
-    // only under a narrowing and a selection bar only under a selection.
+    // only under a narrowing and a selection bar only under a selection; nor is what a project
+    // page draws only once its view is narrowed.
     const resting = opened.viewInMore ? await readLayout() : opened;
     for (const wanted of resting.expected) {
       if (wanted === CONTROL.chip || wanted === CONTROL.selectionBar) continue;
+      if (resting.narrowed.includes(wanted)) continue;
       await expect(
         control(surface.root, wanted),
         `${name} (${resting.width}px bar) draws no ${wanted}`
@@ -415,7 +424,7 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
           font: `${style.fontFamily} ${style.fontSize} ${style.fontWeight}`,
           height: Math.round(node.getBoundingClientRect().height),
           // The leading corner: a trigger with Clear filters beside it in its group squares its
-          // trailing ones, and the Board, which has no Clear filters, keeps all four round.
+          // trailing ones alone, so its leading corner is round on every page that narrows.
           radius: style.borderTopLeftRadius,
         };
       });

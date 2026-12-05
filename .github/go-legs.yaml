@@ -297,6 +297,7 @@ packages/envoy:
       - cmd/dispatch                            # 316 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
       - cmd/dispatch-seed                       # 83 s
+      - internal/dispatch/evals                 # 32 s (envoy-go leg 3 job 141258428198, #6225 at 0542a572)
       - internal/dispatch/duty                  # 31 s
       - internal/dispatch/architecture          # 31 s
       - internal/dispatch/githubapp             # 27 s
@@ -375,6 +376,7 @@ packages/envoy:
       - internal/dispatch/files/filestest
       - internal/dispatch/graphcensus/censustest
       - internal/dispatch/graphstore/graphstoretest
+      - internal/dispatch/legion/legionseed
       - internal/dispatch/pmdoc/pmdoctest
       - internal/dispatch/pmdoc/pmdoctest/crafted
       - internal/dispatch/pmdoc/schemanodes/schemanodestest

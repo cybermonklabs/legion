@@ -224,6 +224,21 @@ function AgentStateMark({
   );
 }
 
+/** The dot a session's title parts its words with ("Legion architect · INFRA-3320"), and that
+ *  Dispatch's own words part a name from what follows it with ("Claimed by <holder> · since"). */
+export const MIDDLE_DOT = "·";
+
+/** Each run of whitespace before a `MIDDLE_DOT`, the place no line of drawn text breaks at. */
+const BEFORE_MIDDLE_DOT = new RegExp(String.raw`\s+(?=${MIDDLE_DOT})`, "g");
+
+/** Text as Dispatch draws it: a no-break space in place of each run of whitespace before a "·"
+ *  (`MIDDLE_DOT`), so no line of it starts with that dot: a name as `AgentName` draws it, whose
+ *  title parts its words with one, and a sentence that names one, as a claim's tooltip does
+ *  (`ClaimChip`), whose own "·" parts the holder's name from the claim's age. */
+export function noBreakBeforeMiddleDot(text: string): string {
+  return text.replace(BEFORE_MIDDLE_DOT, "\u00a0");
+}
+
 export function SessionAgentName({
   className,
   inline,
@@ -246,9 +261,13 @@ export function SessionAgentName({
   // never by its short id, an address that names nobody. `data-agent-name` keeps the full id.
   const { name, unnamed } = drawnSessionName(subject, registry, page);
   // The page's word for an agent nothing names is the page's own, so inside `NoTooltips` it
-  // carries that mark and stands outside the mark of a name somebody was given.
+  // carries that mark and stands outside the mark of a name somebody was given. The name drawn
+  // keeps each "·" of a title on the line of the word before it; the aria-label and the tooltip
+  // below keep the title as it is.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
-  const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
+  const drawnName = noBreakBeforeMiddleDot(name);
+  const shownName =
+    fallbackMark === undefined ? drawnName : <span {...fallbackMark}>{drawnName}</span>;
   const state = registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });

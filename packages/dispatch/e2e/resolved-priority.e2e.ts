@@ -27,7 +27,7 @@ import {
   putIssueRoleHolders,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { listTrigger } from "./filters";
+import { listTrigger, setBoardToggle } from "./filters";
 import { inboxRow } from "./inbox-pane";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
@@ -185,8 +185,8 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
 
     // The issues table sorts the two inherited P0s with the two own ones, before the P1 root,
     // and the P2 middle's child with its middle, before the issue that has none. It is read
-    // before the board, since the project page keeps the reader's choice of Board for its
-    // Issues tab from then on (`project.issue-view`, `ProjectPage.tsx`).
+    // before the board, since the Issues tab keeps the reader's choice of Board for the view
+    // from then on (`useViewLayout`, `issues-views.ts`).
     await page.goto("/projects/CORE/issues?sort=priority,key");
     await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
     await expect
@@ -222,11 +222,7 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
     await page.setViewportSize(BOARD);
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
-    await page.getByRole("button", { name: "Show lanes" }).click();
-    await expect(page.getByRole("button", { name: "Hide lanes" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await setBoardToggle(page, "Lanes", true);
     const p0Lane = page.getByRole("region", { name: "P0 lane" });
     await expect(
       p0Lane.getByRole("article", { name: `${tree.root} ${TITLES.root}` }),

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -15,14 +16,14 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 // TestTheCommandPrintsEveryIssueAndCountsThoseReadByAPlanOfOtherSteps is the command's own run
 // before k7 runs it against production (k28): over the facts' own history with one tree whose
-// issues ran a plan of the steps `implementer reviewer acceptance:owner` (legiontest.Spec's
+// issues ran a plan of the steps `implementer reviewer acceptance:owner` (legionseed.Spec's
 // PlannedTree), the report names the project and the moment it was given, holds one entry for
 // every issue of the history with Legion phase work and for no other, and counts as read by a plan
 // whose steps are not the default steps exactly the issues of that tree.
 func TestTheCommandPrintsEveryIssueAndCountsThoseReadByAPlanOfOtherSteps(t *testing.T) {
 	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: "LEGION", Now: now, PlannedTree: true})
+	fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{Project: "LEGION", Now: now, PlannedTree: true})
 
 	var out bytes.Buffer
 	if err := run(t.Context(), &out, fixture.Project, database.Pool.Config().ConnString(), now.Format(time.RFC3339)); err != nil {

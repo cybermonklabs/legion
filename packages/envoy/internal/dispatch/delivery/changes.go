@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,8 +44,9 @@ type Change struct {
 // the log compares with these rather than spell one again. The delivery intake's five
 // (pull_request, run, run_job, session_group, settings) are written into delivery_changes by their
 // triggers (delivery_change_log, migration 0100); the Legion kinds (issue_facts and
-// issue_filings) are recorded in the outbox, and DrainPending moves the outbox's rows into the
-// log.
+// issue_filings) and the eval kinds (eval_readings, eval_versions and eval_days, whose triggers
+// migrations 20261117100012 to 20261117100014 add) are recorded in the outbox, and DrainPending
+// moves the outbox's rows into the log.
 const (
 	ChangeKindPullRequest  = "pull_request"
 	ChangeKindRun          = "run"
@@ -52,8 +54,87 @@ const (
 	ChangeKindSessionGroup = "session_group"
 	ChangeKindSettings     = "settings"
 	ChangeKindIssueFacts   = "issue_facts"
+	ChangeKindEvalReadings = "eval_readings"
+	ChangeKindEvalVersions = "eval_versions"
+	ChangeKindEvalDays     = "eval_days"
 	ChangeKindIssueFilings = "issue_filings"
 )
+
+// EvalDaysWrittenBySettingsRewrite is the RunKind of an eval_days change that the refresher's
+// rewrite of a delivery settings change wrote (evals.MarkSettingsRewrite). The rewrite's
+// transaction sets the transaction-local setting dispatch.eval_days_cause to it before its first
+// write of a day row, and eval_days_change_log records that setting as the change's run_kind
+// (migration 20261117100014). Such a change's day rows arrive together, in one transaction, as a
+// rebuild's and a publishing of the defaults' do (EvalDaysImmediate).
+//
+// It is also the RunKind of the eval_days change of no eval (SettingsApplied): the one change the
+// refresher logs where the commit that brings the day rows to the delivery settings moves the
+// deploy repository recorded with them, which a read of every project's evals chooses rows by, or
+// records them first: the rewrite's transaction where it rewrote rows, and the page's commit where
+// the change moved none. A read takes the deploy repository and the rows together, so this change,
+// and not the change of the settings row itself, marks the moment both stand. A change that moves
+// rows and not the deploy repository logs none: the rewrite's own changes are each under the
+// project of an eval it moved.
+const EvalDaysWrittenBySettingsRewrite = "settings_rewrite"
+
+// EvalDaysWrittenByRebuild is the RunKind of an eval_days change that the refresher's rebuild of a
+// span wrote, or a verified rebuild's flip (evals.MarkRebuild): the one transaction in which a page
+// whose changes move a series' first input day, or the repositories that hold a delivery run,
+// writes the days it names with every other day those moves reach, or the one in which a rebuild
+// makes what it staged visible (evals' flipRebuild). Its day rows arrive together, as the settings
+// rewrite's do (EvalDaysImmediate).
+const EvalDaysWrittenByRebuild = "rebuild"
+
+// EvalDaysWrittenByDefaults is the RunKind of the eval_days changes the refresher's page logs in
+// the commit that publishes the projects' default repositories (evals.syncDefaults), where a
+// person's write of a default repository moved one: one change of no eval for each project whose
+// published default it moves, Repo that project's key; and, where it moves the project whose
+// published default is the deploy repository, the project whose evals evals.Store.DeployRepoEvals
+// reads, one more whose Ref is DefaultsJudgingRef and Repo the deploy repository (JudgingMoved).
+// The commit makes the new defaults and these changes visible together.
+const EvalDaysWrittenByDefaults = "defaults"
+
+// DefaultsJudgingRef is the Ref of the change that says the project whose published default is
+// the deploy repository moved (EvalDaysWrittenByDefaults).
+const DefaultsJudgingRef = "judging"
+
+// SettingsRecordedRef is the Ref of the change that says the refresher recorded the delivery
+// settings the day rows stand built under (SettingsRecorded).
+const SettingsRecordedRef = "settings-recorded"
+
+// SettingsApplied reports whether change is the refresher's word that the day rows stand at the
+// delivery settings (EvalDaysWrittenBySettingsRewrite): an eval_days change of no eval. Only tests
+// call it in this build.
+func SettingsApplied(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && change.Repo == "" && change.Ref == ""
+}
+
+// SettingsRecorded reports whether change is the refresher's word that it recorded the delivery
+// settings the day rows stand built under (evals.recordBuiltUnder): an eval_days change of no
+// project, Ref SettingsRecordedRef, carrying EvalDaysWrittenBySettingsRewrite, logged by every
+// commit that records them. A reader of the evals reads the rows under the recorded settings
+// (evals.BuiltSettingsIn); the change names no project and is no SettingsApplied. Only tests call
+// it in this build.
+func SettingsRecorded(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && change.Repo == "" && change.Ref == SettingsRecordedRef &&
+		change.RunKind == EvalDaysWrittenBySettingsRewrite
+}
+
+// JudgingMoved reports whether change is the refresher's word that the project whose published
+// default is the deploy repository moved (EvalDaysWrittenByDefaults, DefaultsJudgingRef). Only
+// tests call it in this build.
+func JudgingMoved(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && change.RunKind == EvalDaysWrittenByDefaults && change.Ref == DefaultsJudgingRef
+}
+
+// EvalDaysImmediate reports whether change is an eval_days change whose day rows arrived together
+// in one transaction of the refresher's, its rewrite of a settings change, its rebuild of a span or
+// its publishing of the default repositories, with no burst left to gather. No code of this build
+// calls it.
+func EvalDaysImmediate(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && (change.RunKind == EvalDaysWrittenBySettingsRewrite ||
+		change.RunKind == EvalDaysWrittenByRebuild || change.RunKind == EvalDaysWrittenByDefaults)
+}
 
 // ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.
 const ChangeRetention = 24 * time.Hour
@@ -181,6 +262,21 @@ func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, error) {
 	moved, err := drainOneBatch(ctx, pool)
 	return moved, err == nil && moved == drainBatch, err
+}
+
+// DrainAfterCommit is the drain a writer whose changes wait in the outbox runs right after its
+// write committed: it moves one batch (DrainPendingBatch), the lowest ids first, so the writer's
+// own rows are among them where no more than a batch was pending ahead of them. One batch and no
+// more, so a writer that drains before it answers waits for one batch whatever backlog another
+// writer left. A write that finds more than a batch ahead of its rows leaves them pending, as it
+// does when its drain fails. A failed drain fails nothing and logs warning, the caller's own text,
+// unless ctx has ended: the rows committed with the write, and the next drain of any process moves
+// them, or else the next process's boot before it serves (DrainPending states the bound). Its
+// callers are every eval write (evals' drainChanges), with its own warning.
+func DrainAfterCommit(ctx context.Context, pool *store.Pool, warning string) {
+	if _, _, err := DrainPendingBatch(ctx, pool); err != nil && ctx.Err() == nil {
+		slog.Warn(warning, "error", err)
+	}
 }
 
 // drainOneBatch is the statement that moves up to drainBatch pending rows into delivery_changes,

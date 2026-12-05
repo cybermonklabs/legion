@@ -164,6 +164,24 @@
   --color-status-done: var(--color-sky-950);
   --color-status-ink: var(--color-sky-950);
 
+  /* The fixed fills of the Issues tab's Time per phase (`theme/classes.ts`'s `legionPhaseFill`,
+     whose swatches are `PHASE_COLORS`), each the same in both schemes but Waiting on a person's,
+     which the dark scheme's `:root` turns white. */
+  --color-phase-design: #e69f00; /* phase-design */
+  --color-phase-planning: #56b4e9; /* phase-planning */
+  --color-phase-implementing: #009e73; /* phase-implementing */
+  --color-phase-testing: #f0e442; /* phase-testing */
+  --color-phase-reviewing: #0072b2; /* phase-reviewing */
+  --color-phase-step: #117733; /* phase-step */
+  --color-phase-accepting: #d55e00; /* phase-accepting */
+  --color-phase-retro: #666666; /* phase-retro */
+  --color-phase-merging: #cc79a7; /* phase-merging */
+  --color-phase-verifying: #999933; /* phase-verifying */
+  --color-phase-awaiting-children: #882255; /* phase-awaiting-children */
+  --color-phase-awaiting-person: #000000; /* pure-black */
+  --color-phase-held: #999999; /* phase-held */
+  --color-phase-other: #d9d9d9; /* phase-other */
+
   /* The translucent shadows and the details scrim, the same in both schemes. */
   --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
   --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
@@ -312,6 +330,8 @@
     --color-dot-success: var(--color-emerald-400);
     --color-chart-empty: var(--color-slate-600);
     --color-chart-target: var(--color-slate-300);
+
+    --color-phase-awaiting-person: #ffffff; /* pure-white */
 
     --color-chart-axis: #334155; /* slate-700-v3 */
     --color-chart-label: #94a3b8; /* slate-400-v3 */

@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -217,7 +217,7 @@ func TestAPlanWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater(t *testing.T
 	run.exec(t, "write the implement handoff of "+issue, `
 		insert into handoffs (issue_key, phase, version, body, author, created_at)
 		values ($1, 'implement', 1, '{}', $2::jsonb, $3)
-	`, issue, legiontest.SessionActor("implementer", issue), hour(2))
+	`, issue, legionseed.SessionActor("implementer", issue), hour(2))
 	run.writeEventAs(t, issue, `{"kind":"user","id":"alice"}`, "issue.updated", `{"status":"needs_review"}`, hour(4))
 
 	// recomputed requires a pass to have changed the issue's row, and its hours by phase to have

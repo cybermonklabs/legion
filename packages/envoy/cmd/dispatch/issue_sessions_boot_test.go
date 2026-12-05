@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -200,12 +201,12 @@ func openAtIssueSessionsTable(t *testing.T) *store.Store {
 // tree while the triggers are not yet installed (leaving issue_sessions empty), migrates to head
 // (seeding issue_sessions_fill and building the partial indexes before the server boots), and
 // verifies the pre-boot invariants.
-func seedPreTriggerIssueSessionsDB(t *testing.T) (*store.Store, legiontest.Fixture, map[issueSessionPair]time.Time) {
+func seedPreTriggerIssueSessionsDB(t *testing.T) (*store.Store, legionseed.Fixture, map[issueSessionPair]time.Time) {
 	t.Helper()
 	ctx := t.Context()
 	database := openAtIssueSessionsTable(t)
 
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Trees: 1})
+	fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{Trees: 1})
 	if len(fixture.PhaseWork) == 0 {
 		t.Fatal("legiontest.Seed with Trees: 1 wrote no issue with Legion phase work")
 	}

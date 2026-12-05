@@ -38,7 +38,7 @@ export async function openFilterPanel(page: Page, within: Locator | Page = page)
   const trigger = control(rowControls(within), CONTROL.panelTrigger);
   if ((await expandedState("the row's filter trigger", trigger)) === "shut") await trigger.click();
   // `Filter` on the Inbox, the Agents page, the Delivery page and the search bar; `Filters` on
-  // the project List, the Board and a priority's own page.
+  // the project's Issues table, its Board and a priority's own page.
   const panel = page.getByRole("dialog", { name: /^Filters?$/ });
   await expect(panel).toHaveCount(1);
   return panel;
@@ -113,11 +113,34 @@ export async function shutMore(within: Locator | Page): Promise<void> {
   await expect(more).toHaveAttribute("aria-expanded", "false");
 }
 
+/** The Board's toggle `name` - **Show Icebox** or **Lanes** - a button of the project header that
+ *  stays pressed, beside its Table and Board switch, as `main` draws the Board's two header
+ *  buttons; its `aria-pressed` says whether the choice is on. */
+export function boardToggle(page: Page, name: "Lanes" | "Show Icebox"): Locator {
+  return page.getByRole("button", { exact: true, name });
+}
+
+/** Sets the Board's toggle `name` to `on`, whichever state the reader's stored choice left it in,
+ *  and waits until the toggle says so. */
+export async function setBoardToggle(
+  page: Page,
+  name: "Lanes" | "Show Icebox",
+  on: boolean
+): Promise<void> {
+  const toggle = boardToggle(page, name);
+  const now = await settledState(`the Board's ${name} toggle`, [
+    ["on", toggle.and(page.locator('[aria-pressed="true"]'))],
+    ["off", toggle.and(page.locator('[aria-pressed="false"]'))],
+  ]);
+  if ((now === "on") !== on) await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", String(on));
+}
+
 /**
  * The display menu of the bar inside `within` - the page, or the Inbox drawer - opened unless it
  * is open already: the panel is the `dialog` named after the trigger, and `label` is what that
- * trigger reads (`View` on every page that draws one today), in the bar's line or among
- * **More**'s items (`displayTrigger`).
+ * trigger reads - `View` on the Inbox, `Group by` on the Issues tab and the priority pages - in
+ * the bar's line or among **More**'s items (`displayTrigger`).
  */
 export async function openDisplayMenu(
   page: Page,
@@ -131,18 +154,24 @@ export async function openDisplayMenu(
   return menu;
 }
 
-/** Shuts the **View** menu of the bar inside `within` - the page, or the Inbox drawer - by
- *  pressing its trigger again, in the bar's line or among **More**'s items, and then **More**,
- *  which stays open under a menu opened from it. */
-export async function shutDisplayMenu(page: Page, within: Locator | Page = page): Promise<void> {
-  const menu = page.getByRole("dialog", { name: "View" });
+/** Shuts the display menu `label` of the bar inside `within` - the page, or the Inbox drawer -
+ *  by pressing its trigger again, in the bar's line or among **More**'s items, and then **More**,
+ *  which stays open under a menu opened from it. `label` is the menu's name, as
+ *  `openDisplayMenu` takes it: `View` on the Inbox, `Group by` on the Issues tab and the priority
+ *  pages. */
+export async function shutDisplayMenu(
+  page: Page,
+  within: Locator | Page = page,
+  label = "View"
+): Promise<void> {
+  const menu = page.getByRole("dialog", { name: label });
   const trigger = control(rowControls(within), CONTROL.displayMenu).or(
-    page.getByRole("menu", { name: "More" }).getByRole("menuitem", { exact: true, name: "View" })
+    page.getByRole("menu", { name: "More" }).getByRole("menuitem", { exact: true, name: label })
   );
   // The menu stands open on its trigger, which is pressed again to shut it, unless the trigger
   // has left the page and taken the menu with it: so the menu's state is read once the page
   // settles on one of the two, rather than the trigger's count at one instant.
-  const after = await settledState("the View menu", [
+  const after = await settledState(`the ${label} menu`, [
     ["open", trigger.and(page.locator('[aria-expanded="true"]'))],
     ["shut", page.locator("body").filter({ hasNot: menu })],
   ]);

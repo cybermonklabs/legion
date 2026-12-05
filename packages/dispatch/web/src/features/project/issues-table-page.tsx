@@ -1,38 +1,19 @@
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { IssueSummary } from "../../api/types";
 import { Chip } from "../../components/Chip";
-import { ControlRow } from "../../components/ControlRow";
-import {
-  columnFilterChip,
-  columnFilterPicks,
-  type FilterChip,
-} from "../../components/filter-chips";
-import { MultiSelect } from "../../components/MultiSelect";
+import { ControlRow, type ControlRowProps } from "../../components/ControlRow";
+import type { FilterChip } from "../../components/filter-chips";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
-import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedBg,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
-import { issueStatuses, statusLabel } from "./board-model";
+import { borderDefault, surfaceMutedBg, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { statusLabel } from "./board-model";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
-import {
-  defaultView,
-  type Item,
-  isDefaultStatus,
-  readUrl,
-  runningIssueStatuses,
-  UNCLAIMED_FACET,
-  writeUrl,
-} from "./issues-table-model";
+import { countStatuses, statusSegments } from "./issues-table-bar";
+import { type OwnNarrowings, viewChips } from "./issues-table-chips";
+import { COLUMNS, type Item, UNCLAIMED_FACET } from "./issues-table-model";
 
 /** The type of a status segment, with its name or with its count alone. */
 const SEGMENT_TYPE = "text-xs font-medium whitespace-nowrap";
@@ -55,39 +36,28 @@ const COUNT_SEGMENT = `px-2 ${SEGMENT_TYPE} md:px-3`;
 const COUNT_SEGMENT_MIN = 24;
 
 /**
- * The table's counts and its status bar. Its groups, in this order, each on a line of its own:
- * Counts (in Legion's queue, running, epics), which wrap one count at a time, and Statuses (the
- * status bar). The bar has one button per status that has issues - at most the nine statuses,
- * never more - each as wide as its share of the issues. A box too narrow for them all wraps the
- * rest onto the next line, where they share that line the same way, so every status stays in
- * sight and nothing scrolls sideways.
+ * A priority page's status strip: every status of the rows the table holds, each as wide as its
+ * count, a press showing only that status and a second press every status. It draws no other
+ * count (R13). The strip has one button per status that has issues - at most the nine statuses,
+ * never more. A box too narrow for them all wraps the rest onto the next line, where they share
+ * that line the same way, so every status stays in sight and nothing scrolls sideways.
  */
 export function IssueTableStatus({
   table,
   items,
-  epics,
   legend = false,
 }: {
   table: Table<Item>;
   items: readonly Item[];
-  epics: readonly IssueSummary[];
   /** Whether the bar draws each segment's count alone where the segments with their names are
-   *  wider than it, and the names in a legend under it (`IssuesTable`'s `statusLegend`). Unset,
+   *  wider than it, and the names in a legend under it (`ListingTable`'s `statusLegend`). Unset,
    *  each segment draws its name and its count, and the bar wraps them onto further lines where
    *  they are wider than it, as a project's does on a phone. */
   legend?: boolean;
 }): ReactNode {
   const statusColumn = table.getColumn("status");
   const statusPicks = (statusColumn?.getFilterValue() as string[] | undefined) ?? [];
-  const statusCounts = new Map<string, number>();
-  let queuedCount = 0;
-  let runningCount = 0;
-  for (const item of items) {
-    statusCounts.set(item.issue.status, (statusCounts.get(item.issue.status) ?? 0) + 1);
-    if (item.queue !== undefined) queuedCount += 1;
-    if ((runningIssueStatuses as readonly string[]).includes(item.issue.status)) runningCount += 1;
-  }
-  const shown = issueStatuses.filter((status) => (statusCounts.get(status) ?? 0) > 0);
+  const segments = statusSegments(countStatuses(items.map((item) => item.issue.status)));
   const barRef = useRef<HTMLFieldSetElement>(null);
   const namesRef = useRef<HTMLDivElement>(null);
   const [namesOverflow, setNamesOverflow] = useState(false);
@@ -112,21 +82,6 @@ export function IssueTableStatus({
   const countsOnly = legend && namesOverflow;
   return (
     <div className={`rounded-xl border p-3 ${borderDefault}`}>
-      <div
-        className={`mb-2 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm ${textSecondaryOnCanvas}`}
-      >
-        <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{queuedCount}</b> in Legion's
-          queue
-        </span>
-        <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{runningCount}</b> running
-        </span>
-        <span>
-          <b className={`text-lg tabular-nums ${textPrimaryOnCanvas}`}>{epics.length}</b>{" "}
-          {epics.length === 1 ? "epic" : "epics"}
-        </span>
-      </div>
       {legend ? (
         // The copy the bar is measured against: the segments with their names, each at its
         // natural width, in a strip that takes no height, is not drawn and clips them, so the
@@ -134,9 +89,9 @@ export function IssueTableStatus({
         // holds it.
         <div aria-hidden className="invisible h-0 overflow-hidden">
           <div className="flex w-max" ref={namesRef}>
-            {shown.map((status) => (
+            {segments.map(({ count, status }) => (
               <span className={SEGMENT} key={status}>
-                {statusLabel(status)} {statusCounts.get(status)}
+                {statusLabel(status)} {count}
               </span>
             ))}
           </div>
@@ -147,8 +102,7 @@ export function IssueTableStatus({
         className={`flex min-h-11 min-w-0 flex-wrap rounded-md border-0 p-0 md:min-h-7 ${surfaceMutedBg}`}
         ref={barRef}
       >
-        {shown.map((status) => {
-          const count = statusCounts.get(status) ?? 0;
+        {segments.map(({ count, status }) => {
           const on = statusPicks.length === 0 || statusPicks.includes(status);
           return (
             <button
@@ -188,7 +142,7 @@ export function IssueTableStatus({
           aria-hidden
           className={`mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs ${textSecondaryOnCanvas}`}
         >
-          {shown.map((status) => (
+          {segments.map(({ status }) => (
             <li className="flex items-center gap-1.5" key={status}>
               <span
                 className={`size-3 shrink-0 rounded-sm border ${borderDefault} ${issueStatusScale[status]}`}
@@ -206,37 +160,64 @@ export function IssueTableStatus({
  *  row of them: the filter panel behind the trigger, or the display menu at the right end. */
 type ToolbarPanel = "flags" | "view";
 
+/** A page's own controls in the List's or the Board's control bar, each as the props of its
+ *  slot (`ControlRow`): the Issues tab's actions - Save view while the view is changed - and its
+ *  (i) hint (`hint`). The tab's Table and Board switch and the Board's toggles stand in the
+ *  project header instead (`IssueLayoutControls`). A priority page's table gives none. */
+export type IssuePageControls = Pick<ControlRowProps, "actions" | "hint">;
+
 /**
  * The control bar the List's controls sit in (`ControlRow`), handed each control as its props:
- * the search box, **Filters** over the three flags, with
- * **Clear filters** beside it, the chips of every narrowing that is on - the issues a link names
- * (`only=`), the flags, and every column's filter - the columns menu, and the display menu
- * carrying the grouping. The trigger's panel lists those chips at its top, the column filters
- * among them. A column's filter is set on that column's header, where `ColumnFilter` draws it,
- * and its chip is drawn here as well, so a column the reader hid keeps its narrowing in sight.
+ * the search box, **Filters** over the three flags (Needs you, Unread and Unclaimed), with
+ * **Clear filters** beside it where the page gives it (`onClear`), the chips of every narrowing
+ * that differs from the view's own - the issues a link names (`only=`) first, then the chips of
+ * `viewChips`, which the Board draws too - the page's actions and hint, the columns menu, and
+ * the display menu, named Group by for the grouping it holds. The trigger's panel lists those
+ * chips at its top, the narrowings that are no column (`exclude_tree`) among them, each with its
+ * remove. A column's filter is set on that column's header, where `ColumnFilter` draws it, and
+ * its chip is drawn here as well, whether its column is shown or hidden, so a column the reader
+ * hid keeps its narrowing in sight.
+ *
+ * A page that gives its own controls, the Issues tab, sets the bar's narrow display rule
+ * (`narrowDisplayInMore`): below 640 px of the bar's width Group by is an item of **More**, which
+ * Save view joins there once the view is changed, so the line holds the search box, **Filters**,
+ * the columns menu and **More**, four controls, as `main`'s List line holds four with its display
+ * menu's glyph. With Group by in the line as well, a changed view's **More** made the page 400 px
+ * wide on a 390 px phone. A priority page's table gives no controls and draws no **More**, so it
+ * keeps Group by in its line.
  *
  * Use the short placeholder `Search issues` so it stays legible on a phone or beside
  * a priority's margin.
  */
 export function IssueTableToolbar({
+  controls,
+  narrowings,
+  onClear,
+  own,
   selection,
-  stateKey,
   table,
   unclaimedUnchecked,
 }: {
+  /** The page's own controls (`IssuePageControls`). */
+  controls?: IssuePageControls;
+  /** The narrowings an address carries that are no column and no flag (`exclude_tree`): each a
+   *  chip of the row, which the Filters panel lists too, with its remove. */
+  narrowings: readonly FilterChip[];
+  /** **Clear filters**, which the row draws while the page gives it: the page leaves it unset
+   *  while nothing is narrowed. */
+  onClear: (() => void) | undefined;
+  /** What the open view narrows by of itself, which draws no chip and which a chip's press goes
+   *  back to (`viewChips`). */
+  own: OwnNarrowings;
   /** The chip of the issues a link names, which the row draws first among its chips. */
   selection?: FilterChip;
-  /** The prefix this table's view is written under (`useTableView`), which **Clear filters**
-   *  rewrites; unset is the bare one the project page publishes. */
-  stateKey?: string;
   table: Table<Item>;
   /** Why the Claimed by filter cannot tell which claims have lapsed, while it is asked to. */
   unclaimedUnchecked: "refilling" | "unreachable" | undefined;
 }): ReactNode {
   const flags = useIssueFilters();
-  const update = useAddressUpdate();
   const [openPanel, setOpenPanel] = useState<ToolbarPanel | undefined>(undefined);
-  const { globalFilter: search, columnFilters: filters, grouping } = table.getState();
+  const { globalFilter: search, grouping } = table.getState();
   const setSearch = table.setGlobalFilter;
   const setGrouping = table.setGrouping;
   const setExpanded = table.setExpanded;
@@ -252,92 +233,16 @@ export function IssueTableToolbar({
     const next = on ? [...rest, UNCLAIMED_FACET] : rest;
     claim?.setFilterValue(next.length === 0 ? undefined : next);
   };
-  // The three flags the row's own trigger holds: Needs you and Unread, which are no column of
-  // this table, and Unclaimed, the Claimed by column's "Nobody or lapsed" (above).
-  const flagged = [
-    { label: "Needs you", on: flags.needsYou, remove: () => flags.setNeedsYou(false) },
-    { label: "Unread", on: flags.unread, remove: () => flags.setUnread(false) },
-    { label: "Unclaimed", on: unclaimed, remove: () => setUnclaimed(false) },
-  ].filter(({ on }) => on);
-  // Every column filter that is on, a chip of the row whether its column is shown or hidden:
-  // a column the reader hid with the columns menu keeps its filter, and its chip is then the one
-  // place it shows. Three columns are the List's own. Status opens on the open statuses, which a
-  // link leaves out and Clear filters goes back to, so that pick is no chip, and taking a Status
-  // chip off goes back to it rather than asking for every closed issue in the project. Claimed
-  // by's "Nobody or lapsed" is the Unclaimed flag's chip already, so the column's chip names its
-  // other picks, and taking it off leaves that one on. Labels is the project's own `?label=`,
-  // which the Board reads too (`useIssueFilters`), so one of its values is one chip under the
-  // name both views give it, `Label: <value>`, rather than a second chip in other words for the
-  // narrowing the Board already names.
-  const columned = table.getAllLeafColumns().flatMap((column) => {
-    const picks = columnFilterPicks(column.getFilterValue());
-    if (column.id === "status") {
-      return picks.length === 0 || isDefaultStatus(picks)
-        ? []
-        : [
-            columnFilterChip(column, picks, () =>
-              column.setFilterValue(defaultView.filters[0]?.value)
-            ),
-          ];
-    }
-    if (column.id === "claim") {
-      const named = picks.filter((value) => value !== UNCLAIMED_FACET);
-      return named.length === 0
-        ? []
-        : [
-            columnFilterChip(column, named, () =>
-              column.setFilterValue(unclaimed ? [UNCLAIMED_FACET] : undefined)
-            ),
-          ];
-    }
-    if (column.id === "labels") {
-      return picks.map((value) => ({
-        key: `label:${value}`,
-        label: `Label: ${value}`,
-        remove: () => {
-          const kept = picks.filter((one) => one !== value);
-          column.setFilterValue(kept.length === 0 ? undefined : kept);
-        },
-      }));
-    }
-    return picks.length === 0 ? [] : [columnFilterChip(column, picks)];
-  });
-  // Exactly the scope it has always had: the table's own filters and search, and the two flags
-  // the write below takes out of the address. It is offered while one of those differs from the
-  // view the table opens with, so the open statuses alone, which it goes back to, offer nothing.
-  const ownFilters =
-    filters.length === 1 && filters[0]?.id === "status" && isDefaultStatus(filters[0].value);
-  const narrowed = !ownFilters || search !== "" || flags.needsYou || flags.unread;
-  const chips: FilterChip[] = [
-    ...(selection === undefined ? [] : [selection]),
-    ...flagged,
-    ...columned,
-  ];
-  const clearFilters = () =>
-    update((current) => {
-      const next = writeUrl(
-        current,
-        {
-          ...readUrl(current, stateKey),
-          // Back to the view the table opens with, not to no filter at all: an empty status pick
-          // asks the server for every closed issue in the project.
-          filters: defaultView.filters,
-          search: "",
-          page: 0,
-        },
-        stateKey
-      );
-      for (const flag of ["needs-you", "unread"]) next.delete(flag);
-      return next;
-    });
+  const viewed = viewChips({ columns: table.getAllLeafColumns(), flags, narrowings, own });
   return (
     <>
       <ControlRow
-        chips={chips}
-        clear={narrowed ? clearFilters : undefined}
+        actions={controls?.actions}
+        chips={[...(selection === undefined ? [] : [selection]), ...viewed]}
+        clear={onClear}
         columns={{ columns: table.getAllLeafColumns() }}
         display={{
-          label: "View",
+          label: "Group by",
           onOpenChange: (open) => setOpenPanel(open ? "view" : undefined),
           open: openPanel === "view",
           sections: [
@@ -350,18 +255,24 @@ export function IssueTableToolbar({
               },
               options: [
                 { label: "Nothing", value: "" },
+                // In the registry's order, whatever order the columns are drawn in.
                 ...table
                   .getAllLeafColumns()
                   .filter((column) => column.getCanGroup())
                   .map((column) => ({
                     label: String(column.columnDef.header),
+                    place: COLUMNS.findIndex(({ id }) => id === column.id),
                     value: column.id,
-                  })),
+                  }))
+                  .sort((a, b) => a.place - b.place)
+                  .map(({ label, value }) => ({ label, value })),
               ],
               value: grouping[0] ?? "",
             },
           ],
         }}
+        hint={controls?.hint}
+        narrowDisplayInMore={controls !== undefined}
         search={{
           label: "Search issues",
           onChange: (value) => setSearch(value),
@@ -378,7 +289,7 @@ export function IssueTableToolbar({
               </Chip>
             </>
           ),
-          count: flagged.length + columned.length,
+          count: viewed.length,
           label: "Filters",
           onOpenChange: (open) => setOpenPanel(open ? "flags" : undefined),
           open: openPanel === "flags",
@@ -393,33 +304,27 @@ export function IssueTableToolbar({
 /**
  * The bar over the List's marked rows. While a table action is out (`busy`, which holds until
  * the list read again after its writes has drawn what they changed) every action is held rather
- * than disabled - each `StepButton`, and the Move to epic list through its `ariaDisabled` - so
- * the press that makes a control inert keeps the focus on it, and a confirm or a name dialog
- * hands the focus back to an opener that can take it. A held Move to epic opens no list and
- * stages no pick; a pick stages the epic, and Move, held until one is staged, writes it. The bar
- * and its steps take the List's compact size, as its control row does.
+ * than disabled - each `StepButton` through its `ariaDisabled` - so the press that makes a
+ * control inert keeps the focus on it, and Start next's confirm hands the focus back to an
+ * opener that can take it. The bar and its steps take the List's compact size, as its control
+ * row does.
  *
- * Its groups, in this order: Count ("N selected" and "Select all N matching"), Start next, Move
- * (the epic list and its Move), Epic (Take out of epic, New epic from these) and Clear. A screen
- * too narrow for one line moves the last groups that do not fit to the next line whole, so every
- * action stays in sight and nothing scrolls sideways. Below `sm` the bar stands under the header;
- * from `sm` up it stands at the foot of the screen, where the List keeps room for its whole
- * height (`SelectionBar`'s `BAR_LINE`).
+ * Its groups, in this order: Count ("N selected" and "Select all N matching"), Start next and
+ * Clear. A screen too narrow for one line moves the last groups that do not fit to the next line
+ * whole, so every action stays in sight and nothing scrolls sideways. Below `sm` the bar stands
+ * under the header; from `sm` up it stands at the foot of the screen, where the List keeps room
+ * for its whole height (`SelectionBar`'s `BAR_LINE`).
  */
 export function IssueTableSelection({
   barRef,
   marked,
   returnFocus,
   table,
-  epics,
   busy,
-  unansweredEpic,
   startNext,
-  moveTo,
-  newEpic,
 }: {
   /** The bar's own element while it is drawn (`SelectionBar`'s `barRef`), where the List arms the
-   *  bar's hand-off for the press that answers a dialog the bar opened (`IssuesTable`). */
+   *  bar's hand-off for the press that answers a dialog the bar opened (`IssueTableFrame`). */
   barRef: RefObject<HTMLElement | null>;
   /** The rows of the selected issues the table draws now (`SelectionBar`'s `marked`), which the
    *  List reads from TanStack's own row selection. */
@@ -427,22 +332,12 @@ export function IssueTableSelection({
   /** Where the focus goes when the bar goes with it (`SelectionBar`), which the List names. */
   returnFocus: () => HTMLElement | null;
   table: Table<Item>;
-  epics: readonly IssueSummary[];
   busy: boolean;
-  unansweredEpic: string | undefined;
   startNext: (keys: readonly string[], confirmFirst?: boolean) => void;
-  moveTo: (keys: readonly string[], epic: string | null) => void;
-  /** How an epic is made of the selected issues; absent on a table that stands on no project,
-   *  since an epic is created in one and a cross-project selection names none. */
-  newEpic?: (keys: readonly string[]) => void;
 }): ReactNode {
   const selectedKeys = table.getSelectedRowModel().flatRows.map((row) => row.original.issue.key);
   const leafCount = table.getFilteredRowModel().rows.length;
   const setSelection = table.setRowSelection;
-  /** The epic the reader has picked to move the selection into; no write has been sent yet. */
-  const [epic, setEpic] = useState("");
-  const [picking, setPicking] = useState(false);
-  const epicTitles = new Map(epics.map((option) => [option.key, option.title]));
   return (
     // Over the list, not in it: selecting a row moves no row.
     <SelectionBar
@@ -475,59 +370,6 @@ export function IssueTableSelection({
       >
         Start next
       </StepButton>
-      {/* Two steps, since a Move reparents every selected issue: the list stages an epic and
-          Move commits it, so no press or key in the list writes anything. While a press is out
-          the list is held as a `StepButton` is, and for the same reason: it opens on nothing,
-          and a pick stages nothing. The list's trigger shortens to the bar's width, ending an
-          epic's title in an ellipsis with the whole title as its title. */}
-      <span className="flex min-w-0 max-w-full items-center gap-2">
-        <MultiSelect
-          ariaDisabled={busy}
-          emptyMessage={epics.length === 0 ? "No epics yet." : "No epic matches that."}
-          label="Move to epic"
-          mode="single"
-          onOpenChange={(next) => setPicking(next && !busy)}
-          onPick={(picked) => {
-            if (!busy) setEpic(picked);
-          }}
-          open={picking}
-          optionLabel={(key) => epicTitles.get(key)}
-          options={epics.map((option) => option.key)}
-          searchLabel="Search epics"
-          size="compact"
-          triggerClassName={`min-w-0 max-w-60 rounded-lg border text-left refused:opacity-40 ${borderDefault} ${surfaceBg}`}
-          value={epic === "" ? undefined : epic}
-        />
-        <StepButton
-          ariaDisabled={busy || epic === ""}
-          onClick={() => {
-            const into = epic;
-            setEpic("");
-            void moveTo(selectedKeys, into);
-          }}
-          size="compact"
-        >
-          Move
-        </StepButton>
-      </span>
-      <span className="flex flex-wrap items-center gap-2">
-        <StepButton
-          ariaDisabled={busy}
-          onClick={() => void moveTo(selectedKeys, null)}
-          size="compact"
-        >
-          Take out of epic
-        </StepButton>
-        {newEpic === undefined ? null : (
-          <StepButton
-            ariaDisabled={busy || unansweredEpic !== undefined}
-            onClick={() => void newEpic(selectedKeys)}
-            size="compact"
-          >
-            New epic from these
-          </StepButton>
-        )}
-      </span>
       <StepButton ariaDisabled={busy} onClick={() => setSelection({})} size="compact">
         Clear selection
       </StepButton>

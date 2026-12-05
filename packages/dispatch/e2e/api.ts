@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import {
   AGENT_STREAM_LIMITS,
   DISPATCH_ASKS_HEADER,
@@ -525,6 +527,21 @@ export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
  *  the whole list otherwise; this read asks for neither. */
 export async function listIssues(project: string, options: ApiOptions = {}) {
   const answered = await get("/api/v1/issues", { query: { project } }, options);
+  if (!Array.isArray(answered)) {
+    throw new Error("GET /api/v1/issues answered a page where the whole list was asked for");
+  }
+  return answered;
+}
+
+/** `GET /api/v1/issues` with the narrowings a view of the Issues tab reads by (`open`, `status`,
+ *  `sort`, `closed_since`, `closed_before`), as the whole list of the issues it lists: it names
+ *  no page, so the route answers the list rather than a page object. A row computes the rows and
+ *  the order a view must list from this, not from the web code's filters. */
+export async function listIssuesWhere(
+  query: Omit<Query<"/api/v1/issues", "get">, "limit" | "offset">,
+  options: ApiOptions = {}
+) {
+  const answered = await get("/api/v1/issues", { query }, options);
   if (!Array.isArray(answered)) {
     throw new Error("GET /api/v1/issues answered a page where the whole list was asked for");
   }
@@ -1488,6 +1505,100 @@ export function syncArchitectureSource(project: string, repo: string, options: A
 
 export function getArchitecture(project: string, options: ApiOptions = {}) {
   return get("/api/v1/projects/{key}/architecture", { params: { key: project } }, options);
+}
+
+/** `GET /api/v1/projects/{key}/legion/board`: the project's Legion board, which a row reads to
+ *  assert what the server answers rather than what the page draws. The Issues tab reads the same
+ *  body over the live socket (the `legion` live view). */
+export function getLegionBoard(project: string, options: ApiOptions = {}) {
+  return get("/api/v1/projects/{key}/legion/board", { params: { key: project } }, options);
+}
+
+/** The eval whose items route serves the Legion facts of a closed issue the board does not show
+ *  (the board route's description: "a closed issue the board does not show being served by an
+ *  eval's items route alone"). */
+export const legionWorkTimeEval = "legion-work-time";
+
+/** `GET /api/v1/projects/{key}/evals/legion-work-time/items`: one page of the rows behind
+ *  `project`'s Legion work time, over the window the query names (the last 7 days where it names
+ *  none, at most 84). Each `issue` row is one issue closed in the window, its stored facts as its
+ *  columns. A project a fixture writes by SQL gets its eval only on a later pass of the eval
+ *  refresher, so a row waits for it first (`waitForLegionWorkTimeEval`). */
+export function getLegionWorkTimeItems(
+  project: string,
+  query: Query<"/api/v1/projects/{key}/evals/{slug}/items", "get"> = {},
+  options: ApiOptions = {}
+) {
+  return get(
+    "/api/v1/projects/{key}/evals/{slug}/items",
+    { params: { key: project, slug: legionWorkTimeEval }, query },
+    options
+  );
+}
+
+/** Waits until `GET /api/v1/projects/{key}/evals/legion-work-time/items` answers 200, for up to
+ *  60 s, and answers true, or fails with the last answer. The items route is the one route of an
+ *  eval the server serves, and it answers 404 EVAL_NOT_FOUND for a slug the project's registry
+ *  does not hold. A project created through the API gets the eval catalogue in the transaction
+ *  that creates it; a project a fixture writes by SQL gets it on a later pass of the eval
+ *  refresher (`evals.Store.RunRefresher`), which an event or a delivery change wakes and which
+ *  starts a pass at most `evals.RefresherGap` (10 s) after the one before it, so this waits that
+ *  404 out. A server that serves no items route at all, as one from before the route does in a
+ *  base run of this suite, answers the 404 every path no route serves answers, `NOT_FOUND` with
+ *  "no route for GET <path>": there is no eval to wait for, and this answers false at once, so
+ *  the row's setup reads nothing more of the route (`fromItemsRoute`) and goes on to the page. */
+export async function waitForLegionWorkTimeEval(project: string): Promise<boolean> {
+  const path = routeUrl(
+    "/api/v1/projects/{key}/evals/{slug}/items",
+    { key: project, slug: legionWorkTimeEval },
+    { limit: 1 }
+  );
+  const url = new URL(path, baseUrl);
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const response = await fetch(url, { headers: await userHeaders() });
+    const answer = await response.text();
+    if (response.status === 200) return true;
+    if (response.status === 404 && servesNoRoute(answer, `GET ${url.pathname}`)) return false;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `GET ${path} did not answer 200 within 60 s; it last answered ${response.status} ${answer}`
+      );
+    }
+    // A poll's pause between two reads of the items route, bounded by the deadline above: the
+    // eval lands when a refresher pass ends, and a read each quarter second finds it soon after.
+    await sleep(250);
+  }
+}
+
+/** Whether a 404's body `answer` is the one a server writes for a path no route serves
+ *  (`writeNoRoute` in `packages/envoy/internal/dispatch/routes/router.go`): `NOT_FOUND`, naming
+ *  the request, `method` and path, as the route it has none for. */
+function servesNoRoute(answer: string, request: string): boolean {
+  try {
+    const body: { code?: unknown; error?: unknown } = JSON.parse(answer);
+    return body.code === "NOT_FOUND" && body.error === `no route for ${request}`;
+  } catch {
+    return false;
+  }
+}
+
+/** What a row's setup computes from the items route of `legion-work-time` to know what the page
+ *  must draw. Where the server serves that route (`served`, which `waitForLegionWorkTimeEval`
+ *  answers), `read` runs at once, and the value is its answer. A server older than the route, as
+ *  in a base run of this suite, serves none: `read` never runs, no answer stands in for the one
+ *  the route did not give, and taking the value throws, naming the absent route. A row takes it
+ *  where it first compares the page with it, so the row's UI assertions before that point decide
+ *  a base run. */
+export async function fromItemsRoute<T>(served: boolean, read: () => Promise<T>): Promise<() => T> {
+  if (!served)
+    return () => {
+      throw new Error(
+        `this server serves no ${legionWorkTimeEval} items route, so nothing the row expects from it can be read`
+      );
+    };
+  const value = await read();
+  return () => value;
 }
 
 /** Retry one comment mention's delivery, the endpoint the "Mention deliveries" Retry posts to. */

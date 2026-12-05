@@ -525,14 +525,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // document settlement resumption (docs.Service.RunSettlementResumption), the repair of closed and
 // reopened issues' asks (api.RunIssueAskRepair), the per-issue Legion facts (legionfacts.Lease, a
 // pass on each of its three feeds' wakes, one PassRetry after a pass that failed and one soon
-// after a pass whose safe horizon held an event back), one per durable for its intake's take-over
+// after a pass whose safe horizon held an event back), the eval day rows (evals.RefresherLease,
+// eval-days, a pass on each of its two feeds' wakes, at each new UTC day and one each
+// RefresherGap while a walk of the days has days left, whose first pass in a process also seeds
+// every project's evals), one per durable for its intake's take-over
 // (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
 // intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
 // embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
 // (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
 // merge-window-reconcile), the merge window's evaluator (mergewindow.Run, lease merge-window) and
-// R25's one-time fix of parents' statuses at boot
+// the one-time fix of parents' statuses at boot
 // (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
 // at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
@@ -570,14 +573,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
+// hold two more, the CI verify loop one more, the boot's fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more and the search items fill one more, and that is what they cost the
-// instance: a serving process opens at most 124 (ConnectionsPerProcess), where it opened 112
-// without them, and the default tier's 500 connections less PostgreSQL's 3 reserved slots still
-// admit four app pods holding connections at once (496 of 497) and still refuse five (620), exactly
-// as they did at 112 (448 and 560), so none of them moves a replica boundary. A deployment on
-// another tier reads SHOW max_connections against its own roll, as sharedPoolSize's note says.
+// window's evaluator one more, the search items fill one more and the eval day rows one more, and
+// that is what they cost the instance: a serving process opens at most 125 (ConnectionsPerProcess),
+// where it opened 112 without them. The default tier's 500 connections less PostgreSQL's 3 reserved
+// slots admit three app pods holding connections at once (375 of 497) and refuse four (500), where
+// at 112 they admitted four (448) and refused five (560), so the eval day rows' connection moves
+// that tier's replica boundary from four pods to three. A deployment on another tier reads SHOW
+// max_connections against its own roll, as sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -591,7 +595,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 33
+const LeasePoolSize = 34
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

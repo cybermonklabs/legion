@@ -13,7 +13,7 @@
  *  read back after a reload, and Mark all read
  */
 
-import type { APIResponse, Locator, Route } from "@playwright/test";
+import type { Locator, Route } from "@playwright/test";
 import { AGENT_LIST_REFILLING, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { CONTROL } from "../web/src/components/control-names";
 import * as theme from "../web/src/theme/classes";
@@ -80,6 +80,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   barAction,
+  boardToggle,
   chooseShow,
   control,
   controlRow,
@@ -404,13 +405,7 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
   await seedAgents();
   await setLiveSessions([plannerSession, reviewerSession]);
   await seedDeliveryFixture();
-  const first = await createIssue({ project: "CORE", title: "Preserve the caller identity" });
-  const second = await createIssue({ project: "CORE", title: "Document release verification" });
-  const adopted = await createIssue({ project: "CORE", title: "Adopt the interrupted member" });
-  const epic = await createIssue({ project: "CORE", title: "The interrupted action's epic" });
-  // An issue whose title the new epic below repeats, so the server answers it as a possible
-  // duplicate and the List draws its Create anyway and Cancel new epic notice.
-  await createIssue({ project: "CORE", title: "Recover one created epic" });
+  const interrupted = await createIssue({ project: "CORE", title: "Start the interrupted issue" });
   const main = page.getByTestId("main-content");
   const lost: string[] = [];
   /** Reads where the focus went once a press settles, and keeps the ones it lost. */
@@ -471,8 +466,8 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
     await after(`Delivery page at ${at}`, "Enter on clear brush window");
 
     // The project List's interrupted-action notice: Dismiss and Finish each take the notice
-    // with them. The action is the record a stopped New epic leaves, here naming an open epic,
-    // so Finish adopts its member and ends.
+    // with them. The action is the record a stopped Start next leaves, so Finish moves its one
+    // issue where it can and ends.
     /** The key the project List of CORE keeps its record under, its interrupted action in it. */
     const tableRecord = "dispatch.project-table.CORE";
     const interruptedNotice = async (id: string) => {
@@ -487,10 +482,9 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
         {
           action: {
             id,
-            keys: [adopted.key],
-            kind: "newEpic",
+            keys: [interrupted.key],
+            kind: "startNext",
             project: "CORE",
-            target: epic.key,
             writes: {},
           },
           key: tableRecord,
@@ -508,7 +502,7 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
       await expect(notice).toHaveCount(0);
       await after(`project List at ${at}`, `Enter on the interrupted action's ${press}`);
       // Finish goes on writing after its notice goes, and a page load before its last write
-      // stops it, so the List keeps the action and refuses the New epic below. The row waits
+      // stops it, so the List would keep the action for the next press to meet. The row waits
       // until the List has let go of the action's record.
       await expect
         .poll(
@@ -523,47 +517,26 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
         )
         .toBeNull();
     }
-
-    // The project List's possible-duplicate notice: Cancel new epic and Create anyway each take
-    // the notice with them.
-    for (const press of ["Cancel new epic", "Create anyway"]) {
-      await page.goto("/projects/CORE/issues");
-      await main.getByRole("checkbox", { exact: true, name: `Select ${first.key}` }).check();
-      await main.getByRole("checkbox", { exact: true, name: `Select ${second.key}` }).check();
-      await page.getByRole("button", { exact: true, name: "New epic from these" }).click();
-      await page
-        .getByRole("dialog", { name: "Name the new epic" })
-        .getByRole("textbox", { name: "Name" })
-        .fill("Recover one created epic");
-      await page.getByRole("button", { exact: true, name: "Create epic" }).click();
-      const button = main.getByRole("button", { exact: true, name: press });
-      await expect(button, `project List at ${at}: no possible-duplicate notice`).toHaveCount(1);
-      await button.focus();
-      await page.keyboard.press("Enter");
-      await expect(button).toHaveCount(0);
-      await after(`project List at ${at}`, `Enter on ${press}`);
-    }
   }
   // The architect's ruling ff1a60f5, on every control of the pages this change draws: a press
   // that takes its own focused control away hands the focus on, and never to the body.
   expect(lost, lost.join("; ")).toEqual([]);
 });
 
-/** The project List's narrowable columns and what shape each one's panel takes. No column of
- *  either table is a date or a number that narrows by two ends: Created and Updated narrow by
- *  the age bands they are grouped into, and Open asks by its own counts, so both are columns of
- *  values like the rest. */
+/** The project List's narrowable columns and what shape each one's panel takes, in a project
+ *  with no Legion daemon, where Queue is hidden until the reader shows it. No column of either
+ *  table is a date or a number that narrows by two ends: Created and Updated narrow by the age
+ *  bands they are grouped into, and Open asks by its own counts, so both are columns of values
+ *  like the rest. */
 const LIST_COLUMN_FILTERS: Record<string, "picks" | "text"> = {
   Assignee: "picks",
   "Claimed by": "picks",
   Created: "picks",
   "Created by": "picks",
-  Epic: "picks",
   Key: "text",
   Labels: "picks",
   "Open asks": "picks",
   Priority: "picks",
-  Queue: "picks",
   Status: "picks",
   Title: "text",
 };
@@ -789,6 +762,8 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
   await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
 });
 
+// SLOW(>=2s): the project's Issues tab loaded at each of its parameters, in the table and on the
+// Board, and the Agents page at three, each a page load.
 test("the project List, the Board and the Agents page open the rows their parameters name", async ({
   page,
 }) => {
@@ -883,6 +858,7 @@ test("the project List, the Board and the Agents page open the rows their parame
   await expect(page.locator("[data-agent-row]")).toHaveCount(0);
 });
 
+// SLOW(>=2s): eleven loads of the Delivery page's list, one for each facet parameter.
 test("the Delivery page's facet parameters open the pull requests they name", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedDeliveryFixture();
@@ -1011,7 +987,7 @@ test("the four parameters this change adds ride in the address and survive a rel
   // The narrowing takes in the drawer: its bar takes the narrow layout in every window 768 px
   // wide or wider, so no chip stands in its line, Filter's badge stands for the one narrowing,
   // and the open panel lists it at its top with its remove control (R8).
-  await openIssuesTab(page, scene.project, "List");
+  await openIssuesTab(page, scene.project, "Table");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   const before = page.url();
   await peekTrigger(page).click();
@@ -1408,12 +1384,12 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   ).toBeVisible();
   await page.getByRole("combobox", { name: "Search" }).press("Enter");
   await expect(page).toHaveURL(/\/projects\/CORE\/issues/);
-  await openIssuesTab(page, "CORE", "List");
+  await openIssuesTab(page, "CORE", "Table");
   const table = page.getByRole("table", { name: "Project issues table" });
   await expect(table).toBeVisible();
   const main = page.getByTestId("main-content");
 
-  // The bar of status counts, which this change leaves alone.
+  // Open's bar of status counts, with its legend.
   await expect(page.getByRole("button", { name: /^Todo/ }).first()).toBeVisible();
 
   // The virtual rows: the table draws a window of its page, never all sixty.
@@ -1422,9 +1398,13 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   expect(drawn, "the table drew every row of the page at once").toBeLessThan(50);
   expect(drawn, "the table drew no rows").toBeGreaterThan(0);
 
-  // The pager: its own words, and a second page.
+  // The pager: its own words, and a second page. It counts no total: the view's count is on its
+  // tab.
   const pager = control(main, CONTROL.pager);
-  await expect(pager).toContainText("60 of 60 issues");
+  await expect(page.getByRole("tab", { name: "Open, 60 issues" })).toBeVisible();
+  await expect(pager).toContainText("Rows 1–50");
+  await expect(pager).toContainText("Page 1 of 2");
+  await expect(pager).not.toContainText("of 60");
   await pager.getByRole("button", { name: "Next" }).click();
   await expect(page).toHaveURL(/[?&]page=2/);
   const perPage = listTrigger(pager, "Rows per page");
@@ -1432,7 +1412,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect(page).toHaveURL(/[?&]size=100/);
 
   // The grouping, from the display menu.
-  const menu = await openDisplayMenu(page, "View", main);
+  const menu = await openDisplayMenu(page, "Group by", main);
   await menu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
   await expect(page).toHaveURL(/[?&]group=status/);
   await page.keyboard.press("Escape");
@@ -1452,17 +1432,19 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   // The column resize, dragged on the header's own edge.
   const header = page
     .getByRole("columnheader")
-    .filter({ has: page.getByRole("button", { exact: true, name: /^Epic/ }) });
-  // The Updated header was waited for above, and the Epic header stands in that same header
-  // row, so its box is drawn.
+    .filter({ has: page.getByRole("button", { exact: true, name: /^Created by/ }) });
+  // The Updated header was waited for above, and the Created by header stands in that same
+  // header row, so its box is drawn.
   const before = await header.boundingBox();
-  if (before === null) throw new Error("the Epic column has no box");
+  if (before === null) throw new Error("the Created by column has no box");
   await page.mouse.move(before.x + before.width - 2, before.y + before.height / 2);
   await page.mouse.down();
   await page.mouse.move(before.x + before.width + 60, before.y + before.height / 2, { steps: 8 });
   await page.mouse.up();
   const after = await header.boundingBox();
-  expect(after?.width ?? 0, "the Epic column did not resize").toBeGreaterThan(before.width + 20);
+  expect(after?.width ?? 0, "the Created by column did not resize").toBeGreaterThan(
+    before.width + 20
+  );
 
   // The column reorder. The header moves a column on HTML5 drag events - `dragstart` on its
   // sort button, `dragover` and `drop` on the header it lands in (`components/DataTable.tsx`) -
@@ -1483,10 +1465,10 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
       [...document.querySelectorAll<HTMLElement>("th")].find((cell) =>
         (cell.querySelector("button")?.textContent ?? "").startsWith(label)
       );
-    const handle = headerOf("Epic")?.querySelector("button");
+    const handle = headerOf("Created by")?.querySelector("button");
     const to = headerOf("Labels");
     if (handle === null || handle === undefined || to === undefined) {
-      throw new Error("the Epic and Labels headers are not both drawn");
+      throw new Error("the Created by and Labels headers are not both drawn");
     }
     const dataTransfer = new DataTransfer();
     handle.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer }));
@@ -1563,15 +1545,17 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
     boardTrigger,
     "the Board's filter panel, left shut, is not shut after a reload"
   ).toHaveAttribute("aria-expanded", "false");
-  // The Board's other disclosure, Icebox & Done in the project header.
-  const edges = page.getByRole("button", { name: /Icebox & Done$/ });
-  const edgesLabel = await edges.textContent();
-  await edges.click();
+  // The Board's other disclosure, Show Icebox, the header's toggle beside the Table and Board
+  // switch.
+  const icebox = boardToggle(page, "Show Icebox");
+  const iceboxPressed = await icebox.getAttribute("aria-pressed");
+  await icebox.click();
+  await expect(icebox).not.toHaveAttribute("aria-pressed", iceboxPressed ?? "");
   await page.reload();
-  await expect(
-    page.getByRole("button", { name: /Icebox & Done$/ }),
-    "the Board's Icebox & Done is not as it was left"
-  ).not.toHaveText(edgesLabel ?? "");
+  await expect(icebox, "the Board's Show Icebox is not as it was left").not.toHaveAttribute(
+    "aria-pressed",
+    iceboxPressed ?? ""
+  );
   // The Board's own `o` opens the issue of the card in hand.
   await page.goto("/projects/CORE/issues");
   const card = page.locator("[data-board-card]").first();
@@ -1625,7 +1609,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(rows).toHaveCount(3);
 
   // The grouping, from the display menu.
-  const menu = await openDisplayMenu(page, "View", table);
+  const menu = await openDisplayMenu(page, "Group by", table);
   await menu.getByRole("group", { name: "Group by" }).locator('input[value="owner"]').click();
   await expect(page).toHaveURL(/[?&]p\.group=owner/);
   await page.keyboard.press("Escape");
@@ -1681,7 +1665,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await statusChip.click();
   await expect(statusChip).toHaveCount(0);
   await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
-  const workMenu = await openDisplayMenu(page, "View", main);
+  const workMenu = await openDisplayMenu(page, "Group by", main);
   await workMenu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
   await expect(page).toHaveURL(/[?&]w\.group=status/);
   await page.keyboard.press("Escape");
@@ -2784,7 +2768,7 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const alices = idsOf((row) => row.assignee === "alice");
 
   // `i`, over the project List, and the dialog's own Escape.
-  await openIssuesTab(page, "CORE", "List");
+  await openIssuesTab(page, "CORE", "Table");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press("i");
@@ -3058,9 +3042,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // Under Blocked on you a field's narrowing stands beside it, and Clear filters takes off the
   // fields and the assignee and leaves the words, the sort, the grouping and the switch's choice
-  // (ST7 rows 5, 6 and 11). The drawer's bar draws Clear filters only where it is 640 px wide or
-  // wider, which it is where the drawer is as wide as a window below 768 px, so the window is
-  // that wide for it.
+  // (ST7 rows 5, 6 and 11). The drawer's bar draws Clear filters beside its trigger only where it
+  // is 640 px wide or wider (below, it stands in the Filter panel), which it is where the drawer
+  // is as wide as a window below 768 px, so the window is that wide for it.
   await pickInboxField(page, "type", /^Question,/, peek);
   await expect(blocked, "a field's narrowing took Blocked on you off").toHaveAttribute(
     "aria-pressed",
@@ -3664,6 +3648,18 @@ async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
  * rows by 16 px) in builds Job `infra-3135-l-base2-9s2gg` on 2026-11-28, the same way, and every
  * other size there equals this record.
  *
+ * The two entries of the Issues tab, `project Board` and `project List`, are not the base's: the
+ * approved spec of INFRA-3221 changes the List's columns (no Epic column, the view's own default
+ * columns in their own order) and the Board's cards (the words of the open asks badge) on
+ * purpose, so each is the reading of this change's own page, taken at the head in builds Job
+ * `infra-3221-wmr8a-8l54h` on 2026-12-04: the merge of `legion/INFRA-3221` at 245a1a0b759b and
+ * its base at c26ca6dad8b9, over the row's
+ * own seed, in both projects, with a line that printed each list's reading (`drawnItems`, and
+ * `linedHeights` for the Board) that the Job's log holds and the file does not. Both readings the
+ * row's retry took were the same. The Agents page and the Delivery list keep the base's values,
+ * and every part this change does not draw stays as the base drew it: the priority's trigger
+ * (`priorityAtTheHead`), the card's link and the labels.
+ *
  * Measured, not written from the code, in builds Job `infra-3135-m68-krows-wlz7r` on 2026-12-02,
  * a Job of the lane's run at the head `b3e82776`. The merge base's `packages/dispatch/web` and
  * `packages/contracts/src` were built in that Job by `vite build` and the contracts' own build
@@ -3682,95 +3678,98 @@ async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
  * from `md`. A List row is the cell's `py-2` and border with its tallest cell: one 20 px title
  * line, `space-y-1` and the 20 px asks badge (61 px), else the 32 px priority control (49 px); at
  * 390 the title link's 44 px and `space-y-1`, with the badge (85 px) or without (65 px). The
- * List's 2335.19 and 2122.69 px are its columns' widths, the title's a share of the box
- * (`ISSUE_TABLE_COLUMNS`), so no text sets them. An Agents row at 1440 is one line from `md`
- * (`md:flex-nowrap`): `border`, `py-1.5` and its 32 px controls. The Delivery row is the table's
- * 36 px row height and its filled width. The heights the fonts do decide - the Board's cards and
- * the Agents rows at 390, where a link's line box and how many lines the controls wrap onto
+ * Issues tab's List is 1738 and 1842.58 px wide, its default columns' widths, the title's a share
+ * of the box (`ISSUE_TABLE_COLUMNS`), so no text sets them. An Agents row at 1440 is one line from
+ * `md` (`md:flex-nowrap`): `border`, `py-1.5` and its 32 px controls. The Delivery row is the
+ * table's 36 px row height and its filled width. The heights the fonts do decide - the Board's
+ * cards and the Agents rows at 390, where a link's line box and how many lines the controls wrap
+ * onto
  * follow the font - are `"lines"`.
  */
 const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAtTheBase[]>>> = {
   chromium: {
+    // The Issues tab's Board and List are this change's own (INFRA-3221's spec changes the List's
+    // columns and the Board's cards on purpose), as drawn at the head in builds Job
+    // `infra-3221-wmr8a-8l54h` (the merge of #4959 and #3729's base, 2026-12-04), not at the base.
     "project Board": [
       {
         box: [114, 288, 288],
-        parts: 'link "CORE-1 Keyboard issue" | "Priority" | combobox "Priority of CORE-1" | "1"',
+        parts: 'link "CORE-1 Keyboard issue" | button "Priority" | "1" | "open" | "ask"',
       },
       {
         box: [114, 288, 288],
-        parts: 'link "CORE-2 Rollout plan" | "Priority" | combobox "Priority of CORE-2"',
-      },
-      {
-        box: [114, 288, 288],
-        parts:
-          'link "CORE-3 Rollout order" | "Priority" | combobox "Priority of CORE-3" | "frontend" | "1"',
+        parts: 'link "CORE-2 Rollout plan" | button "Priority"',
       },
       {
         box: [114, 288, 288],
         parts:
-          'link "CORE-4 Rollout budget" | "Priority" | combobox "Priority of CORE-4" | "backend" | "1"',
+          'link "CORE-3 Rollout order" | button "Priority" | "frontend" | "1" | "open" | "ask"',
       },
       {
         box: [114, 288, 288],
         parts:
-          'link "CORE-5 Ledger mirror" | "Priority" | combobox "Priority of CORE-5" | "frontend" | "1"',
+          'link "CORE-4 Rollout budget" | button "Priority" | "backend" | "1" | "open" | "ask"',
       },
       {
         box: [114, 288, 288],
         parts:
-          'link "CORE-6 Clock drift" | "Priority" | combobox "Priority of CORE-6" | "backend" | "1"',
+          'link "CORE-5 Ledger mirror" | button "Priority" | "frontend" | "1" | "open" | "ask"',
+      },
+      {
+        box: [114, 288, 288],
+        parts: 'link "CORE-6 Clock drift" | button "Priority" | "backend" | "1" | "open" | "ask"',
       },
       {
         box: [114, 288, 288],
         parts:
-          'link "CORE-7 Replay window" | "Priority" | combobox "Priority of CORE-7" | "frontend" | "1"',
+          'link "CORE-7 Replay window" | button "Priority" | "frontend" | "1" | "open" | "ask"',
       },
       {
         box: [114, 288, 288],
         parts:
-          'link "CORE-8 Lease handover" | "Priority" | combobox "Priority of CORE-8" | "backend" | "1"',
+          'link "CORE-8 Lease handover" | button "Priority" | "backend" | "1" | "open" | "ask"',
       },
     ],
     "project List": [
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 1738, 1738],
         parts:
-          'checkbox "Select CORE-1" | "Priority" | combobox "Priority of CORE-1" | link "CORE-1" | link "CORE-1 Keyboard issue" | "1" | "Triage" | "No epic" | "alice" | "alice" | "1" | time',
+          'checkbox "Select CORE-1" | button "Priority" | link "CORE-1" | link "CORE-1 Keyboard issue" | "1" | "Triage" | "alice" | "1" | "alice" | time',
       },
       {
-        box: [49, 2335.19, 2335.19],
+        box: [49, 1738, 1738],
         parts:
-          'checkbox "Select CORE-2" | "Priority" | combobox "Priority of CORE-2" | link "CORE-2" | link "CORE-2 Rollout plan" | "Triage" | "No epic" | "alice" | "alice" | time',
+          'checkbox "Select CORE-2" | button "Priority" | link "CORE-2" | link "CORE-2 Rollout plan" | "Triage" | "alice" | "alice" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 1738, 1738],
         parts:
-          'checkbox "Select CORE-3" | "Priority" | combobox "Priority of CORE-3" | link "CORE-3" | link "CORE-3 Rollout order" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+          'checkbox "Select CORE-3" | button "Priority" | link "CORE-3" | link "CORE-3 Rollout order" | "1" | "Todo" | "alice" | "1" | "alice" | "frontend" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 1738, 1738],
         parts:
-          'checkbox "Select CORE-4" | "Priority" | combobox "Priority of CORE-4" | link "CORE-4" | link "CORE-4 Rollout budget" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+          'checkbox "Select CORE-4" | button "Priority" | link "CORE-4" | link "CORE-4 Rollout budget" | "1" | "Todo" | "alice" | "1" | "alice" | "backend" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 1738, 1738],
         parts:
-          'checkbox "Select CORE-5" | "Priority" | combobox "Priority of CORE-5" | link "CORE-5" | link "CORE-5 Ledger mirror" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+          'checkbox "Select CORE-5" | button "Priority" | link "CORE-5" | link "CORE-5 Ledger mirror" | "1" | "Todo" | "alice" | "1" | "alice" | "frontend" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 1738, 1738],
         parts:
-          'checkbox "Select CORE-6" | "Priority" | combobox "Priority of CORE-6" | link "CORE-6" | link "CORE-6 Clock drift" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+          'checkbox "Select CORE-6" | button "Priority" | link "CORE-6" | link "CORE-6 Clock drift" | "1" | "Todo" | "alice" | "1" | "alice" | "backend" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 1738, 1738],
         parts:
-          'checkbox "Select CORE-7" | "Priority" | combobox "Priority of CORE-7" | link "CORE-7" | link "CORE-7 Replay window" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+          'checkbox "Select CORE-7" | button "Priority" | link "CORE-7" | link "CORE-7 Replay window" | "1" | "Todo" | "alice" | "1" | "alice" | "frontend" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 1738, 1738],
         parts:
-          'checkbox "Select CORE-8" | "Priority" | combobox "Priority of CORE-8" | link "CORE-8" | link "CORE-8 Lease handover" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+          'checkbox "Select CORE-8" | button "Priority" | link "CORE-8" | link "CORE-8 Lease handover" | "1" | "Todo" | "alice" | "1" | "alice" | "backend" | time',
       },
     ],
     "Agents page": [
@@ -3799,86 +3798,88 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
     ],
   },
   iphone: {
+    // The Issues tab's Board and List are this change's own (INFRA-3221's spec changes the List's
+    // columns and the Board's cards on purpose), as drawn at the head in builds Job
+    // `infra-3221-wmr8a-8l54h` (the merge of #4959 and #3729's base, 2026-12-04), not at the base.
     "project Board": [
       {
         box: ["lines", 288, 288],
-        parts: 'link "CORE-1 Keyboard issue" | "Priority" | combobox "Priority of CORE-1" | "1"',
+        parts: 'link "CORE-1 Keyboard issue" | button "Priority" | "1" | "open" | "ask"',
       },
       {
         box: ["lines", 288, 288],
-        parts: 'link "CORE-2 Rollout plan" | "Priority" | combobox "Priority of CORE-2"',
-      },
-      {
-        box: ["lines", 288, 288],
-        parts:
-          'link "CORE-3 Rollout order" | "Priority" | combobox "Priority of CORE-3" | "frontend" | "1"',
+        parts: 'link "CORE-2 Rollout plan" | button "Priority"',
       },
       {
         box: ["lines", 288, 288],
         parts:
-          'link "CORE-4 Rollout budget" | "Priority" | combobox "Priority of CORE-4" | "backend" | "1"',
+          'link "CORE-3 Rollout order" | button "Priority" | "frontend" | "1" | "open" | "ask"',
       },
       {
         box: ["lines", 288, 288],
         parts:
-          'link "CORE-5 Ledger mirror" | "Priority" | combobox "Priority of CORE-5" | "frontend" | "1"',
+          'link "CORE-4 Rollout budget" | button "Priority" | "backend" | "1" | "open" | "ask"',
       },
       {
         box: ["lines", 288, 288],
         parts:
-          'link "CORE-6 Clock drift" | "Priority" | combobox "Priority of CORE-6" | "backend" | "1"',
+          'link "CORE-5 Ledger mirror" | button "Priority" | "frontend" | "1" | "open" | "ask"',
+      },
+      {
+        box: ["lines", 288, 288],
+        parts: 'link "CORE-6 Clock drift" | button "Priority" | "backend" | "1" | "open" | "ask"',
       },
       {
         box: ["lines", 288, 288],
         parts:
-          'link "CORE-7 Replay window" | "Priority" | combobox "Priority of CORE-7" | "frontend" | "1"',
+          'link "CORE-7 Replay window" | button "Priority" | "frontend" | "1" | "open" | "ask"',
       },
       {
         box: ["lines", 288, 288],
         parts:
-          'link "CORE-8 Lease handover" | "Priority" | combobox "Priority of CORE-8" | "backend" | "1"',
+          'link "CORE-8 Lease handover" | button "Priority" | "backend" | "1" | "open" | "ask"',
       },
     ],
     "project List": [
       {
-        box: [85, 2122.69, 2122.69],
+        box: [85, 1842.58, 1842.58],
         parts:
-          'checkbox "Select CORE-1" | link "CORE-1" | link "CORE-1 Keyboard issue" | "1" | "Priority" | combobox "Priority of CORE-1" | "Triage" | "No epic" | "alice" | "alice" | "1" | time',
+          'checkbox "Select CORE-1" | link "CORE-1" | link "CORE-1 Keyboard issue" | "1" | button "Priority" | "Triage" | "alice" | "1" | "alice" | time',
       },
       {
-        box: [65, 2122.69, 2122.69],
+        box: [65, 1842.58, 1842.58],
         parts:
-          'checkbox "Select CORE-2" | link "CORE-2" | link "CORE-2 Rollout plan" | "Priority" | combobox "Priority of CORE-2" | "Triage" | "No epic" | "alice" | "alice" | time',
+          'checkbox "Select CORE-2" | link "CORE-2" | link "CORE-2 Rollout plan" | button "Priority" | "Triage" | "alice" | "alice" | time',
       },
       {
-        box: [85, 2122.69, 2122.69],
+        box: [85, 1842.58, 1842.58],
         parts:
-          'checkbox "Select CORE-3" | link "CORE-3" | link "CORE-3 Rollout order" | "1" | "Priority" | combobox "Priority of CORE-3" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+          'checkbox "Select CORE-3" | link "CORE-3" | link "CORE-3 Rollout order" | "1" | button "Priority" | "Todo" | "alice" | "1" | "alice" | "frontend" | time',
       },
       {
-        box: [85, 2122.69, 2122.69],
+        box: [85, 1842.58, 1842.58],
         parts:
-          'checkbox "Select CORE-4" | link "CORE-4" | link "CORE-4 Rollout budget" | "1" | "Priority" | combobox "Priority of CORE-4" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+          'checkbox "Select CORE-4" | link "CORE-4" | link "CORE-4 Rollout budget" | "1" | button "Priority" | "Todo" | "alice" | "1" | "alice" | "backend" | time',
       },
       {
-        box: [85, 2122.69, 2122.69],
+        box: [85, 1842.58, 1842.58],
         parts:
-          'checkbox "Select CORE-5" | link "CORE-5" | link "CORE-5 Ledger mirror" | "1" | "Priority" | combobox "Priority of CORE-5" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+          'checkbox "Select CORE-5" | link "CORE-5" | link "CORE-5 Ledger mirror" | "1" | button "Priority" | "Todo" | "alice" | "1" | "alice" | "frontend" | time',
       },
       {
-        box: [85, 2122.69, 2122.69],
+        box: [85, 1842.58, 1842.58],
         parts:
-          'checkbox "Select CORE-6" | link "CORE-6" | link "CORE-6 Clock drift" | "1" | "Priority" | combobox "Priority of CORE-6" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+          'checkbox "Select CORE-6" | link "CORE-6" | link "CORE-6 Clock drift" | "1" | button "Priority" | "Todo" | "alice" | "1" | "alice" | "backend" | time',
       },
       {
-        box: [85, 2122.69, 2122.69],
+        box: [85, 1842.58, 1842.58],
         parts:
-          'checkbox "Select CORE-7" | link "CORE-7" | link "CORE-7 Replay window" | "1" | "Priority" | combobox "Priority of CORE-7" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
+          'checkbox "Select CORE-7" | link "CORE-7" | link "CORE-7 Replay window" | "1" | button "Priority" | "Todo" | "alice" | "1" | "alice" | "frontend" | time',
       },
       {
-        box: [85, 2122.69, 2122.69],
+        box: [85, 1842.58, 1842.58],
         parts:
-          'checkbox "Select CORE-8" | link "CORE-8" | link "CORE-8 Lease handover" | "1" | "Priority" | combobox "Priority of CORE-8" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
+          'checkbox "Select CORE-8" | link "CORE-8" | link "CORE-8 Lease handover" | "1" | button "Priority" | "Todo" | "alice" | "1" | "alice" | "backend" | time',
       },
     ],
     "Agents page": [
@@ -3949,7 +3950,10 @@ function priorityAtTheHead(parts: string): string {
 // box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
 // between `md` and `xl`. With touch the trigger reaches 44 px without enlarging its wrapper.
 // The Delivery list draws clock times in the browser's own zone and words, so both are pinned to
-// those used to measure the base.
+// those used to measure the base. The Issues tab's Board and List are the exception: INFRA-3221's
+// approved spec changes their cards and columns on purpose, so their entries in
+// `ITEMS_AT_THE_BASE` are this change's own page as drawn at its head, in the same form, and the
+// row holds them to that.
 test.describe("R8's rows and cards", () => {
   test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -3987,7 +3991,7 @@ test.describe("R8's rows and cards", () => {
       {
         name: "project List",
         noun: "row",
-        open: () => openIssuesTab(page, "CORE", "List"),
+        open: () => openIssuesTab(page, "CORE", "Table"),
         items: main.locator("[data-issue-row]"),
         list: "table",
       },
@@ -4228,9 +4232,12 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
       )
     );
   }
-  await openIssuesTab(page, "CORE", "List");
+  await openIssuesTab(page, "CORE", "Table");
   const pager = control(main, CONTROL.pager);
-  await expect(pager).toContainText("120 of 120 issues");
+  // Every issue is read: the view's tab counts them, and the pager, which counts no total, pages
+  // them at its 50 a page.
+  await expect(page.getByRole("tab", { name: "Open, 120 issues" })).toBeVisible();
+  await expect(pager).toContainText("Page 1 of 3");
   const perPage = listTrigger(pager, "Rows per page");
   await pickFromList(perPage, "250 per page");
   await expect(page).toHaveURL(/[?&]size=250/);
@@ -4352,10 +4359,10 @@ test("a row a live update removes while it holds the focus hands the focus to no
       )
     );
   }
-  // The List opens on the open statuses and not done (`openIssueStatuses`), so closing an issue as
-  // another person takes its row off this view; the List view is opened first, since a project
-  // opens on whichever view the reader last left.
-  await openIssuesTab(page, "CORE", "List");
+  // Open lists the open statuses and not done (`openIssueStatuses`), so closing an issue as
+  // another person takes its row off this view; the table is opened first, since Open opens in
+  // whichever layout the reader last left it in.
+  await openIssuesTab(page, "CORE", "Table");
   const main = page.getByTestId("main-content");
   const listBox = control(main, CONTROL.dataTable);
   await expect(listBox.locator("[data-issue-row]").first()).toBeVisible();
@@ -4649,8 +4656,38 @@ test("clear brush window pressed with the Window control scrolled out of sight s
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): an epic of 44 issues seeded, and at two widths two of them taken out of it from the
-// List's selection bar.
+/** Seeds project `key`, named `name`, with sixty issues of Start next's own set, the Todo issues
+ *  labelled legion, and answers the address of the project List the ports of main's Take out of
+ *  epic rows press the bar's Start next in: Open sorted by the queue from its end (`sort=-queue`),
+ *  whose first page lists the queue's last fifty issues. Start next's writes put the rows the
+ *  reader marked ahead of every other issue of the queue, which that order lists last, on the
+ *  second page: so the marked rows leave the page the reader sees and the rows below them move up
+ *  into their place, as the epic's issues left the Epic filter's view under Take out of epic,
+ *  which went with the epic tools (dispatch://INFRA-3221). Each issue is created with its label
+ *  and then moved to Todo, a create giving Triage, ten at a time as the file's other seeds go.
+ *  The queue is the issues in rank order, which the server hands out one create at a time in the
+ *  project, and the rows read the queue as the page draws it: no row needs one issue at one
+ *  place, so the order the creates land in is the queue's, and the titles' numbers only name the
+ *  rows. Every row has a place, so `sort=-queue` lists them all in the queue's order reversed. */
+async function seedQueueTail(key: string, name: string): Promise<string> {
+  await createProject({ key, name });
+  for (let batch = 0; batch < 60; batch += 10) {
+    await Promise.all(
+      Array.from({ length: 10 }, async (_, offset) => {
+        const issue = await createIssue({
+          project: key,
+          title: `Queued row ${batch + offset}`,
+          labels: ["legion"],
+        });
+        await patchIssue(issue.key, { status: "todo" });
+      })
+    );
+  }
+  return `/projects/${key}/issues?sort=-queue`;
+}
+
+// SLOW(>=2s): sixty issues of Start next's set seeded, and at two widths two of them started next
+// from the List's selection bar.
 // INFRA-3135, round 22 (the tester's, measured in builds Jobs infra-3135-p5-h2 and -p5-b2 at
 // da0804df and a1c78223): the project List, narrowed by its Epic filter to one epic, lists the
 // epic and its 44 issues. The reader scrolls the table's box half way, marks two adjacent rows in
@@ -4668,18 +4705,15 @@ test("clear brush window pressed with the Window control scrolled out of sight s
 // never goes to the body. A focused control taken away, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus
 // row (e2e/README.md, "The Playwright configuration").
+// Ported from main's row of the same title, which pressed Take out of epic under the Epic filter:
+// Take out of epic went with the epic tools (dispatch://INFRA-3221), so the bar's Start next
+// drives it now, on the first page of a queue's tail (`seedQueueTail`), whose marked rows its
+// writes take off the page while the rows below them move up.
 test("a bulk action that takes the marked rows out of the project List's view hands the focus to the row now at their place, never the body or the pager @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Table epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
-  // The Epic filter on that epic: its value is the epic's key and title, as the column shows them.
-  const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
+  const view = await seedQueueTail("CORE", "Core");
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
@@ -4751,7 +4785,7 @@ test("a bulk action that takes the marked rows out of the project List's view ha
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
   ]) {
-    const where = `project List at ${size.width}x${size.height}, two rows taken out of the epic`;
+    const where = `project List at ${size.width}x${size.height}, two rows started next`;
     await page.setViewportSize(size);
     await page.goto(view);
     await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(6);
@@ -4780,7 +4814,7 @@ test("a bulk action that takes the marked rows out of the project List's view ha
       await expect(markOf(key)).toBeChecked();
     }
     await expect(bar).toContainText("2 selected");
-    await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
+    await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
     await nextFrames(page);
     // One instant is the point: where the table and the window stand just before the press.
     const before = await landing();
@@ -5126,11 +5160,11 @@ test("a references Retry on the Artifacts tab keeps the keyboard focus while its
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-/** The record the row below keeps in the page of the project List's offline Take out of epic:
- *  whether the page has heard that the browser is offline, the animation frames counted from the
- *  press on, every element a `focusin` reached with the frame it reached it in, and the selection
- *  bar's going. */
-interface OfflineTakeOut {
+/** The record the row below keeps in the page of the project List's offline Start next: whether
+ *  the page has heard that the browser is offline, the animation frames counted from the press
+ *  on, every element a `focusin` reached with the frame it reached it in, and the selection bar's
+ *  going. */
+interface OfflineStartNext {
   offline: boolean;
   frame: number;
   readonly focusins: { readonly element: Element; readonly frame: number }[];
@@ -5147,11 +5181,11 @@ interface OfflineTakeOut {
 
 declare global {
   interface Window {
-    __offlineTakeOut?: OfflineTakeOut;
+    __offlineStartNext?: OfflineStartNext;
   }
 }
 
-// SLOW(>=2s): an epic of 44 issues seeded, and at two widths two of them taken out of it with the
+// SLOW(>=2s): forty-four queued issues seeded, and at two widths two of them started next with the
 // browser offline, the 30 s request deadline waited out on the wall clock at each.
 // INFRA-3135, round 24 (the tester's, measured in builds Jobs infra-3135-d-h, -d2-h, -d2h2 and
 // -d-b, -d2-b at 3fce6150 and da0804df, on the wall clock): the project List, narrowed by its
@@ -5189,18 +5223,28 @@ declare global {
 // way. A focused control taken away with its bar, for which Firefox and WebKit fire no
 // `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own focus row
 // (e2e/README.md, "The Playwright configuration").
-test("offline, Take out of epic hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @firefox @webkit", async ({
+// Take out of epic went with the epic tools (dispatch://INFRA-3221), so the row presses the bar's
+// Start next, the List's one bar action that writes, over forty-four issues of Start next's own
+// set, the Todo issues labelled legion. The List is sorted by title, which is the queue's order
+// here, so the rank writes move no row on the screen and both marked rows stay where the reader
+// marked them. Start next sends its writes one at a time (`runStartNext`,
+// features/project/issues-table-actions.ts): the row answers the first at once, and goes offline
+// before it answers the last.
+test("offline, the bar's Start next hands the focus to the marked row's checkbox in the render the bar goes, never the body or the pager @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(240_000);
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Table epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
+  // Each is in Start next's queue, and its title's number, two digits, sorts the titles in the
+  // order the issues were made, which is their rank.
   for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
+    const issue = await createIssue({
+      project: "CORE",
+      title: `Queued row ${String(index).padStart(2, "0")}`,
+    });
+    await patchIssue(issue.key, { labels: ["legion"], status: "todo" });
   }
-  // The Epic filter on that epic: its value is the epic's key and title, as the column shows them.
-  const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
+  const view = "/projects/CORE/issues?sort=title";
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
@@ -5267,7 +5311,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         scrollY,
       };
     }, marked);
-  /** The page's record of the press (`OfflineTakeOut`), each element named as `landing` names
+  /** The page's record of the press (`OfflineStartNext`), each element named as `landing` names
    *  the focus. */
   const barRecord = () =>
     page.evaluate(() => {
@@ -5281,7 +5325,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
           (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 40);
         return `${kind} "${label}"`;
       };
-      const kept = window.__offlineTakeOut;
+      const kept = window.__offlineStartNext;
       const going = kept?.going ?? null;
       return {
         atGoing: going === null ? null : named(going.atGoing),
@@ -5298,7 +5342,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
   ]) {
-    const where = `project List at ${size.width}x${size.height}, two rows taken out of the epic offline`;
+    const where = `project List at ${size.width}x${size.height}, two rows started next offline`;
     await page.setViewportSize(size);
     await page.goto(view);
     await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(6);
@@ -5328,14 +5372,15 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       await expect(markOf(key)).toBeChecked();
     }
     await expect(bar).toContainText("2 selected");
-    await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
+    await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
     await nextFrames(page);
     const context = page.context();
-    // The two writes go to Dispatch as the page sends them, and their answers are held until the
+    // The two writes go to Dispatch as the page sends them. Start next sends the second once the
+    // first is answered, so the first answer is passed on at once, and the last is held until the
     // browser is offline. A read of the issue list made from the first write on is held with no
     // answer, so the List's read after the action cannot land while the browser is online.
     const written = new RegExp(`^/api/v1/issues/(${taken.join("|")})$`);
-    const answers: { response: APIResponse; route: Route }[] = [];
+    let answered = 0;
     const heldReads: Route[] = [];
     let writing = false;
     let landed = false;
@@ -5350,22 +5395,21 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         }
         if (request.method() !== "PATCH") return route.fallback();
         writing = true;
-        answers.push({ response: await route.fetch(), route });
-        // The action sends its writes together (`WRITES_IN_FLIGHT`, issues-table-limits.ts), so
-        // the second answer is the last one.
-        if (answers.length < taken.length) return;
+        const response = await route.fetch();
+        answered += 1;
+        if (answered < taken.length) return route.fulfill({ response });
         await context.setOffline(true);
         // The page's query client hears the browser go offline by the `offline` event, and the
         // record's own listener, added after the app's, hears it after.
-        await page.waitForFunction(() => window.__offlineTakeOut?.offline === true);
-        for (const answer of answers) await answer.route.fulfill({ response: answer.response });
+        await page.waitForFunction(() => window.__offlineStartNext?.offline === true);
+        await route.fulfill({ response });
         landed = true;
       }
     );
     try {
       await page.evaluate(() => {
-        const kept: OfflineTakeOut = { focusins: [], frame: 0, going: null, offline: false };
-        window.__offlineTakeOut = kept;
+        const kept: OfflineStartNext = { focusins: [], frame: 0, going: null, offline: false };
+        window.__offlineStartNext = kept;
         // The frames the page draws, counted by an animation frame callback in each.
         const tick = () => {
           kept.frame += 1;
@@ -5423,7 +5467,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       // The record's next frame after the bar went is what that frame drew focused; wait for
       // that frame to be noted, or for nothing where the bar never went.
       await page.waitForFunction(() => {
-        const going = window.__offlineTakeOut?.going;
+        const going = window.__offlineStartNext?.going;
         return going == null || going.nextFrameSeen;
       });
       // One read once every hand-off has run and the frame after the bar's going was drawn:
@@ -5626,8 +5670,9 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): at two widths, a project List's Move refused for two open issues and a Move with
-// only closed issues marked, each followed by another person's live update that empties the bar.
+// SLOW(>=2s): at two widths, a project List's Start next refused for two issues of its set and a
+// Start next with no issue of its set marked, each followed by another person's live update that
+// empties the bar.
 // INFRA-3135, round 25 (the tester's, from t23's B8, which the architect ruled into this round on
 // 2026-11-24 03:2xZ: a hold that only says there is nothing to do keeps no press live). Measured in
 // builds Jobs infra-3135-h-h2-thk26 at 683f1fdf, infra-3135-h-b2-gjpk7 at 3fce6150 and
@@ -5651,9 +5696,22 @@ test("the Inbox's Type list draws no count for the thread kinds while the thread
 //   reader's (`causedByReader`).
 // The refused Move is the control: the row asserts that the closed-issues path ends where the
 // refused path ends, so it pins no landing of its own.
+// Ported from main's row "a Move with only closed issues marked keeps no press live: a live update
+// that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and
+// 390": Move to epic went with the epic tools (dispatch://INFRA-3221), so the bar's Start next
+// drives it now. Its press that makes no write is Start next over marked issues none of which is
+// in its set, the Todo issues labelled legion: `startNext` answers "Start next moves only Todo
+// issues labelled legion." and returns before `perform` (features/project/issues-table-actions.ts:
+// 370-373), so no hold on what answers the press begins (`holdHandOff`). The bar's Start next is
+// held only while an action runs (`ariaDisabled={busy}`, features/project/issues-table-page.tsx:
+// 362-363), so that press leaves no control held either, and a press that holds nothing ends a
+// frame and a task after the arm (components/focus-place.ts:1086-1088). The control is a Start
+// next whose one write is refused: its action is answered and lets its controls go. Start next
+// stands unheld after either press, where Move stood held with no epic staged, so the row reads
+// it unheld before the live update, and bob's live update closes the marked issues on both paths.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("a Move with only closed issues marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Move, at 1440 and 390 @firefox @webkit", async ({
+test("a Start next with no issue of its set marked keeps no press live: a live update that empties the List's bar then lands the focus where it lands after a refused Start next, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -5661,27 +5719,27 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     { height: 900, width: 1440 },
     { height: 664, width: 390 },
   ] as const;
-  /** One project per width and path: an epic and six tasks, the first two closed on the closed
-   *  path. Each task's title is its own words, since the server refuses a near copy of a title it
-   *  holds (409 POSSIBLE_DUPLICATE). */
-  const seeds: { epic: string; key: string; marked: [string, string] }[] = [];
+  /** One project per width and path: six tasks, each in Start next's set on the refused path and
+   *  none of them on the other. The refused path marks the third and fourth in the queue, behind
+   *  its first two, so Start next sends a write for each; the other marks the first two tasks.
+   *  Each task's title is its own words, since the server refuses a near copy of a title it holds
+   *  (409 POSSIBLE_DUPLICATE). */
+  const seeds: { key: string; marked: [string, string] }[] = [];
   const words = ["Harbor", "Lantern", "Quarry", "Meadow", "Falcon", "Copper"];
-  for (const [index, path] of ["refused", "closed", "refused", "closed"].entries()) {
-    const key = `MV${String.fromCharCode(65 + index)}`;
-    await createProject({ key, name: `Move ${path} ${index}` });
-    const epic = await createIssue({ project: key, title: `Target epic ${key}` });
-    await patchIssue(epic.key, { labels: ["epic"] });
+  for (const [index, path] of ["refused", "unqueued", "refused", "unqueued"].entries()) {
+    const key = `SN${String.fromCharCode(65 + index)}`;
+    await createProject({ key, name: `Start next ${path} ${index}` });
     const tasks: string[] = [];
     for (const [at, word] of words.entries()) {
-      tasks.push((await createIssue({ project: key, title: `${word} ${key} task ${at}` })).key);
+      const task = await createIssue({ project: key, title: `${word} ${key} task ${at}` });
+      if (path === "refused") await patchIssue(task.key, { labels: ["legion"], status: "todo" });
+      tasks.push(task.key);
     }
-    if (path === "closed") {
-      for (const task of tasks.slice(0, 2)) await patchIssue(task, { status: "done" });
-    }
-    seeds.push({ epic: `Target epic ${key}`, key, marked: [tasks[1] ?? "", tasks[0] ?? ""] });
+    const [upper = "", lower = ""] = path === "refused" ? tasks.slice(2, 4) : tasks.slice(0, 2);
+    seeds.push({ key, marked: [lower, upper] });
   }
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
-  const move = bar.getByRole("button", { exact: true, name: "Move" });
+  const startNext = bar.getByRole("button", { exact: true, name: "Start next" });
   /** What holds the focus: its name, or "the body", and the row and the table around it. */
   const landing = () =>
     page.evaluate(() => {
@@ -5695,8 +5753,9 @@ test("a Move with only closed issues marked keeps no press live: a live update t
         name: `${focused.tagName}:${(focused.getAttribute("aria-label") ?? focused.textContent ?? "").trim().slice(0, 40)}`,
       };
     });
-  /** Marks the seed's two issues from the keyboard, the lower one first, and picks its epic. */
-  const markAndPick = async (seed: (typeof seeds)[number]) => {
+  /** Marks the seed's two issues from the keyboard, the lower one first, and puts the focus on the
+   *  bar's Start next. */
+  const markBoth = async (seed: (typeof seeds)[number]) => {
     for (const key of seed.marked) {
       const mark = page.getByRole("checkbox", { exact: true, name: `Select ${key}` });
       await mark.focus();
@@ -5704,14 +5763,12 @@ test("a Move with only closed issues marked keeps no press live: a live update t
       await expect(mark).toBeChecked();
     }
     await expect(bar).toContainText("2 selected");
-    await pickFromList(listTrigger(bar, "Move to epic"), seed.epic);
-    await expect(move).not.toHaveAttribute("aria-disabled", "true");
-    await move.focus();
+    await startNext.focus();
   };
   /** bob's live update takes the marked issues off the view, and the bar goes with them. The
    *  bar's hand-off runs with the commit that took it away, which two frames see done. */
-  const emptyTheBar = async (seed: (typeof seeds)[number], status: "done" | "todo") => {
-    for (const key of seed.marked) await patchIssue(key, { status }, { login: "bob" });
+  const emptyTheBar = async (seed: (typeof seeds)[number]) => {
+    for (const key of seed.marked) await patchIssue(key, { status: "done" }, { login: "bob" });
     await expect(bar).toHaveCount(0);
     await nextFrames(page);
     await nextFrames(page);
@@ -5729,48 +5786,45 @@ test("a Move with only closed issues marked keeps no press live: a live update t
     await page.setViewportSize(size);
     const where = `project List at ${size.width}x${size.height}`;
     const refused = seeds[step * 2];
-    const closed = seeds[step * 2 + 1];
-    if (refused === undefined || closed === undefined)
+    const unqueued = seeds[step * 2 + 1];
+    if (refused === undefined || unqueued === undefined)
       throw new Error("the seed holds four projects");
 
-    // The control: a Move every write of which is refused. The action is answered and lets its
-    // controls go, and Move stays held with no epic staged.
-    await openIssuesTab(page, refused.key, "List");
-    await markAndPick(refused);
+    // The control: a Start next whose write is refused. The action is answered and lets its
+    // controls go, and the bar stays over the two marked rows.
+    await openIssuesTab(page, refused.key, "Table");
+    await markBoth(refused);
     await page.route(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
     await page.keyboard.press("Enter");
     await expect(page.getByText(/Retry each failed change/).first()).toBeVisible();
-    await expect(
-      bar.getByRole("button", { exact: true, name: "Take out of epic" })
-    ).not.toHaveAttribute("aria-disabled", "true");
+    await expect(startNext).not.toHaveAttribute("aria-disabled", "true");
     await page.unroute(/\/api\/v1\/issues\/[^/?]+$/, refuseUpdates);
-    await expect(move).toHaveAttribute("aria-disabled", "true");
-    await expect(move).toBeFocused();
+    await expect(startNext).toBeFocused();
     await nextFrames(page);
-    await emptyTheBar(refused, "done");
+    await emptyTheBar(refused);
     // One read is the answer: the bar went two frames back, its hand-off ran with that commit,
     // and nothing else moves the focus now.
     const afterRefused = await landing();
 
-    // The closed path: the List answers the press without a write, and Move stays held with no
-    // epic staged, as above.
-    await openIssuesTab(page, closed.key, "List");
-    await page.goto(`/projects/${closed.key}/issues?status=done`);
-    await expect(page.locator("[data-issue-row]")).toHaveCount(2);
-    await markAndPick(closed);
+    // The path with no issue of Start next's set marked: the List answers the press without a
+    // write, and Start next stands unheld, as above.
+    await openIssuesTab(page, unqueued.key, "Table");
+    await markBoth(unqueued);
     await page.keyboard.press("Enter");
-    await expect(page.getByText(/^Only open issues can change epic\./).first()).toBeVisible();
-    await expect(move).toHaveAttribute("aria-disabled", "true");
-    await expect(move).toBeFocused();
+    await expect(
+      page.getByText(/^Start next moves only Todo issues labelled legion\./).first()
+    ).toBeVisible();
+    await expect(startNext).not.toHaveAttribute("aria-disabled", "true");
+    await expect(startNext).toBeFocused();
     await nextFrames(page);
-    await emptyTheBar(closed, "todo");
+    await emptyTheBar(unqueued);
     // One read is the answer: the bar went two frames back, its hand-off ran with that commit,
     // and nothing else moves the focus now.
-    const afterClosed = await landing();
+    const afterUnqueued = await landing();
 
-    if (afterClosed.name !== afterRefused.name || afterClosed.inRow !== afterRefused.inRow) {
+    if (afterUnqueued.name !== afterRefused.name || afterUnqueued.inRow !== afterRefused.inRow) {
       wrong.push(
-        `${where}: after a Move with only closed issues marked and a live update that emptied the bar, the focus is on ${afterClosed.name}${afterClosed.inTable ? " (in the table)" : ""}${afterClosed.inRow === null ? "" : ` in row ${afterClosed.inRow}`}, where after a refused Move and the same update it is on ${afterRefused.name}${afterRefused.inRow === null ? "" : ` in row ${afterRefused.inRow}`}`
+        `${where}: after a Start next with no issue of its set marked and a live update that emptied the bar, the focus is on ${afterUnqueued.name}${afterUnqueued.inTable ? " (in the table)" : ""}${afterUnqueued.inRow === null ? "" : ` in row ${afterUnqueued.inRow}`}, where after a refused Start next and the same update it is on ${afterRefused.name}${afterRefused.inRow === null ? "" : ` in row ${afterRefused.inRow}`}`
       );
     }
   }
@@ -5892,7 +5946,7 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
       counted: /, \d+ issues?$/,
       enters: [{ change: "ticks it, the first value ticked", selected: "true", foot: 1 }],
       reach: async () => {
-        await openIssuesTab(page, "CORE", "List");
+        await openIssuesTab(page, "CORE", "Table");
         await expect(page.locator("[data-issue-row]").first()).toBeVisible();
         return filterPicker(page, "Labels");
       },
@@ -6323,15 +6377,21 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
 // at, so nothing lands the focus. With the focus put back on Take out of epic after the clicks, as
 // Safari's click leaves it, 8e7e463a lands on the row after the marked two and 34dc6a07 on the
 // body, so 1946cb1c holds the press; it is the landing that is missing.
+// Take out of epic went with the epic tools (dispatch://INFRA-3221), so the row presses the bar's
+// Start next, the List's one bar action that writes: its writes put the two marked rows ahead of
+// the queue's first, and Open, which lists the queue in its order, lists them first once the
+// writes land. The second presses land while those writes are held, as they did while Take out of
+// epic's were.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): two projects of thirteen issues, and six Take out of epic presses with held writes.
-test("a double click or two clicks on a marked row's held Start next while Take out of epic's writes are out leave the focus where Take out of epic alone puts it once the bar goes, at 1440 and 390 @firefox @webkit", async ({
+// SLOW(>=2s): two projects of twelve issues, and six presses of the bar's Start next with held
+// writes.
+test("a double click or two clicks on a marked row's held Start next while the bar's Start next's writes are out leave the focus where the bar's Start next alone puts it once the bar goes, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   // Every issue write sent while `holding` is held until the row lets it through, so the second
-  // presses land while Take out of epic's writes are out.
+  // presses land while the bar's Start next's writes are out.
   let holding = false;
   const held: Route[] = [];
   await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
@@ -6365,21 +6425,16 @@ test("a double click or two clicks on a marked row's held Start next while Take 
     { height: 664, width: 390 },
   ].entries()) {
     await page.setViewportSize(size);
-    // One project per width: an epic and twelve tasks under it, each in Legion's queue, so every
-    // row but the queue's first draws a Start next.
+    // One project per width: twelve tasks, each in Start next's queue, so every row but the
+    // queue's first draws a Start next.
     const key = step === 0 ? "SNA" : "SNB";
     await createProject({ key, name: `Start next ${size.width}` });
-    const epic = await createIssue({ project: key, title: `Queue epic ${key}` });
-    await patchIssue(epic.key, { labels: ["epic"] });
     for (let index = 0; index < 12; index++) {
-      const task = await createIssue({
-        parent: epic.key,
-        project: key,
-        title: `Queued ${key} task ${index}`,
-      });
+      const task = await createIssue({ project: key, title: `Queued ${key} task ${index}` });
       await patchIssue(task.key, { labels: ["legion"], status: "todo" });
     }
-    const view = `/projects/${key}/issues?f.epic=${encodeURIComponent(`${epic.key} · Queue epic ${key}`)}`;
+    // Open, which lists the queue in its order.
+    const view = `/projects/${key}/issues`;
     let alone = "";
     for (const press of ["no second press", "a double click", "two clicks"] as const) {
       const where = `project List at ${size.width}x${size.height} with ${press} on a marked row's held Start next`;
@@ -6397,7 +6452,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         [lower]: "the lower marked row",
         [after]: "the row after the marked two",
       };
-      // The lower row first, so the row marked last is the upper one, whose place the focus takes.
+      // The lower row first, so the row marked last is the upper one.
       for (const issue of [lower, upper]) {
         const mark = page.getByRole("checkbox", { exact: true, name: `Select ${issue}` });
         await mark.focus();
@@ -6405,12 +6460,12 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         await expect(mark).toBeChecked();
       }
       await expect(bar).toContainText("2 selected");
-      const takeOut = bar.getByRole("button", { exact: true, name: "Take out of epic" });
-      await takeOut.focus();
+      const barStart = bar.getByRole("button", { exact: true, name: "Start next" });
+      await barStart.focus();
       holding = true;
       await page.keyboard.press("Enter");
       await expect
-        .poll(() => held.length, { message: `${where}: Take out of epic sent no write` })
+        .poll(() => held.length, { message: `${where}: the bar's Start next sent no write` })
         .toBeGreaterThan(0);
       const startNext = page
         .locator(`[data-issue-row="${upper}"]`)
@@ -6428,7 +6483,11 @@ test("a double click or two clicks on a marked row's held Start next while Take 
       holding = false;
       for (const route of held.splice(0)) await route.continue();
       await expect(bar).toHaveCount(0);
-      await expect(page.locator(`[data-issue-row="${upper}"]`)).toHaveCount(0);
+      // The writes put the two marked rows ahead of the queue's first, and Open lists them first.
+      await expect(rows.first(), `${where}: the upper marked row is not first`).toHaveAttribute(
+        "data-issue-row",
+        upper
+      );
       // The bar's hand-off runs after the commit that took the bar away, so it is done after
       // these frames.
       await nextFrames(page);
@@ -6461,20 +6520,19 @@ test("a double click or two clicks on a marked row's held Start next while Take 
 // the other hand-offs of this pull request land through `land`, which shows a control partly in
 // sight whole at its nearest edge (components/focus-place.ts:486-503). This row makes the same cut
 // at 1440x900 too.
+// Ported from main's row "Take out of epic with the row marked last cut by the table box's bottom
+// edge hands the focus to a control wholly inside every box that clips it, on the project List at
+// 390 and 1440": Take out of epic went with the epic tools (dispatch://INFRA-3221), so the bar's
+// Start next drives it now, on the first page of a queue's tail (`seedQueueTail`), whose marked
+// rows its writes take off the page while the rows below them move up.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): forty-five seeded issues, and two Take out of epic presses read once the box settles.
-test("Take out of epic with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @firefox @webkit", async ({
+// SLOW(>=2s): sixty seeded issues, and two Start next presses read once the box settles.
+test("the bar's Start next with the row marked last cut by the table box's bottom edge hands the focus to a control wholly inside every box that clips it, on the project List at 390 and 1440 @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Table epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 44; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
-  const view = `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`;
+  const view = await seedQueueTail("CORE", "Core");
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
@@ -6605,7 +6663,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
     expect(arranged.whole, `${where}: the row marked last is not cut: ${arranged.text}`).toBe(
       false
     );
-    await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
+    await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
     await page.keyboard.press("Enter");
     await expect(bar).toHaveCount(0);
     await expect(markOf(upper)).toHaveCount(0);
@@ -7119,7 +7177,7 @@ test("Clear selection with the row marked last below the view and not drawn by t
   ]) {
     await page.setViewportSize(size);
     const where = `project List at ${size.width}x${size.height}`;
-    await openIssuesTab(page, "LONG", "List");
+    await openIssuesTab(page, "LONG", "Table");
     await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(12);
     // The window brings the table's box to just below the app's header where the page is taller
     // than the window, and the box scrolls to its end, where the row marked last is drawn.
@@ -7191,20 +7249,21 @@ test("Clear selection with the row marked last below the view and not drawn by t
 // (components/SelectionBar.tsx:341-343, `markShown`); the sticky header, or the box's clipped
 // edge, stands over the centre of a mark cut by 70%, so the row at the place is passed over for
 // the nearest row before it in sight (:278) and else the list's own stop (:155).
+// Ported from main's row "Take out of epic with the row now at the place of the row marked last cut
+// by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's
+// checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390": Take
+// out of epic went with the epic tools (dispatch://INFRA-3221), so the bar's Start next drives it
+// now, on the first page of a queue's tail (`seedQueueTail`), whose marked rows its writes take off
+// the page while the rows below them move up. Each press takes two rows to the queue's front, and
+// the next press's view still lists fifty rows, the queue's last fifty.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-27 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): sixty seeded issues, and eight Take out of epic presses read once the box settles.
-test("Take out of epic with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @firefox @webkit", async ({
+// SLOW(>=2s): sixty seeded issues, and eight Start next presses read once the box settles.
+test("the bar's Start next with the row now at the place of the row marked last cut by 70% at the table box's bottom edge or under its sticky header hands the focus to that row's checkbox at its nearest edge, as a cut of 30% does, on the project List at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
-  await createProject({ key: "CUT", name: "Cut" });
-  const epic = await createIssue({ project: "CUT", title: "Cut epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 60; index++) {
-    await createIssue({ parent: epic.key, project: "CUT", title: `Cut row ${index}` });
-  }
-  const view = `/projects/CUT/issues?f.epic=${encodeURIComponent(`${epic.key} · Cut epic`)}`;
+  const view = await seedQueueTail("CUT", "Cut");
   const box = page.getByTestId("issues-table-scroll");
   const rows = page.locator("[data-issue-row]");
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
@@ -7332,7 +7391,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
         [edge, part] as const
       );
       await settledScrollTop(box);
-      await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
+      await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
       await page.keyboard.press("Enter");
       await expect(bar).toHaveCount(0);
       await expect(markOf(upper)).toHaveCount(0);
@@ -7494,25 +7553,26 @@ test.describe("with touch on, as on a phone", () => {
   // 20 px, to 474, while the rows move by the 3 px scroll alone, and the checkbox, now at 480 to 493, is left
   // wholly below the box's edge. The landing measures the box before the bar's going has changed it,
   // and does not read the checkbox again once it has.
+  // Ported from main's row "at 390 Take out of epic with the rows marked last far below the view
+  // and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no
+  // more than the least scroll": Take out of epic went with the epic tools
+  // (dispatch://INFRA-3221), so the bar's Start next drives it now, on the first page of a
+  // queue's tail (`seedQueueTail`), whose marked rows its writes take off the page. The page
+  // holds fifty rows of sixty issues where main's epic listed ninety-one, and the box at its top
+  // still draws neither row marked near its end.
   // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
   // INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
-  // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
-  test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @firefox @webkit", async ({
+  // SLOW(>=2s): sixty issues of Start next's set seeded, and one Start next read once the box
+  // settles.
+  test("at 390 the bar's Start next with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @firefox @webkit", async ({
     page,
   }) => {
     test.setTimeout(180_000);
     await page.setViewportSize({ height: 664, width: 390 });
-    await createProject({ key: "CORE", name: "Core" });
-    const epic = await createIssue({ project: "CORE", title: "Table epic" });
-    await patchIssue(epic.key, { labels: ["epic"] });
-    for (let index = 0; index < 90; index++) {
-      await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-    }
+    const view = await seedQueueTail("CORE", "Core");
     const bar = page.getByRole("toolbar", { name: "Selected issues" });
     const box = page.getByTestId("issues-table-scroll");
-    await page.goto(
-      `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`
-    );
+    await page.goto(view);
     await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(12);
     // The box's top 60 px below the window's top, and the box scrolled to its end, where it draws
     // the rows near the end of the list.
@@ -7547,7 +7607,7 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.locator(`[data-issue-row="${upper}"]`)).toHaveCount(0);
     /** The part of the window the box shows its rows in, below its sticky head; the box's and the
      *  window's scroll; and the rect of each drawn row's checkbox, by the row's key. */
-    const takeOutView = () =>
+    const startNextView = () =>
       page.evaluate(() => {
         const node = document.querySelector<HTMLElement>('[data-testid="issues-table-scroll"]');
         const frame = node?.getBoundingClientRect();
@@ -7573,8 +7633,8 @@ test.describe("with touch on, as on a phone", () => {
           windowScroll: window.scrollY,
         };
       });
-    const before = await takeOutView();
-    await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
+    const before = await startNextView();
+    await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
     await page.keyboard.press("Enter");
     await expect(bar).toHaveCount(0, { timeout: 15_000 });
     await settledScrollTop(box);
@@ -7582,7 +7642,7 @@ test.describe("with touch on, as on a phone", () => {
     await nextFrames(page);
     // One read is the answer: the bar has gone and the box and the window have held still, so
     // nothing moves the focus or the rows after this.
-    const now = await takeOutView();
+    const now = await startNextView();
     const scrolled =
       Math.abs(now.boxScroll - before.boxScroll) + Math.abs(now.windowScroll - before.windowScroll);
     const landed = now.focusedRow === null ? undefined : now.marks[now.focusedRow];
@@ -7716,23 +7776,25 @@ test("with the agent list refilling from the start, the project List still says 
 // nearest after it in sight", bar-return-design-md "Landed") lands the focus on a checkbox of the
 // table; a run whose focus never stands on one once the bar has gone fails here, as one whose box
 // moves after the landing does.
+// Ported from main's row "after Take out of epic with the rows marked last far above the view
+// lands, the project List's box keeps the frame it had when the focus landed": Take out of epic
+// went with the epic tools (dispatch://INFRA-3221), so the bar's Start next drives it now, on the
+// first page of a queue's tail (`seedQueueTail`), whose marked rows its writes take off the page.
+// The page holds fifty rows of sixty issues where main's epic listed ninety-one, and the two rows
+// near its top are as far from its end.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read for a second after it lands.
-test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
+// SLOW(>=2s): sixty issues of Start next's set seeded, and one Start next read for a second after it
+// lands.
+test("after the bar's Start next with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ height: 900, width: 1440 });
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Table epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 90; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  const view = await seedQueueTail("CORE", "Core");
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
   const box = page.getByTestId("issues-table-scroll");
-  await page.goto(`/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`);
+  await page.goto(view);
   await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(12);
   // The box's top 60 px below the window's top, scrolled to its own top, where it draws the first rows.
   await box.evaluate((node) => {
@@ -7806,7 +7868,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
     };
     requestAnimationFrame(step);
   });
-  await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
+  await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
   await page.keyboard.press("Enter");
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
   // A second after the bar has gone, past the foot's pass and the box's next measure, so the page's
@@ -7857,19 +7919,22 @@ test("after Take out of epic with the rows marked last far above the view lands,
 // rows this row unticks, so a pointer press at a mark lands on the bar. Each mark is unticked as it
 // is marked, by the keyboard: the focus on the mark, then Space, which leaves the focus on the
 // mark in every engine, as the measurement above reads it.
+// Ported from main's row "with Take out of epic's writes held and both marks then unticked, the
+// project List leaves the focus on a control of the list, never the page body, once the rows
+// leave, at 1440 and 390": Take out of epic went with the epic tools (dispatch://INFRA-3221), so
+// the bar's Start next drives it now, with its writes held, on the first page of a queue's tail
+// (`seedQueueTail`), whose marked rows its writes take off the page. Start next sends one write at
+// a time, the next once the one before is answered, so its first is the write held, and its
+// second goes once the first is let through.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-29 tester pinned (e2e/README.md, "The Playwright configuration").
-// SLOW(>=2s): forty issues of an epic seeded, and two Take out of epic presses with their writes held.
-test("with Take out of epic's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @firefox @webkit", async ({
+// SLOW(>=2s): sixty issues of Start next's set seeded, and two Start next presses with their writes
+// held.
+test("with the bar's Start next's writes held and both marks then unticked, the project List leaves the focus on a control of the list, never the page body, once the rows leave, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(180_000);
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Table epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  for (let index = 0; index < 40; index++) {
-    await createIssue({ parent: epic.key, project: "CORE", title: `Epic row ${index}` });
-  }
+  const view = await seedQueueTail("CORE", "Core");
   // Each issue write is held while `holding` is true, and let through after.
   let holding = false;
   const held: Route[] = [];
@@ -7889,9 +7954,7 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
   ]) {
     const where = `project List at ${size.width}x${size.height}`;
     await page.setViewportSize(size);
-    await page.goto(
-      `/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`
-    );
+    await page.goto(view);
     await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(8);
     await box.evaluate((node) => window.scrollBy(0, node.getBoundingClientRect().top - 60));
     await settledScrollTop(page);
@@ -7914,7 +7977,7 @@ test("with Take out of epic's writes held and both marks then unticked, the proj
     }
     await expect(bar).toContainText("2 selected");
     holding = true;
-    await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
+    await bar.getByRole("button", { exact: true, name: "Start next" }).focus();
     await page.keyboard.press("Enter");
     await expect
       .poll(() => held.length, { message: `${where}: the writes were never sent` })
