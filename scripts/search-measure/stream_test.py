@@ -36,10 +36,7 @@ import harvest  # noqa: E402
 import load_fixture  # noqa: E402
 import pg  # noqa: E402
 
-# A chunk larger than the corpus: every answer of a phase held at once, as harvest.py read them
-# before it read a chunk at a time.
 WHOLE = 1000
-# The phases that read a chunk at a time, by the name of the function each maps over its items.
 CHUNKED = ("text_of", "issue_items", "document_items")
 PROGRESS = re.compile(r"  [a-z ]+: \d+/\d+$")
 
@@ -143,7 +140,6 @@ def harvest_routes():
     return routes
 
 
-# What the harvest of harvest_routes says beside its progress lines, the same whatever the chunk.
 HARVEST_SAID = [
     "3 projects",
     "4 issues",
@@ -153,9 +149,6 @@ HARVEST_SAID = [
     "6 documents with text, 1 unread",
     "4 comments, 3 asks, 6 messages, 1 issues unread",
 ]
-# Every row the harvest of harvest_routes writes of asks.jsonl and of messages.jsonl, whole, as the
-# harvest that held every answer at once wrote them: an ask's owner is its issue or the document of
-# no issue it was read from, and a message's is its issue.
 HARVESTED_ASKS = [
     {"id": "ask-a1", "issue_key": "ALPHA-1", "artifact_id": None, "question": "The question of ask-a1?",
      "options": [], "answer": None, "state": "open", "created_at": "2026-11-03T09:00:00Z"},
@@ -243,7 +236,6 @@ class HarvestTest(unittest.TestCase):
                 self.assertTrue(all(size <= chunk for _, size in mapped), mapped)
                 for name, total in (("text_of", 7), ("issue_items", 4), ("document_items", 2)):
                     self.assertEqual(sum(size for mapped_name, size in mapped if mapped_name == name), total)
-                # The progress lines say the running total after each chunk.
                 self.assertEqual([line for line in said if line.startswith("  document text: ")],
                                  [f"  document text: {min(done, 7)}/7" for done in range(chunk, 7 + chunk, chunk)])
                 self.assertEqual([line for line in said if line.startswith("  issue items: ")],
@@ -264,7 +256,6 @@ with open(os.environ["STREAM_TEST_CALLS"], "a") as calls:
 if given == "select count(*) from schema_migrations":
     print(" count \\n-------\\n   312\\n(1 row)\\n")
 """
-# The server's migration runner, which load_fixture.py reaches through `backfill-block-ids`.
 STAND_IN_SERVER = """#!/bin/sh
 test "$1" = backfill-block-ids
 """
@@ -307,7 +298,6 @@ def write_load_corpus(directory):
     corpus.write_jsonl(directory, "messages.jsonl", messages)
 
 
-# What the load of write_load_corpus copies, table by table: the first cell of each row, in order.
 LOADED = {
     "projects": ["ALPHA"],
     "issues": ["ALPHA-1", "ALPHA-2", "ALPHA-3"],
@@ -318,7 +308,6 @@ LOADED = {
     "comments": ["c-1", "c-3", "c-5"],
     "messages": ["m-1", "m-4", "m-3"],
 }
-# A COPY statement of a script load_fixture.copy writes, and the table it names.
 COPY = re.compile(r"^copy (\w+) \([^)]*\) from stdin with \(format text\);\n", re.M)
 # A backslash of COPY's text format and what it escapes, as PostgreSQL reads them
 # (CopyReadAttributesText in copyfromparse.c): one to three octal digits, an x and one or two hex
@@ -326,7 +315,6 @@ COPY = re.compile(r"^copy (\w+) \([^)]*\) from stdin with \(format text\);\n", r
 ESCAPE = re.compile(rb"\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|(.))", re.S)
 # The letters that escape a control character; any other character escaped stands for itself.
 CONTROLS = {b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
-# A field and the tab, newline or end of the data no backslash takes that ends it. A raw CR is in none.
 FIELD = re.compile(rb"((?:\\.|[^\\\t\n\r])*)([\t\n]|\Z)", re.S)
 
 
@@ -427,8 +415,6 @@ class LoadTest(unittest.TestCase):
         self.assertEqual({table: [row[0] for row in rows] for table, rows in copies.items()}, LOADED)
         self.assertEqual([line for line in streamed_said if line.startswith("copy ")],
                          [f"copy {len(rows)} rows into {table}" for table, rows in LOADED.items()])
-        # Each text reads back whole, the line that is only `\.` and every line after it included,
-        # and an empty text is not a NULL.
         self.assertEqual({row[0]: row[2] for row in copies["artifact_versions"]},
                          {"doc-1": AWKWARD_TEXT, "doc-2": MARKDOWN, "doc-4": ""})
         self.assertEqual([row[4] for row in copies["comments"]], [AWKWARD_TEXT, "The body of c-3", "The body of c-5"])
@@ -437,8 +423,6 @@ class LoadTest(unittest.TestCase):
         # Each boolean is copied as PostgreSQL's t or f, and the corpus holds both.
         self.assertEqual([[row[6] for row in copies["artifacts"]], [row[4] for row in copies["artifact_versions"]],
                           [row[5] for row in copies["comments"]]], [["f", "f", "f"], ["t", "t", "t"], ["f", "f", "f"]])
-        # What psql is handed for doc-1, escaped by hand: each backslash doubled, and each newline, CR
-        # and tab written as \n, \r and \t.
         escaped = r"A path, C:\\new\\table,\ta tab,\ra CR and a CRLF.\r\n\\.\nThe line after the \\. line.\n"
         self.assertIn(f"doc-1\t2\t{escaped}\t",
                       next(call["-f"] for call in streamed if call.get("-f", "").startswith("copy artifact_versions ")))
@@ -447,7 +431,6 @@ class LoadTest(unittest.TestCase):
                           "select count(*) from schema_migrations"])
 
 
-# Values a COPY has to carry whole, each beside what makes it awkward.
 AWKWARD = [
     ("a line that is only \\. inside a text", "before\n\\.\nafter"),
     ("a value that is exactly \\.", "\\."),
@@ -527,8 +510,6 @@ class CopyIntoPostgresTest(unittest.TestCase):
     def test_each_awkward_value_reads_back_exact(self):
         load_fixture.psql(self.dsn, "create table awkward (id integer primary key, value text, flag boolean, "
                                     "labels text[], options jsonb, beside text)")
-        # Each value as a text, as an element of a text[] beside a quote and a backslash, and as a
-        # JSON string beside a backslash, with a boolean and an empty string or a NULL beside it.
         sources = [{"id": number, "value": value, "flag": (True, False, None)[number % 3],
                     "labels": ['a "quoted" label', "a back\\slash", "a,b {c}"] + ([] if value is None else [value]),
                     "options": {"value": value, "path": "C:\\temp"}, "beside": None if number % 2 else ""}
