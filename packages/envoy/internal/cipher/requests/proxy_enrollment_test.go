@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -133,6 +135,109 @@ func TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment(t *testing.
 	}
 	if !reflect.DeepEqual(podLive[0], podOpened) {
 		t.Errorf("a no-operator grant = %+v; want what a connection opened with its placeholder answers, %+v", podLive[0], podOpened)
+	}
+}
+
+// TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder: the statement under
+// ProxyGrantsOfEnrollment answers one row per placeholder, and a grant's rows come in name and
+// then slot order whatever plan reads them, so every read of one state answers one order, which
+// the comparison with main's statement (TestGrantReadersAnswerAsMainDoes) needs. The grant's
+// placeholders are written one row at a time in an order that is neither that order nor its
+// reverse, the order a hash join hands a bucket's rows back in, and read on connections where
+// index and bitmap scans are off, so no index hands them back in its key's order: a statement
+// ordered by grant id alone answers them as the table holds them, and fails here.
+// ProxyGrantsOfEnrollment, read on the same connections, answers the grant once, with each of its
+// placeholders.
+func TestProxyGrantsOfEnrollmentReadsAGrantsPlaceholdersInNameAndSlotOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("GAMMA_TOKEN", "example"), rule("ALPHA_TOKEN", "example"), rule("BETA_KEY", "aws")))
+	retag(t, m,
+		policytest.Secret("GAMMA_TOKEN", fixtureOperator, policy.TierAgent, "gamma-v1"),
+		policytest.Secret("ALPHA_TOKEN", fixtureOperator, policy.TierAgent, "alpha-v1"),
+		policytest.Secret("BETA_KEY", fixtureOperator, policy.TierAgent, `{"acc`+`ess_key_id":"AKI`+`AONE","sec`+`ret_acc`+`ess_key":"real-secret","session_token":"real-session-token"}`),
+	)
+	names := []string{"GAMMA_TOKEN", "ALPHA_TOKEN", "BETA_KEY"}
+	_, grantID := grantOf(t, m, enr, key, "read all three", names...)
+
+	// A release writes a grant's rows in name order (mintPlaceholders), but a slot added later
+	// (AirlockAccessPlaceholder) lands after them, so the table's order is not the statement's.
+	written := []struct{ name, slot string }{
+		{"GAMMA_TOKEN", SlotValue},
+		{"BETA_KEY", SlotAWSSessionToken},
+		{"ALPHA_TOKEN", SlotValue},
+		{"BETA_KEY", SlotAWSSecretAccessKey},
+		{"BETA_KEY", SlotAWSAccessKeyID},
+	}
+	held := map[string]map[string]string{}
+	var want []string
+	for _, p := range written {
+		text, err := placeholder.Mint(placeholder.Prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Store.Pool.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
+			select $1, $2, id, $3, $4, expires_at from grants where id = $5`, placeholder.Hash(text), text, p.name, p.slot, grantID); err != nil {
+			t.Fatalf("write %s's %s placeholder: %v", p.name, p.slot, err)
+		}
+		if held[p.name] == nil {
+			held[p.name] = map[string]string{}
+		}
+		held[p.name][p.slot] = text
+		want = append(want, p.name+"/"+p.slot)
+	}
+	slices.Sort(want)
+
+	scansOff := m.Store.Pool.Config()
+	scansOff.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+	scansOff.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
+	pool, err := pgxpool.NewWithConfig(ctx, scansOff)
+	if err != nil {
+		t.Fatalf("open a pool with index and bitmap scans off: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	var indexScan, bitmapScan string
+	if err := pool.QueryRow(ctx, `select current_setting('enable_indexscan'), current_setting('enable_bitmapscan')`).Scan(&indexScan, &bitmapScan); err != nil || indexScan != "off" || bitmapScan != "off" {
+		t.Fatalf("the pool's connections plan with enable_indexscan %q and enable_bitmapscan %q, %v; want both off, or an index may hand the rows back in its key's order", indexScan, bitmapScan, err)
+	}
+
+	rows, err := pool.Query(ctx, proxyGrantsOfEnrollmentQuery, enr, "", names)
+	if err != nil {
+		t.Fatalf("run the statement: %v", err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			t.Fatalf("read a row: %v", err)
+		}
+		// g.id, p.name and p.slot are the statement's first, sixth and seventh columns.
+		if id := formatGrantReaderValue(values[0], false); id != grantID {
+			t.Fatalf("the statement answered a row of grant %s; want rows of %s alone", id, grantID)
+		}
+		got = append(got, formatGrantReaderValue(values[5], false)+"/"+formatGrantReaderValue(values[6], false))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the statement's rows: %v", err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the statement answered grant %s's placeholders in the order %v; want %v, in name and then slot order", grantID, got, want)
+	}
+
+	serverDefault := m.Store.Pool
+	m.Store.Pool = pool
+	t.Cleanup(func() { m.Store.Pool = serverDefault })
+	live, err := m.ProxyGrantsOfEnrollment(ctx, enr, "", names)
+	if err != nil || len(live) != 1 || live[0].GrantID != grantID {
+		t.Fatalf("ProxyGrantsOfEnrollment = %v, %v; want %s once", grantIDs(live), err, grantID)
+	}
+	answered := map[string]map[string]string{}
+	for name, granted := range live[0].Names {
+		answered[name] = granted.Slots
+	}
+	if !reflect.DeepEqual(answered, held) {
+		t.Errorf("ProxyGrantsOfEnrollment answered grant %s's placeholders as %v; want each one written, %v", grantID, answered, held)
 	}
 }
 

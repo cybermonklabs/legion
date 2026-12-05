@@ -45,7 +45,7 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where g.enrollment_id = $1 and g.id::text <> $2 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now()) and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
 		and exists (select 1 from airlock_placeholders b where b.grant_id = g.id and b.name = any($3))
-		order by g.id`
+		order by g.id, p.name, p.slot`
 
 // mainGrantsForApproverQuery is GrantsForApprover's statement on main. grantsForApproverQuery is
 // the same text; grants_live_expiry is the index that serves its expiry test.
