@@ -2,6 +2,7 @@ import {
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -136,6 +137,7 @@ const NOTHING = (): void => {};
  * (`published`), so no row reads a reference the page asks for.
  */
 export function DecisionsFilterBody({
+  addressActs,
   artifacts,
   emptyLine,
   holdsEscape,
@@ -150,6 +152,11 @@ export function DecisionsFilterBody({
   root,
   view,
 }: {
+  /** The reader's acts since they followed the address: a controller their first act aborts,
+   *  which the stage starts once for each following (`StageSlot`'s `ReaderActsWatch`) and the
+   *  address row reads, as the outline's does (`IssueTree`'s `addressActs`). None where the body
+   *  is drawn without the stage, which then lands as where the reader made no act. */
+  addressActs?: RefObject<AbortController | undefined>;
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
   artifacts: ReadonlyMap<string, Artifact>;
@@ -387,7 +394,11 @@ export function DecisionsFilterBody({
   // focus on the first row the list draws of a question it answers, and lands nowhere where the
   // list draws none of them. A decision the list draws before the asks read has answered may
   // yet turn out to be a write-up, which leaves the list once it does, so the address lands on
-  // no decision until the seam can tell.
+  // no decision until the seam can tell. A reader who acts before the row takes the focus
+  // (`READER_ACTS`) - a key, or a press in another field and words typed there - has put the
+  // focus where they want it, so the row takes none then (`addressActs`), though the foot still
+  // unfolds for it. The stage watches those acts from the first commit of the following, before
+  // any read the address waits on answers.
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (reveal === undefined || taken.current === reveal) return;
@@ -404,8 +415,9 @@ export function DecisionsFilterBody({
     const row = rowOf(body.current, entry.node.id);
     if (row === null) return;
     taken.current = reveal;
+    if (addressActs?.current?.signal.aborted === true) return;
     row.focus();
-  }, [drawn, partOf, reveal, writeUps]);
+  }, [addressActs, drawn, partOf, reveal, writeUps]);
   // Whether the list draws the node the address names, which the page is told
   // (`onRevealDrawn`), so that where it does not the outline is drawn in the view's place and
   // lands on it as the outline does. The list draws every node the tree holds that an address

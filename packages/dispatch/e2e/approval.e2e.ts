@@ -28,6 +28,7 @@ import {
 import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { askControls, inboxRow } from "./inbox-pane";
+import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -47,12 +48,10 @@ function drawer(page: Page) {
  * width: it opens over whatever page is showing, so this navigates to one.
  */
 async function approvalCard(page: Page, askId: string): Promise<Locator> {
-  // The key waits for the page's heading: pressed as the page loads, before the shell has
-  // registered its keys, it can open nothing.
+  // The key waits for the shell: pressed as the page loads, before the shell has registered its
+  // keys, it can open nothing.
   await page.goto("/agents");
-  await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
-  await page.locator("body").focus();
-  await page.keyboard.press("i");
+  await pressOnceTheShellListens(page, "i");
   await expect(drawer(page)).toBeVisible();
   return drawer(page).getByTestId(`ask-${askId}`);
 }
@@ -668,8 +667,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
       route.close({ code: 1011, reason: "test network drop" })
     );
     await answering.goto("/agents");
-    await answering.locator("body").focus();
-    await answering.keyboard.press("i");
+    await pressOnceTheShellListens(answering, "i");
     const shown = drawer(answering)
       .locator('[data-inbox-section="agent"]')
       .getByTestId(`ask-${requested.ask.id}`);
@@ -687,8 +685,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
       "human"
     );
     await watching.goto("/agents");
-    await watching.locator("body").focus();
-    await watching.keyboard.press("i");
+    await pressOnceTheShellListens(watching, "i");
     const handedBack = drawer(watching).getByTestId(`ask-${requested.ask.id}`);
     await expect(handedBack).toBeVisible();
     await expect(handedBack).not.toContainText("Edited");

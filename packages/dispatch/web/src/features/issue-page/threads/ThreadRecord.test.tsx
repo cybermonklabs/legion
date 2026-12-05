@@ -1,8 +1,10 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { act, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
@@ -363,6 +365,40 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  // The Escape that ends an input method's composition is the input method's: in a message's
+  // reply box it leaves nothing, so the box stays with its words and the caret. Safari sends it
+  // unmarked, at keyCode 229, which the box took for the reader's own Escape and went on.
+  test.each(COMPOSITION_MARKS)(
+    "an Escape that ends an IME composition in a message's reply box, marked by %s, leaves the box open with its words and the caret",
+    async (_mark, composing) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const user = userEvent.setup();
+      const root = FIRST_MESSAGE?.message.id ?? "";
+      const drawn = drawThreads(threadsAt(root));
+      try {
+        await waitFor(() => expect(entry(root)).toBeDefined());
+        await user.click(
+          within(entry(root) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+        );
+        await user.type(replyField(root), "Under the root.");
+        // user-event has no form for this: it cannot mark a key as an IME composition.
+        fireEvent.keyDown(replyField(root), { ...composing, key: "Escape" });
+        expect(box(root), "the composition's Escape closed the reply box").toBeDefined();
+        expect(replyField(root), "the composition's Escape took the box's words").toHaveValue(
+          "Under the root."
+        );
+        expect(
+          replyField(root),
+          "the composition's Escape took the caret out of the box"
+        ).toHaveFocus();
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
 
   test("a message box sends to the thread's target in its delivery, holds the words while the send is out, and goes once it is sent", async () => {
     const window = stubWindow(1440);
@@ -725,6 +761,49 @@ describe("the new page's palette (R9, root R42)", () => {
       window.restore();
     }
   });
+
+  // The Escape that ends an input method's composition in the Decline dialog's note is the input
+  // method's: it takes the caret from no field and closes nothing, so the dialog stays open with
+  // its note. Safari sends it unmarked, at keyCode 229; the record's Escape and the page's keymap
+  // each pass over both marks (`inputMethodKey`), so the note keeps the caret and the dialog's
+  // Escape binding never closes it.
+  test.each(COMPOSITION_MARKS)(
+    "an Escape that ends an IME composition in a Decline reason, marked by %s, leaves the Decline dialog open with its note",
+    async (_mark, composing) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const user = userEvent.setup();
+      const ask = OPEN_ASK?.id ?? "";
+      const drawn = drawThreads(threadsAt(ask));
+      try {
+        const decline = await waitFor(() =>
+          within(entry(ask) as HTMLElement).getByRole("button", {
+            name: ASK_DECLINE_WORDS.decline,
+          })
+        );
+        await user.click(decline);
+        const dialog = await screen.findByRole("dialog", { name: ASK_DECLINE_WORDS.decline });
+        const note = within(dialog).getByLabelText(ASK_DECLINE_WORDS.note);
+        await waitFor(() => expect(note).toHaveFocus());
+        await user.type(note, "Not mine to answer.");
+        // user-event has no form for this: it cannot mark a key as an IME composition.
+        fireEvent.keyDown(note, { ...composing, key: "Escape" });
+        expect(
+          screen.queryByRole("dialog", { name: ASK_DECLINE_WORDS.decline }),
+          "the composition's Escape closed the Decline dialog"
+        ).toBe(dialog);
+        expect(note, "the composition's Escape took the note").toHaveValue("Not mine to answer.");
+        expect(note, "the composition's Escape took the caret out of the note").toHaveFocus();
+        expect(opened(), "the composition's Escape closed the record").toHaveAttribute(
+          "data-thread-record",
+          ask
+        );
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
 
   test("the box at the foot of a comment thread and the reader's comment opened to edit draw their composer in the new page's palette", async () => {
     const window = stubWindow(1440);

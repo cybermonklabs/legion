@@ -62,6 +62,12 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
+The hook also makes one directory for the run under the temporary directory,
+once its preflight has passed, or as it returns for servers you started. Bun
+keeps the compiled modules of each `dispatch` command a row starts there, in
+place of each row's own HOME, and the directory and its variable go when the
+run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
+makes none.
 
 To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
 Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
@@ -119,7 +125,7 @@ server serves on a port the OS chooses and holds until it serves: the Dispatch
 server on a socket `scripts/e2e/lib/held-port.py` hands it, each Bun listener by
 binding port 0. Each reports its port on its listening line, and
 `e2e/global-setup.ts` writes them into the `DISPATCH_E2E_STACKS` manifest every
-worker inherits, which is the only variable that hook writes, so
+worker inherits, which is the only stack variable that hook writes, so
 no run shares a port with another and
 none empties the database behind a server it did not start. Set, a port is
 used as given, and an occupied one fails with `address already in use`.
@@ -418,6 +424,9 @@ The rules a row follows:
   `bun run gen` in `pmdoc/gen` (`pmdoc/doc.go`), never a string in a spec.
 - A real-stack row takes `@pr`, the pull-request lane's tag, only with a `// @pr: <why>` line
   beside it.
+- A row whose next act sends the request a `page.route` answers adds that route before the load
+  of the page, not between the load and that act. A route first added to a page already loaded
+  can miss a request the page sends straight after it, which then reaches Dispatch.
 - In an Inbox test, move focus and the pointer off a row before you expect it to leave the list:
   the Inbox keeps the row under the reader's hand drawn (`ViewportAnchor`, `heldRow`), and
   `.check()` and `.click()` leave the pointer on it.
@@ -1401,10 +1410,14 @@ for the stress issue, whose row the plain load's window does not draw, Dashboard
 the Inbox's first item opened and left, and the stress layer's approval of a spec and its
 Verification document opened by its own row, whatever item the Inbox lists first). A state is
 read once what it opened is drawn.
-At each width `e2e/layout-check.ts` loads the page fresh, waits for `waitForRouteSettled`, and runs
-`measureLayout` (`e2e/layout-measure.ts`) in the page: a page that scrolls sideways, a box that
-does for anything but a code block, one picture wider than the box, a data table or a board's
-lanes, something cut off at a side with no ellipsis (a code block's text, a picture and a fixed
+At 360, 900 and 1280 px `e2e/layout-check.ts` loads the page fresh, and so at 1440 and 1920 px
+unless the route is marked `reuseWide`: it resizes such a page from 1280 px instead, where the
+reading there was 1280 px wide. Either way it then waits for `waitForRouteSettled`, whose Inbox
+window of at least 500 ms is also the time a resized page has to redraw for its new width, and for
+the pinned faces, and runs `measureLayout` (`e2e/layout-measure.ts`) in the page: a page that
+scrolls sideways, a box that does for anything but a code block, one picture wider than the box, a
+data table or a board's lanes, something cut off at a side with no ellipsis (a code block's text, a
+picture and a fixed
 layer's own text among them), a closed `data-layout-group` showing more entries than its cap, a
 group that declares a cap other than a whole number from 1 to 10 or marks more than one "+N"
 control, and a group the route must mark (`requiredGroups`) of which no shown entry is marked.
@@ -1422,7 +1435,10 @@ in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagr
 `JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
-case, and holds the instrument to reporting the one and not the other.
+case, and holds the instrument to reporting the one and not the other. It holds the settle wait
+after a resize too: on a page whose size observer redraws 250 ms after a resize, `checkLayout`
+must report what it drew at 1440 and at 1920 px, which a reading taken without
+`waitForRouteSettled` misses.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360

@@ -291,8 +291,8 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
     );
     const dialog = () => screen.queryByRole("dialog", { name: "Over the row" });
 
-    // The dialog holds the focus itself until its control takes it a frame after it opens; with
-    // that frame held, the Escape lands on the dialog.
+    // The dialog names no field, so it holds the focus itself until its control takes it a frame
+    // after it opens (`useDialog`); with that frame held, the Escape lands on the dialog.
     const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     try {
       await user.click(opener);

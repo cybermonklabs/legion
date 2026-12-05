@@ -110,8 +110,21 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  The time's words are the form the place draws at its own width (`Timestamp`'s `shortUnder`:
  *  the card's short form under 32rem of body), so the places compare the instant, and each
  *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
- *  of that instant in the form the place draws, at the page's own clock. */
+ *  of that instant in the form the place draws, at the page's own clock.
+ *
+ *  A session asker's name comes from the agent registry (`GET /api/v1/agents`), which a fresh
+ *  page reads once a session name is drawn (`SessionName.tsx`). Until the page has taken that
+ *  read's answer, the name is the session's short id and its mark inside the header carries
+ *  `data-agent-state="unknown"`, so each place is read once no session its headers draw is
+ *  unknown. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
+  const drawnHeaders = place.locator("[data-ask-header]");
+  // A header first, so the count below reads a drawn header and not a place still empty.
+  await expect(drawnHeaders.first()).toBeAttached();
+  await expect(
+    drawnHeaders.locator('[data-agent-state="unknown"]'),
+    "a session the header names is unknown until the page takes the agent registry's answer"
+  ).toHaveCount(0);
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
   // once the header is drawn, and the read returns that clock beside them.
   const { held, now, times } = await place.evaluate((node) => {

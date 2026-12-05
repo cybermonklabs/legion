@@ -1071,6 +1071,11 @@ export function MentionComposer({
   // with the record the write will have (`draftSource`). A compact box - an inline reply, an
   // edit - and the issue page's line show no pills and ask nothing for them.
   const pills = useDraftPills(compact || outlined ? "" : body, draftSource(owner, replyTo, anchor));
+  // Filled by `DraftPills` while it is mounted: a press that begins in the composer holds the
+  // pills as they are drawn until its click has run, so a References section drawn meanwhile does
+  // not move an upload's Retry and Send from under the pointer. Boxes that draw no pills leave
+  // this empty and do nothing on a press.
+  const pillsHold = useRef<(() => void) | undefined>(undefined);
   const editBody = edit?.body;
 
   // The seed belongs to the channel the host addresses. When it changes - an Agents row's issue
@@ -2376,7 +2381,7 @@ export function MentionComposer({
           <p className={`text-xs ${textMutedOnSurfaceMuted}`}>
             Paste or drop a picture to show it inline, or any other file to attach it.
           </p>
-          <DraftPills pills={pills} />
+          <DraftPills holdOn={pillsHold} pills={pills} />
         </>
       )}
       {sendState}
@@ -2427,6 +2432,7 @@ export function MentionComposer({
       className={outlined ? pageComposer.box : composerFormClass}
       data-issue-composer={outlined ? "" : undefined}
       {...(heldSend ? ARM_ON_PRESS : undefined)}
+      onPointerDownCapture={() => pillsHold.current?.()}
       onSubmit={submit}
       ref={formRef}
     >

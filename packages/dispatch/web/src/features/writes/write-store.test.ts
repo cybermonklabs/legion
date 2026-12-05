@@ -1485,6 +1485,52 @@ test("a sign-out out holds its person's writes until Dispatch answers it", async
     expect(writes.rows()).toEqual([]);
   });
 });
+
+// A sign-out that waits its turn and is discarded signed no one out, so every write of its
+// person it held goes on, as after a refused one. The app's sign-out never waits so: it has no
+// line, and a take-up of what a reload kept does not hold it back either, since it joins its
+// line at once (`Writes.run`). So this one is pressed on the line of alice's status change, which
+// keeps failing at the connection: the sign-out waits behind it and holds it, and alice discards
+// the sign-out.
+test("a sign-out discarded while it waits its turn lets the writes it held go on", async () => {
+  await onFakeClock(async () => {
+    const { writes } = storeOf();
+    let attempts = 0;
+    const failing = () => {
+      attempts += 1;
+      return Promise.reject(dropped());
+    };
+    void statusWrite(writes, failing, { target: "issue:CORE-1" }).catch(() => {});
+    await settle();
+    const signOut = writes
+      .run({
+        detail: null,
+        endsWithSession: true,
+        kind: plainWrite,
+        label: "Sign out",
+        presentation: "indicator",
+        request: sends.answer({ method: "POST", path: "/auth/logout" }, async () => ({ ok: true })),
+        target: "issue:CORE-1",
+      })
+      .catch((error: unknown) => error);
+    await settle();
+    const held = attempts;
+    await tick(10_000);
+    expect(attempts, "the sign-out did not hold the status change").toBe(held);
+    const waiting = writes.rows().find((write) => write.label === "Sign out");
+    expect([waiting?.status, waiting?.sent]).toEqual(["queued", false]);
+
+    expect(writes.discard(waiting?.id ?? 0)).toBe(true);
+    expect(await signOut).toBeInstanceOf(WriteDiscardedError);
+    await tick(2_000);
+    expect(
+      attempts,
+      "the status change stayed held after its person's sign-out was discarded"
+    ).toBeGreaterThan(held);
+    expect(writes.rows().map((write) => write.label)).toEqual(["CORE-1 set to done"]);
+  });
+});
+
 // A hold let go because its tab went, while Dispatch still named the person
 // (`releaseUnsettled`), is not the end of that sign-out: the gone tab's own request may still
 // reach Dispatch after this page's read did. A lapse within `KEYED_SEND_ATTEMPT_MS` of that

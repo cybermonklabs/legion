@@ -18,7 +18,12 @@ import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
 /** Filled by INFRA-1196 part Q, "The Decisions view". */
-export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewDecisionsSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  route,
+}: ViewSlotProps): ReactNode {
   // The Decisions view (part Q's R1): the issue's asks and decisions as one list in parts, drawn
   // from the issue's one tree as the Decisions view leaves it. The stage draws this slot only
   // where the address opens Decisions (`slots/stage.tsx`).
@@ -64,6 +69,9 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
   return (
     <NoTooltips>
       <DecisionsFilterBody
+        // The reader's acts since the address was followed, which the stage watches and the
+        // body's address row reads: a reader who acted keeps the focus where they put it.
+        {...(acts === undefined ? {} : { addressActs: acts })}
         artifacts={artifacts}
         emptyLine={
           address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match
