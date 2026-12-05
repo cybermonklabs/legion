@@ -299,7 +299,20 @@ func fakeClaude() int {
 						}
 					}
 				}
-				if file := os.Getenv("FAKE_CLAUDE_SELF_STARTED"); file != "" {
+				if file := os.Getenv("FAKE_CLAUDE_SELF_STARTED"); file == "ends-by-itself" {
+					// A turn of Claude Code's own whose result comes before the interrupt takes
+					// it: the interrupt is answered as an idle one is, and the turn ends as it
+					// would have without it.
+					released("self-start")
+					emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
+					interrupt, err := read()
+					if err != nil || !interrupt.isInterrupt() {
+						return 3
+					}
+					fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+					released("stop-result")
+					result("success", false)
+				} else if file != "" {
 					released("self-start")
 					if !stoppable(file, nil) {
 						return 3
@@ -490,9 +503,10 @@ func fakeClaudeReply(write func([]byte), line []byte, id string) {
 }
 
 // playStopFixture keeps the recorded output order, replacing only the request id and the echo of
-// the current test input. Each response waits for an interrupt; F15 and F16 put the last response
-// after the result, so the result waits for that interrupt too. The result gate lets a test act
-// after the control response but before the bridge can conclude that the stop took.
+// the current test input. Each response waits for an interrupt; interrupt-before-prompt-check.jsonl
+// and resume-initialize.jsonl put the last response after the result, so the result waits for that
+// interrupt too. The result gate lets a test act after the control response but before the bridge
+// can conclude that the stop took.
 func playStopFixture(record *os.File, file string, message json.RawMessage, read func() (fakeClaudeInput, error),
 	write func([]byte), release func(string), burst func()) bool {
 	lines := stopFixture(file)

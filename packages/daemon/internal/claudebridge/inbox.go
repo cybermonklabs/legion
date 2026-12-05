@@ -186,52 +186,57 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				Kind string `json:"kind"`
 				Turn string `json:"turn"`
 			}
-			decodeErr := json.Unmarshal(line, &d)
-			if decodeErr == nil && d.Kind == "turns" && d.ID != "" {
-				w := &turnWatch{id: d.ID, updates: make(chan string, inboxPending), dropped: make(chan struct{}), peerGone: make(chan struct{})}
-				select {
-				case pending <- owed{id: d.ID, watch: w}:
-				case <-served:
-					return
-				case <-stop:
-					return
-				}
-				// No more requests are read on a watch connection. A byte or EOF
-				// closes it, including a write already blocked on an unread update.
-				_, _ = reader.ReadByte()
-				close(w.peerGone)
-				_ = conn.Close()
-				return
-			}
 			answer := make(chan InboxAnswer, 1)
+			var request event
+			var watch *turnWatch
+			var refusal string
+			// The kind decides what the line is, and so what it must name and how it is refused.
+			switch err := json.Unmarshal(line, &d); {
+			case err != nil:
+				refusal = malformedDelivery
+			case d.Kind == "" && (d.ID == "" || d.Content == ""):
+				refusal = malformedDelivery
+			case d.Kind == "":
+				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
+			case d.Kind == "turns" && d.ID == "":
+				refusal = "an inbox turns line has no id"
+			case d.Kind == "turns":
+				watch = &turnWatch{id: d.ID, updates: make(chan string, inboxPending), dropped: make(chan struct{}), peerGone: make(chan struct{})}
+			case d.Kind == "stop" && d.ID == "":
+				refusal = "an inbox stop line has no id"
+			case d.Kind == "stop" && d.Turn == "":
+				refusal = "an inbox stop line has no turn"
+			case d.Kind == "stop":
+				request = event{stop: &stopRequest{id: d.ID, turn: d.Turn, answer: answer}}
+			default:
+				refusal = "the bridge reads no inbox line of kind " + d.Kind
+			}
+			next := owed{id: d.ID, answer: answer}
+			if watch != nil {
+				next = owed{id: d.ID, watch: watch}
+			}
+			// Reserve the response slot before handing the loop the request; it can
+			// then settle the response even if it closes the inbox immediately.
 			select {
-			case pending <- owed{id: d.ID, answer: answer}:
+			case pending <- next:
 			case <-served:
 				return
 			case <-stop:
 				return
 			}
-			// Reserve the response slot before handing the loop the request; it can
-			// then settle the response even if it closes the inbox immediately.
-			var refusal string
-			switch {
-			case decodeErr != nil || d.ID == "" || d.Kind == "" && d.Content == "":
-				refusal = malformedDelivery
-			case d.Kind == "":
-				if hand(event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}) {
+			if watch != nil {
+				// No more requests are read on a watch connection. A byte or EOF
+				// closes it, including a write already blocked on an unread update.
+				_, _ = reader.ReadByte()
+				close(watch.peerGone)
+				_ = conn.Close()
+				return
+			}
+			if refusal == "" {
+				if hand(request) {
 					continue
 				}
 				refusal = errClaudeExited.Error()
-			case d.Kind == "stop":
-				if d.Turn == "" {
-					refusal = "an inbox stop is one JSON object with an id and turn"
-				} else if hand(event{stop: &stopRequest{id: d.ID, turn: d.Turn, answer: answer}}) {
-					continue
-				} else {
-					refusal = errClaudeExited.Error()
-				}
-			default:
-				refusal = "the bridge reads no inbox line of kind " + d.Kind
 			}
 			answer <- InboxAnswer{ID: d.ID, Error: refusal}
 		}

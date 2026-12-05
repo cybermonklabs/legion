@@ -158,8 +158,8 @@ func (res resultLine) interrupted() bool {
 }
 
 // withdrawForStop removes only captured person deliveries, leaving everything else in
-// order. A naturally ending step without a captured person delivery in the queue is E3:
-// the next delivery starts its own turn, with no withdrawal.
+// order. A step of the bridge's that ended by itself, with no captured person delivery
+// queued, withdraws nothing: the next delivery starts its own turn.
 func (b *bridge) withdrawForStop(aborted bool) []string {
 	captured := b.queue[:b.pendingStop.queued]
 	person := func(d delivery) bool { return d.message != "" }

@@ -882,7 +882,12 @@ func (b *bridge) result(res resultLine) {
 	aborted := pending && res.interrupted()
 	stopOutcome := "nothing"
 	var withdrawn []string
-	if pending && (aborted || len(b.queue) > 0) {
+	// A result that ends the step before the interrupt takes it stops the turn only where the
+	// turn would have gone on: in a turn the bridge stepped, the queued delivery would have been
+	// the next step, and the turn ends here instead. A turn Claude Code started by itself ends
+	// here with or without the stop, and its queue starts the next turn, so the stop is nothing
+	// and the queue stays as it is.
+	if pending && (aborted || stepped && len(b.queue) > 0) {
 		stopOutcome = "stopped"
 		withdrawn = b.withdrawForStop(aborted)
 	}
