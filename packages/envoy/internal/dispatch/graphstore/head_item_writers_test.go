@@ -30,9 +30,9 @@ var commentWriteShape = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s
 // statements before it in its transaction claim the head rows kept, so none takes an issue's mark
 // away. Their statements need no claim of their own (keptHeadRowsClaim).
 var commentWritesNoHead = map[string]string{
-	"api/comment_actions.go#reopenComment":   "sets resolved, resolved_by and resolved_at",
-	"api/comment_actions.go#commentAction":   "sets resolved, resolved_by, resolved_at and a suggestion's acceptance",
-	"api/comment_create.go#createCommentFor": "reopens the thread's root: resolved, resolved_by and resolved_at",
+	"api/comment_actions.go#reopenCommentAs": "sets resolved, resolved_by and resolved_at",
+	"api/comment_actions.go#commentActionAs": "sets resolved, resolved_by, resolved_at and a suggestion's acceptance",
+	"api/comment_create.go#writeComment":     "reopens the thread's root: resolved, resolved_by and resolved_at",
 	"refs/item_blocks.go#TombstoneItem": "clears the excerpts and the recorded texts of a deleted post's blocks, every one of " +
 		"which the delete's index (queueBlocks, whose head write is queueBlockHeads) took out of the post earlier in the same " +
 		"batch: no current block is left whose head row holds either, and the delete's clear of the post's row and that index " +
@@ -44,7 +44,7 @@ var commentWritesNoHead = map[string]string{
 // a head write.
 var commentWritesLeftTo = map[string][]string{
 	"api/comment_create.go#queueCommentRow":    {"api/comment_create.go#queueCommentCreated"},
-	"api/post_history.go#clearDeletedPostBody": {"api/comment_delete.go#deleteComment"},
+	"api/post_history.go#clearDeletedPostBody": {"api/comment_delete.go#deleteCommentAs"},
 	"refs/item_blocks.go#queueBlocks":          {"refs/item_blocks.go#queueBlockHeads"},
 }
 

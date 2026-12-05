@@ -255,6 +255,8 @@ var sharedPointerCorpus = filepath.Join("..", "pmdoc", "testdata", "block-pointe
 // (validateBlockPointerValues, reached through Validate) of a plan task whose block[] attribute
 // declares those item kinds - serves none, needs the issue, parent the conversation kinds - holding
 // the value as Yjs gives it back, takes it where the row is ok and refuses it otherwise. A row
+// naming an attribute holds a well-formed value and tests that attribute's own rule (parentCount)
+// on that attribute of a plan task, both parsed from markdown and validated in a tree. A row
 // whose item kinds no attribute of a plan task declares, comments alone, is read by
 // ParseBlockPointerValue only. Each of the three attributes reads at least one row.
 func requireSharedPointerCorpus(t *testing.T) {
@@ -264,11 +266,12 @@ func requireSharedPointerCorpus(t *testing.T) {
 		t.Fatalf("read the shared corpus %s: %v", sharedPointerCorpus, err)
 	}
 	var rows []struct {
-		Value   string                `json:"value"`
-		Items   []pmdoc.BlockItemKind `json:"items"`
-		OK      bool                  `json:"ok"`
-		Why     string                `json:"why"`
-		Problem string                `json:"problem"`
+		Attribute string                `json:"attribute"`
+		Value     string                `json:"value"`
+		Items     []pmdoc.BlockItemKind `json:"items"`
+		OK        bool                  `json:"ok"`
+		Why       string                `json:"why"`
+		Problem   string                `json:"problem"`
 	}
 	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) == 0 {
 		t.Fatalf("the shared corpus %s holds %d rows (%v), want its table", sharedPointerCorpus, len(rows), err)
@@ -278,25 +281,49 @@ func requireSharedPointerCorpus(t *testing.T) {
 	for _, row := range rows {
 		what := "the shared corpus's value " + strconv.Quote(row.Value) + " under the items " + fmt.Sprint(row.Items) + " (" + row.Why + ")"
 		parsed, err := pmdoc.ParseBlockPointerValue(row.Value, row.Items)
-		switch {
-		case (err == nil) != row.OK:
-			t.Errorf("%s: ParseBlockPointerValue answers %v, want it taken %t", what, err, row.OK)
-		case err != nil:
-			named := strings.Contains(err.Error(), strconv.Quote(row.Value))
-			for _, part := range strings.Split(row.Value, " ") {
-				named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
+		if row.Attribute == "" {
+			switch {
+			case (err == nil) != row.OK:
+				t.Errorf("%s: ParseBlockPointerValue answers %v, want it taken %t", what, err, row.OK)
+			case err != nil:
+				named := strings.Contains(err.Error(), strconv.Quote(row.Value))
+				for _, part := range strings.Split(row.Value, " ") {
+					named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
+				}
+				if !named || !strings.Contains(err.Error(), row.Problem) {
+					t.Errorf("%s: ParseBlockPointerValue refuses it saying %v, want the refusal to name the value and say %q", what, err, row.Problem)
+				}
+			case strings.Join(parsed, " ") != row.Value:
+				t.Errorf("%s: ParseBlockPointerValue reads %q, want the references as written", what, parsed)
 			}
-			if !named || !strings.Contains(err.Error(), row.Problem) {
-				t.Errorf("%s: ParseBlockPointerValue refuses it saying %v, want the refusal to name the value and say %q", what, err, row.Problem)
+		} else {
+			what = "the shared corpus's value " + strconv.Quote(row.Value) + " under attribute " + row.Attribute + " (" + row.Why + ")"
+			if err != nil {
+				t.Errorf("%s: ParseBlockPointerValue answers %v; a row of %s's own rule holds a well-formed value", what, err, row.Attribute)
+			} else if strings.Join(parsed, " ") != row.Value {
+				t.Errorf("%s: ParseBlockPointerValue reads %q, want the references as written", what, parsed)
 			}
-		case strings.Join(parsed, " ") != row.Value:
-			t.Errorf("%s: ParseBlockPointerValue reads %q, want the references as written", what, parsed)
+			_, parseErr := pmdoc.Parse(":::plan_task{#x1 " + row.Attribute + "=\"" + row.Value + "\"}\nThe words.\n:::\n")
+			if (parseErr == nil) != row.OK || (parseErr != nil && row.Problem != "" && !strings.Contains(parseErr.Error(), row.Problem)) {
+				t.Errorf("%s: pmdoc.Parse answers %v, want it taken %t and any refusal saying %q", what, parseErr, row.OK, row.Problem)
+			}
 		}
-		index := slices.IndexFunc(task.Attributes, func(attribute pmdoc.BlockAttribute) bool {
-			return attribute.Kind == pmdoc.BlockAttributeBlockList && slices.Equal(attribute.Items, row.Items)
-		})
-		if index < 0 {
-			continue
+		var index int
+		if row.Attribute != "" {
+			index = slices.IndexFunc(task.Attributes, func(attribute pmdoc.BlockAttribute) bool {
+				return attribute.Kind == pmdoc.BlockAttributeBlockList && attribute.Name == row.Attribute
+			})
+			if index < 0 {
+				t.Errorf("%s: plan_task declares no block[] attribute %q", what, row.Attribute)
+				continue
+			}
+		} else {
+			index = slices.IndexFunc(task.Attributes, func(attribute pmdoc.BlockAttribute) bool {
+				return attribute.Kind == pmdoc.BlockAttributeBlockList && slices.Equal(attribute.Items, row.Items)
+			})
+			if index < 0 {
+				continue
+			}
 		}
 		name := task.Attributes[index].Name
 		validated[name]++
@@ -311,7 +338,7 @@ func requireSharedPointerCorpus(t *testing.T) {
 			}
 		}
 		tree.Children[0].Attrs[name] = items
-		if err := tree.Validate(); (err == nil) != row.OK {
+		if err := tree.Validate(); (err == nil) != row.OK || (row.Attribute != "" && err != nil && row.Problem != "" && !strings.Contains(err.Error(), row.Problem)) {
 			t.Errorf("%s: a plan task tree whose %s holds %q validates with %v, want it taken %t", what, name, items, err, row.OK)
 		}
 	}

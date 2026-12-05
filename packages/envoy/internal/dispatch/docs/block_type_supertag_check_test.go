@@ -32,11 +32,11 @@ const blockTypeSupertagUnanswered = "g2"
 
 // The three documents of issue CORE-1. Together they hold one block of each type of
 // pmdoc/schema/blocks.json - a callout, an ask, a requirement, a plan task, a check, a decision, a
-// reading and a criterion - and a paragraph, a heading, a list and a code block, a reading in an
-// ask that nobody has answered among them (blockTypeSupertagUnansweredReading, which a browser's
-// write puts in the spec's ask a1). d2 is a decision with no reading and vp1 a paragraph of the
-// Verification document, which the retypes below turn into a check; c2 is a check they turn into a
-// requirement.
+// reading, a plan role and a criterion - and a paragraph, a heading, a list and a code block, a
+// reading in an ask that nobody has answered among them (blockTypeSupertagUnansweredReading, which
+// a browser's write puts in the spec's ask a1). d2 is a decision with no reading and vp1 a
+// paragraph of the Verification document, which the retypes below turn into a check; c2 is a check
+// they turn into a requirement.
 const (
 	blockTypeSupertagSpec = "## The spec heading\n\n" +
 		"A plain paragraph of the spec.\n\n" +
@@ -52,7 +52,8 @@ const (
 		":::check{#c1 serves=\"dispatch://CORE-1/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe first check.\n:::\n\n" +
 		":::check{#c2 serves=\"dispatch://CORE-1/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe second check.\n:::\n\n" +
 		":::check{#c3 serves=\"dispatch://CORE-1/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe third check.\n:::\n"
-	blockTypeSupertagPlan = ":::plan_task{#t1 serves=\"dispatch://CORE-1/spec#b-r1\"}\nThe task.\n:::\n"
+	blockTypeSupertagPlan = ":::plan_role{#pr1 type=\"testing\" model=\"listed-model\"}\nA role of the plan.\n:::\n\n" +
+		":::plan_task{#t1 serves=\"dispatch://CORE-1/spec#b-r1\"}\nThe task.\n:::\n"
 )
 
 // blockTypeSupertagUnansweredReading appends the reading blockTypeSupertagUnanswered to the end of

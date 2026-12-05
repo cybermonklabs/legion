@@ -5,6 +5,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 // A comment on the text of a lens, a finding, a risk, a constraint or a result anchors on that
 // node (R31 of the issue tree's spec). The comment reads answer it with `anchor: null`, because a
@@ -111,6 +112,8 @@ const server = Bun.serve({
   port: 0,
   fetch(request) {
     const { pathname, search, searchParams } = new URL(request.url);
+    // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
+    if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     requests.push({ method: request.method, path: pathname, query: search });
     const asked = searchParams.get("node_anchor") === "true";
     if (request.method === "GET" && pathname === `/api/v1/comments/${ON_LENS}`) {

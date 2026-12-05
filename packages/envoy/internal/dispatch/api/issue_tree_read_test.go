@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1254,14 +1255,16 @@ func TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee(t *testing.T
 // whose spec POST /api/v1/issues stores of kind doc, and whose role-less upload of kind file with
 // the slug plan-md is written by SQL as the release before stores one, the tree read answers
 // converted false and no plan document; a second such issue whose role-less row of kind doc has
-// that slug answers that row as its plan. On an issue born converted, an upload named plan.md, and
-// one named verification.md, whose bytes are not markdown is a file node under the issue,
-// ?view=plan and ?view=verification answer no node of it, and the issue's plan and verification
-// query nodes - each written first over a markdown document of another name - and their versions
-// are as they were. A node of each view's query that a person then moves under that file node - a
-// plan task under plan.md, a check under verification.md, which the move takes, since no removal
-// takes a file - stands in its view under the issue, the move seen: the view names no node of the
-// file, neither as a node nor as the parent a node of it stands under.
+// that slug answers that row as its plan. On an issue born converted, whose plan and verification
+// query nodes are written first over markdown documents of other names, a non-markdown upload
+// named plan.md or verification.md is refused 400 ARTIFACT_ROLE_NAME (INFRA-4071 R15) and changes
+// neither query node nor its version count. A role-less file row of slug plan-md and one of slug
+// verification-md written by SQL under the issue (as a release before that rule stored them, with
+// the file node, part_of and head row) are absent from ?view=plan and ?view=verification and leave
+// the query nodes and counts unchanged. A node of each view's query that a person then moves under
+// that file row - a plan task under plan-md, a check under verification-md, which the move takes,
+// since no removal takes a file - stands in its view under the issue, the move seen: the view
+// names no node of the file, neither as a node nor as the parent a node of it stands under.
 func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
@@ -1353,34 +1356,73 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 			t.Fatalf("write %s as the %s query node of %s: %v", document.RefKey, seeded.query, converted.Key, err)
 		}
 	}
-	files := []struct{ name, view, block string }{
+	filesToTest := []struct{ name, view, block string }{
 		{"plan.md", graphstore.QueryPlan, "t-under-file"},
 		{"verification.md", graphstore.QueryVerification, "c-under-file"},
 	}
-	uploads := make([]string, len(files))
-	for index, named := range files {
-		before := queryVersions(named.view)
-		if len(before) == 0 {
-			t.Fatalf("%s holds no %s query node before the upload of %s, so the comparison across the upload reads no query node and no version count", converted.Key, named.view, named.name)
+	beforePlan := queryVersions(graphstore.QueryPlan)
+	beforeVerification := queryVersions(graphstore.QueryVerification)
+	if len(beforePlan) == 0 || len(beforeVerification) == 0 {
+		t.Fatalf("%s holds plan query nodes %v and verification query nodes %v before the uploads, want at least one of each",
+			converted.Key, beforePlan, beforeVerification)
+	}
+	requireQueriesUnchanged := func(what string) {
+		t.Helper()
+		if after := queryVersions(graphstore.QueryPlan); !slices.Equal(after, beforePlan) {
+			t.Errorf("%s moved the %s query nodes from %v to %v", what, graphstore.QueryPlan, beforePlan, after)
 		}
-		response := multipartRequest(t, handler, "/api/v1/issues/"+converted.Key+"/artifacts", map[string]string{"name": named.name}, named.name, "application/octet-stream", []byte{0, 1, 2, 3}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("upload %s as bytes: status=%d body=%s", named.name, response.Code, response.Body.String())
+		if after := queryVersions(graphstore.QueryVerification); !slices.Equal(after, beforeVerification) {
+			t.Errorf("%s moved the %s query nodes from %v to %v", what, graphstore.QueryVerification, beforeVerification, after)
 		}
-		uploaded := decodeBody[uploadedArtifact](t, response).Artifact
-		if uploaded.Kind != "file" {
-			t.Fatalf("the upload %s is of kind %s, want file", named.name, uploaded.Kind)
+	}
+	payload := []byte{0, 1, 2, 3}
+	for _, named := range filesToTest {
+		response := multipartRequest(t, handler, "/api/v1/issues/"+converted.Key+"/artifacts", map[string]string{"name": named.name}, named.name, "application/octet-stream", payload, "alice")
+		code, _ := refusalOf(t, response)
+		if response.Code != http.StatusBadRequest || code != apicode.ArtifactRoleName.V1Name() {
+			t.Fatalf("upload %s as bytes: status=%d code=%q body=%s, want 400 %s",
+				named.name, response.Code, code, response.Body.String(), apicode.ArtifactRoleName.V1Name())
+		}
+		requireQueriesUnchanged("the refused upload of " + named.name)
+	}
+	uploads := make([]string, len(filesToTest))
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for index, named := range filesToTest {
+		// Seed the legacy role-less file row as a release before ARTIFACT_ROLE_NAME stored one,
+		// along with its store node, part_of, bytes, artifact_nodes marker and head row.
+		id := seedRoleDocumentAsFile(t, database, converted.Key, named.name, "file", "application/octet-stream", payload)
+		var refKey string
+		var createdAt time.Time
+		if err := database.Pool.QueryRow(ctx, `select ref_key, created_at from artifacts where id = $1::uuid`, id).Scan(&refKey, &createdAt); err != nil {
+			t.Fatalf("read the seeded file %s (%s): %v", named.name, id, err)
+		}
+		fileNode := graphstore.ArtifactNode(refKey, "ROLE", "", alice, createdAt)
+		facts := graphstore.ArtifactBytes([]graphstore.Tuple{
+			graphstore.ArtifactPartOf(refKey, converted.Key, alice, createdAt),
+		}, refKey, "application/octet-stream", int64(len(payload)), files.SHA256(payload), alice, createdAt)
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				graphstore.QueueWrite(b, []graphstore.Node{fileNode}, facts)
+				b.Queue("mark the seeded file's node", `
+					insert into artifact_nodes (artifact_id, node_kind, node_address)
+					values ($1::uuid, $2, $3)
+				`, id, graphstore.KindArtifact, refKey)
+				graphstore.QueueHeads(b, graphstore.HeadsOf([]graphstore.Node{fileNode}, facts))
+				return nil
+			})
+		}); err != nil {
+			t.Fatalf("store the node of the seeded file %s (%s): %v", named.name, refKey, err)
 		}
 		// It is a file node under the issue: a live node of a document, no query's, whose one
 		// current part_of names the issue.
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, uploaded.RefKey)
+		node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, refKey)
 		if err != nil {
 			t.Fatalf("read the node of the file %s: %v", named.name, err)
 		}
 		if !held || node.State != graphstore.StateLive || node.Supertag != graphstore.SupertagDocument {
-			t.Errorf("the file %s answers the node artifact:%s held %t, state %q and supertag %q, want a live node of a document", named.name, uploaded.RefKey, held, node.State, node.Supertag)
+			t.Errorf("the file %s answers the node artifact:%s held %t, state %q and supertag %q, want a live node of a document", named.name, refKey, held, node.State, node.Supertag)
 		}
-		parents, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindArtifact, uploaded.RefKey, []string{graphstore.TuplePartOf})
+		parents, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindArtifact, refKey, []string{graphstore.TuplePartOf})
 		if err != nil {
 			t.Fatalf("read the part_of of the file %s: %v", named.name, err)
 		}
@@ -1389,17 +1431,15 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 			for _, parent := range parents {
 				under = append(under, parent.ToKind+":"+parent.ToID)
 			}
-			t.Errorf("the file %s's node artifact:%s stands under %v, want the issue %s alone: a file node under the issue", named.name, uploaded.RefKey, under, converted.Key)
+			t.Errorf("the file %s's node artifact:%s stands under %v, want the issue %s alone: a file node under the issue", named.name, refKey, under, converted.Key)
 		}
-		uploads[index] = uploaded.RefKey
-		noNodeOfTheFile(treeRead(t, handler, converted.Key, "?view="+named.view, "alice", false), named.view, named.name, uploaded.RefKey)
-		if after := queryVersions(named.view); !slices.Equal(after, before) {
-			t.Errorf("the upload of the file %s moved the %s query nodes from %v to %v", named.name, named.view, before, after)
-		}
+		uploads[index] = refKey
+		noNodeOfTheFile(treeRead(t, handler, converted.Key, "?view="+named.view, "alice", false), named.view, named.name, refKey)
+		requireQueriesUnchanged("the SQL-seeded file " + named.name)
 	}
 	// Each move comes after every upload's version count is read, since a move of a query's node
 	// owes the issue's queries their versions, which the drain writes after the move commits.
-	for index, named := range files {
+	for index, named := range filesToTest {
 		address := blockAddressOf(t, database, converted.Key, named.block)
 		_, tag := placementOf(t, database, refs.BlockNodeKind, address)
 		response := patchNode(t, handler, converted.Key, address, tag, map[string]any{"parent": graphstore.KindArtifact + "/" + uploads[index]}, "alice")

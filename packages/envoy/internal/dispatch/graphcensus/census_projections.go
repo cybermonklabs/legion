@@ -135,12 +135,12 @@ var commentProjections = []projection{{
 var actorProjections = []projection{{
 	name:     graphstore.KindPerson,
 	nodeKind: graphstore.KindPerson,
-	table:    "comments.author, going_requests.author, asks.author, asks.answer, block_refs.decided_by, graph_tuples.kept_by, events.payload, graph_nodes.made_by",
+	table:    "comments.author, going_requests.author, check_results.actor, asks.author, asks.answer, block_refs.decided_by, graph_tuples.kept_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a person, so the row side is the people the projected tables name as authors," +
 		" the owner of each session the server proved that wrote one, the person each ask's answer names and each" +
 		" answer the store took ever named, who wrote each decision and reading and their proved owners, each" +
-		" person a decision's Keep ever named, the author of each run, and the author of each lens, finding, risk" +
-		" and constraint, and of each run whose row is gone, that states its authored_by",
+		" person a decision's Keep ever named, the author of each run, the recorder of each result, and the author" +
+		" of each lens, finding, risk and constraint, and of each run whose row is gone, that states its authored_by",
 	names:    `select p.login from (` + commentPeople(censusAuthors) + `) p`,
 	authored: true,
 	rows: `
@@ -151,13 +151,13 @@ var actorProjections = []projection{{
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
-	table: "comments.author, going_requests.author, comment_deliveries, message_deliveries, comment_fallback_copies," +
+	table: "comments.author, going_requests.author, check_results.actor, comment_deliveries, message_deliveries, comment_fallback_copies," +
 		" asks.author, ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
 		" as askers, as followers and as who wrote a decision or a reading, every session an ask.opened event" +
 		" named as the asker or an ask.follower_added event named or a comment.delivery receipt says the listener" +
-		" took an attempt to, the author of each run, and the author of each lens, finding, risk and constraint," +
-		" and of each run whose row is gone, that states its authored_by",
+		" took an attempt to, the author of each run, the recorder of each result, and the author of each lens," +
+		" finding, risk and constraint, and of each run whose row is gone, that states its authored_by",
 	names:    `select s.id from (` + recordedSessions(censusAuthors) + `) s`,
 	authored: true,
 	rows: `

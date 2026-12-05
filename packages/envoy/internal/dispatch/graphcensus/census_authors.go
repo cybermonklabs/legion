@@ -152,6 +152,9 @@ var commentWriterPeople = `
 // The authors of the runs going_requests holds are read off each row's author by the same two
 // rules as a comment's, since the run's writer (graphstore.InteractionFacts) states its author
 // through graphstore.AuthorFacts as the comment path does.
+// The recorders of the results check_results holds within the store's bound (resultRowInBound) are
+// read off each row's actor the same way, since graphstore.ResultFacts states each result's
+// recorder through graphstore.AuthorFacts.
 func commentPeople(authors string) string {
 	return `
 	select distinct user_threads_login(author.login) as login
@@ -171,6 +174,12 @@ func commentPeople(authors string) string {
 		from going_requests r
 		cross join lateral (values (` + authorLogin("r.author") + `),
 			(case when ` + provedSessionOwner("r.author") + ` then r.author->>'owner' end)) runner (login)
+		union all
+		select recorder.login
+		from check_results r
+		cross join lateral (` + actorPeople("r.actor") + `
+		) recorder (login)
+		where ` + resultRowInBound + `
 		union all
 		select stored.id from ` + authors + ` where stored.kind = '` + graphstore.KindPerson + `'
 		union all
@@ -380,8 +389,9 @@ var goneRunsAuthored = currentAuthors(`held.kind = '` + graphstore.KindInteracti
 // Only the comments the store holds name a session here (commentWriters), for the reason
 // commentWriterPeople binds the same: a comment left out of the store records no author at all.
 // The author of a run going_requests holds is a session here where the row's author is one, and
-// the author of a reasoning node, or of a run whose row is gone, where its authored_by names one
-// (storedAuthors).
+// the recorder of a result check_results holds within the store's bound (resultRowInBound) is one
+// where the row's actor is a session; the author of a reasoning node, or of a run whose row is
+// gone, is read where its authored_by names one (storedAuthors).
 //
 // It is one definition read by two: the census's session row side and the backfill's session
 // pass (backfillSessions), so the sessions the backfill gives a node are exactly the sessions the
@@ -397,6 +407,10 @@ func recordedSessions(authors string) string {
 		union all
 		select r.author->>'id', null, r.created_at from going_requests r
 		where r.author->>'kind' = 'session' and coalesce(r.author->>'id', '') <> ''
+		union all
+		select r.actor->>'id', null, r.created_at from check_results r
+		where r.actor->>'kind' = 'session' and coalesce(r.actor->>'id', '') <> ''
+		  and ` + resultRowInBound + `
 		union all
 		select d.session_id, null, d.created_at from comment_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `

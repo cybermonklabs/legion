@@ -488,7 +488,8 @@ func TestIssueQueryMarksDrainAfterCommit(t *testing.T) {
 
 	recordOne := func(t *testing.T) (model.CheckResult, int64) {
 		t.Helper()
-		recorded := recordResult(t, handler, issue.Key, resultBody("c1", "fail", headCommit, map[string]any{"failed": 1}))
+		recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
+			resultBody("c1", "fail", headCommit, map[string]any{"failed": 1}), "alice")
 		if recorded.Code != http.StatusCreated {
 			t.Fatalf("record a result of c1: status=%d body=%s", recorded.Code, recorded.Body.String())
 		}
