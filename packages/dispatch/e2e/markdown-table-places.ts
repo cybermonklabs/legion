@@ -237,7 +237,7 @@ export async function visitTablePlaces(
       await openSpec(page, key, ANCHOR);
       await visit(SPEC_TABLE_PLACE, documentEditor(page).locator("table"));
     });
-    const editors: Record<string, OpenPlace> = {
+    const editors = {
       "older spec version": async () => {
         await editArtifact(
           spec.id,
@@ -291,6 +291,11 @@ export async function visitTablePlaces(
         await expect(editor).toBeFocused();
         return editor.locator("table");
       },
+    } satisfies Record<string, OpenPlace>;
+    // These rendered surfaces use the editor-group visits, not the post routes below.
+    const editorSurfaces: Partial<Record<DispatchReadingSurface, OpenPlace>> = {
+      "document-version-body": editors["older spec version"],
+      "document-pane-body": editors["Inbox reading-pane document"],
     };
     if (group === "editors") {
       for (const [place, open] of Object.entries(editors)) {
@@ -678,9 +683,9 @@ export async function visitTablePlaces(
     for (const { rendered, surface } of DISPATCH_READING_SURFACES) {
       if (!rendered) continue;
       const route = routes[surface];
-      if (route === undefined) {
+      if (route === undefined && editorSurfaces[surface] === undefined) {
         expect(noBlockTable[surface], `${surface}: no block table route or reason`).toBeDefined();
-      } else if (route.group === group) {
+      } else if (route?.group === group) {
         expect(visited.has(surface), `${surface}: block table route was not visited`).toBe(true);
       }
     }
