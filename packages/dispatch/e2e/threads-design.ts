@@ -189,6 +189,7 @@ import {
 import { type Result, routeUrl } from "../web/src/api/paths";
 import type { Actor } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -1215,18 +1216,23 @@ export async function readBack(key: string, requests: Requests): Promise<SeededT
 }
 
 /** Orders threads by one sort of View's menu (`SF-9`): by their last activity or their start,
- *  newest or oldest first, the larger id first on the same time. */
+ *  newest or oldest first, and on the same time the larger id first under Newest first and the
+ *  smaller under Oldest first, as the routes' `dir=asc` turns the time and the id around alike.
+ *  Server times carry microseconds, which `Date.parse` drops, so they are compared whole
+ *  (`compareTimestamps`). */
 export function sortThreads(
   threads: readonly SeededThread[],
   sort: "activity" | "started",
   order: "newest" | "oldest"
 ): SeededThread[] {
   const time = (thread: SeededThread) =>
-    Date.parse(sort === "started" ? thread.startedAt : thread.lastActivityAt);
-  const sign = order === "newest" ? -1 : 1;
+    sort === "started" ? thread.startedAt : thread.lastActivityAt;
+  const way = order === "newest" ? -1 : 1;
   return [...threads].sort(
     (one, other) =>
-      sign * (time(one) - time(other)) || (one.id < other.id ? 1 : one.id > other.id ? -1 : 0)
+      way *
+      (compareTimestamps(time(one), time(other)) ||
+        (one.id < other.id ? -1 : one.id > other.id ? 1 : 0))
   );
 }
 
