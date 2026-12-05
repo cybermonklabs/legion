@@ -29,6 +29,29 @@ import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
  *  left to the viewer (`contextShare` in `components/ContextRing.tsx`). */
 export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context" }>;
 
+export type TranscriptFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>;
+
+/** The current stream's trailing records, since its last displayed turn or replay. */
+interface LiveRecord {
+  readonly key: string;
+  readonly at: number;
+  readonly seq: number;
+  readonly previous?: LiveRecord;
+}
+
+export function transcriptKey(frame: TranscriptFrame): string {
+  return frame.kind === "message" ? `m:${frame.message.id}` : `t:${frame.result.toolCallId}`;
+}
+
+function liveRecord(frame: TranscriptFrame, previous?: LiveRecord): LiveRecord {
+  return {
+    key: transcriptKey(frame),
+    at: frame.kind === "message" ? frame.message.at : frame.result.at,
+    seq: frame.seq,
+    ...(previous !== undefined && { previous }),
+  };
+}
+
 /**
  * The live conversation a session is streaming, assembled from frames that arrive in whatever
  * order the session's own concurrent handlers produced them.
@@ -44,6 +67,8 @@ export interface AgentConversation {
   readonly historyMessages?: ReadonlySet<string>;
   /** Tool results keyed by tool call id, which is how they find their call. */
   readonly results: Readonly<Record<string, AgentStreamToolResult>>;
+  /** Record order in this delivery run, separate from last-writer-wins result bodies. */
+  readonly liveRecord?: LiveRecord;
   /** The slash commands the session takes from Dispatch, as its newest `commands` frame lists
    *  them; undefined until one arrives, which a session that cannot take typed input never sends. */
   readonly commands: readonly AgentStreamCommand[] | undefined;
@@ -71,7 +96,7 @@ export const EMPTY_CONVERSATION: AgentConversation = {
 
 /** A new chain replaces older turns but keeps frames that arrived after its boundary. */
 export function resetStreamedTurns(state: AgentConversation, boundary: number): AgentConversation {
-  const { historyMessages: _earlier, ...header } = state;
+  const { historyMessages: _earlier, liveRecord: _record, ...header } = state;
   const applied = Object.fromEntries(
     Object.entries(state.applied).filter(
       ([key, seq]) => seq > boundary || (!key.startsWith("m:") && !key.startsWith("t:"))
@@ -260,7 +285,35 @@ export function applyFrame(
   if ((frame.kind === "message" || frame.kind === "tool-result") && frame.seq <= afterSeq) {
     return state;
   }
-  return applyRenderableFrame(state, frame);
+  const next = applyRenderableFrame(state, frame);
+  if (next === state || (frame.kind !== "message" && frame.kind !== "tool-result")) return next;
+  const previous = state.liveRecord;
+  if (frame.kind === "message") {
+    // Repeated snapshots of a turn are not additional records. A newly received turn out of
+    // order, however, can invalidate the trailing run.
+    if (next.messages.length === state.messages.length) return next;
+    return startLiveRecords(next, frame.message === next.messages.at(-1) ? frame : undefined);
+  }
+  if (Object.hasOwn(state.results, frame.result.toolCallId)) return next;
+  // A late result cannot prove the preceding journal edge. Results with the same timestamp
+  // can stay in the live run, but a result tied with a turn needs journal order from the host.
+  const ordered =
+    previous !== undefined &&
+    previous.seq < frame.seq &&
+    (previous.at < frame.result.at ||
+      (previous.at === frame.result.at && previous.key.startsWith("t:")));
+  return { ...next, liveRecord: liveRecord(frame, ordered ? previous : undefined) };
+}
+
+/** A replay starts a new run; its own record edges are kept by the history reducer. */
+export function startLiveRecords(
+  state: AgentConversation,
+  last: TranscriptFrame | undefined
+): AgentConversation {
+  if (last !== undefined) return { ...state, liveRecord: liveRecord(last) };
+  if (state.liveRecord === undefined) return state;
+  const { liveRecord: _record, ...rest } = state;
+  return rest;
 }
 
 function applyRenderableFrame(
