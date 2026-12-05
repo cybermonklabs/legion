@@ -275,6 +275,47 @@ function TabDecision({
   );
 }
 
+/** One decision with the document it stands in and the card's shape of it: a row of a section. */
+interface DecisionRow {
+  decision: DecisionEntry;
+  documentId: string | undefined;
+  shown: CardDecision;
+}
+
+/** A section of decisions, each drawn by `TabDecision`; `writes` is whether its cards take Keep
+ *  and Change. */
+function DecisionSection({
+  empty,
+  issueKey,
+  rows,
+  spec,
+  title,
+  writes,
+}: {
+  empty: string;
+  issueKey: string;
+  rows: readonly DecisionRow[];
+  spec: Artifact | undefined;
+  title: string;
+  writes: boolean;
+}): ReactNode {
+  return (
+    <Section empty={empty} title={title}>
+      {rows.map(({ decision, documentId, shown }) => (
+        <TabDecision
+          decision={decision}
+          documentId={documentId}
+          issueKey={issueKey}
+          key={decision.ref}
+          shown={shown}
+          spec={spec}
+          writes={writes}
+        />
+      ))}
+    </Section>
+  );
+}
+
 function OpenQuestion({ entry, issueKey }: { entry: DecisionEntry; issueKey: string }): ReactNode {
   const path =
     nodePath(entry.ref) ?? buildIssuePath({ id: entry.node.id, key: issueKey, kind: "ask" });
@@ -366,45 +407,30 @@ export function DecisionsPanel({
           <OpenQuestion entry={entry} issueKey={issueKey} key={entry.ref} />
         ))}
       </Section>
-      <Section empty="Nothing waits for your review." title="Waiting for your review">
-        {waiting.map(({ decision, documentId, shown }) => (
-          <TabDecision
-            decision={decision}
-            documentId={documentId}
-            issueKey={issueKey}
-            key={decision.ref}
-            shown={shown}
-            spec={spec}
-            writes={!isClosed}
-          />
-        ))}
-      </Section>
-      <Section empty="No decisions of yours." title="Your decisions">
-        {mine.map(({ decision, documentId, shown }) => (
-          <TabDecision
-            decision={decision}
-            documentId={documentId}
-            issueKey={issueKey}
-            key={decision.ref}
-            shown={shown}
-            spec={spec}
-            writes={false}
-          />
-        ))}
-      </Section>
-      <Section empty="No replaced decisions." title="Replaced">
-        {replaced.map(({ decision, documentId, shown }) => (
-          <TabDecision
-            decision={decision}
-            documentId={documentId}
-            issueKey={issueKey}
-            key={decision.ref}
-            shown={shown}
-            spec={spec}
-            writes={false}
-          />
-        ))}
-      </Section>
+      <DecisionSection
+        empty="Nothing waits for your review."
+        issueKey={issueKey}
+        rows={waiting}
+        spec={spec}
+        title="Waiting for your review"
+        writes={!isClosed}
+      />
+      <DecisionSection
+        empty="No decisions of yours."
+        issueKey={issueKey}
+        rows={mine}
+        spec={spec}
+        title="Your decisions"
+        writes={false}
+      />
+      <DecisionSection
+        empty="No replaced decisions."
+        issueKey={issueKey}
+        rows={replaced}
+        spec={spec}
+        title="Replaced"
+        writes={false}
+      />
     </div>
   );
 }

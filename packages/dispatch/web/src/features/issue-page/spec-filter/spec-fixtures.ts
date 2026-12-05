@@ -10,12 +10,13 @@ import type {
 } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import {
-  artifact,
   askRef,
+  issueDetails as decisionsIssueDetails,
   entryOf,
   node,
   READER,
   READER_ACTOR,
+  SPEC_DOCUMENT,
   SPEC_SLUG,
   specRef,
 } from "../decisions-filter/decisions-fixtures";
@@ -29,10 +30,10 @@ import type { TreeAsk, TreeNode } from "../issue-tree";
  * (`askRead`, `coverageRead`) instead.
  *
  * The issue's key is the decision card's fixture (`decision-card/decision-fixture.ts`), and the
- * reader, a document, a node and the issue's tree the Decisions filter's own
+ * reader, a document, a node, the issue and its tree the Decisions filter's own
  * (`decisions-filter/decisions-fixtures.ts`), the same in value and in what they build. What is
- * here differs from that module's fixture of the same name, and is the Spec view's own: its
- * `artifacts` is typed as present, so a case can add a document; a statement is marked a
+ * here differs from that module's fixture of the same name, and is the Spec view's own: the
+ * issue's `artifacts` is typed as present, so a case can add a document; a statement is marked a
  * statement, carries its counts and opens with its number; a `shaped` tie names a requirement; a
  * decision is given its kind and waits for no review.
  *
@@ -42,56 +43,11 @@ import type { TreeAsk, TreeNode } from "../issue-tree";
  * here.
  */
 
-const SPEC_DOCUMENT = artifact("artifact-spec", SPEC_SLUG, true);
-
 /** The issue, with its spec and no decisions document, which is all the addressing rule reads of
- *  it. Its `artifacts` is typed as present, so a case can add a document to the list. */
+ *  it: the Decisions filter's issue, with its `artifacts` typed as present, so a case can add a
+ *  document to the list. */
 export function issueDetails(): IssueDetails & { artifacts: Artifact[] } {
-  return {
-    advances: [],
-    advances_revision: 0,
-    artifacts: [SPEC_DOCUMENT],
-    assignee: null,
-    blocked_by: [],
-    children: [],
-    claim: null,
-    closed_at: null,
-    components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
-    created_at: "2026-11-05T00:00:00Z",
-    created_by: READER_ACTOR,
-    decisions_artifact_id: "",
-    design_gates: [],
-    due_date: null,
-    external_links: [],
-    holder_state: null,
-    key: KEY,
-    labels: [],
-    last_seen: null,
-    last_seq: 1,
-    number: 1,
-    open_asks: [],
-    parent: null,
-    plan_artifact_id: "",
-    primary_artifact_id: "artifact-spec",
-    priority: null,
-    priority_from: null,
-    progress: { children: null, tasks: null },
-    project: "CORE",
-    rank: "U",
-    referenced_by_count: 0,
-    repo: null,
-    resolved_priority: null,
-    resolved_repo: null,
-    route: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-    status: "todo",
-    takeable_at: null,
-    title: "The issue page draws one ordered body",
-    updated_at: "2026-11-05T00:00:00Z",
-    verification_artifact_id: "",
-  };
+  return { ...decisionsIssueDetails(), artifacts: [SPEC_DOCUMENT] };
 }
 
 /** One `shaped` tie, from a decision to the node its link names. */
