@@ -72,6 +72,13 @@ type issuePlan struct {
 	Primary   int // index into documents
 }
 
+// closed is whether the seed writes the issue closed: a done issue is the one writeIssues writes
+// with closed_at set, as a close leaves it. planAsks reads it too, since a close leaves no ask of
+// its issue open.
+func (issue issuePlan) closed() bool {
+	return issue.Status == "done"
+}
+
 // documentPlan is one `doc` artifact: its uuid, the owner it hangs under (an issue, or a project
 // when Issue is -1), its slug and ref_key, how many versions it holds and whether its latest
 // version is one of the large ones.
@@ -93,6 +100,8 @@ type documentPlan struct {
 // is owned by the document it is anchored in, and a block ask names a document and a block of it
 // through block_artifact_id. Options is how many options it offers, each of them a part of the
 // ask beside its question (refs.AskParts); an ask with none takes a free-text answer alone.
+// Withdrawn marks a resolved ask as one its issue's close withdrew (api's planWithdrawal), whose
+// resolution is of kind withdrawn rather than resolved (drawAsk).
 type askPlan struct {
 	ID        string
 	Issue     int
@@ -103,6 +112,7 @@ type askPlan struct {
 	TableRow  bool
 	Options   int
 	State     string
+	Withdrawn bool
 	CreatedAt time.Time
 	Follower  string
 }
@@ -370,6 +380,15 @@ func (p *seedPlan) planComponents() {
 // The options cycle none, one, two and three, so the parts of the asks (refs.AskParts) hold every
 // shape a reader of them meets: an ask that is its question alone, one that offers options, and,
 // where the cycle of the states falls on answered, one whose answer is a part of its own.
+//
+// The states cycle open, answered and resolved over every owner, but an issue the seed writes
+// closed (issuePlan.closed) holds no open ask: a close withdraws every open ask of its issue, and
+// api's RepairIssueAsks lists a closed issue still holding one, withdraws it on the server's boot,
+// and logs the issue when no issue.closed event names its closer, which the seed writes none of.
+// So an ask the cycle leaves open on a closed issue is resolved and withdrawn, as its issue's
+// close leaves it (api's planWithdrawal). An ask of an open issue or of a document keeps the state
+// the cycle gives it, so no open issue holds a withdrawn ask, which RepairIssueAsks would restore.
+// planIssues has settled every issue's status by now, so this reads the plan alone.
 func (p *seedPlan) planAsks() {
 	s := p.sizes
 	p.asks = make([]askPlan, s.Asks)
@@ -400,6 +419,10 @@ func (p *seedPlan) planAsks() {
 			ask.BlockID = fmt.Sprintf("b%d", 2+(index/len(p.documents))%paragraphsPerVersion)
 		default:
 			ask.Issue = index % len(p.issues)
+		}
+		// The cycle's open ask on a closed issue is the one its issue's close withdrew.
+		if ask.Issue >= 0 && ask.State == "open" && p.issues[ask.Issue].closed() {
+			ask.State, ask.Withdrawn = "resolved", true
 		}
 		p.asks[index] = ask
 	}

@@ -120,6 +120,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("every ask and every follower names its node, which states what its row holds", func(t *testing.T) {
 		assertAsksNameTheirNodes(t, first)
 	})
+	t.Run("no closed issue holds an open ask, and no open issue a withdrawn one", func(t *testing.T) {
+		assertNoClosedIssueHoldsAnOpenAsk(t, first)
+	})
 	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
 		assertEveryGraphArmHoldsRows(t, first)
 	})
@@ -166,8 +169,13 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
-	// On the second database, which no check after the pair's comparison reads, since it
-	// changes a row.
+	// On the second database, which no check after the pair's comparison reads, since these
+	// change rows. The repair's check goes first: it puts back each row it changes, and the check
+	// after it leaves an ask naming no node, on which the step refuses by graphcensus.AsksOwed's
+	// name before it asks api.IssueAsksOwed.
+	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
+		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
+	})
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
 		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
 	})

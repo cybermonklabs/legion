@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,7 +28,9 @@ import (
 // RunSearchItemsWorker would write the search table's row of every item. A before-and-after
 // measurement taken across that churn would be two readings of two data sets. And a server whose
 // boot found an asks or ask_followers row naming no node would state every such row on its ask's
-// node before it served (checkNoAsksOwed).
+// node before it served (checkNoAsksOwed), and one whose boot found a closed issue holding an open
+// ask, or an open issue holding a withdrawn one, would withdraw or restore those asks, or log the
+// issue and leave it, before it served (checkNoIssueAsksOwed).
 func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// The block-grammar queue holds one row for every body the seed wrote that names a block
 	// (`#b-`), which the seed has already indexed: the grammar sweep would find nothing to
@@ -61,7 +64,10 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if err := r.checkNoOwedWindows(ctx); err != nil {
 		return err
 	}
-	return r.checkNoAsksOwed(ctx)
+	if err := r.checkNoAsksOwed(ctx); err != nil {
+		return err
+	}
+	return r.checkNoIssueAsksOwed(ctx)
 }
 
 // checkNoAsksOwed refuses a data set on which a server's boot would run the decisions step's first
@@ -78,6 +84,26 @@ func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
 	}
 	if owed {
 		return errors.New("the seed left the asks backfill owed: graphcensus.AsksOwed answers true, so an ask, an ask follower or an object of the store names no node, and a server's boot would run graphcensus.BackfillAsks over the seeded rows before it served")
+	}
+	return nil
+}
+
+// checkNoIssueAsksOwed refuses a data set holding an issue whose asks a server's repair would
+// withdraw or restore, asked with the repair's own probe (api.IssueAsksOwed) rather than with a
+// copy of its predicates: a closed issue holding an open ask, or an open issue holding a withdrawn
+// one. A server's boot runs api.RepairIssueAsks over every such issue before it serves, and the
+// seed writes no issue.closed event, so the boot would log each closed one ("dispatch: leave the
+// asks of a closed issue with no issue.closed event as they are") and leave it. planAsks writes no
+// ask of the one kind or the other, so a writer of the seed that left one fails here, by the
+// probe's name, rather than in a server's boot.
+func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
+	closedWithOpen, openWithWithdrawn, err := api.IssueAsksOwed(ctx, r.database)
+	if err != nil {
+		return fmt.Errorf("ask api.IssueAsksOwed whether the seed left an issue whose asks a repair would withdraw or restore: %w", err)
+	}
+	if closedWithOpen > 0 || openWithWithdrawn > 0 {
+		return fmt.Errorf("the seed left asks a server's repair would act on: api.IssueAsksOwed counts %d closed issues holding an open ask and %d open issues holding a withdrawn ask, so a server's boot would run api.RepairIssueAsks over them before it served",
+			closedWithOpen, openWithWithdrawn)
 	}
 	return nil
 }

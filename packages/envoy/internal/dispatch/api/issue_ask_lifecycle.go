@@ -21,8 +21,10 @@ import (
 // (model.AskResolutionWithdrawn).
 const withdrawnAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 
-// withdrawnReason is the reason recorded on an ask the close of issueKey withdrew.
-func withdrawnReason(issueKey string) string {
+// WithdrawnReason is the reason recorded on an ask the close of issueKey withdrew
+// (planWithdrawal). cmd/dispatch-seed writes the same reason on an ask it places withdrawn on an
+// issue it writes closed, so a seeded withdrawal reads as a close's.
+func WithdrawnReason(issueKey string) string {
 	return fmt.Sprintf("Withdrawn by the close of %s.", issueKey)
 }
 
@@ -109,7 +111,7 @@ type withdrawal struct {
 // and node and writes nothing, so its caller runs it in the transaction's read phase, before the
 // close's first write gives the transaction its id; recordWithdrawnAsksTx queues what it planned.
 func planWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, open []model.Ask, actor model.Actor) (withdrawal, error) {
-	reason := withdrawnReason(issueKey)
+	reason := WithdrawnReason(issueKey)
 	planned := withdrawal{
 		asks:    make([]model.Ask, len(open)),
 		settled: make([]asks.Settled, len(open)),
