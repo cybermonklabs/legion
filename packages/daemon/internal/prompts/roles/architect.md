@@ -213,6 +213,9 @@ check three things: that the reviewer's commit and the implementer's correction 
 that runs; that an agent that did not make each commit recorded each pass that holds at it; and
 that each such reason holds when you read it against the change. Say on the issue what you read
 and decided.
+On a task with a reviewer step, the reviewer resolves each thread it opened and each bot thread it
+adjudicated, and the implementer resolves none: where a skill says that the implementer resolves
+the threads, follow this part instead.
 A news task can name this child while you hold it in `accepting`: its news starts
 `The approved design of <tree> changed for <issue>, which you hold in accepting:` and names what
 changed in the root's approved design. Read each named section and check at the new version.

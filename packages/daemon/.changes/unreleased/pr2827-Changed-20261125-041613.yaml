@@ -7,17 +7,20 @@ body: |-
     changes only text. The reviewer resolves the threads it opened and approves the head that the
     answer leaves, and the architect holds its sign-off until then. Where the task has a reviewer
     step, the implementer resolves none, even where a skill still says that it resolves each
-    thread it answered. No role records a pass at its own text commit: at its last chance, the
-    implementer names another agent's earlier result as the pass that holds, and that result's
-    commit by its full SHA, never its own, with no run of the check. It runs a check only where its
-    read finds that the pass does not hold or cannot decide, and only at the head that the
+    thread it answered; the architect follows the same rule. No role records a pass at its own
+    text commit: at its last chance, the implementer names another agent's earlier result as the
+    pass that holds, with that result's commit by its full SHA and that result's negative control,
+    never its own, with no run of the check. It runs a check only where its read finds that the
+    pass does not hold or cannot decide, and only at the head that the
     reviewer's commit, or its last repair, made: in the workspace where it stands there unchanged,
     else in a read-only `git archive` copy of that head outside the workspace. A tester that tests
     a reviewer's text commit, or the implementer's commit at its last chance, runs each check there
     itself: a missing implementer pass there is no test failure. A reviewer pushes its text commit
     to GitHub by name, the remote `github` in the clone of its own that a pod gives it, else
-    `origin`, and the implementer fetches before it reads that commit. The pod-update message now
-    tells the reviewer to push its commits, as it tells every other role.
+    `origin`, after a fetch of the issue's branch alone, and the implementer fetches before it
+    reads that commit. The pod-update message now tells the reviewer to push its commits, as it
+    tells every other role; the reviewer pushes only its text commit and each repair, and puts
+    what a subagent made on Dispatch.
 time: 2026-11-25T04:16:13Z
 custom:
     Issue: pr2827

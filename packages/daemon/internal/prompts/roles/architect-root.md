@@ -286,6 +286,9 @@ check three things: that the reviewer's commit and the implementer's correction 
 that runs; that an agent that did not make each commit recorded each pass that holds at it; and
 that each such reason holds when you read it against the change. Say on the issue what you read
 and decided.
+On a task with a reviewer step, the reviewer resolves each thread it opened and each bot thread it
+adjudicated, and the implementer resolves none: where a skill says that the implementer resolves
+the threads, follow this part instead.
 The gate is the `before_merge` checks of the issue's own Verification document, read at the
 issue's own head: each needs a pass standing at that head, which
 `dispatch results --issue <issue>` shows. A result a child recorded against one of the root's
