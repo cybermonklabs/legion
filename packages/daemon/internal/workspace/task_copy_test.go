@@ -1,5 +1,7 @@
 package workspace
 
+//ci:reads .github/ci-tools.yaml TestAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewrittenCommit and TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewrittenCommit run the pinned jj through fixturegit.PinnedJJ in requireOnItsRewrittenCommit, which reads the .github/ci-tools.yaml pins
+
 import (
 	"context"
 	"errors"
