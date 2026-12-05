@@ -5834,56 +5834,71 @@ interface TypefaceHold {
    *  held. */
   held(): number;
   /** When it let each held request go on, in ms on the requesting page's clock, rounded as
-   *  `RowFrame.time` is, in the order they went: a request whose document is gone before its
-   *  release keeps none. */
+   *  `RowFrame.time` is, in the order they went: a request dropped before its release keeps
+   *  none. */
   readonly letThrough: readonly number[];
   /** The rule it lets a held request go on by. */
   readonly release: TypefaceRelease;
+  /** Aborts every held request still waiting for its release. A row calls it right before it
+   *  navigates: a request of the document it leaves is no load's the row reads, and its wait
+   *  polls the frame, whose next document's clock starts again at 0. */
+  dropPending(): void;
 }
 
 /** Holds each request of the typeface's file, while `holding` is on, until `release` lets it go
- *  on to the server, and keeps the time it went at. A request whose document is gone before then
- *  (the row navigated on while a later request of a load was held) is aborted: it is no load's
- *  the row reads, and the next document's clock, which starts again at 0, is not its own. */
+ *  on to the server or the row drops it (`dropPending`), and keeps the time it went at. */
 async function holdTypeface(page: Page, release: TypefaceRelease): Promise<TypefaceHold> {
   let held = 0;
   const letThrough: number[] = [];
-  const hold: TypefaceHold = { held: () => held, holding: false, letThrough, release };
+  // The signal that drops the requests held now; each drop starts a new one for those to come.
+  let drop = Promise.withResolvers<void>();
+  const hold: TypefaceHold = {
+    dropPending: () => {
+      drop.resolve();
+      drop = Promise.withResolvers<void>();
+    },
+    held: () => held,
+    holding: false,
+    letThrough,
+    release,
+  };
   await page.route(TYPEFACE_FILE, async (route) => {
     if (hold.holding) {
       held += 1;
-      const asker = route.request().frame();
-      // The document that asked for the file, by its clock's origin: the wait below polls the
-      // frame, which goes on to the next document when the row navigates while this is held.
-      const origin = await asker.evaluate(() => performance.timeOrigin);
-      const went = await asker.waitForFunction(
-        ({ cap, floor, origin }) => {
-          // -1 where the document that asked for the file is gone; else the time the file goes
-          // on at, rounded as the recorder rounds a frame's, or 0, which is falsy and keeps the
-          // wait polling.
-          if (performance.timeOrigin !== origin) return -1;
-          const now = Math.round(performance.now() * 100) / 100;
-          if (now >= cap) return now;
-          if (now < floor) return 0;
-          return window.__rowRecord?.frames.some(
-            (frame) => !frame.fonts && frame.controls.length > 0 && frame.rows > 0
-          ) === true
-            ? now
-            : 0;
-        },
-        { cap: release.cap, floor: release.floor, origin },
-        // The page's clock ends the wait at `cap`; the context's 45 s for an action would end
-        // the untimed form's 60 s hold before it.
-        { timeout: 2 * release.cap }
-      );
-      const at = await went.jsonValue();
-      // A request whose document is gone answers nothing a load reads, so it keeps no release;
-      // the browser dropped it with that document, so its abort may find nothing left to answer.
-      if (at < 0) {
+      const dropped = drop.promise.then(() => "dropped" as const);
+      const wait = route
+        .request()
+        .frame()
+        .waitForFunction(
+          ({ cap, floor }) => {
+            // The time the file goes on at, rounded as the recorder rounds a frame's, or 0,
+            // which is falsy and keeps the wait polling.
+            const now = Math.round(performance.now() * 100) / 100;
+            if (now >= cap) return now;
+            if (now < floor) return 0;
+            return window.__rowRecord?.frames.some(
+              (frame) => !frame.fonts && frame.controls.length > 0 && frame.rows > 0
+            ) === true
+              ? now
+              : 0;
+          },
+          release,
+          // The page's clock ends the wait at `cap`; the context's 45 s for an action would end
+          // the untimed form's 60 s hold before it.
+          { timeout: 2 * release.cap }
+        );
+      // A dropped request leaves its wait polling the next document until it ends, and how it
+      // ends, a timeout or a closed page, concerns no load.
+      wait.catch(() => undefined);
+      const went = await Promise.race([wait, dropped]);
+      // The row navigated on while this request was held: it is no load's the row reads, so it
+      // keeps no release; the browser may have dropped it with its document already, so its
+      // abort may find nothing left to answer.
+      if (went === "dropped") {
         await route.abort().catch(() => undefined);
         return;
       }
-      letThrough.push(at);
+      letThrough.push(await went.jsonValue());
     }
     await route.fallback();
   });
@@ -5905,20 +5920,23 @@ interface TypefaceLoad {
  *  may still be held. */
 const TYPEFACE_AFTER_HOLD_MS = 30_000;
 
-/** One cold load of `view` for A31, its frames read once the typeface has arrived and the page
- *  has drawn its rows. `heldUpTo` is the latest the typeface's file may be held, in ms from the
- *  navigation's start, 0 for a load whose file is not held. Until the typeface has arrived the
- *  load waits for nothing else: the load event waits for a held file. It waits for no quiet page
- *  at all: A31 reads no load's cost, each load is a new document with a recorder of its own, and
- *  the next navigation ends whatever this one left in flight; a quiet page's 30 s wait
+/** One cold load of `view` for A31 under `hold`, its frames read once the typeface has arrived
+ *  and the page has drawn its rows. Right before it navigates it drops every request of the file
+ *  `hold` still holds, which belongs to the document it leaves. Until the typeface has arrived
+ *  the load waits for nothing else: the load event waits for a held file, and the file may be
+ *  held up to the release's cap where `hold` is holding. It waits for no quiet page at all: A31
+ *  reads no load's cost, each load is a new document with a recorder of its own, and the next
+ *  navigation ends whatever this one left in flight; a quiet page's 30 s wait
  *  (`expectLoadSettled`, which `openView` makes) failed a load whose file was held to the cap. */
 async function typefaceLoad(
   page: Page,
   seed: ViewsSeed,
   view: View,
-  where: string,
-  heldUpTo: number
+  hold: TypefaceHold,
+  where: string
 ): Promise<TypefaceLoad> {
+  const heldUpTo = hold.holding ? hold.release.cap : 0;
+  hold.dropPending();
   await page.goto(presetPath(seed.key, view), { waitUntil: "commit" });
   // The typeface arrives only once the route lets its file go, at `heldUpTo` at the latest.
   await expect
@@ -5972,7 +5990,7 @@ async function heldLoad(
 ): Promise<HeldLoad> {
   const heldBefore = hold.held();
   const wentBefore = hold.letThrough.length;
-  const load = await typefaceLoad(page, seed, view, where, hold.release.cap);
+  const load = await typefaceLoad(page, seed, view, hold, where);
   return { ...load, held: hold.held() > heldBefore, letThrough: hold.letThrough[wentBefore] };
 }
 
@@ -6092,7 +6110,7 @@ test("A31 timed: with the typeface's file held well past 2 s after the navigatio
           hold.holding = false;
           for (let at = 1; at <= LOADS_EACH_WAY; at += 1) {
             const where = `${view} at ${sizeName(size)}, unheld load ${at}`;
-            const { both } = await typefaceLoad(page, seed, view, where, 0);
+            const { both } = await typefaceLoad(page, seed, view, hold, where);
             if (both === undefined) {
               failures.push(
                 `${where}: no frame held both the view row's controls and the view's rows`
