@@ -724,3 +724,61 @@ func TestAReadingsWritePastItsBoundBeforeAStagingsMergeLeavesTheFirstPaintInOneS
 	}
 	expectTruth(t, "once the refresher settled", r.storedFigures(t), r.truthFigures(t))
 }
+
+// TestAMoveWhoseFirstPaintsStageNoRowBeginsNoStaging: a publishing write begins its staging of first
+// paints, a row of eval_rebuilds, only once a fold has rows to stage (stagingFor), so a write whose
+// folds stage nothing writes no row there. Over buildPierAndQuay's history, PIER's move to
+// acme/quay is published by a page (pageAlone) that marks its cuts, once with both projects'
+// figures folded nowhere, as before their figures walk's first pass, so each cut's first paint is
+// left owed, and once with them folded through a day before every row, so each cut's first paint
+// folds no row and is recorded as folded, its mark pointing at no staging. Each time eval_rebuilds
+// holds the rows it held before the move, and no mark points at a staging. Red where the page's
+// folds begin their staging before they fold: each move then writes a staging that holds no row.
+func TestAMoveWhoseFirstPaintsStageNoRowBeginsNoStaging(t *testing.T) {
+	t.Parallel()
+	before := refresherToday.AddDate(0, 0, -400)
+	for _, figures := range []struct {
+		name   string
+		leave  func(t *testing.T, r *refresherRig)
+		folded bool
+	}{
+		{"folded nowhere", func(t *testing.T, r *refresherRig) {
+			r.exec(t, "leave the projects' figures built nowhere", `delete from eval_figures_built`)
+			r.exec(t, "leave the projects' figures walks unbegun", `delete from eval_days_walks where family = $1`, walkFigures)
+		}, false},
+		{"folded through a day before every row", func(t *testing.T, r *refresherRig) {
+			r.exec(t, "leave the projects' figures built through a day before every row", `update eval_figures_built set through = $1`, before)
+			r.exec(t, "leave the projects' figures walks unbegun", `delete from eval_days_walks where family = $1`, walkFigures)
+		}, true},
+	} {
+		t.Run(figures.name, func(t *testing.T) {
+			r := newRefresherRig(t)
+			buildPierAndQuay(t, r)
+			figures.leave(t, r)
+			rebuilds := r.count(t, `select count(*) from eval_rebuilds`)
+			r.exec(t, "move PIER's default repository", `update projects set default_repo = $1 where key = 'PIER'`, quayRepo)
+			r.pageAlone(t)
+			var marks, folded, painted int
+			if err := r.database.Pool.QueryRow(t.Context(), `select count(*), count(ready_through), count(painted) from eval_figure_cuts_stale`).Scan(&marks, &folded, &painted); err != nil {
+				t.Fatalf("read the marks of PIER's move: %v", err)
+			}
+			if marks == 0 {
+				t.Fatal("the page that published PIER's move marked no cut, and the check needs the folds of its marks")
+			}
+			if began := r.count(t, `select count(*) from eval_rebuilds`) - rebuilds; began != 0 {
+				t.Errorf("the page that published PIER's move wrote %d rows of eval_rebuilds, want none: its folds staged no row", began)
+			}
+			if painted != 0 {
+				t.Errorf("%d of the %d marks of PIER's move point at a staging, want none", painted, marks)
+			}
+			want := 0
+			if figures.folded {
+				want = marks
+			}
+			if folded != want {
+				t.Errorf("of the %d marks of PIER's move %d record their first paint as folded, want %d", marks, folded, want)
+			}
+			t.Logf("PIER's move marked %d cuts, %d of them with their first paint folded", marks, folded)
+		})
+	}
+}

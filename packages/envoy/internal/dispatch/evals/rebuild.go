@@ -2216,26 +2216,42 @@ func (r *refresh) flipYielded(ctx context.Context, rb *rebuildState, attempt int
 		"rebuild", rb.id, "reason", rb.reason, "attempt", attempt, "attempts_cancelled", flips.cancelled)
 }
 
-// cleanRebuilds deletes the rows every rebuild that is not building holds, in each table that holds
-// a rebuild's rows besides eval_rebuilds itself, a statement of at most rebuildChunk rows each, each
-// a transaction of its own, so no delete holds a lock or the event horizon for long; and marks each
-// rebuild whose rows are gone. It leaves the rows of a staging of first paints a mark points at
-// (painted, precommit.go), until the refresher has written them into the stored figures
-// (mergeStagedPaints), and those of a rebuild whose staged figures a mark lays over the stored ones
-// (staged_rebuild, flipLaid: the mark its flip made, whose refold applies them, or one made again
-// since whose first paint is owed), until that mark is gone or its first paint folded. Each
-// statement names its table, so the item-row census (api's
-// TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus) reads it as a write of no item row. It stops
-// between two statements for an owed wake (yields), and answers whether rows are left.
+// rebuildsLeft is cleanRebuilds' read of the rebuilds and stagings whose staged rows it deletes:
+// each that is not building whose rows are left (staged), but for a staging of first paints a mark
+// points at (painted) and a rebuild whose staged figures a mark lays (staged_rebuild, flipLaid). It
+// reads eval_rebuilds through eval_rebuilds_staged, the index of the rows whose staged rows are left
+// (migration 20261120072042), so it reads those rows alone, however many rows the table holds.
+const rebuildsLeft = `
+	select coalesce(array_agg(b.id), '{}') from eval_rebuilds b
+	where b.state <> 'building' and b.staged
+		and not exists (select 1 from eval_figure_cuts_stale s where s.painted = b.id)
+		and not exists (select 1 from eval_figure_cuts_stale s where s.staged_rebuild = b.id and ` + flipLaid + `)`
+
+// cleanRebuilds deletes the rows every rebuild and staging that is not building holds
+// (rebuildsLeft), in each table that holds a rebuild's rows besides eval_rebuilds itself, a
+// statement of at most rebuildChunk rows each, each a transaction of its own, so no delete holds a
+// lock or the event horizon for long; then deletes the eval_rebuilds row of each staging of first
+// paints among them (state staged), and marks each rebuild whose rows are gone (staged false),
+// whose row stays. It leaves the rows of a staging a mark points at (painted, precommit.go), until
+// the refresher has written them into the stored figures (mergeStagedPaints), and those of a
+// rebuild whose staged figures a mark lays over the stored ones (staged_rebuild, flipLaid: the mark
+// its flip made, whose refold applies them, or one made again since whose first paint is owed),
+// until that mark is gone or its first paint folded. When it deletes a staging's row, nothing
+// names the staging. No mark points at it: rebuildsLeft leaves a staging a mark points at, and only
+// the publishing transaction that holds a staging points marks at it (commitPaints.record), whose
+// commit makes the staging's row visible together with those marks, or, where its folds ran on
+// connections of their own and committed the row first, is a page's commit, which runs in a pass
+// under the refresher's lease, before that pass's cleanup and beside no other's. No mark's
+// staged_rebuild names it: a flip's first transaction writes its own rebuild's id there alone
+// (markStagedCuts). And eval_rebuild_moved holds no row of it: its trigger records rebuilds
+// building or flipped alone (eval_rebuild_record_moved). Each statement names its table, so the
+// item-row census (api's TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus) reads it as a write of
+// no item row. It stops between two statements for an owed wake (yields), and answers whether rows
+// are left.
 func (r *refresh) cleanRebuilds(ctx context.Context) (bool, error) {
 	pool := r.store.database.Pool
 	var ids []int64
-	if err := pool.QueryRow(ctx, `
-		select coalesce(array_agg(b.id), '{}') from eval_rebuilds b
-		where b.state <> 'building' and b.staged
-			and not exists (select 1 from eval_figure_cuts_stale s where s.painted = b.id)
-			and not exists (select 1 from eval_figure_cuts_stale s where s.staged_rebuild = b.id and `+flipLaid+`)
-	`).Scan(&ids); err != nil {
+	if err := pool.QueryRow(ctx, rebuildsLeft).Scan(&ids); err != nil {
 		return false, fmt.Errorf("read the rebuilds whose staged rows are left: %w", err)
 	}
 	if len(ids) == 0 {
@@ -2264,6 +2280,9 @@ func (r *refresh) cleanRebuilds(ctx context.Context) (bool, error) {
 				break
 			}
 		}
+	}
+	if _, err := pool.Exec(ctx, `delete from eval_rebuilds where id = any($1) and state = 'staged'`, ids); err != nil {
+		return false, fmt.Errorf("delete the stagings among %v, whose staged rows are deleted: %w", ids, err)
 	}
 	if _, err := pool.Exec(ctx, `update eval_rebuilds set staged = false where id = any($1)`, ids); err != nil {
 		return false, fmt.Errorf("record the staged rows of %v deleted: %w", ids, err)

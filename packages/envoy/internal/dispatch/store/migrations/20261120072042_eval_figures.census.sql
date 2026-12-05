@@ -7,6 +7,7 @@
 -- figures lock and writes nothing; three on eval_days, with their function, that write
 -- eval_rebuild_moved alone and none until a rebuild is building; one on projects, with its
 -- function, that deletes a deleted project's rows of eval_rebuild_moved; the figures lock's two
--- functions; and eval_rebuilds' state check widened to take `staged` beside the three states every
--- row holds: nothing is refused or rewritten.
+-- functions; eval_rebuilds' state check widened to take `staged` beside the three states every row
+-- holds; and a partial index of eval_rebuilds over the rows whose staged rows are left, which
+-- refuses none: nothing is refused or rewritten.
 select 0;

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // rebuild_test.go holds the checks of the restarts: a release and a lost change cursor, each
@@ -1539,4 +1540,119 @@ func TestAFailedPassLeavesTheFiguresOfTheDaysItBuiltAgainQueued(t *testing.T) {
 	walk, _ := newSettingsRigByIssue(t, walkBatch)
 	r.expectSameAsWalk(t, "a rebuild whose fold of the days it built again failed once", walk)
 	t.Logf("%d passes, %d of them failed", passes, failed)
+}
+
+// TestTheCleanupDeletesAMergedStagingWholeAndKeepsARebuildsRow: the cleanup of the rebuilds' staged
+// rows (cleanRebuilds) deletes a staging of first paints whole once no mark points at it, its
+// staged rows and then its eval_rebuilds row, and of a rebuild that is not building deletes the
+// staged rows alone, the rebuild's row standing with staged false. Over buildPierAndQuay's history,
+// PIER's move to acme/quay (publishPierToQuay) stages the first paints of the cuts it marks under
+// one staging, which the page merges after its commit, and an abandoned rebuild holds a walk; the
+// passes then settle, each running the cleanup. eval_rebuilds then holds no row of the staging and
+// the staging tables none of its rows, and the abandoned rebuild's row stands with staged false and
+// no walk. Red where the cleanup sets a staging's staged false as it does a rebuild's: the
+// staging's row then stands, and eval_rebuilds keeps a row of every write that staged.
+func TestTheCleanupDeletesAMergedStagingWholeAndKeepsARebuildsRow(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx := t.Context()
+	buildPierAndQuay(t, r)
+	r.publishPierToQuay(t)
+	var staging int64
+	if err := r.database.Pool.QueryRow(ctx, `select id from eval_rebuilds where state = 'staged'`).Scan(&staging); err != nil {
+		t.Fatalf("read the staging of PIER's move, which the check needs: %v", err)
+	}
+	const stagedRows = `select (select count(*) from eval_rebuild_range_figures where rebuild_id = $1)
+		+ (select count(*) from eval_rebuild_day_figures where rebuild_id = $1)`
+	if staged := r.count(t, stagedRows, staging); staged == 0 {
+		t.Fatalf("the staging %d of PIER's move holds no staged row, and the check needs one that does", staging)
+	}
+	if painted := r.count(t, `select count(*) from eval_figure_cuts_stale where painted is not null`); painted != 0 {
+		t.Fatalf("%d marks point at a staging once the page has merged it, and the check needs the staging merged", painted)
+	}
+	var abandoned int64
+	if err := r.database.Pool.QueryRow(ctx, `insert into eval_rebuilds (reason, built_by, state) values ($1, $2, 'abandoned') returning id`,
+		rebuildRelease, r.build).Scan(&abandoned); err != nil {
+		t.Fatalf("record an abandoned rebuild: %v", err)
+	}
+	r.exec(t, "record a walk of the abandoned rebuild", `insert into eval_rebuild_walks (rebuild_id, family, project_key) values ($1, $2, 'PIER')`,
+		abandoned, walkFigures)
+	r.settle(t)
+	if rows := r.count(t, `select count(*) from eval_rebuilds where id = $1`, staging); rows != 0 {
+		t.Errorf("eval_rebuilds holds %d rows of the staging %d once the cleanup has run, want none", rows, staging)
+	}
+	if staged := r.count(t, stagedRows, staging); staged != 0 {
+		t.Errorf("the staging tables hold %d rows of the staging %d once the cleanup has run, want none", staged, staging)
+	}
+	if kept := r.count(t, `select count(*) from eval_rebuilds where id = $1 and state = 'abandoned' and not staged`, abandoned); kept != 1 {
+		t.Errorf("eval_rebuilds holds %d rows of the abandoned rebuild %d with staged false once the cleanup has run, want its one row", kept, abandoned)
+	}
+	if walks := r.count(t, `select count(*) from eval_rebuild_walks where rebuild_id = $1`, abandoned); walks != 0 {
+		t.Errorf("the abandoned rebuild %d holds %d walks once the cleanup has run, want none", abandoned, walks)
+	}
+}
+
+// TestTheCleanupReadsTheRebuildsWhoseRowsAreLeftThroughTheirIndex: each pass's cleanup first reads
+// the rebuilds and stagings whose staged rows are left (rebuildsLeft), and eval_rebuilds keeps a
+// row of every rebuild there has been, so that read stays as cheap as the table grows only where it
+// reads the table through eval_rebuilds_staged, the index of the rows whose staged rows are left.
+// Over 400 rebuilds whose staged rows are gone, a flipped rebuild and a staging whose rows are
+// left, analyzed, the plan of rebuildsLeft, with sequential scans off in the test's own
+// transaction, reads eval_rebuilds through that index and in no other way. A whole read of the
+// primary key is an index scan too, which reads every row, so the check names the index. Red
+// without eval_rebuilds_staged: the plan then reads eval_rebuilds through its primary key or scans
+// it.
+func TestTheCleanupReadsTheRebuildsWhoseRowsAreLeftThroughTheirIndex(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	for _, statement := range []string{
+		`insert into eval_rebuilds (reason, built_by, state, staged)
+			select 'release', 'build-a', case when n % 2 = 0 then 'abandoned' else 'flipped' end, false from generate_series(1, 400) n`,
+		`insert into eval_rebuilds (reason, built_by, state) values ('release', 'build-a', 'flipped'), ('settings', 'build-a', 'staged')`,
+		`analyze eval_rebuilds`,
+	} {
+		r.exec(t, "record the rebuilds", statement)
+	}
+	if reads, outline := rebuildsReadBy(t, r.database.Pool, rebuildsLeft); !slices.Equal(reads, []string{"eval_rebuilds_staged"}) {
+		t.Errorf("the cleanup's read of the rebuilds whose staged rows are left reads eval_rebuilds by %v, want eval_rebuilds_staged alone:\n%s", reads, outline)
+	}
+}
+
+// rebuildsReadBy explains statement with sequential scans off, in a transaction of pool's that it
+// rolls back, and answers how the plan reads eval_rebuilds, each way once and in byte order: the
+// index each index scan of it, and each bitmap of a bitmap scan of it, reads, and the node type of
+// any other read of it, a Seq Scan among them; and the plan's outline, for a failure.
+func rebuildsReadBy(t *testing.T, pool *store.Pool, statement string) ([]string, string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `set local enable_seqscan = off`); err != nil {
+		t.Fatalf("turn sequential scans off: %v", err)
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v", statement, err)
+	}
+	plan := explaintest.OnePlan(t, raw)
+	var reads []string
+	for _, node := range explaintest.Nodes(t, plan) {
+		switch {
+		case node.Relation != "eval_rebuilds" || node.Type == "Bitmap Heap Scan":
+		case node.Type == "Index Scan" || node.Type == "Index Only Scan":
+			reads = append(reads, node.Index)
+		default:
+			reads = append(reads, node.Type)
+		}
+	}
+	for _, scan := range explaintest.BitmapHeapScans(t, plan, "eval_rebuilds") {
+		for _, index := range scan.BitmapIndexScans {
+			reads = append(reads, index.Index)
+		}
+	}
+	slices.Sort(reads)
+	return slices.Compact(reads), explaintest.Outline(t, plan)
 }
