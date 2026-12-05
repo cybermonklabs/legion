@@ -23242,6 +23242,11 @@
             "type": "string"
           },
           "write_receipt": {
+            "enum": [
+              "pending",
+              "written",
+              "unconfirmed"
+            ],
             "type": "string"
           },
           "written_at": {
@@ -36743,6 +36748,11 @@
             "type": "string"
           },
           "write_receipt": {
+            "enum": [
+              "pending",
+              "written",
+              "unconfirmed"
+            ],
             "type": "string"
           },
           "written_at": {

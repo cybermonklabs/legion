@@ -276,16 +276,23 @@ test("a reservation is not a native write and only the host's positive receipt c
       _id: string,
       _attempt: number,
       _actor: unknown,
-      _check: unknown,
-      receipt?: string
+      options: { writeReceipt?: string }
     ) => {
-      calls.push(receipt);
+      calls.push(options.writeReceipt);
       return {
         body: "stored text",
         delivery: "steer",
         message_id: MESSAGE,
-        write_receipt: receipt === "written" ? "written" : "pending",
-        written_at: receipt === "written" ? "2026-12-05T00:00:00Z" : undefined,
+        write_receipt: "pending",
+      };
+    },
+    confirmMessageDeliveryWritten: async () => {
+      calls.push("written");
+      return {
+        message_id: MESSAGE,
+        body: "stored text",
+        delivery: "steer",
+        write_receipt: "written",
       };
     },
   } as unknown as DispatchClient;
@@ -304,14 +311,8 @@ test("a handled reservation recovers only an existing accept and checks native r
   const calls: (string | undefined)[] = [];
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
   const client = {
-    acceptMessageDelivery: async (
-      _id: string,
-      _attempt: number,
-      _actor: unknown,
-      _check: unknown,
-      receipt?: string
-    ) => {
-      calls.push(receipt);
+    recoverMessageDelivery: async () => {
+      calls.push("recover");
       return { body: "stored", delivery: "steer", message_id: MESSAGE, write_receipt: "pending" };
     },
   } as unknown as DispatchClient;

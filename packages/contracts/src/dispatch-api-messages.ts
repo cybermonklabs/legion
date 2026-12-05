@@ -60,7 +60,8 @@ export const messageDeliveryFields = {
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
   /** Absent on legacy accepts. Acceptance reserves the attempt; only a native write confirms it.
-   *  Unconfirmed means the session went away without a write receipt or stored reply. */
+   *  Unconfirmed records that the session went away without a write receipt or stored reply.
+   *  A later reply, host failure or withdrawal changes its own outcome fields, not this evidence. */
   write_receipt: z.enum(["pending", "written", "unconfirmed"]).nullable().optional(),
   written_at: z.string().nullable().optional(),
   /** When a stop removed this message from the attempt's session queue. An absent field or `null`

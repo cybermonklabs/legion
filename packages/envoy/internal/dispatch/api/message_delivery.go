@@ -122,17 +122,34 @@ const acceptDirect = `coalesce((
 type acceptedDelivery struct {
 	model.MessageDelivery
 	Body string `json:"body"`
-	// Answered is a stored reply, receipt-aware host error or explicit withdrawal; recovery must not inject it again.
+	// Answered is a stored reply, host failure or explicit withdrawal; recovery must not inject it again.
 	Answered bool `json:"answered,omitempty"`
+}
+
+type deliveryAcceptMode uint8
+
+const (
+	acceptLegacy deliveryAcceptMode = iota
+	acceptWithWriteReceipt
+	recoverAcceptedDelivery
+)
+
+// acceptDeliveryQuery declares the one optional v1 acceptance mode. Recovery and positive
+// confirmation have separate endpoints so an old server cannot mistake either for a fresh accept.
+type acceptDeliveryQuery struct {
+	WriteReceipt string `query:"write_receipt" enum:"required"`
 }
 
 // acceptDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/accept: the session an
 // attempt went to records that it took the message as its user's own turn, and is answered the
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
-// row lock, and it succeeds only for a person's direct message to that session (acceptDirect)
-// which that person wrote themselves, sent as a Send or an Aside, and only for the latest attempt
-// of one none of whose attempts was accepted before, which the message's own author asked for
-// within the last minute and which did not fail; a refusal names the check.
+// row lock. A fresh acceptance succeeds only for a person's own direct Send or Aside to that
+// session (acceptDirect), of its latest attempt, requested by that author within the last minute,
+// which did not fail. Without write_receipt, an existing acceptance is 409 ACCEPT_ALREADY_ACCEPTED.
+// With write_receipt=required, it reserves pending receipt evidence and a deadline only while
+// unanswered; a repeat of that session's acceptance answers 200 without upgrading a legacy accept.
+// Both answers include the stored body and answered=true for a reply, host failure or withdrawal.
+// Any other write_receipt is 400 MESSAGE_INPUT. Other refusals name the failed acceptance check.
 //
 // "That person wrote themselves" is two checks, because a person's own credential now reaches the
 // send route through an agent: the author is a person (byPerson), and that author carries no act
@@ -159,8 +176,13 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
 		return
 	}
-	if r.URL.Query().Get("write_receipt") == "written" {
-		s.writtenDelivery(w, r)
+	mode := acceptLegacy
+	switch r.URL.Query().Get("write_receipt") {
+	case "":
+	case "required":
+		mode = acceptWithWriteReceipt
+	default:
+		writeError(w, r, apicode.MessageInput, "write_receipt must be required or absent")
 		return
 	}
 	var input actorInput
@@ -172,15 +194,35 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.acceptDeliveryAs(w, r, actor)
+	s.acceptDeliveryAs(w, r, actor, mode)
+}
+
+// recoverDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/recover: it reads only the
+// calling session's existing acceptance, even after freshness expires, and never accepts a new
+// attempt. It answers 200 the attempt, stored body and settled flag, or the accept's refusal;
+// 409 ACCEPT_ALREADY_ACCEPTED means this attempt has no acceptance to recover.
+func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+		writeError(w, r, apicode.AcceptForbidden, "recovery requires an agent bearer token")
+		return
+	}
+	var input actorInput
+	if err := decodeJSON(r, &input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	s.acceptDeliveryAs(w, r, actor, recoverAcceptedDelivery)
 }
 
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
 // the message its {id} names, by the session actor, once the route has read its body and resolved
-// who acts: the work of POST /api/v1/messages/{id}/deliveries/{attempt}/accept and PUT
-// /api/v2/messages/{id}/deliveries/{attempt}/state {state: accepted}. It answers the accepted
-// attempt with the message's stored body, or the refusal naming the check.
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+// who acts and supplied a typed mode: v1 accept or recover, or v2's legacy accepted state.
+// It answers the attempt with the stored body and settled flag, or the refusal naming the check.
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, mode deliveryAcceptMode) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -258,27 +300,25 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.AcceptNotAsideOrSteer,
 			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", number, delivery))
 		return
-	case taken != nil && *taken == number && (r.URL.Query().Get("write_receipt") == "required" || r.URL.Query().Get("write_receipt") == "recover"):
-		// A resumed host reconciles the native transcript before handing this turn over again.
-		// Do not upgrade a legacy acceptance: its host may already have written without receipts.
-		// A committed Stop settles recovery without claiming a native transcript write.
-		var answered bool
+	case taken != nil && *taken == number && mode != acceptLegacy:
+		// Recovery never upgrades a legacy acceptance: its host may have written without receipts.
 		accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
-			select `+messageDeliveryColumns+`, withdrawn_at is not null or reply_id is not null or coalesce(
-				write_receipt = 'pending' and write_receipt_due_at is null and state = 'failed', false)
+			select `+messageDeliveryColumns+`
 			from message_deliveries where message_id = $1 and attempt = $2
-		`, message.ID, number), &answered)
+		`, message.ID, number))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body, Answered: answered})
+		WriteJSON(w, http.StatusOK, acceptedDelivery{
+			MessageDelivery: accepted, Body: message.Body, Answered: messageDeliverySettled(accepted),
+		})
 		return
 	case taken != nil:
 		writeError(w, r, apicode.AcceptAlreadyAccepted,
 			fmt.Sprintf("attempt %d of this message was already accepted", *taken))
 		return
-	case r.URL.Query().Get("write_receipt") == "recover":
+	case mode == recoverAcceptedDelivery:
 		writeError(w, r, apicode.AcceptAlreadyAccepted, "this session has no accepted reservation to recover")
 		return
 	case !latest:
@@ -309,10 +349,11 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries set accepted_at = now(), accepted_as = $3,
 			write_receipt = case when $4 then 'pending' end,
-			write_receipt_due_at = case when $4 then now() + $5::bigint * interval '1 microsecond' end
+			write_receipt_due_at = case when $4 and not `+messageDeliverySettledSQL+`
+				then now() + $5::bigint * interval '1 microsecond' end
 		where message_id = $1 and attempt = $2
 		returning `+messageDeliveryColumns,
-		message.ID, number, acceptedAsUserTurn, r.URL.Query().Get("write_receipt") == "required",
+		message.ID, number, acceptedAsUserTurn, mode == acceptWithWriteReceipt,
 		s.writeReceiptHorizon().Microseconds(),
 	))
 	if err != nil {
@@ -329,7 +370,9 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	s.publish(ctx, appended)
-	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body, Answered: accepted.ReplyID != nil})
+	WriteJSON(w, http.StatusOK, acceptedDelivery{
+		MessageDelivery: accepted, Body: message.Body, Answered: messageDeliverySettled(accepted),
+	})
 }
 
 // pendingMessageDelivery is the attempt one targeted send owns: committed as pending under
@@ -1362,14 +1405,13 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			events = append(events, *posted)
 			status = http.StatusCreated
 		}
-	case input.Error != nil && attempt.State == "failed" && deref(attempt.WriteReceipt) != "unconfirmed":
+	case input.Error != nil && messageDeliverySettled(attempt):
 		response = attempt
 	case input.Error != nil:
 		// A host refusal settles the outcome even if native-write evidence arrived first.
 		// Keep written_at as independent evidence and leave legacy receipt metadata null.
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null,
-				write_receipt = case when write_receipt is not null then 'pending' end
+			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null
 			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
 			message.ID, input.Attempt, *input.Error,
@@ -1406,8 +1448,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		// session's node alone and no delivered_to (queueAnsweredDelivery).
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null,
-					write_receipt = case when write_receipt = 'unconfirmed' then 'pending' else write_receipt end
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null
 				where message_id = $1 and attempt = $2
 			`, message.ID, input.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{

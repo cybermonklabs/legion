@@ -339,19 +339,19 @@ function nativeRouter(options: {
     state,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async (
-          _id: string,
-          _attempt: number,
-          _actor: unknown,
-          _check: unknown,
-          receipt: string,
-        ) => {
-          if (receipt === "written") options.onReceipt()
+        recoverMessageDelivery: async () => ({
+          message_id: messageId,
+          body: "native-proof",
+          delivery: "steer",
+          write_receipt: "pending",
+        }),
+        confirmMessageDeliveryWritten: async () => {
+          options.onReceipt()
           return {
             message_id: messageId,
             body: "native-proof",
             delivery: "steer",
-            write_receipt: receipt === "written" ? "written" : "pending",
+            write_receipt: "written",
           }
         },
       }) as unknown as DispatchClient,

@@ -561,13 +561,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             if (client === undefined)
               throw new Error("Dispatch is not configured for the write receipt")
             const actor = { actor: { id: options.sessionId(), kind: "session" as const } }
-            const answer = await client.acceptMessageDelivery(
-              id,
-              attempt,
-              actor,
-              undefined,
-              "recover",
-            )
+            const answer = await client.recoverMessageDelivery(id, attempt, actor)
             if (answer.message_id !== id) throw new Error("recovery answered for another message")
             if (answer.write_receipt == null) {
               await state.receiptMode(key, false)
@@ -579,7 +573,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               answer.write_receipt === "written"
             )
               return
-            await client.acceptMessageDelivery(id, attempt, actor, undefined, "written")
+            await client.confirmMessageDeliveryWritten(id, attempt, actor)
           })
         } catch (error) {
           if (

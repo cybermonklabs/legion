@@ -2456,18 +2456,18 @@ answer route in such a session and names `dispatch answer`.
 
 ## Accepted user-turn write receipts
 
-`acceptMessageDelivery(id, attempt, {actor}, beforeFirstSend?, writeReceipt?)` preserves the deployed JSON body.
-The optional fifth argument sends the `write_receipt` query parameter:
-
-- `required` reserves the attempt and requests native write confirmation.
-- `recover` reads an existing acceptance by the same session and cannot spend an unaccepted attempt.
-- `written` records positive native transcript evidence, not queue success.
+`acceptMessageDelivery(id, attempt, {actor}, {writeReceipt: "required", beforeFirstSend?})` preserves the deployed JSON body.
+The options object requests native write confirmation with the declared `write_receipt=required` query parameter.
+Omitting that option keeps legacy acceptance.
+`recoverMessageDelivery(id, attempt, {actor}, {beforeFirstSend?})` reads an existing acceptance by the same session through `POST .../recover`; it cannot spend an unaccepted attempt.
+`confirmMessageDeliveryWritten(id, attempt, {actor})` records positive native transcript evidence through `POST .../written`, not queue success.
+The guard runs after credential trade and before the first acceptance or recovery POST.
 
 The optional response fields are `write_receipt` (`pending`, `written`, or `unconfirmed`) and `written_at`.
-An accept recovery also returns optional `answered=true` when a stored reply or host error already settled the attempt.
+An acceptance or recovery also returns optional `answered=true` for a stored reply, host failure or explicit withdrawal.
 Hosts must not inject that attempt as another turn.
 Old server responses without these fields remain valid.
-An old server ignores the added query parameter and retains its previous acceptance behavior.
+An old server ignores the added required-accept parameter and retains its previous acceptance behavior; the new recovery and confirmation endpoints return 404 and never fall back to accept.
 The client validates receipt values when a server supplies them.
-A stored reply remains authoritative over receipt recovery and expiry.
+A stored reply, host failure or withdrawal stays authoritative over receipt recovery and expiry without erasing independent receipt evidence.
 

@@ -907,19 +907,22 @@ test("a resumed Codex reservation with a live native claimant is not enqueued ag
   let queued = 0
   let native: ((row: string) => Promise<void>) | undefined
   const client = {
-    acceptMessageDelivery: async (
-      _id: string,
-      _attempt: number,
-      _actor: unknown,
-      _check: unknown,
-      receipt?: string,
-    ) => {
-      calls.push(receipt)
+    recoverMessageDelivery: async () => {
+      calls.push("recover")
       return {
         body: "stored words",
         delivery: "steer",
         message_id: MESSAGE,
-        write_receipt: receipt === "written" ? "written" : "pending",
+        write_receipt: "pending",
+      }
+    },
+    confirmMessageDeliveryWritten: async () => {
+      calls.push("written")
+      return {
+        body: "stored words",
+        delivery: "steer",
+        message_id: MESSAGE,
+        write_receipt: "written",
       }
     },
   } as unknown as DispatchClient
@@ -962,7 +965,7 @@ test("a resumed Codex accepted-but-unwritten Send is handed over once even after
   const resumed = userTurnState(stateFile, await readUserTurnState(stateFile))
   let queued = 0
   const client = {
-    acceptMessageDelivery: async () => ({
+    recoverMessageDelivery: async () => ({
       body: "stored words",
       delivery: "steer",
       message_id: MESSAGE,
@@ -1033,20 +1036,32 @@ test("a positive receipt lost after frame settlement recovers on restart without
   let failReceipt = true
   let deliveries = 0
   const client = {
-    acceptMessageDelivery: async (
-      _id: string,
-      _attempt: number,
-      _actor: unknown,
-      _check: unknown,
-      mode: string,
-    ) => {
-      modes.push(mode)
-      if (mode === "written" && failReceipt) throw new Error("receipt HTTP failure")
+    acceptMessageDelivery: async () => {
+      modes.push("required")
       return {
         body: "same words",
         delivery: "steer",
         message_id: MESSAGE,
-        write_receipt: mode === "written" ? "written" : "pending",
+        write_receipt: "pending",
+      }
+    },
+    recoverMessageDelivery: async () => {
+      modes.push("recover")
+      return {
+        body: "same words",
+        delivery: "steer",
+        message_id: MESSAGE,
+        write_receipt: "pending",
+      }
+    },
+    confirmMessageDeliveryWritten: async () => {
+      modes.push("written")
+      if (failReceipt) throw new Error("receipt HTTP failure")
+      return {
+        body: "same words",
+        delivery: "steer",
+        message_id: MESSAGE,
+        write_receipt: "written",
       }
     },
   } as unknown as DispatchClient
@@ -1118,7 +1133,7 @@ for (const capability of ["missing", "disabled", "untrusted", "unknown"] as cons
       state,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async () => ({
+          recoverMessageDelivery: async () => ({
             body: "words",
             delivery: "steer",
             message_id: MESSAGE,
@@ -1171,7 +1186,7 @@ test("only Dispatch's own no-reservation refusal ends a Codex receipt recovery",
     state,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => {
+        recoverMessageDelivery: async () => {
           throw refusal
         },
       }) as unknown as DispatchClient,
@@ -1226,8 +1241,14 @@ test("the Codex server's lost-accept fallback keeps native identity and recovers
             topics: [subject],
           })
         }
-        if (url.pathname === `/api/v1/messages/${MESSAGE}/deliveries/1/accept`) {
-          const mode = url.searchParams.get("write_receipt") ?? ""
+        if (
+          ["accept", "recover", "written"].some(
+            (operation) => url.pathname === `/api/v1/messages/${MESSAGE}/deliveries/1/${operation}`,
+          )
+        ) {
+          const mode = url.pathname.endsWith("/accept")
+            ? (url.searchParams.get("write_receipt") ?? "")
+            : (url.pathname.split("/").at(-1) ?? "")
           modes.push(mode)
           if (mode === "required")
             return Response.json(

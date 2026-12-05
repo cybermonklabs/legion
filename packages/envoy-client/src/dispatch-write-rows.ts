@@ -218,6 +218,16 @@ const updatedIssue = z.looseObject({
   advice,
 });
 
+const acceptedDelivery = z.looseObject({
+  message_id: z.string(),
+  body: z.string(),
+  delivery: z.string(),
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  answered: z.boolean().optional(),
+  reply_id: z.string().nullish(),
+});
+
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
    *  prints it where no check was made), so the row names it. It reads `components` only inside
@@ -393,15 +403,9 @@ export const WRITE_ROWS = {
   }),
   /** `postDeliveryReply` reads nothing of the answer: any object Dispatch answers is the row. */
   deliveryReply: z.looseObject({}),
-  acceptMessageDelivery: z.looseObject({
-    message_id: z.string(),
-    body: z.string(),
-    delivery: z.string(),
-    write_receipt: messageDeliveryFields.write_receipt,
-    written_at: messageDeliveryFields.written_at,
-    answered: z.boolean().optional(),
-    reply_id: z.string().nullish(),
-  }),
+  acceptMessageDelivery: acceptedDelivery,
+  recoverMessageDelivery: acceptedDelivery,
+  confirmMessageDeliveryWritten: acceptedDelivery,
   docEdit: z.looseObject({
     applied: z.number().int(),
     version: z.looseObject({ number: versionFields.number }).nullable(),

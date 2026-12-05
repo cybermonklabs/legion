@@ -3436,6 +3436,13 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+// Native transcript evidence, independent of a delivery's state, error, reply or withdrawal.
+const (
+	WriteReceiptPending     = "pending"
+	WriteReceiptWritten     = "written"
+	WriteReceiptUnconfirmed = "unconfirmed"
+)
+
 // DeliveryTakenStatesSQL is the two states that mean the listener took the message, as the SQL
 // list an `in` test over a comment_deliveries or message_deliveries state column takes, so every
 // query that asks it reads one definition rather than each spelling the pair.
@@ -4263,7 +4270,7 @@ type MessageDelivery struct {
 	AcceptedAs *string    `json:"accepted_as"`
 	// WriteReceipt is absent for legacy accepts. A new host reserves an attempt as pending,
 	// confirms a native transcript write as written, or leaves an unconfirmed outcome once gone.
-	WriteReceipt *string    `json:"write_receipt,omitempty"`
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
 	WrittenAt    *time.Time `json:"written_at,omitempty"`
 	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
@@ -4380,7 +4387,7 @@ type MessageDeliveryEventPayload struct {
 	// nothing from this attempt. Absent means false.
 	Duplicate    bool       `json:"duplicate,omitempty"`
 	Error        string     `json:"error,omitempty"`
-	WriteReceipt *string    `json:"write_receipt,omitempty"`
+	WriteReceipt *string    `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed"`
 	WrittenAt    *time.Time `json:"written_at,omitempty"`
 }
 

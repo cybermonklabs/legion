@@ -192,7 +192,8 @@ type AppContextOptions struct {
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
 	LegionStatusScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
-	SearchHedgeAfter    time.Duration
+	SearchHedgeAfter time.Duration
+	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON. See api.Deps.DeliveryGoneHorizon.
 	DeliveryGoneHorizon time.Duration
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.

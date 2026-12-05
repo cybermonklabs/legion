@@ -1190,13 +1190,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         );
         if (client === undefined)
           throw new Error("Dispatch is not configured for the write receipt");
-        await client.acceptMessageDelivery(
-          receipt.message,
-          receipt.attempt,
-          { actor: { kind: "session", id: receipt.session } },
-          undefined,
-          "written"
-        );
+        await client.confirmMessageDeliveryWritten(receipt.message, receipt.attempt, {
+          actor: { kind: "session", id: receipt.session },
+        });
         nativeReceipts.delete(key);
       })().catch((error: unknown) => {
         receipt.sending = false;

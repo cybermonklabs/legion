@@ -159,13 +159,15 @@ export async function acceptUserTurn(
     const dispatch = await options.dispatch();
     if (dispatch === undefined) return undefined;
     options.checkRecipient();
-    const accepted = await dispatch.acceptMessageDelivery(
-      delivery.id,
-      delivery.attempt,
-      { actor: { id: options.actorId, kind: "session" } },
-      options.checkRecipient,
-      alreadyHandled ? "recover" : "required"
-    );
+    const actor = { actor: { id: options.actorId, kind: "session" as const } };
+    const accepted = alreadyHandled
+      ? await dispatch.recoverMessageDelivery(delivery.id, delivery.attempt, actor, {
+          beforeFirstSend: options.checkRecipient,
+        })
+      : await dispatch.acceptMessageDelivery(delivery.id, delivery.attempt, actor, {
+          beforeFirstSend: options.checkRecipient,
+          writeReceipt: "required",
+        });
     const turn = turnFromAccept(accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });
@@ -185,13 +187,9 @@ export async function acceptUserTurn(
               const client = await options.dispatch();
               if (client === undefined)
                 throw new Error("Dispatch is not configured for the write receipt");
-              await client.acceptMessageDelivery(
-                delivery.id,
-                delivery.attempt,
-                { actor: { id: options.actorId, kind: "session" } },
-                undefined,
-                "written"
-              );
+              await client.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
+                actor: { id: options.actorId, kind: "session" },
+              });
             },
           }
         : {}),

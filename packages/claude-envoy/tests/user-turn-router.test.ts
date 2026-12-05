@@ -1080,23 +1080,20 @@ for (const restart of [false, true]) {
     const directory = receiptDirectories()
     const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
     const client = {
-      acceptMessageDelivery: async (
-        _id: string,
-        _attempt: number,
-        _actor: unknown,
-        _check: unknown,
-        mode: string,
-      ) => {
-        modes.push(mode)
-        if (mode === "written") {
-          const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
-          expect(saved.native_writes).toEqual([`${MESSAGE}#1`])
-          if (failReceipt) throw new Error("receipt HTTP failure")
-        }
-        return {
-          ...accepted("native words"),
-          write_receipt: mode === "written" ? "written" : "pending",
-        }
+      acceptMessageDelivery: async () => {
+        modes.push("required")
+        return { ...accepted("native words"), write_receipt: "pending" }
+      },
+      recoverMessageDelivery: async () => {
+        modes.push("recover")
+        return { ...accepted("native words"), write_receipt: "pending" }
+      },
+      confirmMessageDeliveryWritten: async () => {
+        modes.push("written")
+        const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+        expect(saved.native_writes).toEqual([`${MESSAGE}#1`])
+        if (failReceipt) throw new Error("receipt HTTP failure")
+        return { ...accepted("native words"), write_receipt: "written" }
       },
     } as unknown as DispatchClient
     const input = { directory, link: mod.link, dispatch: async () => client }
@@ -1155,19 +1152,18 @@ for (const appendFirst of [false, true]) {
       link: mod.link,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async (
-            _id: string,
-            _attempt: number,
-            _actor: unknown,
-            _check: unknown,
-            mode: string,
-          ) => {
-            modes.push(mode)
-            if (mode === "written") await confirming.promise
-            return {
-              ...accepted("one write"),
-              write_receipt: mode === "written" ? "written" : "pending",
-            }
+          acceptMessageDelivery: async () => {
+            modes.push("required")
+            return { ...accepted("one write"), write_receipt: "pending" }
+          },
+          recoverMessageDelivery: async () => {
+            modes.push("recover")
+            return { ...accepted("one write"), write_receipt: "pending" }
+          },
+          confirmMessageDeliveryWritten: async () => {
+            modes.push("written")
+            await confirming.promise
+            return { ...accepted("one write"), write_receipt: "written" }
           },
         }) as unknown as DispatchClient,
     })
@@ -1221,14 +1217,8 @@ for (const [outcome, answer] of [
       link: mod.link,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async (
-            _id: string,
-            _attempt: number,
-            _actor: unknown,
-            _check: unknown,
-            mode: string,
-          ) => {
-            modes.push(mode)
+          recoverMessageDelivery: async () => {
+            modes.push("recover")
             return { ...accepted("stored words"), ...answer }
           },
         }) as unknown as DispatchClient,
@@ -1262,7 +1252,7 @@ test("only Dispatch's own refusal discards a Claude native receipt after failed 
     link: mod.link,
     dispatch: async () =>
       ({
-        acceptMessageDelivery: async () => {
+        recoverMessageDelivery: async () => {
           throw refusal
         },
       }) as unknown as DispatchClient,

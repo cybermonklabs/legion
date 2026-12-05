@@ -135,6 +135,9 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   messageBlocks: (client) => client.messageBlocks("message-1", "session-1"),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
+  recoverMessageDelivery: (client) => client.recoverMessageDelivery("message-1", 1, { actor }),
+  confirmMessageDeliveryWritten: (client) =>
+    client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
   docRead: (client) => client.docRead("artifact-1", undefined, AT),

@@ -143,7 +143,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             answered: z.boolean().optional(),
             reply_id: z.string().nullish(),
           })
-          .parse(await client.acceptMessageDelivery(id, attempt, actor, undefined, "recover"))
+          .parse(await client.recoverMessageDelivery(id, attempt, actor))
         if (answer.message_id !== id) throw new Error("recovery answered for another message")
         if (answer.write_receipt == null) {
           await state.receiptMode(key, false)
@@ -187,7 +187,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           turn: { body: answer.body, messageId: id, mode: answer.delivery },
           ...(options.wasWritten?.(id) === true ? { alreadyWritten: true } : {}),
           written: async () => {
-            await client.acceptMessageDelivery(id, attempt, actor, undefined, "written")
+            await client.confirmMessageDeliveryWritten(id, attempt, actor)
           },
         })
       } catch (error) {

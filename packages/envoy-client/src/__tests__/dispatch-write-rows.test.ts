@@ -287,6 +287,16 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   },
   {
+    method: "recoverMessageDelivery",
+    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/recover",
+    call: (client) => client.recoverMessageDelivery("message-1", 1, { actor }),
+  },
+  {
+    method: "confirmMessageDeliveryWritten",
+    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/written",
+    call: (client) => client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
+  },
+  {
     method: "docEdit",
     route: "POST /api/v1/artifacts/{id}/edits",
     call: (client) =>
@@ -505,6 +515,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       messageReply: true,
       editMessage: true,
       acceptMessageDelivery: true,
+      recoverMessageDelivery: true,
+      confirmMessageDeliveryWritten: true,
     };
     const withdrawnAt = "2026-12-01T00:00:01Z";
     const rows = CASES.filter((row) => methods[row.method]);
@@ -514,7 +526,11 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
       const original = instance(answer.schema, "most") as Record<string, unknown>;
       let body: Record<string, unknown>;
-      if (row.method === "acceptMessageDelivery") {
+      if (
+        row.method === "acceptMessageDelivery" ||
+        row.method === "recoverMessageDelivery" ||
+        row.method === "confirmMessageDeliveryWritten"
+      ) {
         body = { ...original, withdrawn_at: withdrawnAt };
       } else {
         const [delivery] = original.deliveries as Record<string, unknown>[];

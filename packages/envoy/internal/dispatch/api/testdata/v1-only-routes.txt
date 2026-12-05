@@ -179,6 +179,8 @@ PATCH /api/v1/messages/{id} # #3512, the author of a comment or an issue message
 GET /api/v1/messages/{id}/blocks
 POST /api/v1/messages/{id}/deliveries
 POST /api/v1/messages/{id}/deliveries/{attempt}/accept
+POST /api/v1/messages/{id}/deliveries/{attempt}/recover # #7226, recover an existing acceptance without spending a fresh Send (post-freeze, awaiting /api/v2)
+POST /api/v1/messages/{id}/deliveries/{attempt}/written # #7226, confirm a native transcript write independently of acceptance (post-freeze, awaiting /api/v2)
 GET /api/v1/messages/{id}/history # #3512, the author of a comment or an issue message can correct or delete it
 POST /api/v1/messages/{id}/reply
 GET /api/v1/near-copy-checks # #4103, merged after c8a44f97

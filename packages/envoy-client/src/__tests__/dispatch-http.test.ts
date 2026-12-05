@@ -3543,18 +3543,106 @@ test("write receipts keep the deployed accept body and distinguish reservation, 
     jsonResponse({ message_id: "legacy", body: "stored", delivery: "steer" }),
   ]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
-  await client.acceptMessageDelivery("message", 1, { actor }, undefined, "required");
-  await client.acceptMessageDelivery("message", 1, { actor }, undefined, "recover");
-  const written = await client.acceptMessageDelivery("message", 1, { actor }, undefined, "written");
+  await client.acceptMessageDelivery("message", 1, { actor }, { writeReceipt: "required" });
+  await client.recoverMessageDelivery("message", 1, { actor });
+  const written = await client.confirmMessageDeliveryWritten("message", 1, { actor });
   const legacy = await client.acceptMessageDelivery("legacy", 1, { actor });
   expect(requests.map(({ url }) => new URL(url).searchParams.get("write_receipt"))).toEqual([
     "required",
+    null,
+    null,
+    null,
+  ]);
+  expect(requests.map(({ url }) => new URL(url).pathname.split("/").at(-1))).toEqual([
+    "accept",
     "recover",
     "written",
-    null,
+    "accept",
   ]);
   expect(requests.map(requestBody)).toEqual([{ actor }, { actor }, { actor }, { actor }]);
   expect(written.write_receipt).toBe("written");
   expect(written.written_at).toBe("2026-12-05T00:00:00Z");
   expect(legacy.write_receipt).toBeUndefined();
+});
+
+test("receipt recovery against an old server never spends a fresh acceptance", async () => {
+  let accepted = 0;
+  const paths: string[] = [];
+  const fetchImpl = keyedLayer(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname;
+    paths.push(path);
+    // The deployed accept ignores unknown query keys. Calling it as recovery would spend
+    // the one acceptance even if the client later refused its legacy response.
+    if (path.endsWith("/accept")) {
+      accepted++;
+      return jsonResponse({ message_id: "message", body: "stored", delivery: "steer" });
+    }
+    return jsonResponse(
+      {
+        code: "NOT_FOUND",
+        error: `no route for POST ${path}`,
+        hint: "GET /api/v1 lists every route",
+      },
+      404
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+  await expect(client.recoverMessageDelivery("message", 1, { actor })).rejects.toBeInstanceOf(
+    DispatchNoRouteError
+  );
+  expect(accepted).toBe(0);
+  expect(paths.length).toBeGreaterThan(0);
+  expect(paths.every((path) => path === "/api/v1/messages/message/deliveries/1/recover")).toBe(
+    true
+  );
+});
+
+test("acceptance and receipt recovery check their recipient after credential trade before sending", async () => {
+  for (const recovery of [false, true]) {
+    const trading = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const credential: RequestCredential = {
+      ...bearerCredential("secret"),
+      headers: async () => {
+        order.push("trade");
+        trading.resolve();
+        await released.promise;
+        return { Authorization: "Bearer secret" };
+      },
+    };
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      credential,
+      Object.assign(
+        async () => {
+          order.push("POST");
+          throw new Error("a changed recipient must not spend the acceptance");
+        },
+        { preconnect: fetch.preconnect }
+      )
+    );
+    const changed = new Error("the host left the addressed session during credential trade");
+    const options = {
+      beforeFirstSend: () => {
+        order.push("guard");
+        throw changed;
+      },
+    };
+    const result = recovery
+      ? client.recoverMessageDelivery("message", 1, { actor }, options)
+      : client.acceptMessageDelivery(
+          "message",
+          1,
+          { actor },
+          { ...options, writeReceipt: "required" }
+        );
+    await trading.promise;
+    expect(order).toEqual(["trade"]);
+    released.resolve();
+    await expect(result).rejects.toBe(changed);
+    expect(order).toEqual(["trade", "guard"]);
+  }
 });

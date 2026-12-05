@@ -1,0 +1,20 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var _ = declareRoute(routeDecl{
+	Method:      http.MethodPost,
+	Pattern:     "/api/v1/messages/{id}/deliveries/{attempt}/written",
+	Auth:        authBearer,
+	Description: "The accepting session confirms positive native transcript evidence, independently of acceptance, queue success and the attempt's outcome. Answers 200 the attempt and stored body with write_receipt=written and written_at; repeats preserve the original timestamp. A stored reply, host failure or withdrawal remains authoritative and answers answered=true. A pending attempt keeps its state and claim for the delivery sender to settle; a late receipt may correct only an unresolved native-write outcome to sent. A missing message or attempt, including an attempt outside 1..2147483647, is 404 MESSAGE_NOT_FOUND. Another session or an unaccepted attempt is 403 ACCEPT_FORBIDDEN.",
+	Handler:     (*server).writtenDelivery,
+	WriteClass:  scopeSession,
+	ID:          &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	Shape: routeShape{
+		Status: http.StatusOK, Response: acceptedDelivery{}, Request: actorInput{},
+	},
+})

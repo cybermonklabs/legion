@@ -497,8 +497,11 @@ async function bootDirectSession(
     // failed accept is asked again under its key.
     if (url.pathname.startsWith("/api/v1/messages/")) {
       const authorization = new Headers(init?.headers).get("Authorization");
-      if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
-        if (url.searchParams.get("write_receipt") === "written") {
+      if (
+        (init?.method ?? "GET") === "POST" &&
+        ["/accept", "/recover", "/written"].some((operation) => url.pathname.endsWith(operation))
+      ) {
+        if (url.pathname.endsWith("/written")) {
           const receipt = await options.dispatch?.(url, init);
           if (receipt !== undefined) return receipt;
         }
@@ -16178,7 +16181,7 @@ console.log(JSON.stringify(args));
         accept: () => ({ accepted: true, writeReceipt: "pending" }),
         sendUserInput: async () => ({ handled: "prompt" }),
         dispatch: async (url, init) => {
-          if (url.searchParams.get("write_receipt") !== "written") return undefined;
+          if (!url.pathname.endsWith("/written")) return undefined;
           receipts++;
           written.resolve();
           return Response.json(
@@ -16258,7 +16261,7 @@ console.log(JSON.stringify(args));
         ],
         sendUserInput: async () => ({ handled: "prompt" }),
         dispatch: async (url, init) => {
-          if (url.searchParams.get("write_receipt") !== "written") return undefined;
+          if (!url.pathname.endsWith("/written")) return undefined;
           written.resolve();
           return Response.json(
             {
@@ -16338,7 +16341,7 @@ console.log(JSON.stringify(args));
           },
         ],
         dispatch: (url, init) =>
-          url.searchParams.get("write_receipt") === "written"
+          url.pathname.endsWith("/written")
             ? Response.json(
                 { ...storedAttempt(1, "steer"), body, write_receipt: "written" },
                 {
@@ -17177,7 +17180,8 @@ console.log(JSON.stringify(args));
           accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
           sendUserInput: async () => ({ handled: "command" }),
           dispatch: async (url, init) => {
-            if (url.searchParams.get("write_receipt") !== "written") return undefined;
+            if (url.pathname !== `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/written`)
+              return undefined;
             receipts++;
             return Response.json(
               {
@@ -17214,7 +17218,7 @@ console.log(JSON.stringify(args));
           let rejectReceipt = true;
           let writtenActor: unknown;
           const dispatch = (url: URL, init?: RequestInit) => {
-            if (url.searchParams.get("write_receipt") !== "written") return undefined;
+            if (!url.pathname.endsWith("/written")) return undefined;
             expect(readLateCommandReceipt(process.env, address)).toMatchObject({
               ...address,
               state: "answered",
@@ -17308,7 +17312,7 @@ console.log(JSON.stringify(args));
           accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
           sendUserInput: async () => ({ handled: "command" }),
           dispatch: (url, init) => {
-            if (url.searchParams.get("write_receipt") !== "written") return undefined;
+            if (!url.pathname.endsWith("/written")) return undefined;
             expect(readLateCommandReceipt(process.env, address)).toEqual({
               ...address,
               state: "answered",
@@ -17370,7 +17374,7 @@ console.log(JSON.stringify(args));
           accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
           sendUserInput: () => completion.promise,
           dispatch: (url, init) => {
-            if (url.searchParams.get("write_receipt") !== "written") return undefined;
+            if (!url.pathname.endsWith("/written")) return undefined;
             writtenActor = JSON.parse(init?.body?.toString() ?? "null");
             return keyedLayer(
               () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),
@@ -17409,7 +17413,7 @@ console.log(JSON.stringify(args));
         let rejectReceipt = true;
         let writtenActor: unknown;
         const dispatch = (url: URL, init?: RequestInit) => {
-          if (url.searchParams.get("write_receipt") !== "written") return undefined;
+          if (!url.pathname.endsWith("/written")) return undefined;
           if (rejectReceipt)
             return Response.json(
               { code: "RECEIPT_REFUSED", error: "the receipt was not stored" },
@@ -17487,7 +17491,7 @@ console.log(JSON.stringify(args));
             accept: () => ({ accepted: true, body, writeReceipt: "pending" }),
             sendUserInput: async () => ({ handled }),
             dispatch: (url, init) => {
-              if (url.searchParams.get("write_receipt") !== "written") return undefined;
+              if (!url.pathname.endsWith("/written")) return undefined;
               written = true;
               return keyedLayer(
                 () => acceptResponse(1, { accepted: true, body, writeReceipt: "written" }),

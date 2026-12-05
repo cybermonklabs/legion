@@ -187,7 +187,8 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
-	// DeliveryGoneHorizon is the listener's authoritative gone horizon. Zero uses its default.
+	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON, the listener's authoritative gone
+	// horizon. Zero uses its default.
 	DeliveryGoneHorizon time.Duration
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
@@ -418,7 +419,8 @@ type DepsInput struct {
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
-	SearchHedgeAfter    time.Duration
+	SearchHedgeAfter time.Duration
+	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON. See Deps.DeliveryGoneHorizon.
 	DeliveryGoneHorizon time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
