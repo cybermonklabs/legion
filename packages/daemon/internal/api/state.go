@@ -700,10 +700,10 @@ type Admission struct {
 	// retro and merging hold none, and a step after accepting whose phase keeps one waits for one
 	// again — except while it waits on another issue (record.KeepsSlot, blockers.waitsOf). So one tree with three started children holds
 	// three of these, and an issue at work, one held and one waiting on a person are each here,
-	// while one in accepting, retro or merging — a merger at work in merging, one in merging whose start a
-	// closed design gate holds (the outbox's mergerWaitsForTheDesignGate) and a merged root
-	// standing in merging while the rest of its tree runs — and one whose phase has left the
-	// workflow, done or a status Dispatch took it out of the workflow with, are in neither list.
+	// while one in accepting, retro or merging — a merger at work in merging, and one in merging
+	// whose start a closed design gate holds (the outbox's mergerWaitsForTheDesignGate) — and one
+	// whose phase has left the workflow, done or a status Dispatch took it out of the workflow with,
+	// are in neither list.
 	// An issue the daemon has started that waits on another issue in a phase that keeps a slot is
 	// missing from here too, other than the three roots that keep their slot through such a wait
 	// (blockers.waitsOf): it holds no slot while it waits (record.Issue.ReleasedForWaitAt,
@@ -1090,9 +1090,9 @@ type Issue struct {
 	PodHold *PodHoldView `json:"podHold,omitempty"`
 	// CloseWait is what the issue's close waits for (CloseWaitView): present for an issue in
 	// verifying, and for one in retro or merging, or held from either, that holds a reported
-	// defect. It is the issue's stored wait, which close-wait.md renders (record.StoredWait), read
-	// in this state's own snapshot. Absent from every issue of the body served a caller below the
-	// verifying entry (withoutCloseWait).
+	// defect (report_defect). It is the issue's stored wait, which close-wait.md renders
+	// (record.StoredWait), read in this state's own snapshot. Absent from every issue of the body
+	// served a caller below the verifying entry (withoutCloseWait).
 	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
 	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
 	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
@@ -1687,8 +1687,9 @@ type HandoffRecordView struct {
 // stays through implementing and testing, and an approval through retro and every phase after
 // it; absent until a review in a round decides.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
-// a merged root waits in merging for the rest of its tree, so an operator reads the merge
-// here rather than guessing at it.
+// a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
+// root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
+// rather than guessing at it.
 // MergeState is GitHub's own merge state for the head, in GitHub's lowercase spelling, as the
 // daemon's last read of the pull request found it (record.PullRequest.MergeState); absent until
 // that read has run. It is what says whether GitHub would merge the head now ("clean") or holds
@@ -1971,9 +1972,11 @@ type WhyView struct {
 // covers (version.go), since a reader before it parses the four with a strict enum.
 type WhyState string
 
-// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped), it
-// waits in the admission line (WhyWaiting), something holds it where it stands (WhyBlocked), or
-// it stands in neither the line nor the work at all (WhyUnlisted).
+// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped); it waits
+// (WhyWaiting): in the admission line, as a merged issue in verifying whose close waits, or as an
+// issue of `admission.active` whose next change's start waits for the head its last pull request
+// merged; something holds it where it stands (WhyBlocked); or it stands in neither the line nor
+// the work at all (WhyUnlisted).
 const (
 	WhyClaimStopped WhyState = "claim_stopped"
 	WhyWaiting      WhyState = "waiting"

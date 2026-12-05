@@ -31,6 +31,7 @@
       "!!packages/envoy/internal/dispatch/evals/charts/testdata",
       "!!packages/envoy/internal/dispatch/legion/testdata",
       "!!packages/envoy/internal/dispatch/legion/metrics/testdata",
+      "!!packages/envoy/internal/dispatch/legionfacts/testdata",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/infra/scripts/testdata",
