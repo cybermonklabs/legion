@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The merger takes an entry out of the merge queue, or enters the same head again, only where its
+  prompt says so, and never to change the entry's place in the queue. After a `failed_checks`
+  removal, it decides the cause from the required check that failed on the merge group's commit
+  and from the log of the job that decided that check. A merge group is tested once, so for a
+  cause that is not the entry's fault, such as a runner that shut down or a job cancelled from
+  outside its run, the merger makes no re-run. It enters the head that the daemon's message names
+  again, once for each removal, and records that in a comment whose first line starts
+  `Merge queue entry entered again at <head> for removal <id>:`, so a second message of the same
+  removal makes no second entry. For an `UNMERGEABLE` entry whose own merge group failed a
+  required check, the merger reads the check's log before it takes anything out, and it takes the
+  entry out only for a cause that is not the entry's fault, to use the head's one further enqueue.
+  For a queued entry, `mergeStateStatus` `DIRTY` or a merge-forward message alone takes nothing
+  out: the merger first tests the head on the tip of the base with `git merge-tree`, and a clean
+  merge keeps the entry in the queue.
+time: 2026-12-04T12:45:57Z
+custom:
+    Issue: INFRA-7848
