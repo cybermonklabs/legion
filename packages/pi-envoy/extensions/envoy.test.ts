@@ -930,6 +930,30 @@ describe("the live view's stop", () => {
     expect(replies).toEqual([]);
   });
 
+  test("a host whose withdrawQueued throws still has its turn stopped, names no message and records no entry", async () => {
+    const host = createQueuedInputHost();
+    const withdrawQueued = mock(() => {
+      throw new Error("withdrawal failed inside the host");
+    });
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-throws", {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      withdrawQueued,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "withdraw-throws-queued"));
+    await delivered(1);
+    await interrupt(running(), "withdraw-throws-stop");
+    // The withdrawal is added to the stop; its failure must not keep the turn running.
+    expect(withdrawQueued).toHaveBeenCalledTimes(1);
+    expect(host.calls).toEqual([{ kind: "abort" }]);
+    await emit("agent_end");
+    expect(answers("withdraw-throws-stop")).toEqual([stopped]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
   test("Sends accepted while pictures load or ordered handoff waits are withdrawn before they reach the host, in acceptance order", async () => {
     const host = createQueuedInputHost();
     const slug = "stop-before-picture-handoff";
