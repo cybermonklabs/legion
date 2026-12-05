@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Markdown tables in Dispatch documents and posts now support column resizing, sorting, search and filters.
+  Wide tables scroll in their own frames, and view controls leave stored text unchanged.
+time: 2026-12-05T23:05:26Z
+custom:
+  Issue: pr7141
