@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: check-codex-shared.sh {listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|own-process} [--no-trust] [--plugin-ref COMMIT]'
+  echo 'Usage: check-codex-shared.sh {listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process} [--no-trust] [--plugin-ref COMMIT]'
 }
 
 die() {
@@ -13,7 +13,7 @@ die() {
 
 case ${1:-} in
   -h|--help) usage; exit 0 ;;
-  listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|own-process) case_name=$1; shift ;;
+  listed|terminals|delivered|isolated|ended|resumed|single-mcp|concurrent-start|first-prompt|ephemeral-first|stopped|own-process) case_name=$1; shift ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -124,15 +124,8 @@ elif [[ $case_name == single-mcp || $case_name == concurrent-start ]]; then
   versions=(0.172.0 0.173.0)
 fi
 
-verdict=0
-for version in "${versions[@]}"; do
-  if ! binary=$(install_codex "$version"); then
-    echo "UNKNOWN Codex $version $case_name"
-    if (( verdict == 0 )); then verdict=2; fi
-    continue
-  fi
-  log=$scratch/$version.log
-  result=0
+# Run the case on $binary, writing its output to the log file $1.
+run_case() {
   (
     cd "$package_root"
     LEGION_TEST_CODEX_SHARED_CASE=$case_name \
@@ -143,9 +136,29 @@ for version in "${versions[@]}"; do
       bun test --timeout=480000 --preload @legion/test-fixtures/row-deadline \
         tests/codex-shared-real.test.ts \
         --test-name-pattern " $case_name$"
-  ) >"$log" 2>&1 || result=$?
+  ) >"$1" 2>&1
+}
+
+verdict=0
+for version in "${versions[@]}"; do
+  if ! binary=$(install_codex "$version"); then
+    echo "UNKNOWN Codex $version $case_name"
+    if (( verdict == 0 )); then verdict=2; fi
+    continue
+  fi
+  log=$scratch/$version.log
+  result=0
+  run_case "$log" || result=$?
   sed "s/^/Codex $version | /" "$log"
-  if grep -qE 'CODEX_SHARED_SETUP_FAILED|^[[:space:]]*[1-9][0-9]* skip' "$log"; then
+  # A shared app server still running ten seconds after `daemon stop` is Codex's own hang.
+  if [[ $case_name == stopped ]] && (( result != 0 )) && grep -q CODEX_SHARED_STOP_HANG "$log"; then
+    echo "UNKNOWN Codex $version stopped run 1: Codex's own daemon stop hung; running once more"
+    log=$scratch/$version-2.log
+    result=0
+    run_case "$log" || result=$?
+    sed "s/^/Codex $version | /" "$log"
+  fi
+  if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|^[[:space:]]*[1-9][0-9]* skip' "$log"; then
     echo "UNKNOWN Codex $version $case_name"
     if (( verdict == 0 )); then verdict=2; fi
   elif (( result == 0 )) && grep -qE '^[[:space:]]*1 pass[[:space:]]*$' "$log" && \

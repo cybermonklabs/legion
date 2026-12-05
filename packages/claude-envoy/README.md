@@ -416,7 +416,7 @@ The check creates and drops its own database through the shared Dispatch fixture
 It exits 1 if any version fails, even if another version is unknown.
 With no failures, a missing prerequisite or skipped case exits 2 (`UNKNOWN`).
 It exits 0 only when all versions pass.
-The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first` and `own-process`
+The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
 The `ended` case starts B only after A's first turn ends and an owner entry is published.
 It requires A's plugin server to be the owner before A unloads.
@@ -436,6 +436,11 @@ It checks that E never appears in either roster, including during E's initial tu
 When E unloads and its MCP server exits, A must stay listed once in both rosters and receive its nonce.
 After A unloads, every observed plugin process, including standbys, must exit within ten seconds of
 its `SessionEnd` hook, before teardown stops any process.
+The `stopped` case starts B only after A's first turn ends and an owner entry is published, then runs `codex app-server daemon stop`.
+Within ten seconds of the app server's exit, neither thread may be in either roster, and every plugin process, including standbys, must have exited, before teardown stops any process.
+It prints the start of each `SessionEnd` hook that ran, the time the app server exited and when each row left.
+An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that run as UNKNOWN and runs once more.
+A second hang leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`

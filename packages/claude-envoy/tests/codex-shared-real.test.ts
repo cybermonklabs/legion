@@ -739,6 +739,43 @@ async function stopDaemon(home: Home) {
   if (failures.length > 0) throw new AggregateError(failures, "native daemon cleanup failed")
 }
 
+// The `stopped` case's stop measures when the shared app server exits.
+// A server still running at the bound is Codex's own hang, which the check reads as UNKNOWN.
+async function stopAppServer(home: Home, appServer: number) {
+  const known = teardownProcess(appServer)
+  if (known === undefined) throw new Error(`shared app server ${appServer} is not running`)
+  const startedAt = Date.now()
+  // Files, not pipes: an inherited writer cannot keep an output reader waiting after exit.
+  const child = Bun.spawn([home.codex, "app-server", "daemon", "stop"], {
+    cwd: home.cwd,
+    env: home.env,
+    stdin: "ignore",
+    stdout: Bun.file(join(home.codexHome, "test-stopped-stop.stdout")),
+    stderr: Bun.file(join(home.codexHome, "test-stopped-stop.stderr")),
+  })
+  children.add(child)
+  void child.exited.then(() => children.delete(child))
+  // The managed server is no child of this process: /proc is its only exit signal.
+  while (teardownProcess(appServer)?.started === known.started) {
+    if (Date.now() >= startedAt + bound) {
+      console.error(
+        `CODEX_SHARED_STOP_HANG: shared app server ${appServer} still running ` +
+          `${elapsed(startedAt)} s after daemon stop, daemon stop subprocess ` +
+          `${child.exitCode === null ? "still running" : `exited ${child.exitCode}`}; ` +
+          "Codex's own daemon stop hang; this run is UNKNOWN",
+      )
+      await stopTeardownProcess(known)
+      throw new Error(`Codex's own daemon stop hang: shared app server ${appServer}`)
+    }
+    await Bun.sleep(20)
+  }
+  const exitedAt = Date.now()
+  console.log(
+    `shared app server ${appServer} exited ${elapsed(startedAt, exitedAt)} s after daemon stop, at ${exitedAt}`,
+  )
+  return { startedAt, exitedAt }
+}
+
 async function jsonRows(url: string, token?: string): Promise<SessionRow[]> {
   const response = await fetch(url, {
     ...(token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } }),
@@ -1643,6 +1680,55 @@ scenario("ephemeral-first", () =>
     console.log(
       `all MCP and standby processes stopped after ${elapsed(endedAt)} s, before teardown`,
     )
+  }),
+)
+
+// `codex app-server daemon stop` ends every thread of the shared app server at once. Each thread
+// must leave both rosters, and every plugin process, standbys included, must exit before teardown.
+scenario("stopped", () =>
+  viaDaemon(async (home) => {
+    const a = await startThread(home)
+    const aTurn = await idle(a)
+    const aServer = await a.server()
+    const owner = await until(`an owner entry for thread ${a.id}`, aTurn.at + bound, () =>
+      currentOwner(codexServersDirectory(home.pluginData, aServer.parent)),
+    )
+    console.log(
+      `thread A ${a.id}: observed server ${JSON.stringify(aServer)}, observed owner ${JSON.stringify(owner)}`,
+    )
+    const b = await startThread(home)
+    const bTurn = await idle(b)
+    await Promise.all([listed(a.id, aTurn.at), listed(b.id, bTurn.at)])
+    const livePlugins = () =>
+      [...launches(), ...launches(true)].filter(({ pid }) => {
+        try {
+          return processCommand(pid).includes("envoy-channel.js")
+        } catch {
+          return false
+        }
+      })
+    console.log(`live plugin processes before daemon stop: ${JSON.stringify(livePlugins())}`)
+    const before = hookCalls().length
+    const stop = await stopAppServer(home, aServer.parent)
+    await Promise.all([absent(a.id, stop.exitedAt), absent(b.id, stop.exitedAt)])
+    await until(
+      "every plugin process of the case to exit",
+      stop.exitedAt + bound,
+      () => livePlugins().length === 0 || undefined,
+    )
+    expect(Date.now() - stop.exitedAt, "plugin process exit delay in ms").toBeLessThanOrEqual(bound)
+    console.log(
+      `every plugin process exited ${elapsed(stop.exitedAt)} s after the app server, before teardown`,
+    )
+    const sessionEnds = hookCalls()
+      .slice(before)
+      .filter(({ event }) => event === "session-end")
+    if (sessionEnds.length === 0) console.log("SessionEnd hooks after daemon stop: none")
+    for (const { at } of sessionEnds) {
+      console.log(
+        `SessionEnd hook started at ${at}, ${elapsed(stop.startedAt, at)} s after daemon stop`,
+      )
+    }
   }),
 )
 
