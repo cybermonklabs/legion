@@ -9,6 +9,7 @@ GATE = gate("envoy_infra_go", "envoy-infra-go", exact=[
         for pkg in INFRA_NATSLIVE_PACKAGES
     ]),
 ], reads=reads(
+    # pull-test-images sources .github/scripts/ci-retry.sh, which go_modules already lists.
     (".github/actions/pull-test-images/**", at("envoy-infra-go", "Pull the NATS and Postgres test container images")),
     (f"{ENVOY}/internal/testnats/nats.go", f"{at('envoy-infra-go', 'Pull the NATS and Postgres test container images')}: consts Image, HubImage"),
     (f"{ENVOY}/internal/testpg/testpg.go", f"{at('envoy-infra-go', 'Pull the NATS and Postgres test container images')}: const Image"),

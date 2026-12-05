@@ -71,23 +71,11 @@ jobs:
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,
       # the only way the place a session registers can be read from the session itself, and refuses
       # on GitHub Actions without a tmux.
-      # Both apt phases retry through .github/scripts/ci-retry.sh, in the spelling the test job's
-      # own tmux install carries, for the same runner image and the same indexes; ci-budgets.md's
-      # Retries note holds the whole reasoning — the inner `sudo timeout` is what bounds an attempt,
-      # the unpack after the download takes no network and stays bare, and
-      # `-o APT::Update::Error-Mode=any` is what leaves retry_fetch something to retry.
+      # The action runs no apt where the runner's tmux works, and otherwise retries both apt phases
+      # through .github/scripts/ci-retry.sh, 625 + 775 = 1400 s at most.
       - name: Install tmux
-        # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
-        # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
-        # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
-        timeout-minutes: 24
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "apt's package lists" 95 -- \
-            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any >&2
-          retry_fetch "tmux" 125 -- \
-            sudo timeout 120 apt-get install -y --no-install-recommends -d tmux >&2
-          sudo apt-get install -y --no-install-recommends tmux
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
       # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
       - name: bun install --frozen-lockfile
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.

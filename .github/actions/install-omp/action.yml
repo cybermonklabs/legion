@@ -53,6 +53,8 @@ runs:
         # 60 s per attempt: the `mise install` this fetch replaced, which downloaded the same
         # archive, measured at most 7 s across the 20 most recent successful ci.yaml push runs on
         # main, so the bound is over eight times its measured maximum.
+        # The release host can return HTTP 500 for about 7 s at a time. The helper's first wait,
+        # 10 s, already starts the next attempt after such a burst.
         # shellcheck source=.github/scripts/ci-retry.sh
         . "$GITHUB_ACTION_PATH/../../scripts/ci-retry.sh"
         if ! retry_fetch "the release archive of $pin" 60 -- \

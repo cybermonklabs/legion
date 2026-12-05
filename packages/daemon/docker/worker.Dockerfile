@@ -5,6 +5,10 @@
 # builds from; or dispatched post-merge). Never build it on a workstation — no `docker build`,
 # `docker buildx`, or `docker compose build`; the CI runner is not a workstation.
 #
+# --retry alone can miss a connection reset. --retry-all-errors includes resets.
+# Go can fail on a checksum database lookup even for a pinned install.
+# npm keeps its default fetch retries, which can miss a drop while reading a tarball.
+#
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
 # gh, git-credential, probe-image and the daemon's own commands), the first PATH entry and the

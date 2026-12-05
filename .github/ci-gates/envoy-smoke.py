@@ -17,6 +17,7 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
         (INFRA, ["./cmd/pulumi-resource-envoy-infra"], "go build ./cmd/pulumi-resource-envoy-infra", {"mode": "build"}),
     ]),
 ], reads=reads(
+    # pull-test-images sources .github/scripts/ci-retry.sh, which this gate's ci_retry row lists.
     (".github/actions/pull-test-images/**", at("envoy-smoke", "Pull test container images")),
     (f"{ENVOY}/internal/testnats/nats.go", f"{at('envoy-smoke', 'Pull test container images')}: const HubImage"),
     (".github/actions/install-pulumi/**", at("envoy-smoke", "./.github/actions/install-pulumi")),

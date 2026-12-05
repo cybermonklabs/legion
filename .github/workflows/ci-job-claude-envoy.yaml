@@ -24,14 +24,10 @@ on:
 jobs:
   claude-envoy:
     runs-on: ubuntu-24.04-arm
-    # Budget (the Budgets note of .github/ci-budgets.md): 600 s, the 10 minutes this job carried, above its 99 s measured maximum,
-    # plus its slowest retried step alone - the setup-bun step's two `ci_tools_fetch` calls,
-    # 2 x 1708 = 3416 s, above the leak-guard fetch of the release-push.sh steps, 6 call sites
-    # of one 450 s fetch = 2700 s, and every other retried step here.
-    # 600 + 3416 = 4016 s -> 67 min.
-    timeout-minutes: 67
+    # why: .github/ci-notes/ci.md#the-claude-envoy-frozen-bun-install-budget
+    timeout-minutes: 12 # 445 s + 60 s for Zsh + 2 × (90 s + 5 s) for Bun = 695 s < 720 s.
     env:
-      JOB_TIMEOUT_MINUTES: 67 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,13 +42,12 @@ jobs:
       - uses: ./.github/actions/install-claude-code
         # install-claude-code's own retry arithmetic: its `bun add`, 5 x 180 + 150 = 1050 s.
         timeout-minutes: 18
-      # Retried at 180 s per attempt like every Bun install here (ci-budgets.md's Retries note).
-      - name: bun install --frozen-lockfile
-        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
-        timeout-minutes: 18
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile >&2
+      # Five attempts of 90 s through retry_fetch, each with a 5 s kill grace, and none after a
+      # frozen lockfile that is out of date (.github/scripts/install-frozen-bun.sh).
+      - name: Run bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x (90 + 5) + 150 = 625 s -> 11 min.
+        timeout-minutes: 11
+        run: .github/scripts/install-frozen-bun.sh 90
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint Claude Envoy plugin
         run: bun run lint --diagnostic-level=warn --max-diagnostics=none
@@ -73,30 +68,15 @@ jobs:
           STEP_TIMEOUT_MINUTES: 46 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
       - name: Pre-pull the NATS image the reply-grant row runs
-        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml), as the
-        # envoy-client job pulls it: tests/agent-stream-reply-grant.test.ts starts it with an
-        # authorization of its own (packages/envoy-client/test/nats-server.ts, NATS_IMAGE). The
-        # registry is this repository's own, so a failed pull is a fault of this repository. Show
-        # it, do not retry it.
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+        uses: ./.github/actions/pull-test-images
+        with:
+          images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
       # tests/send-arguments.test.ts runs envoy-send's printed resend command under bash and under
       # zsh, whose EQUALS option reads a bare `=word` as a path, and fails the zsh row on CI where
       # zsh is missing; the runner image has no zsh.
-      # Both apt phases retry through .github/scripts/ci-retry.sh, in e2e.yaml's spelling; their
-      # bounds, and why the index read carries `-o APT::Update::Error-Mode=any`: ci-budgets.md's
-      # Retries note.
       - name: Install zsh
-        # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
-        # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
-        # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
-        timeout-minutes: 24
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "apt's package lists" 95 -- \
-            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any >&2
-          retry_fetch "zsh" 125 -- \
-            sudo timeout 120 apt-get install -y --no-install-recommends -d zsh >&2
-          sudo apt-get install -y --no-install-recommends zsh
+        timeout-minutes: 1
+        uses: ./.github/actions/install-zsh
       - name: Test Claude Envoy plugin
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/claude-envoy

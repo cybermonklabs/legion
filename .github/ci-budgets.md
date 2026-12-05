@@ -33,12 +33,13 @@ packages/daemon 81 s, packages/envoy 77 s, each on an empty module cache on 2026
 That last bound is the tightest of the four against its measurement, and it is the one that can afford to be:
 an attempt its bound kills leaves what it fetched in the module cache and the next attempt resumes from there, so a `go mod download` heals itself across a retry where a tarball fetch starts its bytes over.
 Every other bound is derived from its own step's measured maximum and names it beside the call.
-The test job's tmux install, and dispatch-ui's zsh install (main's #4158; dispatch-ui-harness's, the second job of `.github/workflows/ci-job-dispatch-ui.yaml`, since main's #5861), retry both apt phases through .github/scripts/ci-retry.sh, in e2e.yaml's spelling for the same runner image and the same indexes: five attempts, the last starting 150 s after the first.
+.github/actions/install-tmux, which the daemon-go and pi-envoy jobs' tmux steps call, and the zsh install of .github/workflows/dispatch-unit-repeat.yaml retry both apt phases through .github/scripts/ci-retry.sh, in e2e.yaml's spelling for the same runner image and the same indexes: five attempts, the last starting 150 s after the first.
+.github/actions/install-zsh, which the claude-envoy and dispatch-ui-harness jobs call, runs no apt: it fetches two pinned packages through `.github/scripts/ci-tools.sh#ci_tools_curl`, whose ladder its own comment prices.
 What bounds an attempt is the inner `sudo timeout`, not `timeout sudo`, so the signal reaches apt-get itself rather than a sudo holding it;
 retry_fetch's own bound sits five seconds above it and backstops the sudo alone.
 90 s for the index read and 120 s for one package of a few megabytes, both derived in .github/workflows/e2e.yaml's own apt step, which names the jobs those rates were measured in;
 that derivation was .github/scripts/playwright-install.sh's head until the browser suite moved into an image this repository builds and took the script with it (cybermonklabs/legion#2938), and e2e.yaml is where it lives now.
-The tmux and zsh steps cite it rather than repeating it.
+Those apt installs cite it rather than repeating it.
 The unpack after the download takes no network and stays bare, so an attempt the bound kills never stops a dpkg run part way.
 The index read carries `-o APT::Update::Error-Mode=any`, which makes a failed index read fail the command instead of warning and exiting 0:
 without it retry_fetch has nothing to retry.

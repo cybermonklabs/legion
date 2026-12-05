@@ -108,7 +108,8 @@ fi
 # A caller that redirects the call into a file needs none either: the redirection is the caller's
 # own, it is applied once, and nothing of a failed attempt reaches it.
 #
-# The command's own standard error is not buffered. It goes straight to the caller's, failed
+# The command's own standard error is not buffered (unless CI_RETRY_PERMANENT_ERROR is set, the
+# paragraph on it below). It goes straight to the caller's, failed
 # attempt or not, because that is where a reader finds out what the host said. It is the host's
 # text all the same, and the runner acts on a workflow command in it as in standard output: it
 # ends a line at a lone carriage return as at a newline, reads as a command a line that starts
@@ -149,6 +150,19 @@ fi
 # attempts curl makes itself. Unset or empty, nothing is written. A line that cannot be written
 # leaves bash's own refusal on standard error and changes nothing else, so the call still
 # returns the command's status.
+#
+# AN ANSWER NO RETRY CHANGES. Where CI_RETRY_PERMANENT_ERROR holds an extended regular expression,
+# a failed attempt whose standard error has a line it matches, case aside (`grep -Ei`), ends the
+# ladder at once: no attempt follows, the attempt's standard output is printed as a last
+# attempt's is, one `::error::` names the pattern, and the call returns that attempt's status. A
+# frozen lockfile that is out of date (.github/scripts/install-frozen-bun.sh) and a registry's
+# manifest unknown or denied (.github/actions/pull-test-images) are such answers: the same
+# request gets the same refusal on each of five attempts, 150 s apart from the first to the last.
+# To read it, each attempt's standard error goes into a file of its own rather than straight to
+# the caller's, and is copied to standard error inside the attempt's block as soon as the command
+# ends, so the log shows it after the attempt rather than while the attempt runs. A successful
+# attempt is never read against it. Unset or empty, nothing changes: standard error is not
+# buffered and every failure is retried.
 #
 # THREE STATED LIMITS. First, a successful attempt's standard output that the caller neither
 # captures nor sends to standard error reaches the log outside any block, as the command printed
@@ -199,7 +213,7 @@ fi
 # in order with the blocks, as this function's own lines do.
 #
 retry_fetch() {
-  local what bound attempts attempt status left noun refusal buffer withheld unit token
+  local what bound attempts attempt status left noun refusal buffer withheld unit token errors permanent
   # How much of the last attempt's output is printed. A failed download writes a body of any size
   # — a proxy's HTML page, a registry's JSON, apt's whole progress stream — and this goes into a
   # log a person reads, so the report is cut and says that it cut it. The command's own standard
@@ -256,6 +270,18 @@ retry_fetch() {
       echo "::error::retry_fetch: no temporary file for $what's output could be made in ${TMPDIR:-/tmp}" >&2
       return 2
     fi
+    # The attempt's standard error, where CI_RETRY_PERMANENT_ERROR asks for it to be read (the
+    # header's paragraph on that variable), in a file of its own, made and removed as the buffer
+    # is.
+    errors=
+    if [ -n "${CI_RETRY_PERMANENT_ERROR:-}" ]; then
+      errors=$(mktemp "${TMPDIR:-/tmp}/ci-retry.XXXXXX") || errors=
+      if [ -z "$errors" ]; then
+        rm -f "$buffer"
+        echo "::error::retry_fetch: no temporary file for $what's standard error could be made in ${TMPDIR:-/tmp}" >&2
+        return 2
+      fi
+    fi
     # The attempt runs inside a stop-commands block of its own (the header's paragraph on the
     # command's standard error says why), with a token ci_log_token reads fresh for it. A token
     # that cannot be made is refused as a buffer that cannot be made is, before the command runs,
@@ -266,7 +292,7 @@ retry_fetch() {
     # the command's own exit status.
     token=$(ci_log_token) || token=
     if [ -z "$token" ]; then
-      rm -f "$buffer"
+      rm -f "$buffer" ${errors:+"$errors"}
       echo "::error::retry_fetch: no stop-commands token for $what's attempt $attempt could be made, so the command did not run" >&2
       return 2
     fi
@@ -275,9 +301,20 @@ retry_fetch() {
     # command would end the step here, before this function could retry anything or close the
     # block.
     status=0
-    timeout "$bound" "$@" > "$buffer" || status=$?
+    if [ -n "$errors" ]; then
+      # Copied out inside the block, as the command's own standard error would have reached it.
+      timeout "$bound" "$@" > "$buffer" 2> "$errors" || status=$?
+      cat "$errors" >&2 || true
+    else
+      timeout "$bound" "$@" > "$buffer" || status=$?
+    fi
     if [ -n "${CI_RETRY_ATTEMPT_LOG:-}" ]; then
       printf 'attempt %s exit %s\n' "$attempt" "$status" >> "$CI_RETRY_ATTEMPT_LOG" || true
+    fi
+    # A failed attempt whose standard error names an answer no retry changes is the last one.
+    permanent=false
+    if [ "$status" -ne 0 ] && [ -n "$errors" ] && grep -Eiq -e "$CI_RETRY_PERMANENT_ERROR" "$errors"; then
+      permanent=true
     fi
     if [ "$status" -eq 0 ]; then
       # The copy is the caller's answer, so its status is this call's: a full disk, an I/O error
@@ -294,7 +331,7 @@ retry_fetch() {
         ci_log_block_close "$token"
         cat "$buffer" || status=$?
       fi
-      rm -f "$buffer"
+      rm -f "$buffer" ${errors:+"$errors"}
       return "$status"
     fi
     # Counted, never guessed, and counted before the file goes. BusyBox's `wc` pads the number
@@ -315,7 +352,7 @@ retry_fetch() {
     # dispatch://INFRA-1545, which found no exploit path and asked for the door shut anyway). The
     # line that introduces them opens with a newline, as the close does, so it starts a line of
     # its own after a command whose standard error ended without one.
-    if [ "$attempt" -ge "$attempts" ] && [ "$withheld" -gt 0 ]; then
+    if { [ "$attempt" -ge "$attempts" ] || [ "$permanent" = true ]; } && [ "$withheld" -gt 0 ]; then
       if [ "$withheld" -gt "$final_output_bytes" ]; then
         printf '\n%s\n' "$what: the last attempt wrote $withheld bytes to standard output; the first $final_output_bytes of them follow on standard error" >&2
       else
@@ -333,7 +370,9 @@ retry_fetch() {
     # run, exits 143 instead — the signal, not GNU's distinct code — and 143 is also what any
     # command killed by SIGTERM from elsewhere exits with, so neither it nor any other status can
     # be read as this bound's own kill.
-    if [ "$status" -eq 124 ]; then
+    if [ "$permanent" = true ]; then
+      echo "$what: attempt $attempt of $attempts failed (exit $status) with an answer no retry changes; no attempt follows" >&2
+    elif [ "$status" -eq 124 ]; then
       echo "$what: attempt $attempt of $attempts reached its ${bound}s bound (exit 124); $left $noun left" >&2
     else
       echo "$what: attempt $attempt of $attempts failed (exit $status); $left $noun left" >&2
@@ -341,11 +380,15 @@ retry_fetch() {
     # Only where the attempt wrote something. A host that refuses the connection sends no body,
     # which is most of what this helper meets, and a line of zeros beside each of five attempts
     # would say nothing.
-    if [ "$withheld" -gt 0 ] && [ "$attempt" -lt "$attempts" ]; then
+    if [ "$withheld" -gt 0 ] && [ "$attempt" -lt "$attempts" ] && [ "$permanent" = false ]; then
       if [ "$withheld" -eq 1 ]; then unit=byte; else unit=bytes; fi
       echo "$what: attempt $attempt of $attempts wrote $withheld $unit to standard output; none of it is printed" >&2
     fi
-    rm -f "$buffer"
+    rm -f "$buffer" ${errors:+"$errors"}
+    if [ "$permanent" = true ]; then
+      echo "::error::$what failed on attempt $attempt of $attempts with an answer no retry changes: its standard error matches CI_RETRY_PERMANENT_ERROR '$CI_RETRY_PERMANENT_ERROR' (exit $status)" >&2
+      return "$status"
+    fi
     if [ "$attempt" -ge "$attempts" ]; then
       echo "::error::$what failed to download after $attempts attempts (last exit $status)" >&2
       return "$status"

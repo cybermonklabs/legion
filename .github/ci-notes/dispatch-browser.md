@@ -242,17 +242,17 @@ all. .github/workflows/docs-site.yaml builds this same SPA without one, and so d
 
 ## The dashboard job's budget
 
-The shard census below gives a sizing reference for the producer. It
-records 146 s across comparable steps: 2 s setup, 20 s checkout, 7 s Bun setup, 52 s install,
-45 s build, 8 s upload, and 12 s cleanup. Shards run in a container; the producer runs on the
-host. The visual job's host also took up to 218 s to install Bun during a release CDN outage.
-Using 218 s in place of 7 s gives 357 s, which rounds up to 6 minutes, 360 s: this job's first
-term, the measured half of the rule. Measure the producer itself before using either estimate as
-its usual run time. To that term the rule adds the arithmetic of this job's slowest retried
-step, the setup-bun step at 3416 s, above the workspace install's 5 x 180 + 150 = 1050 s
-([their section](#the-setup-bun-and-workspace-install-steps-budgets)). 360 + 3416 = 3776 s
--> 63 min, which stands above the largest step budget of this job, the setup-bun step's own 57,
-so no job budget fires before a step's own.
+The frozen sample spans 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z.
+It includes 1,033 successful queue runs plus saved successful jobs from other runs.
+The [longest dashboard job](https://github.com/cybermonklabs/legion/actions/runs/46929397036/job/143634543101)
+took 141 s. The [longest remainder](https://github.com/cybermonklabs/legion/actions/runs/46928804842/job/143631866255)
+after excluding the Bun dependency install was 110 s (116 s minus 6 s for Bun).
+The wrapper makes up to five attempts through retry_fetch, each with a 105 s limit and 5 s before
+a forced kill, 700 s with retry_fetch's waits ([below](#the-setup-bun-and-workspace-install-steps-budgets)).
+The 110 s measured remainder plus the first two attempts and the 10 s wait between them, 340 s,
+fits in 6 minutes; a longer registry outage can stop the job at its limit, as the owner's answer
+allows (dispatch://INFRA-1310/ask/8be4b3c9-459a-4af9-96e8-6bb82a1e7114).
+This measurement does not guarantee future run times.
 
 ## What a job that runs rows downloads in place of a dashboard build
 
@@ -2012,6 +2012,11 @@ shift the sleep uses. That shell sets no BASH_SOURCE, by which ci-retry.sh finds
 beside it under bash, so the step sources ci-log-guard.sh itself first, and ci-retry.sh, finding
 its functions defined, reads nothing more (ci-retry.sh's header; dispatch://INFRA-1545, round
 54).
+
+The dashboard job's install runs .github/scripts/install-frozen-bun.sh at 105 s an attempt, the
+limit [the dashboard job's budget](#the-dashboard-jobs-budget) measures it against. The script's
+five attempts go through retry_fetch, each with 5 s before a forced kill, and none follows a
+frozen lockfile that is out of date: 5 x (105 + 5) + 150 = 700 s -> 12 min.
 
 ## Why the visual job builds its stack's four commands before its browser step
 

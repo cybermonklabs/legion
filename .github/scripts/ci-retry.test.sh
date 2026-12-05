@@ -416,6 +416,84 @@ check "sent to standard error: the log holds the three forms of both streams" \
 check "sent to standard error: split as the runner splits it, no line of the log is a command outside a block" \
   "$(is "$(commands_outside_blocks "$work/planted-log.err")" '')"
 
+echo "case: an attempt whose standard error matches CI_RETRY_PERMANENT_ERROR is the last, whatever attempts are left"
+# A frozen lockfile that is out of date answers the same on every attempt, so the helper stops at
+# the first such answer. `sleep` is the stub above: a helper that read no such variable would make
+# all five attempts, which this case counts, at no cost in seconds.
+stale_answer='error: lockfile had changes, but lockfile is frozen'
+cat > "$work/stale" <<STALE
+#!/usr/bin/env bash
+date +%s >> "$work/stale.starts"
+printf 'the partial body\n'
+printf '%s\n' '$stale_answer' >&2
+exit 1
+STALE
+chmod +x "$work/stale"
+: > "$work/stale.starts"
+set +e
+CI_RETRY_PERMANENT_ERROR="$stale_answer" PATH="$work/stub:$PATH" \
+  retry_fetch "the stale tool" 5 -- "$work/stale" > "$work/stale.out" 2> "$work/stale.err"
+stale_status=$?
+set -e
+mapfile -t stale_starts < "$work/stale.starts"
+stale_err=$(cat "$work/stale.err")
+indent "$stale_err"
+echo "  measured: ${#stale_starts[@]} attempt(s), exit $stale_status"
+check "exactly one attempt ran" "$(is "${#stale_starts[@]}" 1)"
+check "it returns that attempt's status" "$(is "$stale_status" 1)"
+check "the command's standard error still reached standard error" \
+  "$(contains "$stale_err" "^$stale_answer\$")"
+stale_stop=$(sed -n 's/^::stop-commands::\([0-9a-f]\{32\}\)$/\1/p' <<<"$stale_err")
+check "inside the attempt's block" \
+  "$(is "$(awk -v s="::stop-commands::$stale_stop" -v e="::$stale_stop::" -v a="$stale_answer" '$0==s{i=1;next} $0==e{i=0} i&&$0==a{n++} END{print n+0}' "$work/stale.err")" 1)"
+check "the attempt's standard output is printed on standard error, as a last attempt's is" \
+  "$(contains "$stale_err" '^the partial body$')"
+check "and standard output is empty" "$(is "$(cat "$work/stale.out")" '')"
+check "it says no attempt follows" \
+  "$(contains "$stale_err" '^the stale tool: attempt 1 of 5 failed (exit 1) with an answer no retry changes; no attempt follows$')"
+check "and its last line is the annotation naming the pattern" \
+  "$(is "$(tail -n 1 <<<"$stale_err")" "::error::the stale tool failed on attempt 1 of 5 with an answer no retry changes: its standard error matches CI_RETRY_PERMANENT_ERROR '$stale_answer' (exit 1)")"
+
+echo "case: under CI_RETRY_PERMANENT_ERROR, a failure that does not match is retried, and a success is never read against it"
+# Two transient failures, then a success whose standard error matches the pattern: the call makes
+# three attempts and returns 0 with the third one's value.
+cat > "$work/transient" <<TRANSIENT
+#!/usr/bin/env bash
+date +%s >> "$work/transient.starts"
+if [ "\$(wc -l < "$work/transient.starts")" -lt 3 ]; then
+  printf 'error: ConnectionReset\n' >&2
+  exit 1
+fi
+printf '%s\n' '$stale_answer' >&2
+printf 'installed\n'
+TRANSIENT
+chmod +x "$work/transient"
+: > "$work/transient.starts"
+transient_value=$(CI_RETRY_PERMANENT_ERROR="$stale_answer" PATH="$work/stub:$PATH" \
+  retry_fetch "the transient tool" 5 -- "$work/transient" 2> "$work/transient.err")
+mapfile -t transient_starts < "$work/transient.starts"
+transient_err=$(cat "$work/transient.err")
+indent "$transient_err"
+check "three attempts ran" "$(is "${#transient_starts[@]}" 3)"
+check "the value is the successful attempt's output" "$(is "$transient_value" 'installed')"
+check "both failed attempts' standard error reached standard error" \
+  "$(is "$(grep -c '^error: ConnectionReset$' <<<"$transient_err" || true)" 2)"
+check "and no annotation was printed" "$(is "$(contains "$transient_err" '::error::')" false)"
+
+echo "case: under CI_RETRY_PERMANENT_ERROR, a server's text on either stream of an attempt that fails every time reaches the log as no command"
+# Each attempt's standard error is copied out of its file inside that attempt's block.
+set +e
+CI_RETRY_PERMANENT_ERROR='no answer the planter gives' PATH="$work/stub:$PATH" \
+  retry_fetch "the planting tool" 5 -- "$work/planter" 1 > "$work/planted-held.out" 2> "$work/planted-held.err"
+held_status=$?
+set -e
+check "held: it returns the command's status" "$(is "$held_status" 1)"
+check "held: the log holds the three forms of five attempts' standard error and the last one's standard output" \
+  "$(is "$(planted_lines "$work/planted-held.err")" 18)"
+check "held: split as the runner splits it, no line of the log is a command outside a block" \
+  "$(is "$(commands_outside_blocks "$work/planted-held.err")" '')"
+check "held: and nothing reached standard output" "$(is "$(cat "$work/planted-held.out")" '')"
+
 echo "case: under dash, with ci-log-guard.sh sourced first, a failed and a successful attempt are guarded as under bash"
 # scripts/go-third-party-notices.sh (#!/bin/sh) and dispatch-browser.yaml's shard and alone jobs
 # (`sh -e {0}`) source the helper under dash, which sets no BASH_SOURCE, so each sources

@@ -2116,6 +2116,9 @@ ENV_ALLOWED = frozenset({
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
     "PREVIOUS_COMMIT",
+    # postgres-roundtrips.sh selects measurements with these, not what go builds.
+    "ROUND_TRIPS_EVERY",
+    "ROUND_TRIPS_MODE",
     # A step's own timeout-minutes, which gh-read.sh's wait stays within as it does the job's:
     # every step with a limit of its own that reaches that file sets it, the ci-ok report step
     # that ends every job among them since that report's tip read waits through gh-read.sh

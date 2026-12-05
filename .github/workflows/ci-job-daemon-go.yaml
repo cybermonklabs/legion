@@ -206,21 +206,10 @@ jobs:
       # The tmux runtime's tests drive a real tmux server and skip without one, and the daemon
       # supervises under tmux and refuses to start without it, which is also what the Stage 1
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
-      # Both apt phases retry through .github/scripts/ci-retry.sh, in e2e.yaml's spelling; their
-      # bounds, and why the index read carries `-o APT::Update::Error-Mode=any`: ci-budgets.md's
-      # Retries note.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
-        # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
-        # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
-        timeout-minutes: 24
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "apt's package lists" 95 -- \
-            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any >&2
-          retry_fetch "tmux" 125 -- \
-            sudo timeout 120 apt-get install -y --no-install-recommends -d tmux >&2
-          sudo apt-get install -y --no-install-recommends tmux
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
 
       # The workspace and boundary tests drive a real jj, the one the worker image ships (its
       # working-copy filters are among what they plant), and the daemon resolves jj at boot and
@@ -573,21 +562,10 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
-      # Both apt phases retry through .github/scripts/ci-retry.sh, as daemon-go's do; their
-      # bounds, and why the index read carries `-o APT::Update::Error-Mode=any`: ci-budgets.md's
-      # Retries note.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        # Its own retry arithmetic, so an exhausted phase fails this step by name rather than
-        # being cut part way by the job: the index read's 5 x 95 + 150 = 625 s and the package
-        # download's 5 x 125 + 150 = 775 s, 1400 s -> 24 min.
-        timeout-minutes: 24
-        run: |
-          . .github/scripts/ci-retry.sh
-          retry_fetch "apt's package lists" 95 -- \
-            sudo timeout 90 apt-get update -o APT::Update::Error-Mode=any >&2
-          retry_fetch "tmux" 125 -- \
-            sudo timeout 120 apt-get install -y --no-install-recommends -d tmux >&2
-          sudo apt-get install -y --no-install-recommends tmux
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
 
       # internal/launcher's TestPGDisk tests run the worker image's real legion-testpg, each on a
       # cluster of its own (newPGDiskRig), and t.Fatal rather than skip under GITHUB_ACTIONS where

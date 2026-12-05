@@ -2,10 +2,12 @@ package workflow
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 var allWorkflowTriggers = []TriggerKind{
@@ -246,6 +248,48 @@ func TestTheTableOfALineInAnyOrderGoesBackByTheLine(t *testing.T) {
 	}
 	if !slices.Contains(rowsOf(plannerAfter, TriggerBackward), "planning-implementing") {
 		t.Fatalf("the table of %v has no backward row planning-implementing: %v", plannerAfter, rowsOf(plannerAfter, TriggerBackward))
+	}
+}
+
+// Two steps of roles of the deployment both run as step, so the rows of a stored walk are keyed by
+// the place: the line of `implementer checker linter` moves on from step 2 to step 3 and from
+// step 3 to its retro, a failed step goes back to each step before it (step 3 to step 2 and to
+// step 1, step 2 to step 1 alone), and a move back goes from step 3 to step 2. TableOf builds its
+// rows by the positions of the line, not by the first place of each phase, and StoredTableOf adds
+// the fail rows to each earlier step that the fail row to the implementer does not reach.
+func TestTwoPlacesThatRunAsStepAreTwoRows(t *testing.T) {
+	t.Parallel()
+	line := []phase.Phase{phase.Implementing, phase.Step, phase.Step, phase.Retro, phase.Merging}
+	step := func(n int) record.TaskPlace { return record.TaskPlace{Kind: record.PlaceStep, Position: n} }
+	retro := record.TaskPlace{Kind: record.PlaceRetro}
+	targets := func(rows []Row, trigger TriggerKind, from record.TaskPlace) []record.TaskPlace {
+		var to []record.TaskPlace
+		for _, row := range rows {
+			if row.Trigger == trigger && row.FromPlace == from {
+				to = append(to, row.ToPlace)
+			}
+		}
+		return to
+	}
+	stored, plain := StoredTableOf(line), TableOf(line)
+	for _, tc := range []struct {
+		name    string
+		rows    []Row
+		trigger TriggerKind
+		from    record.TaskPlace
+		want    []record.TaskPlace
+	}{
+		{"TableOf: step 2 passes to step 3", plain, TriggerStepPassed, step(2), []record.TaskPlace{step(3)}},
+		{"TableOf: step 3 passes to the retro", plain, TriggerStepPassed, step(3), []record.TaskPlace{retro}},
+		{"StoredTableOf: step 2 passes to step 3", stored, TriggerStepPassed, step(2), []record.TaskPlace{step(3)}},
+		{"StoredTableOf: step 3 passes to the retro", stored, TriggerStepPassed, step(3), []record.TaskPlace{retro}},
+		{"StoredTableOf: step 3 fails to step 1 and to step 2", stored, TriggerStepFailed, step(3), []record.TaskPlace{step(1), step(2)}},
+		{"StoredTableOf: step 2 fails to step 1 alone", stored, TriggerStepFailed, step(2), []record.TaskPlace{step(1)}},
+		{"StoredTableOf: step 3 moves back to step 1 and to step 2", stored, TriggerBackward, step(3), []record.TaskPlace{step(1), step(2)}},
+	} {
+		if got := targets(tc.rows, tc.trigger, tc.from); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %s from %+v goes to %+v, want %+v", tc.name, tc.trigger, tc.from, got, tc.want)
+		}
 	}
 }
 
