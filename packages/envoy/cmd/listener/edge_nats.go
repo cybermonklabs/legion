@@ -47,14 +47,16 @@ import (
 // creates and raises no bucket's stream either, so each bucket is found at its open
 // (bus.EnsureKeyValue), and a bucket the server lacks, or holds at fewer copies than
 // ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server refused; no keeper
-// raises a bucket after.
+// raises a bucket after. Either client runs the consumer naming mode cfg read
+// (bus.WithConsumerNames), which the session consumers' connection takes from it
+// (connectSessionDelivery).
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {
 		return bus.ConnectOwningStream(cfg.NATSURLs, append(append(listenerStreamOptions(cfg), name), start.options()...)...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, start.clock, edgeStreamRead) })
-	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), name, readStream), start.options()...)...)
+	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream), start.options()...)...)
 }
 
 // edgeStreamRead bounds an edge listener's read of the stream at its start, on the start's clock

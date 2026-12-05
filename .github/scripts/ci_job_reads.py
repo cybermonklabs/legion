@@ -925,20 +925,24 @@ FORCED_ORDER_GO_TEST = (
     "-run '^TestForcedOrder' \"$@\"")
 # The envoy steps, one per key, each with the packages it runs: one on the nats-server the
 # workspace links ("", no -server, so a go.mod that moves to a version with no hooks fails the
-# step), one on 2.15.3, which the clustered hub runs, and one on 2.10.29. cmd/listener's
-# forced-order row holds dedupe.reset, which v2.15.1 and v2.15.3 hook and v2.10.29 has not
+# step), one on 2.15.3, which the clustered hub runs, and one on 2.10.29. The first two run the
+# hooks' own tests, the protocol's rows (consumernames), the session consumers' rows
+# (internal/bus) and the listener durable's (cmd/listener). The 2.10.29 step runs the hooks' own
+# tests and the protocol's rows alone: the session consumers and the listener durable refuse
+# 2.10.29, and cmd/listener's forced-order row also holds dedupe.reset, which v2.15.1 and v2.15.3
+# hook and v2.10.29 has not
 # (internal/testnats/hooks.go's missing: its purge takes the lock its update holds, so the order
-# cannot happen there), where it would skip, and a package whose every forced-order test skipped
-# fails forced-order.sh. So that package runs on the linked server and on 2.15.3, not on 2.10.29.
+# cannot happen there), so their rows would all skip there, and a package whose every
+# forced-order test skipped fails forced-order.sh.
 ENVOY_FORCED_ORDER_PKGS = {
-    "": ["./internal/testnats/hooktest/", "./cmd/listener/"],
-    "2.15.3": ["./internal/testnats/hooktest/", "./cmd/listener/"],
-    "2.10.29": ["./internal/testnats/hooktest/"],
+    "": ["./internal/testnats/hooktest/", "./internal/bus/", "./consumernames/", "./cmd/listener/"],
+    "2.15.3": ["./internal/testnats/hooktest/", "./internal/bus/", "./consumernames/", "./cmd/listener/"],
+    "2.10.29": ["./internal/testnats/hooktest/", "./consumernames/"],
 }
 # The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
 # daemon refuses 2.10.29 (natsversion.Refusal).
 DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
-# The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
+# The harness runs ten cases before envoy-go-race's forced-order steps: six refusals, a summary
 # case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
 # The three stream cases use a stand-in go for test -list and test -json, so none compiles tests.
