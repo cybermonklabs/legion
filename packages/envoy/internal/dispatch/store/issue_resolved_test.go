@@ -46,6 +46,53 @@ func TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables(t *test
 	requireMigrationsTakeNoAccessExclusiveLock(t, issueResolvedTableVersion, issueResolvedFillVersion, issueResolvedMigrationFiles)
 }
 
+// TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders applies the three
+// issue_resolved migrations, each in one attempt as the runner applies it (applyMigrationOnce),
+// while two writes that lock issue_components and issues in opposite orders are open, as
+// TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders does for priority_members'
+// (requireMigrationsApplyBesideWritesInBothLockOrders says how):
+//
+//   - a component write, which inserts an issue's issue_components row and then appends the
+//     issue's event, whose append runs `update issues … where issues.key = $1` (events/broker.go);
+//   - an issue write, which inserts an issue with a parent and then its issue_components row, as an
+//     issue made with its components writes them (api/issue_create.go).
+//
+// 20261205103100 takes SHARE ROW EXCLUSIVE on issues and 20261205103101 on issue_components, each
+// in a migration of its own, so neither holds one table while it waits for the other: once the
+// issue write commits, the first applies and lets the component write's event through, and the
+// second waits only for that write's commit. A write then waits behind a migration for at most the
+// migration's own wait, which the test bounds below the 500 ms lock_timeout each trigger migration
+// sets (priorityWriteWaitBound), as R4 of dispatch://INFRA-5609 holds the deploy of #7255 to.
+//
+// Negative control: one migration that creates the triggers on both tables, 20261205103101's
+// function and triggers moved into 20261205103100 and 20261205103101 removed. Its attempt takes
+// SHARE ROW EXCLUSIVE on issues and then waits for issue_components behind the component write,
+// which waits for issues behind it, and the attempt gives up after 500 ms with 55P03.
+func TestTheIssueResolvedMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {
+	// Not parallel: it holds the span from a write's statement to its commit to priorityWriteWaitBound, a wall-clock bound that other tests' load on the same server could stretch.
+	const insertComponents = `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'Lock order')`
+	requireMigrationsApplyBesideWritesInBothLockOrders(t, migrationLockOrder{
+		projection: "issue_resolved",
+		first:      issueResolvedTableVersion,
+		last:       issueResolvedFillVersion,
+		count:      len(issueResolvedMigrationFiles),
+		setup: []lockOrderStatement{
+			{"the project", `insert into projects (key, name, default_assignee) values ('IRLO', 'Lock order', 'alice@d.example')`, nil},
+			{"the parent issue", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('IRLO-1', 'IRLO', 1, 'Parent', '{"kind":"user","id":"alice"}', '00000001')`, nil},
+		},
+		held: lockOrderWrite{name: "component write",
+			first:  lockOrderStatement{"attachment", insertComponents, []any{"IRLO-1"}},
+			second: lockOrderStatement{"event", `update issues set last_seq = last_seq + 1 where issues.key = $1`, []any{"IRLO-1"}}},
+		other: lockOrderWrite{name: "issue write",
+			first: lockOrderStatement{"issue", `
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
+		values ('IRLO-2', 'IRLO', 2, 'Child', 'IRLO-1', '{"kind":"user","id":"alice"}', '00000002')`, nil},
+			second: lockOrderStatement{"attachment", insertComponents, []any{"IRLO-2"}}},
+	})
+}
+
 // TestIssueResolvedRecomputeRefusesAFixedSnapshot holds issue_resolved_recompute, the table's one
 // writer, to refusing REPEATABLE READ and SERIALIZABLE, under which its reads would not see a write
 // committed while it waited for the lock, and to running under READ COMMITTED.
