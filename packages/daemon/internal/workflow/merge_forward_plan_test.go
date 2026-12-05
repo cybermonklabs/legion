@@ -94,8 +94,9 @@ func TestMainConflictsDoNotInterruptTesting(t *testing.T) {
 		}
 	}
 
+	testedAs(t, pool, readsAfter(2*time.Hour), "LEGION-208", forwardHead, true)
 	applyRefusingNothing(t, pool, readsAfter(2*time.Hour), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Verdict: "pass", Commit: forwardHead,
+		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: forwardHead,
 		HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Retro {
 		t.Fatalf("after the tester's pass, phase = %s, want retro", got)

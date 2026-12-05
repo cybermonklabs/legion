@@ -308,7 +308,7 @@ func (r *versionNewsLive) a5() {
 	r.held("the news of version 2 is queued behind %s's open turn (delivery %s)", tester.name(), queued.ID)
 	id, version := r.writeHandoff(key, "test", tester.session)
 	before := r.rt.Calls()
-	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version})
+	status, failure := tester.complete(versionNewsTesterPass(r.t, r.st.Pool(), key, versionNewsHead(key), id, version))
 	if status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", tester.name(), status, failure.Code, failure.Error)
 	}
@@ -337,7 +337,7 @@ func (r *versionNewsLive) a5() {
 	})
 	id, version = r.writeHandoff(child.key, "test", childTester.session)
 	before = r.rt.Calls()
-	if status, failure := childTester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version}); status != http.StatusOK {
+	if status, failure := childTester.complete(versionNewsTesterPass(r.t, r.st.Pool(), child.key, versionNewsHead(child.key), id, version)); status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", childTester.name(), status, failure.Code, failure.Error)
 	}
 	r.awaitPhase(child.key, phase.Reviewing)
@@ -569,7 +569,7 @@ func (r *versionNewsLive) off() {
 	r.held("the daemon took in the person's approval of version 2 of %s's spec (%s)", key, eventID)
 	id, version := r.writeHandoff(control.root().key, "test", tester.session)
 	before := r.rt.Calls()
-	if status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version}); status != http.StatusOK {
+	if status, failure := tester.complete(versionNewsTesterPass(r.t, r.st.Pool(), control.root().key, versionNewsHead(control.root().key), id, version)); status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", tester.name(), status, failure.Code, failure.Error)
 	}
 	reviewer := r.connect(control.root(), claim.RoleReviewer, before)

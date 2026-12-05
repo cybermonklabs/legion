@@ -17,6 +17,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -434,8 +436,12 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 	})
 }
 
-// versionNewsHead is the head of key's pull request.
-func versionNewsHead(key string) string { return "head-" + strings.ToLower(key) }
+// versionNewsHead is the head of key's pull request: a full commit id, since the check state the
+// tester's completion is decided by names its head as one (versionNewsTesterPass).
+func versionNewsHead(key string) string {
+	sum := sha256.Sum256([]byte("head " + key))
+	return hex.EncodeToString(sum[:])[:40]
+}
 
 // dispatchAs sends one request to Dispatch as the person login (dispatchUser), requires a 2xx
 // answer and decodes it into into when it is not nil.

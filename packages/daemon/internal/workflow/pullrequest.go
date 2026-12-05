@@ -157,8 +157,8 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // request: it keeps its newest review, which orders every review it will have, and its pushes and
 // head run, which are facts about commits. A reopen at
 // another head than the recorded one - commits pushed while the pull request was closed, which no
-// synchronize reports - is judged as a synchronize to that head would be
-// (classify.AdvancePullRequestHead). A reopen keeps the record's merge forward too, and at a head
+// synchronize reports - advances the head as a synchronize would (classify.Reopen) and decides
+// a completed tester's move again. A reopen keeps the record's merge forward, and at a head
 // its open ask was not made of records the merge landing, as that synchronize would
 // (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
 // it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
@@ -292,14 +292,16 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		return intake.Result{}, err
 	}
 	if reopened {
-		// A head pushed while closed is the merge landing a synchronize would have recorded.
-		// Record it first so the reopen only requeues an ask and hold for a merge still owed.
+		// Record a head pushed while closed before requeuing an ask and hold for a merge still owed.
 		if err := e.mergeForwardLanded(ctx, tx, *issue, &pr); err != nil {
 			return intake.Result{}, err
 		}
 		if err := e.askAtReopen(ctx, tx, *issue, pr); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if issue.Phase == phase.Testing && recorded != nil && classify.MovesBy(*recorded, pr.HeadSHA) {
+		return intake.Result{}, e.redecideTesting(ctx, tx, *issue, &pr)
 	}
 	if issue.Phase != phase.Implementing {
 		// A reopen lands under whatever phase the issue stands in, a reviewing round with an
@@ -333,7 +335,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 // run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
 // implementing a head that arrives once the implementer has completed is the pull request its
-// completion waited for.
+// completion waited for. In testing a head that moves after the tester has completed decides
+// the move again (redecideTesting): a check waiting for CI at the tested head no longer waits
+// once the pull request stands at another head.
 //
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
@@ -392,6 +396,11 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byPush)
+	case phase.Testing:
+		if !moved {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.redecideTesting(ctx, tx, *issue, pr)
 	case phase.Implementing:
 		row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
 		if err != nil || !row.Completed() {
@@ -852,7 +861,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue,
 				"pullRequest", pr.Number, "waitingFor", strings.Join(waiting, ", "))
 			return waiting, nil
 		}
-		return nil, e.transition(ctx, tx, issue, TriggerPullRequestMerged, "", record.PhaseRow{}, pr, "")
+		return nil, e.transition(ctx, tx, issue, TriggerPullRequestMerged, "", record.PhaseRow{}, pr, moveWhy{})
 	}
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {

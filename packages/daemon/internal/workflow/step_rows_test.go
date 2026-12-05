@@ -227,6 +227,9 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		pool := migratedPool(t)
 		engine := textEngine()
 		root := stepRoot(t, pool, phase.Admitted)
+		pr := recordedPR(t, pool, root.Key)
+		pr.HeadSHA = stepHead
+		seedPR(t, pool, pr)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 		approves := func(n int) func() {
 			return func() {

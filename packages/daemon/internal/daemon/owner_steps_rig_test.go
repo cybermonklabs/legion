@@ -39,8 +39,9 @@ type ownerStepsRig struct {
 	specs map[string]string
 }
 
-// stepAnswer is how the agent of one step of a walk answers: pass, or fail, a tester's verdict
-// fail or a review that requests changes, which returns the task to its implementer.
+// stepAnswer is how the agent of one step of a walk answers: pass, or fail, a tester's check that
+// fails at the head it tested or a review that requests changes, which returns the task to its
+// implementer.
 type stepAnswer string
 
 const (
@@ -287,7 +288,15 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
 	case step == "tester":
-		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer)}, next)
+		// The tester completes without a verdict. The check state at the tested head decides its
+		// step, a pass for answerPass and a fail for answerFail. The store holds the state before
+		// the completion (testedAs); finish sets the passing state for a move into reviewing.
+		c := r.worker(claim.RoleTester)
+		c.take()
+		if answer != answerPass || next != phase.Reviewing {
+			testedAs(t, r.st.Pool(), r.key, stepRecordsHead, answer == answerPass)
+		}
+		r.finish(c, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Commit: stepRecordsHead}, next)
 	case step == "reviewer":
 		state := "APPROVED"
 		if answer == answerFail {

@@ -826,10 +826,15 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 // with no check, a check removed), Check and State are "". State is `yes`, `no` or `unknown`;
 // Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`, `read_failed`), "" for yes;
 // Roles are the roles whose pass counts there; CICase is the `ci.case` of a check CI proves
-// (`not_completed` while its run goes on), one of the closed list github.com/sjawhar/envoy/cicase
-// reads, which the decoder holds it to, and "" for every other check. Mark places the event in the
-// issue's Dispatch event log: the store keeps the state of the newest sequence
-// (record.Store.PutCheckState).
+// (`not_completed` while its run goes on), "" for every other check: one of the closed list
+// github.com/sjawhar/envoy/cicase reads, or a word of that list's form that a later contract
+// added, which the decoder keeps as Dispatch wrote it and names unread. Serial counts the issue's
+// check.state_changed events from 1, one counter across all its heads, and Mark places the event
+// in the issue's Dispatch event log: the store keeps the state of the newest sequence
+// (record.Store.PutCheckState), and the tester's move waits for every serial through its
+// handoff's (record.Store.StatesFenceReached).
+// If only the identity reads, Unreadable says why there is no state or set, and only Key, Mark
+// and Serial are set alongside it. The serial still counts toward the tester's fence.
 type DispatchCheckState struct {
 	Key        string
 	Mark       record.EventMark
@@ -840,6 +845,8 @@ type DispatchCheckState struct {
 	Reason     string
 	Roles      []string
 	CICase     string
+	Serial     int64
+	Unreadable string
 }
 
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
@@ -1488,7 +1495,8 @@ type HandoffComplete struct {
 	// at all, so a fact reaching the workflow always names a run.
 	Generation uint64
 	Summary    string
-	Verdict    string
+	// Verdict is a deployment role's pass or fail at phase.Step; the testing move reads none.
+	Verdict string
 	// Commit is the commit the completion reports: for the planner, the implementer's implementing
 	// round, the tester and the reviewer the head their handoff record names, empty where a
 	// planner's, a tester's or a reviewer's record names none; and the commit retro and merging
@@ -1500,6 +1508,12 @@ type HandoffComplete struct {
 	// Empty and zero for a phase that writes none.
 	HandoffRecord  string
 	HandoffVersion int
+	// StatesSerial is the check states serial of the record a tester's completion names, as Dispatch
+	// answered the read of it (`check_states_serial`): every check.state_changed event the tester's
+	// results caused has a serial at or below it, so the testing move waits until the daemon holds
+	// each serial through it (record.Store.StatesFenceReached). 0 for every other completion and for
+	// a record that carries none, whose fence passes at once.
+	StatesSerial int64
 	// PlanRating is the rating of the plan the issue ran, as the completion named it: the route held
 	// it to the scale and to a reason (api's planRatingOf, its one producer), and nil is a
 	// completion that named none. Only the completion that ends the retro carries one, and which
@@ -1512,11 +1526,12 @@ type HandoffComplete struct {
 	// whose tool takes it. The route reads it from the claim, which no state of the issue changes;
 	// a plugin before that contract sends no rating, and its retro ends with none.
 	MustRate bool
-	// ReturnTo is the step of the issue's running task that a failed step names as the one the
-	// task returns to: the place of that step in the task, 1 for its first. The route takes
-	// it only on a completion whose verdict is fail, and holds it to 1 or above; which step it may
-	// name is the workflow's to judge against the task's steps. 0 on every other completion, which
-	// returns to the step the workflow reads from the steps' types.
+	// ReturnTo is the earlier step of the running task that the tester's completion names:
+	// 1 is the first step. The route takes it only on a tester's completion, and from a tester
+	// below the no-verdict contract only beside verdict fail. The route holds it to 1 or above;
+	// the workflow refuses a step the task cannot return to (RETURN_REFUSED), keeps it on the
+	// tester's row with the completion (record.PhaseRow.ReturnTo), and uses it if the check states
+	// fail the step. With 0 the workflow reads the return step from the steps' types.
 	ReturnTo int
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
 	// ServingEntry, or the held task's on the route's fallback): the one value the route's entry
@@ -2785,7 +2800,7 @@ const StaleEntryCode = "HANDOFF_STALE_ENTRY"
 // worker reads the same words in the refusal and in its tool: api's TestStaleEntryInstructionGolden
 // writes both values to `packages/contracts/fixtures/daemon-api/stale-entry.json`, and
 // pi-shared's own test holds the description to that file.
-const StaleEntryInstruction = "End this turn without completing. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself. That task is work of its own: do what it asks at the head it names and complete it with a handoff of its own, never this completion's record, commit or verdict"
+const StaleEntryInstruction = "End this turn without completing. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself. That task is work of its own: do what it asks at the head it names and complete it with a new handoff record, never this completion's record. A commit you pushed that already does the new task's work stands: the new handoff names it, and you push no new commit for it"
 
 // BehindEntryClause decides a completion of a phase entry the issue has moved past, one found
 // behind the role's phases row (EntryFence), and says what decided it: it answers "" where the
@@ -2871,8 +2886,9 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 // arrived early — this one does not, and that is the whole difference between the two: an entry
 // is new only because the phase was entered again, so the task it hands the role is work of its
 // own. A move back raises a new entry of the step it returns to, whose work is done again, so a
-// verdict reported for the earlier entry would stand as the new entry's. The worker does the new
-// task's work and writes a handoff of its own for it, which StaleEntryInstruction says.
+// report of the earlier entry would stand as the new entry's. The worker does the new task's work
+// and completes it with a new handoff record, never the earlier one; a commit it pushed that
+// already does that work stands, which StaleEntryInstruction says.
 //
 // clause says what refused this completion (BehindEntryClause).
 func StaleEntry(issue string, role claim.Role, p phase.Phase, current, serving int64, pending *supervise.Delivery, clause string) *Refusal {

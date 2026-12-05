@@ -11,7 +11,7 @@ The table of the issue's line, not an agent, gives the phase that a move on ente
 Agents choose a phase in three ways.
 An architect's plan, where the run takes one, sets the steps of each task that names steps, and each step runs as the phase of its role (`register_plan`, `plan.StepsOf`).
 The role that runs the issue's phase can send the issue back to an earlier phase of its line (`request_backward_move`), and the workflow refuses a target that no backward row of that line serves.
-A step that reports a fail can name an earlier step of its task to return to (`returnTo`).
+A tester's completion can name an earlier step of its task (`returnTo`), which the daemon returns to when the check states fail the testing step.
 A task that names no steps and no sub-owner walks the project's default steps (`plan.StepsOf`).
 The line of each task ends with Legion's own retro and merging phases, which no plan names (`plan.Line`).
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
@@ -197,12 +197,20 @@ Where its told row shows it, that message adds that nothing its issue holds chan
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
 The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
 
-Intake decodes Dispatch's `check.state_changed` event into `intake.DispatchCheckState` (`decodeCheckState`, `internal/intake/decode.go`), for the live consumer (`decodeMessage`) and for the boot catch-up's `intake.DecodeDispatchEvent` alike; an event of another project's issue is no fact.
-The fact holds the issue key, the event's place in the issue's Dispatch event log (`Mark`: `Seq` and `At`), `Repo`, `Head`, the head's set of checks (`Checks`), and the `Check`, `State`, `Reason`, `Roles` and `CICase` of the check the event names, which are `""` in the set form.
-It reads no other field of the payload: not `check_artifact_id`, `pull_requests`, `check_version`, `results` or `serial`.
-The decoder returns an error, which the live consumer terminates as poison and the catch-up logs and passes over, for a payload whose `issue` is not the event's `issue_key`, that has no `repo`, whose `head` is not 40 lowercase hex digits, whose `ci_case` fails `cicase.Known`, that names a `check` with no `state` or a `state` with no `check`, or whose `state` is not `yes`, `no` or `unknown`.
-`Engine.apply` hands the fact to `Engine.checkState` (`internal/workflow/check_states.go`), which runs in the event's own transaction, so the kept state commits with the event's `processed_events` row, which every state event leaves, of a recorded issue or not.
-For an issue the workflow records, it keeps the head's set of checks (`record.Store.PutCheckSet`) and, where the event names a check, that check's state (`PutCheckState`), each behind the store's guard that a write at the same or a lower Dispatch sequence changes nothing (`daemon-state`), and it logs `workflow: a check state is held` on commit only when a row changed.
-For an issue it does not record, it keeps nothing.
-It writes nothing else, so no phase, status, slot or hold moves, and nothing reads the kept states yet.
-`Engine.factIssue` names no issue for the fact (`internal/workflow/step_models.go`), so `Engine.ReadFact` reads no agent's totals before its transaction.
+The intake decodes Dispatch's `check.state_changed` into `intake.DispatchCheckState`, and `checkState` keeps the newest state of each check at each head and the head's set of checks (`record.Store.PutCheckState`, `PutCheckSet`), where a lower Dispatch sequence changes nothing.
+The boot's catch-up (`daemon`'s `catchUpCheckStates`) reads each recorded issue's event log after its cursor (`issues.check_states_seq`) and applies the state events the daemon missed.
+The testing move (`workflow/check_states.go`) moves a tested issue by the check states the daemon holds, and reads no verdict.
+A completion of a step of a role that the deployment defines carries that step's pass or fail (`intake.HandoffComplete.Verdict`), which the engine keeps on that role's phases row and names in the step's `phase-finished` notice as `step_verdict` (`record.Notice.StepVerdict`); the strict notice decoder takes that key on such a notice alone, and no route takes such a verdict yet, since `POST /legion/v1/handoff/complete` refuses a verdict on a phase completion (`VERDICT_NOT_TAKEN`) from every role but a tester of a plugin below contract entry `20261201005038`, whose verdict it takes and ignores.
+The tester's completion names the head it tested and its `test` handoff record, which gives that head and the serial of Dispatch's `check.state_changed` events it was written after (`check_states_serial`); the completion route refuses a completion of testing that names no commit.
+`decideTesting` waits until the daemon holds every state event of the issue through that serial (`record.Store.StatesFenceReached`), and then judges the states at the tested head (`judgeStates`, the one rule of a passing check: it reads yes there).
+When every check it reads passes, the task moves to its next step; otherwise the work goes back to the step the completion named (`returnTo`), or to the first implementation step before the tester, with a task that names each check that does not pass.
+A check with no state, or one that a CI job runs while its job has not ended and its state names no result, holds the move in `testing`, and the tester's `phase-finished` notice tells the architect once, with `head`, `waits_for`, `waiting` and `failing` as fields.
+Each later state event decides the move again (`checkState`), and so does a move of the pull request's head while the move waits (`pullRequestSynchronized`); a fail state that arrives before the tester completes starts nothing.
+`Config.TestingLeavesCI` chooses whether the move reads the checks a CI job runs, and the daemon wires it false, so the move reads every check.
+Reading every check, a check a CI job runs does not hold the move at a tested head the pull request has moved away from, since Dispatch reads no CI job of a former head: the check does not pass, and its `failing` entry names the head the pull request moved to (`record.FailingCheck.MovedTo`).
+A state event the intake cannot read whose issue and serial it does read still counts its serial toward the fence, and holds no state, so a malformed payload strands no testing move; a state word this release does not know is held back, and the boot's catch-up reads it again until a release that knows the word holds it.
+A tester whose completion stands while the move waits holds nothing when its claim fails, and the stranded report does not name it (`completedTestAt`).
+The decoder reads the event's log position and the payload's issue, serial, repository, head, set and check state.
+The live consumer terminates a payload whose issue or positive serial cannot be read, and the catch-up logs and passes over it.
+The workflow keeps no state for unrecorded issues; for recorded issues it commits the event's changes with its processed marker and logs a held state only when a row changed.
+`Engine.factIssue` names the issue for a state event only in testing with a completed tester, because then the event can end a step and start another.

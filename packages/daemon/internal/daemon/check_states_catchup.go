@@ -21,10 +21,12 @@ import (
 //
 // Each issue keeps a cursor (issues.check_states_seq, record.Store.CheckStatesSeqs): the boot
 // reads only the events after it, and raises it to the last sequence it read, or to just below the
-// first state event whose fact failed to apply, so the next boot reads that event again. Every
-// issue starts at 0, the default of the migration that adds the cursor, so the first catch-up of
-// each issue after the release reads its log from the start, and an issue the workflow records
-// only later is read from the start at the boot after that.
+// first state event it reads again at the next boot — one whose fact failed to apply, or one whose
+// state this release does not know (intake.ErrUnknownCheckStateWord) — so the next boot reads that
+// event again. Every issue starts at 0, the default of the migration that adds the cursor, and
+// 20261204043300_check_state_serials sets each back to 0, so the first catch-up of each issue
+// after either release reads its log from the start, and an issue the workflow records only later
+// is read from the start at the boot after that.
 
 // checkStatesIssue is one issue the boot's catch-up of check states reads: its key and its cursor.
 type checkStatesIssue struct {
@@ -34,9 +36,9 @@ type checkStatesIssue struct {
 
 // catchUpCheckStates catches up the check states of every issue of the project that the workflow
 // records, is not done and does not linger, one after another, before the durable consumers start.
-// An issue in any phase is read: the workflow's handler holds the state of an issue in any phase
-// it records, and moves none (workflow's checkState). A done or lingering issue has no head left
-// to test.
+// The workflow's handler holds the state of an issue in any phase it records; a state event can
+// move only an issue in testing whose tester completed (workflow's checkState and redecideTesting).
+// A done or lingering issue has no head left to test.
 //
 // It follows the retry rule of every boot catch-up (readWithRetries): an issue Dispatch refuses
 // is read again for an error Dispatch may stop giving, then passed over, logged, with its cursor
@@ -98,22 +100,34 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 
 // catchUpIssueStates reads issue's event log after its cursor, applies every check.state_changed
 // event in it, and raises the cursor to the last sequence it read, or to just below the lowest
-// sequence of a state event whose fact failed to apply.
+// sequence of a state event it reads again at the next boot.
 //
 // It treats each event as the live Dispatch consumer does. An event of any other type is passed
 // over before it is decoded: the issue's other events are the live consumer's and the asks'
-// catch-up's. A state event the decoder refuses is logged and passed over for good, since the live
-// consumer terminates it as poison. A state event whose fact fails to apply — the handler's error,
-// or the database's — is logged, and the rest of the log is still applied, but the cursor stops
-// just below it, so the next boot reads it again, as the live consumer retries it until it
-// applies; that matters once an outage outlasts the notification stream's retention, when the
-// event log is the only place the event is still held. Only the boot's own end (ctx) stops it.
+// catch-up's. A state event with no readable identity is logged and passed over for good, since
+// the live consumer terminates it as poison and the decoder cannot tie its serial to the issue.
+// If the identity reads but the rest does not, the catch-up applies the same serial-only fact as
+// the live consumer: the serial counts toward the fence without changing any set or state. An
+// otherwise readable state event with a state word this release does not know
+// (intake.ErrUnknownCheckStateWord) leaves its serial unheld and stops the cursor just below it.
+// Each boot reads it again; once a release reads the word, it holds the state and serial and
+// decides the move again. If a fact fails to apply — the handler's error, or the database's —
+// the error is logged and the rest of the log is still applied. The cursor stops just below that
+// event, so the next boot reads it again, as the live consumer retries it until it applies.
+// That matters once an outage outlasts the notification stream's retention, when the event log
+// is the only place the event is still held. Only the boot's own end (ctx) stops it.
 func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, issue checkStatesIssue) error {
 	events, err := w.dispatch.EventsAfter(ctx, issue.key, issue.cursor)
 	if err != nil {
 		return fmt.Errorf("read the events of %s after %d: %w", issue.key, issue.cursor, err)
 	}
-	var read, failed int64
+	// again is the lowest sequence of a state event the next boot reads again, 0 for none.
+	var read, again int64
+	readAgain := func(seq int64) {
+		if again == 0 || seq < again {
+			again = seq
+		}
+	}
 	for _, event := range events {
 		var header struct {
 			Seq  int64  `json:"seq"`
@@ -127,6 +141,12 @@ func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, issue checkSta
 			continue
 		}
 		fact, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, issue.key, event)
+		if errors.Is(err, intake.ErrUnknownCheckStateWord) {
+			w.log.Warn("boot catch-up holds back a state event whose state this release does not know, and reads it again at the next boot",
+				"issue", issue.key, "seq", header.Seq, "error", err)
+			readAgain(header.Seq)
+			continue
+		}
 		if err != nil {
 			w.log.Warn("boot catch-up passed over a state event it could not read", "issue", issue.key, "seq", header.Seq, "error", err)
 			continue
@@ -139,14 +159,12 @@ func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, issue checkSta
 				return err
 			}
 			w.log.Error("boot catch-up failed to apply a state event, and reads it again at the next boot", "issue", issue.key, "seq", header.Seq, "error", err)
-			if failed == 0 || header.Seq < failed {
-				failed = header.Seq
-			}
+			readAgain(header.Seq)
 		}
 	}
 	through := read
-	if failed > 0 {
-		through = failed - 1
+	if again > 0 {
+		through = again - 1
 	}
 	if through <= issue.cursor {
 		return nil

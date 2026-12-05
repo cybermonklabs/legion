@@ -789,10 +789,11 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 // issues.phase and the task's place are two records of where the issue stands, and every later
 // write of the issue (workflow.Engine.WriteIssue) refuses a record in which they disagree. The task
 // runs at the step that runs as the phase, at its retro or at its merge, and waits at no act at
-// admitted. A run with no plan rows has only its phase. It, seedTransact and
-// versionNewsPluginContract are the three seams of the approved-version-news driver that its
-// negative control gives an older base a version of (scripts/e2e/approved-version-news.sh,
-// control_compat), so they live here, in a file the control does not copy.
+// admitted. A run with no plan rows has only its phase. It, seedTransact,
+// versionNewsPluginContract and versionNewsTesterPass are the four seams of the
+// approved-version-news driver that its negative control gives an older base a version of
+// (scripts/e2e/approved-version-news.sh, control_compat), so they live here, in a file the control
+// does not copy.
 func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
 	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -833,6 +834,17 @@ func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.
 // (api.DaemonAPIVersion()), where an older base declares it as a constant, so it is a seam of
 // that driver too (recordTaskAt says why it lives here).
 func versionNewsPluginContract() int { return api.DaemonAPIVersion() }
+
+// versionNewsTesterPass is the approved-version-news tester's completion of key's testing that
+// passes, naming the test record id at version. The completion names head and gives no verdict.
+// The store already holds a passing check state for head (testedAs), which moves the issue.
+// An older base's testing move reads the tester's verdict and no state, so this is a seam of
+// that driver too (recordTaskAt says why it lives here).
+func versionNewsTesterPass(t *testing.T, pool *store.Pool, key, head, id string, version int) api.HandoffCompleteRequest {
+	t.Helper()
+	testedAs(t, pool, key, head, true)
+	return api.HandoffCompleteRequest{Summary: "every check passes", Commit: head, HandoffID: id, HandoffVersion: version}
+}
 
 // requestApprovalWithVerification asks the person, as an architect's session does with
 // `dispatch request-approval --include-verification`, to approve the latest version of

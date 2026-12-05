@@ -200,6 +200,10 @@ type Config struct {
 	// reads nothing, so a record names no session and no model, which is the API-only daemon and
 	// every test that reads no agent.
 	StepAgent func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
+	// TestingLeavesCI is whether the testing move leaves out each check a CI job runs, the one
+	// whose state names its job's case (judgeStates' leaveCI). False reads every check, including
+	// those a CI job runs. The daemon wires it false (engineConfig).
+	TestingLeavesCI bool
 	// SlotRule is the slot rule this engine's transitions read (record.SlotRule): the slot mark
 	// each start of a phase worker carries (StartOrOwe). The zero value is the daemon's own rule
 	// (record.SlotRule.OrMain), which every engine a caller builds without one runs.
@@ -1157,22 +1161,19 @@ func (e *Engine) pastCompletion(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return nil, late, nil
 }
 
-// returnToOf is the phase of the earlier step a failed step's report names as the one its task
-// returns to (fact.ReturnTo) on w, the walk of issue's run as the caller read it, "" where it names
-// none, or the refusal of the step it names (returnStep). It is judged before anything is written,
-// so a refusal moves nothing and leaves the handoff record the report names unused
-// (record.PhaseRow.LastHandoff), and the agent reports again naming it. The workflow keeps the
-// refusal under the report's key (intake.ApplyFact): the same report again is answered
-// HANDOFF_ALREADY_RECORDED, and a report naming another step or none is a new key.
-func (e *Engine) returnToOf(issue record.Issue, w Walk, fact intake.HandoffComplete, reported phase.Phase) (phase.Phase, *intake.Refusal) {
+// returnToOf validates the step a tester or deployment role names on the walk the caller read.
+// The refusal leaves the handoff unused; a completion naming a different step has a new key.
+// A deployment role's fail uses the target at once; the testing move reads it again if the
+// check states fail the tester's step (namedReturn).
+func returnToOf(issue record.Issue, w Walk, fact intake.HandoffComplete, reported phase.Phase) (phase.Phase, *intake.Refusal) {
 	if fact.ReturnTo <= 0 {
 		return "", nil
 	}
-	target, why := returnStep(issue, w, reported, fact.ReturnTo)
-	if why == "" {
-		return target, nil
+	target, refusal := returnStep(issue, w, reported, fact.ReturnTo)
+	if refusal != nil {
+		return "", refused("RETURN_REFUSED", refusal.message()).Refusal
 	}
-	return "", refused("RETURN_REFUSED", why).Refusal
+	return target, nil
 }
 
 func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (intake.Result, error) {
@@ -1262,7 +1263,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		}
 		return intake.Result{Refusal: late}, nil
 	}
-	returnTo, refusal := e.returnToOf(*issue, w, fact, reported)
+	returnTo, refusal := returnToOf(*issue, w, fact, reported)
 	if refusal != nil {
 		return intake.Result{Refusal: refusal}, nil
 	}
@@ -1311,8 +1312,11 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// adds nothing to it; a round the completion itself leaves stuck - one it completed with no
 	// decision, or with an approval of other code - was not stuck before it, and is told.
 	found := e.reviewRound(*issue, row, pr)
-	row.Claim, row.HandoffCommit, row.Verdict, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Verdict, fact.Summary, e.now()
-	row.HandoffRecord, row.HandoffVersion = fact.HandoffRecord, fact.HandoffVersion
+	row.Claim, row.HandoffCommit, row.Summary, row.CompletedAt = fact.Claim, fact.Commit, fact.Summary, e.now()
+	row.HandoffRecord, row.HandoffVersion, row.StatesSerial, row.ReturnTo = fact.HandoffRecord, fact.HandoffVersion, fact.StatesSerial, fact.ReturnTo
+	if claim.IsDeploymentRole(fact.Role) {
+		row.Verdict = fact.Verdict
+	}
 	if current && e.technicalReviewReadOwed(*issue, row, pr) {
 		decision := reviewDecisionCopy(row.Decision)
 		decision.DeferredStuck = &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA,
@@ -1325,8 +1329,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// Two of the six movements are this one write (the rule in dispatchIssue): the handoff the
 	// role recorded, and the completion that reports it. Every refusal above returned before it,
 	// so a completion that changed nothing marks nothing, and the completions that move the issue
-	// no further than this row — a tester reporting neither verdict, an implementer whose pull
-	// request has not been recorded yet, a role reporting a phase the issue has already left —
+	// no further than this row — a tester whose move waits for check states, an implementer whose
+	// pull request has not been recorded yet, a role reporting a phase the issue has already left —
 	// are movements all the same, which is why the mark is here and not only in the transitions
 	// below.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
@@ -1337,36 +1341,36 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	switch issue.Phase {
 	case phase.Planning:
-		return intake.Result{}, e.transition(ctx, tx, *issue, TriggerPlannerCompleted, "", row, pr, "")
+		return intake.Result{}, e.transition(ctx, tx, *issue, TriggerPlannerCompleted, "", row, pr, moveWhy{})
 	case phase.Implementing:
 		if pr == nil {
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.implementationReady(ctx, tx, *issue, row, pr)
 	case phase.Testing:
-		if fact.Verdict == "fail" {
-			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerTesterFailed, returnTo, row, pr, "")
-		}
-		if fact.Verdict == "pass" {
-			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerTesterPassed, "", row, pr, "")
-		}
+		// The move reads no verdict: the check states Dispatch published at the
+		// tested head decide, once the daemon holds them through the serial its test record names.
+		// A fail they decide returns the work to the step the completion named (row.ReturnTo), or,
+		// where it named none, as every failed step that names none does: to the first
+		// implementation step before it in the walk's task (transition's returnOf), or to
+		// implementing for a run with no plan rows.
+		return intake.Result{}, e.decideTesting(ctx, tx, *issue, row, pr, true)
 	case phase.Reviewing:
 		_, err := e.settleRound(ctx, tx, *issue, row, pr, found, byCompletion)
 		return intake.Result{}, err
 	case phase.Step:
-		// A role the deployment defines reports pass or fail and writes no handoff record; its fail
-		// goes back to the step its returnTo names, or to the one its plan reads (returnOf).
+		// Deployment-defined steps move on their own report; only testing uses Dispatch check states.
 		switch fact.Verdict {
 		case "fail":
-			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerStepFailed, returnTo, row, pr, "")
+			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerStepFailed, returnTo, row, pr, moveWhy{})
 		case "pass":
-			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerStepPassed, "", row, pr, "")
+			return intake.Result{}, e.transition(ctx, tx, *issue, TriggerStepPassed, "", row, pr, moveWhy{})
 		}
 	case phase.Retro:
 		// The completion that ends the retro carries the rating its agent gave the plan, which
 		// planRatingRefusal above took on no other completion, and a plugin before the rating
 		// sends none, so its retro writes no rating.
-		if err := e.transition(ctx, tx, *issue, TriggerRetroCompleted, "", row, pr, ""); err != nil || fact.PlanRating == nil {
+		if err := e.transition(ctx, tx, *issue, TriggerRetroCompleted, "", row, pr, moveWhy{}); err != nil || fact.PlanRating == nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.rateRetro(ctx, tx, *issue, *fact.PlanRating)
@@ -1425,10 +1429,16 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
 // while another role works the issue's phase, or while the issue waits on a person: the architect
 // is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
-// and nothing is held, since the phase is not that role's. A later start of the role relaunches its
-// session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
-// tree holds its members where they stood, so neither tells anyone.
+// and nothing is held, since the phase is not that role's. The tester's phase can outlast its
+// work: once its completion named the head it tested, the issue waits in testing for the check
+// states there, which decide the move with nothing more of the tester. Its failure then holds
+// nothing either, and its worker-died's reason says the states decide (holdsNothingFor), so the
+// completion stands and the next state event moves the issue as it would have. A tester still at
+// its work, or whose completion named no head and so is owed again, holds the phase as any
+// working role does. A later start of the role relaunches its session (the outbox executor's
+// retry of a failed claim). An issue that left the workflow suspended its claims (a parked child)
+// or closed them (a child closed as done), and a lingering tree holds its members where they
+// stood, so neither tells anyone.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
@@ -1547,13 +1557,12 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	working := issue.WorkingPhase()
 	failure := noticeFailure(fact)
-	works, err := record.WorksAt(ctx, e.store, tx, *issue, working, fact.Role)
+	unheld, err := e.holdsNothingFor(ctx, tx, *issue, issue.WorkingPhase(), fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !works {
+	if unheld != "" {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
@@ -1561,7 +1570,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if err != nil {
 			return intake.Result{}, err
 		}
-		reason := joinReason(fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working), noStartOfItsOwn(fact))
+		reason := joinReason(unheld+"; nothing is held", noStartOfItsOwn(fact))
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: failure,
 			Reason: reason + owed})
 	}
@@ -1605,19 +1614,42 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
 }
 
+// holdsNothingFor is why the failure of role's claim holds nothing of issue's phase (claimFailed),
+// as the words a worker-died's reason opens with, and "" where the failure holds the phase. Two
+// roles' failures hold nothing: a role that works no running step at working (record.WorksAt),
+// and the tester whose completion the check states alone now decide
+// (completedTestAt). A hold of the second would stop the states deciding the move, since a state
+// event moves nothing out of held (checkState), and the hold's retry would clear the completion
+// (restart), so testing would be done again where the states it waited for would have decided.
+func (e *Engine) holdsNothingFor(ctx context.Context, tx pgx.Tx, issue record.Issue, working phase.Phase, role claim.Role) (string, error) {
+	works, err := record.WorksAt(ctx, e.store, tx, issue, working, role)
+	if err != nil {
+		return "", err
+	}
+	if !works {
+		return fmt.Sprintf("the %s does not work %s's phase %s", role, issue.Key, working), nil
+	}
+	head, err := completedTestAt(ctx, tx, e.store, issue, role)
+	if err != nil || head == "" {
+		return "", err
+	}
+	return fmt.Sprintf("the tester completed %s's testing at %s, and the check states there decide its move", issue.Key, head), nil
+}
+
 // noStartOfItsOwn is the clause a worker-died notice of a claim that failed on OpenAI's
 // cyber-policy refusal (supervise.CauseCyberPolicy) says in place of a start of the daemon's own
-// that will not come, and "" for a fact of any other cause: a child's own architect's and a role's
-// outside its issue's phase (claimFailed), and the checking role's of a production check
-// (checkRoleFailedReason). It is the one place that cause is read for a notice. No start of the
-// daemon's own launches such a claim's agent again (supervise.ErrHeldForCyberPolicy), and the
-// clause says that and no more: it names neither the cause's mechanics nor who brings the agent
-// back, since the notice goes to an agent, which acts on a failure the same way whatever failed
-// it. The operator's command lives in the operator's surfaces (supervise.RetryCommand). Two
-// notices carry no clause, since neither promises a start: the held phase's, whose retry the
-// architect decides and which starts the agent in a new session (supervise's freshSession), and the
-// tree architect's, which the controller answers by restarting the tree, whose promotion starts
-// the architect's agent in a new session (StartPromotedArchitect).
+// that will not come, and "" for a fact of any other cause: a child's own architect's, a role's
+// whose failure holds nothing of its issue's phase (claimFailed's holdsNothingFor), and the
+// checking role's of a production check (checkRoleFailedReason). It is the one place that cause
+// is read for a notice. No start of the daemon's own launches such a claim's agent again
+// (supervise.ErrHeldForCyberPolicy), and the clause says that and no more: it names neither the
+// cause's mechanics nor who brings the agent back, since the notice goes to an agent, which acts
+// on a failure the same way whatever failed it. The operator's command lives in the operator's
+// surfaces (supervise.RetryCommand). Two notices carry no clause, since neither promises a start:
+// the held phase's, whose retry the architect decides and which starts the agent in a new session
+// (supervise's freshSession), and the tree architect's, which the controller answers by
+// restarting the tree, whose promotion starts the architect's agent in a new session
+// (StartPromotedArchitect).
 func noStartOfItsOwn(fact intake.ClaimFailed) string {
 	if fact.Cause != supervise.CauseCyberPolicy {
 		return ""
@@ -1687,11 +1719,12 @@ func joinReason(reason, clause string) string {
 // them the notice would say nothing of why the claim failed. A held phase's fact that names no
 // cause does not name `died` either, so its reason names no death.
 //
-// A role that does not work the issue's phase keeps a reason of its own, the daemon's words alone,
-// since what its failure means for that issue is more than this says. A checking role of a closed
-// issue writes this after the look and the role it names (claimFailed), with failureCarried false
-// since that notice carries no failure record, and where this says nothing, a sentence of the
-// daemon's own; then the cause and the look that retries the claim.
+// A role whose failure holds nothing of the issue's phase keeps a reason of its own, the daemon's
+// words alone (holdsNothingFor), since what its failure means for that issue is more than this
+// says. A checking role of a closed issue writes this after the look and the role it names
+// (claimFailed), with failureCarried false since that notice carries no failure record, and where
+// this says nothing, a sentence of the daemon's own; then the cause and the look that retries the
+// claim.
 func deathReason(fact intake.ClaimFailed, failureCarried bool) string {
 	said := make([]string, 0, 2)
 	if !failureCarried && fact.Reason != "" {
@@ -2903,7 +2936,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if fact.PhaseEntry != 0 && fact.PhaseEntry < row.Entry {
 		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry)}, nil
 	}
-	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerBackward, fact.To, row, pr, fact.Reason)
+	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerBackward, fact.To, row, pr, moveWhy{Reason: fact.Reason})
 }
 
 // staleBackwardMove is the 409 BACKWARD_REFUSED refusal of requester's move of issue back from p,
@@ -3227,7 +3260,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 			return intake.Result{}, err
 		}
 	}
-	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerSignOff, "", report, pr, "")
+	return intake.Result{}, e.transition(ctx, tx, *issue, TriggerSignOff, "", report, pr, moveWhy{})
 }
 
 // acceptedRoleOn is the role of the step the owner's acceptance of issue accepts on w, the walk of
@@ -3319,7 +3352,22 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return refusal.Refusal, nil
 }
 
-func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, pr *record.PullRequest, reason string) error {
+// moveWhy carries the testing move (on TriggerTesterFailed) or the words of any other move.
+// The task, status and notice all read the same value.
+type moveWhy struct {
+	Reason  string
+	Testing *testingMove
+}
+
+func (why moveWhy) reason() string {
+	if why.Testing != nil {
+		return why.Testing.sentence()
+	}
+	return why.Reason
+}
+
+func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, pr *record.PullRequest, why moveWhy) error {
+	reason := why.reason()
 	// The row comes from the table of the issue's walk: the line of its plan's task, or today's
 	// line for a run with no plan rows (Walk).
 	w, err := e.walk(ctx, tx, issue)
@@ -3346,6 +3394,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if stops {
 		return e.stopUnreturned(ctx, tx, issue, w, endOfTransition(w, trigger, record.StandsAt(issue), "", handoff))
+	}
+	// The testing move's line is written once its row is chosen, from the move its notice is
+	// written from, before a hold of the parent's children or of its retro takes the start's
+	// place, so a held move logs it too: the move back's head and failing checks from why.Testing,
+	// and the move on's head the tester's handoff commit, which the reviewer's task names.
+	switch trigger {
+	case TriggerTesterFailed:
+		e.logTestingMove(ctx, issue.Key, string(row.To), why.Testing.Head, why.Testing)
+	case TriggerTesterPassed:
+		e.logTestingMove(ctx, issue.Key, string(row.To), handoff.HandoffCommit, nil)
 	}
 	// Two counters move here, and they count different things. Every move back to an earlier phase
 	// counts the task a pass: the tester's fail, a review's request for changes and a worker's
@@ -3402,7 +3460,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// would have, a tester's pass as passed and a fail as failed, since the parent's wait in
 	// awaiting_children is what follows the step, not how it ended (holdForChildren).
 	if len(open) > 0 {
-		return e.holdForChildren(ctx, tx, issue, w, trigger, row.To, handoff, pr, reason, open, ended)
+		return e.holdForChildren(ctx, tx, issue, w, trigger, row.To, handoff, pr, why, open, ended)
 	}
 	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
 	// pass or by a move back out of merging, and while any of the three holds on its acceptance
@@ -3414,7 +3472,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, issue, w, trigger, row.To, handoff, pr, reason, held, ended)
+		return e.holdBeforeRetro(ctx, tx, issue, w, trigger, row.To, handoff, pr, why, held, ended)
 	}
 	from, err := e.arrive(ctx, tx, &issue, &w, trigger, row.To, PhaseStatus(row.To), nil, handoff, pr, reason)
 	if err != nil {
@@ -3483,7 +3541,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, row.To, handoff, reason, ended)); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, row.To, handoff, why, ended)); err != nil {
 		return err
 	}
 	// The merge forward follows the move (mergeForwardOnEntry): a move into implementing drops
@@ -3614,14 +3672,14 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
 // again, and the move into merging asks the merger.
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, to phase.Phase,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role) error {
-	from, err := e.arrive(ctx, tx, &issue, &w, trigger, to, PhaseStatus(phase.Held), &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
+	handoff record.PhaseRow, pr *record.PullRequest, why moveWhy, held acceptanceHold, ended claim.Role) error {
+	from, err := e.arrive(ctx, tx, &issue, &w, trigger, to, PhaseStatus(phase.Held), &record.Hold{Reason: record.HoldForChildren}, handoff, pr, why.reason())
 	if err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
 		"task", w.Task, "hold", held.code, "holding", held.names)
-	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, reason, ended)); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, why, ended)); err != nil {
 		return err
 	}
 	return e.tellRetroHeld(ctx, tx, issue, w, held, trigger)
@@ -3670,24 +3728,31 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // kind the architect's prompt routes on, and says in its reason what happened and who asked: the
 // phase it moved the issue to, the role that moved it and the words that role gave. The handoff
 // row a move writes is empty, so without that reason the architect reads a completion with no
-// summary and no verdict and cannot tell it from a worker that finished its phase.
+// summary and cannot tell it from a worker that finished its phase. The tester's move back is the
+// testing move's own notice (why.Testing, decideTesting): its reason and fields name the head
+// and each check that does not pass there.
 //
-// ended is the role whose step the move ends, read on the issue before the move
-// (record.Issue.WorkerAt).
-func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, reason string, ended claim.Role) record.Notice {
+// ended is the role whose step the move ends (record.Issue.WorkerAt), read before the move.
+func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, handoff record.PhaseRow, why moveWhy, ended claim.Role) record.Notice {
 	switch trigger {
 	case TriggerGateOpened:
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			return record.Notice{}
 		}
-		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
+		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary}
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
-			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
+			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, why.reason())}
+	case TriggerTesterFailed:
+		return why.Testing.notice(handoff)
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}
 	}
-	return record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
+	notice := record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary}
+	if from == phase.Step {
+		notice.StepVerdict = handoff.Verdict
+	}
+	return notice
 }
 
 // StartFirstPhase starts the first phase of one issue the waiting line has just given a slot to.
@@ -3786,7 +3851,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			return err
 		}
 	}
-	return e.transition(ctx, tx, issue, TriggerGateOpened, "", record.PhaseRow{}, nil, "")
+	return e.transition(ctx, tx, issue, TriggerGateOpened, "", record.PhaseRow{}, nil, moveWhy{})
 }
 
 // everyClaim enqueues op for every claim of issue but except, the claims whose work goes on after

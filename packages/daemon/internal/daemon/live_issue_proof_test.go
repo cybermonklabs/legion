@@ -355,9 +355,9 @@ func (c *liveSession) handoff(word string) string {
 // refusal the daemon answered. Every record the board seeds is version 1 of its own id, so each
 // completion that names one names version 1 and a record of its own, and no two are the same one;
 // a completion with handoffID "" names no record and no version.
-func (c *liveSession) complete(summary, commit, verdict, handoffID string) (int, api.Failure) {
+func (c *liveSession) complete(summary, commit, handoffID string) (int, api.Failure) {
 	c.p.t.Helper()
-	req := api.HandoffCompleteRequest{Summary: summary, Commit: commit, Verdict: verdict, HandoffID: handoffID}
+	req := api.HandoffCompleteRequest{Summary: summary, Commit: commit, HandoffID: handoffID}
 	if handoffID != "" {
 		req.HandoffVersion = 1
 	}

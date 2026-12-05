@@ -8,6 +8,7 @@ Quote the answer verbatim to the architect first.
 
 - `HANDOFF_STALE_ENTRY`: end the turn without completing; the daemon sends the new entry's task by itself.
   Do what it asks at the head it names, with a handoff of its own.
+  A commit you pushed that already does that work stands: name it in the new handoff, and push no new commit for it.
 
 - `HANDOFF_HEAD_MERGED_FORWARD`: `skill://legion-worker/references/conflicts-and-rewrites.md#the-daemons-ask`.
 

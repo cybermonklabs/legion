@@ -9,9 +9,9 @@
 # through the `legion` MCP tool's handoff_complete naming the Dispatch handoff record it wrote with
 # `dispatch handoff-write` under that session, beside its pushed code commit, which carries no
 # `.legion/` path, and, once its pane is killed, comes back with `--resume` into the same Claude
-# Code session, its transcript's earlier turns intact and in its context. The run then sends the
-# issue back from testing once (claude-implementer-second-step): the Oh My Pi tester's verdict fail
-# names one correction and returns the issue to implementing for a second implementer step, which
+# Code session, its transcript's earlier turns intact and in its context. The run needs a Dispatch
+# that publishes check.state_changed. The Oh My Pi tester records a failing before_merge result
+# at the tested head. That check state sends the issue back for a second implementer step, which
 # starts with the Claude Code implementer live in its relaunched pane, so the daemon reads its calls
 # at that step's start (it read none at the first step's, which began before the claim launched);
 # the implementer ends that step by pushing the correction to the same pull request and completing
@@ -1003,15 +1003,13 @@ background_pair_started() {
 # daemon as agent_start…agent_end like any other. A claim working on a pending delivery is the
 # daemon's own task and is not one.
 unprompted_turn() { implementer_claim | jq -e '.state == "working" and .pending == null' >/dev/null; }
-# phase_task_reached OFFSET: past OFFSET bytes the transcript holds the daemon's task of an
-# implementing step, the user entry that opens with `Working copy: ` and names
-# `Phase: implementing.`: the task that starts the implementer's second step, which the run's
-# instructions.md has it answer with one line and no tool.
+# phase_task_reached OFFSET HEAD CHECK reads the delivered second implementer task from the
+# transcript and holds it to the failed check and its tested head.
 phase_task_reached() {
-  transcript_since "$1" | jq -R -s -e '
+  transcript_since "$1" | jq -R -s -e --arg failure "these checks do not pass at $2: $3: no (fail)" '
     any(split("\n")[] | fromjson? | objects | select(.type == "user") | .message.content
       | if type == "string" then . else [.[]? | select(.type == "text") | .text] | join("\n") end;
-      startswith("Working copy: ") and contains("Phase: implementing."))' >/dev/null
+      startswith("Working copy: ") and contains("Phase: implementing.") and contains($failure))' >/dev/null
 }
 # implementer_at_rest: the implementer's claim is idle and holds no task, so the turn the daemon's
 # last task started has ended: a claim holds its task (`pending` in `legion claims list`) until that
@@ -1313,6 +1311,18 @@ pass
 
 begin admission
 issue=$(new_issue "Claude Code implementer proof")
+check=smoke-correction
+check_writer="$work/check-writer"
+mkdir -p "$check_writer/home"
+timeout 60 env -i PATH="$realbin:$rig_path" HOME="$check_writer/home" TMPDIR="$check_writer" \
+  XDG_CONFIG_HOME="$check_writer/config" XDG_STATE_HOME="$check_writer/state" XDG_CACHE_HOME="$check_writer/cache" \
+  ENVOY_CONFIG_FILE="$check_writer/envoy.json" DISPATCH_STATE_DIR="$check_writer/dispatch-state" DISPATCH_HOST=omp \
+  DISPATCH_SESSION_ID="ses_check_writer_$ptoken" DISPATCH_URL="$dispatch_base" DISPATCH_TOKEN_FILE="$work/dispatch-token" \
+  bun "$root/packages/envoy-client/bin/dispatch.ts" artifact --issue "$issue" --name verification.md --content-file - <<EOF
+:::check{#$check when="before_merge" surface="cli" run="Read the last line of the smoke file at the pull request head."}
+The smoke file ends with the correction this proof requests.
+:::
+EOF
 write_claude_route
 set_status "$issue" todo
 until_true 180 "$issue to be admitted" sh -c \
@@ -1467,18 +1477,18 @@ pass
 # only on one read of its agent's calls at its start and one at its end, and the daemon reads at a
 # step's start only an agent whose launch is live then (keepStartTotals,
 # packages/daemon/internal/workflow/step_models.go): the implementer's first step started before
-# its claim launched, so it has no start read. A tester's verdict fail sends the issue back from
-# testing for another step of the same implementer, as the Go live proof gets its steps
-# (serveStandins, packages/daemon/internal/daemon/step_models_live_test.go), and here that step
-# starts with the implementer's Claude Code live in its relaunched pane. The Oh My Pi tester the
-# daemon started at the implementer's handoff is waited for here, where the run first instructs it.
-# Its fail names the one correction the spec permits, a line appended to the pull request's one
-# file (smoke_spec, lib/workflow.sh), and is no review round: the round stays 0.
+# its claim launched, so it has no start read. The failed before_merge check at the tested head
+# sends the issue back for another implementer step. The new step starts with Claude Code live in
+# its relaunched pane. The check's result names the one correction the spec permits, a line
+# appended to the pull request's one file (smoke_spec, lib/workflow.sh). It is not a review round.
 begin claude-implementer-second-step
 wait_for_worker "$issue" tester
 pr_number=$(timeout 60 gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq '.[0].number // empty') ||
   fail "could not list the open pull requests on $repo branch legion/$issue"
 [ -n "$pr_number" ] || fail "$repo has no pull request open on legion/$issue for the tester to fail"
+tested_head=$(timeout 60 gh api "repos/$repo/pulls/$pr_number" --jq .head.sha) ||
+  fail "could not read the tested head of $repo#$pr_number"
+[[ $tested_head =~ ^[0-9a-f]{40}$ ]] || fail "$repo#$pr_number reports no full tested head"
 smoke_file=$(timeout 60 gh api --paginate "repos/$repo/pulls/$pr_number/files" --jq '.[].filename') ||
   fail "could not list the files $repo#$pr_number changes"
 if [ -z "$smoke_file" ] || [ "$(wc -l <<<"$smoke_file")" != 1 ]; then
@@ -1486,16 +1496,21 @@ if [ -z "$smoke_file" ] || [ "$(wc -l <<<"$smoke_file")" != 1 ]; then
 fi
 correction="claude-proof-correction-$ptoken-$RANDOM$RANDOM"
 task_offset=$(stat -c %s "$transcript")
-send_agent "$issue" tester "Claude backend proof test operation: inspect the implementer's one-file change to $smoke_file on pull request #$pr_number, then fail it with one correction. Record the required test handoff with verdict fail, naming as its one correction: append the line \`$correction\` to the end of $smoke_file, below the lines already there, and change nothing else. The spec permits one more line in that file, so this correction is in scope. Then call the legion tool's handoff_complete with verdict fail and no return_to. Change no file yourself, and do not start another role."
+observed=$(single_quoted "$smoke_file needs the final line $correction. Append it below the existing lines and change nothing else.")
+test_run=$(single_quoted "Read the last line of $smoke_file at $tested_head on $repo#$pr_number.")
+send_agent "$issue" tester "Inspect the last line of $smoke_file at $tested_head on pull request #$pr_number. Record the failed before_merge check with: dispatch result --issue $issue --check $check --role tester --verdict fail --commit $tested_head --surface cli --run $test_run --observed $observed --negative-control 'A different final line does not pass.' Then write the test handoff with head $tested_head. Include the one correction in its note. Call handoff_complete with a summary and no verdict or returnTo. Change no file and start no other role."
 wait_for_phase "$issue" implementing 1200
 assert_handoff_record "$issue" tester testing 0
+[ "$(role_handoff "$issue" tester)" = "$tested_head" ] ||
+  fail "$issue's tester handoff does not name the tested head $tested_head"
 verdict=$(db_value "select verdict from phases where issue = '$issue' and role = 'tester'")
-[ "$verdict" = fail ] || fail "the tester's completion moved $issue back to implementing with the verdict '$verdict', want fail"
+[ -z "$verdict" ] || fail "$issue's tester row holds the verdict '$verdict', want none"
 until_true 120 "the daemon's read of the implementer's calls at its second step's start, its Claude Code live" implementer_start_read
 start_read=$(implementer_start_read)
 # The step's task reaches the implementer, which answers it with one line and no tool
 # (instructions.md); the correction is sent once that turn has ended.
-until_true 120 "the second step's task to reach the implementer's Claude Code session" phase_task_reached "$task_offset"
+until_true 120 "the second step's task naming $check and $tested_head to reach the implementer's Claude Code session" \
+  phase_task_reached "$task_offset" "$tested_head" "$check"
 until_true 300 "the implementer's answer to that task to end" implementer_at_rest
 # The completion ends the step, and the daemon reads the implementer's calls then (the end read).
 # Claude Code answers the tool's result with one more response, and step-models-check.sh refuses a
@@ -1522,7 +1537,7 @@ last_line=$(timeout 60 gh api "repos/$repo/contents/$smoke_file?ref=$tip" --jq .
 [ "$last_line" = "$correction" ] ||
   fail "$smoke_file at $tip, the tip of $repo branch legion/$issue, ends with the line '$last_line', want the tester's correction $correction"
 until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
-note "the tester's verdict $verdict sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
+note "the failed check $check at $tested_head sent $issue back to implementing at review round 0; the daemon's start read of the implementer's second step: $start_read; the implementer pushed the correction to $repo#$pr_number as $second_commit, the tip of legion/$issue, whose $smoke_file now ends with $correction"
 pass
 
 begin every-launch-endpoint-checked

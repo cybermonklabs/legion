@@ -314,21 +314,21 @@ close_run_pull_requests() {
 
 # ---- the handoffs the daemon accepted -------------------------------------------------------------
 
-# The record keeps a phases row for each step a role runs of an issue's plan, and one for the
-# implementer's retro, and one row for each role of an issue with no plan rows: what the role's
-# `handoff_complete` reported at the completion the daemon accepted — for a file-backed phase
-# (planning, implementing, testing, reviewing) the Dispatch handoff record the role wrote with
-# `dispatch handoff-write` under its own session, its id and version, which the daemon read back
-# from Dispatch and held to the claim's session, and the head that record's body names, which the
-# `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`,
-# for the implementer's implementing round and which a planner's, a tester's or a reviewer's record
-# naming none leaves out; for retro and the merger the commit the workspace stands on — emptied
-# when that row's step runs again (for an issue with no plan rows, when the role's next phase
-# starts on its one row), and, on the implementer's one row of an issue with no plan rows, the
-# review rounds that requested changes (an issue with plan rows counts them on its task). The
-# issue moves out of every phase but merging on that phase's completion, and out of merging on the
-# daemon's read of the merged pull request, so a checker reads the row right after the transition
-# it follows, before the row is emptied again.
+# The record keeps a phases row for each step a role runs of an issue's plan, one for the
+# implementer's retro, and one for each role of an issue with no plan rows. It holds what the
+# role's accepted `handoff_complete` reported: for a file-backed phase (planning, implementing,
+# testing, reviewing), the id and version of the Dispatch handoff record the daemon read back and
+# held to the claim's session, and the head the record names. In implementing the `legion` tool
+# holds that head to the workspace commit pushed to `legion/<issue>@origin`. In testing the
+# tested head is required (TESTED_HEAD_REQUIRED); a planner's or reviewer's record naming no head
+# leaves it out, as does a tester's after the issue has left testing. Retro and the merger report
+# the workspace commit. The next run of a step (or the role's next phase on a planless issue)
+# empties the row's handoff fields. The implementer's planless row also counts review rounds that
+# requested changes; an issue with plan rows counts them on its task. The issue moves out of
+# testing on the check states at the tested head once the tester has completed, and out of
+# merging on the daemon's read of the merged pull request. A checker reads the row right after
+# the transition it follows, before the row is emptied again. A production check's look is not a
+# phase and writes no handoff; read its verdict and summary from the daemon state's `check` below.
 
 # role_handoff ISSUE ROLE [PHASE...] prints the commit ROLE's `handoff_complete` reported at the
 # completion the daemon accepted (the head a file-backed role's record names, the commit retro and

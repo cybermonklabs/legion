@@ -88,6 +88,8 @@ type roleForReader struct {
 // (record.NoticeStartsAtParent, for a notice).
 // Engine.tellConfirmedConflict sends an informational notice to the architect at admitted
 // if the issue has an open pull request. It starts no worker.
+// Engine.claimFailed handles architects before calling Engine.holdsNothingFor. At admitted that
+// helper reads the architect as the phase's role, so a non-architect's failure holds nothing.
 //
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.

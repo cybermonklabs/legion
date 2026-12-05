@@ -81,20 +81,29 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
 	ctx := context.Background()
+	// The tester's pass is decided by the check state at the head it tested, and a check state
+	// names its head as a full commit id, so the pull request stands at one.
+	head := fullCommitOf("sha-1")
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := runner.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
+			Number: 86, Branch: "legion/" + key, HeadSHA: head, HeadUpdatedAt: time.Now(), Failing: []string{},
+			CheckRuns: []record.AttemptRun{}, Base: "main"}); err != nil {
+			return err
+		}
 		return runner.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "tester-claim", Entry: 1})
 	}); err != nil {
 		t.Fatalf("record the tester's phase: %v", err)
 	}
 	publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester)))
-	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
+	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: head,
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
 		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
+	testedAs(t, pool, key, head, true, engine)
 	applyFact(t, pool, "api", "tester-passed", intake.HandoffComplete{Issue: key, Generation: 1, Role: claim.RoleTester,
-		Claim: "tester-claim", Commit: read.HeadSHA, Verdict: "pass", Summary: "tested", HandoffRecord: "test-1", HandoffVersion: 1}, engine)
+		Claim: "tester-claim", Commit: read.HeadSHA, Summary: "tested", HandoffRecord: "test-1", HandoffVersion: 1}, engine)
 	if issue, _, err := issueRecord(ctx, pool, runner.records, key); err != nil || issue == nil || issue.Phase != phase.Reviewing {
 		t.Fatalf("issue after the tester's pass: %+v, %v; want reviewing", issue, err)
 	}

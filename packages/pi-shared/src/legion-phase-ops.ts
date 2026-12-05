@@ -65,8 +65,8 @@ export function isPhaseOp(op: string): op is PhaseOp {
   return (PHASE_OPS as readonly string[]).includes(op);
 }
 
-function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
-  return args["check_opened_at"] !== undefined;
+function namesCheck(args: Readonly<{ check_opened_at?: string | undefined }>): boolean {
+  return args.check_opened_at !== undefined;
 }
 
 /** A string field `op` requires: present, and not blank. The value is passed on as it was sent. */
@@ -365,8 +365,8 @@ export const PHASE_OP_SENTENCES = {
  */
 export const STALE_ENTRY_INSTRUCTION =
   "End this turn without completing. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself. " +
-  "That task is work of its own: do what it asks at the head it names and complete it with a handoff of its own, never this completion's " +
-  "record, commit or verdict";
+  "That task is work of its own: do what it asks at the head it names and complete it with a new handoff record, never this completion's " +
+  "record. A commit you pushed that already does the new task's work stands: the new handoff names it, and you push no new commit for it";
 
 /**
  * The `legion` tool's description on every host, one template: what the tool is, then `before`,
@@ -388,21 +388,20 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the issue's current phase, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester alone on a phase completion (the daemon refuses a verdict from " +
-    "any other role there) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
-    "yet, or carries it with a requirement only the deploy can show still unobserved and a look still to follow; on the check's last look, only for an issue with no such requirement). " +
-    "A tester's fail may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
-    "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +
-    "fail names it (RETURN_TO_NEEDS_FAIL), a place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
-    "(RETURN_REFUSED). " +
+    "architect). Use `verdict` only on a production check report: pass, pending, or fail. A step completion carries no verdict. " +
+    "Dispatch's check states at the tested commit decide the testing move, so the tester's `test` handoff must name the tested head (TESTED_HEAD_REQUIRED). " +
+    "A tester may name `return_to`, the position of an earlier step of the task, starting at 1. " +
+    "The daemon uses it only if the checks fail. Without it, the task returns to the first implementation step before testing. " +
+    "The daemon refuses a position below 1 (INVALID_RETURN_TO) or a step the task cannot return to (RETURN_REFUSED). " +
     "A planning, implementing, testing or reviewing phase ends with a handoff record on the " +
     "Dispatch issue: write it with `dispatch handoff-write --issue <issue> --phase <plan|implement|test|review> --body-file <file>` before " +
     "calling. This call reads from Dispatch the newest record of the phase your role works or, once the issue has moved on, of the phase it left, " +
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
     "workspace stands on, `@-`, pushed to `legion/<issue>@origin`, so push the branch first; retro, the merger's completion and a phase you left with no record, or with an implement record naming no head, report the commit the workspace stands on. It " +
-    "refuses, posting nothing, a phase you work with no record, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
-    "implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
+    "refuses, posting nothing, a phase you work with no record or a Dispatch that does not answer. " +
+    "In implementing it refuses an implement record naming no head, an implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`. " +
+    "While the issue stands in testing it refuses a `test` record naming no head (TESTED_HEAD_REQUIRED). Each refusal names the remedy. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -486,10 +485,11 @@ export interface PhaseOpRuntime {
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed, or its
-   * record's head is not that pushed commit. */
+   * that left phase has none or the implementer's left record names no head. Throws naming the
+   * remedy when the phase the role works has no handoff record or Dispatch does not answer.
+   * In implementing it throws if the implementer's record names no head or its workspace's
+   * commit is not pushed or does not match the record. In testing it throws if the tester's
+   * `test` record names no head (TESTED_HEAD_REQUIRED). */
   readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
@@ -596,12 +596,12 @@ export async function readBuild(runtime: {
  * `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named first,
  * then a root architect's completion,
  * then each problem with the operation's own fields, a lone plan rating or reason, an invalid
- * verdict, a phase call's pending, wake_at or look_id without check_opened_at, a named
- * report's return_to, the issue a completion or move names, or a refused handoff report.
+ * verdict, the issue a completion or move names, a phase completion's look_id, verdict or wake_at,
+ * a non-tester's return_to, a named report's return_to, or a refused handoff report.
  * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
  * it goes straight to the daemon with no record or commit lookup, with the look_id it gives or
  * none. Without it, the tool reads the issue's phase: on a `done` issue, a completion carrying a
- * plan rating and no verdict is posted as the report of the retro Legion runs after the close with
+ * plan rating is posted as the report of the retro Legion runs after the close with
  * no handoff or commit lookup (the daemon decides from the claim's own assignment whether it
  * serves that retro); every other call without check_opened_at follows the step completion path
  * and reads the issue's phase to find its handoff, never to decide the call's meaning. The daemon
@@ -651,24 +651,20 @@ export async function executePhaseOp(
           `handoff_complete reports this session's own issue ${claim.issue}; leave issue out, or name ${claim.issue}, not ${named}`
         );
       }
-      // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED)
-      // before it refuses a return_to without the verdict fail, a pending verdict or a wake
-      // (answerCompletion in the daemon's internal/api/handoff.go). So this refuses it before each
-      // of those here too, the return_to just below and completeHandoff's pending verdict and wake,
-      // and a call that gives a look id beside any of them is told of its look id, as the daemon
-      // would tell it, without the round trip. Three checks of the tool's still come before it: the
-      // form of each field (PhaseOpArguments, a return_to below 1 among them), a root architect's
-      // completion, and the issue above, which is never sent.
+      // A phase completion gives no look id. Refuse it before other phase fields, as the daemon does.
       if (!namesCheck(args) && args.look_id !== undefined) {
         throw new Error(
           `handoff_complete's look_id reports a production check. ${LOOK_REPORT_RULE} A step's completion gives no look id.`
         );
       }
-      // Only a step that failed names the step its task returns to, and the daemon refuses one on
-      // any other completion (RETURN_TO_NEEDS_FAIL), so it is refused here in the same words.
-      if (args.return_to !== undefined && args.verdict !== "fail") {
+      if (!namesCheck(args) && args.verdict !== undefined) {
         throw new Error(
-          "handoff_complete names return_to without the verdict fail: only the completion of a step that failed, with the verdict fail, names the step its task returns to; send it again without return_to"
+          `VERDICT_NOT_TAKEN: A step's completion carries no verdict. For a production check report: ${LOOK_REPORT_RULE}`
+        );
+      }
+      if (!namesCheck(args) && args.return_to !== undefined && claim.role !== "tester") {
+        throw new Error(
+          "RETURN_TO_NEEDS_FAIL: Only a tester's phase completion can name return_to."
         );
       }
       // The rating of the plan is built here, where the call was parsed: `PhaseOpArguments`' pair
@@ -951,11 +947,6 @@ async function completeHandoff(
       ...rating,
     });
   }
-  if (args.verdict === "pending") {
-    throw new Error(
-      `handoff_complete's pending verdict reports a production check. ${LOOK_REPORT_RULE} To complete a step, send pass or fail.`
-    );
-  }
   // The daemon refuses a phase completion that carries a wake (CHECK_WAKE_UNEXPECTED); this says
   // so without the round trip.
   if (args.wake_at !== undefined) {
@@ -964,11 +955,16 @@ async function completeHandoff(
     );
   }
   const record = await recordFrom(daemon, claim.issue);
-  // A completion on a done issue carrying a rating of the plan and no verdict is the report of the
+  // A completion on a done issue carrying a rating of the plan is the report of the
   // retro Legion runs after the close: a retro after a close writes no handoff and pushes nothing,
   // so no record or commit is looked up, and the daemon decides from the claim's own assignment
   // whether it serves that retro.
-  if (record.phase === "done" && rating !== undefined && args.verdict === undefined) {
+  if (record.phase === "done" && rating !== undefined) {
+    if (args.return_to !== undefined) {
+      throw new Error(
+        "RETURN_TO_NEEDS_FAIL: A report after the issue closes names no return step."
+      );
+    }
     return daemon.handoffComplete({
       grantId: await mintClaimGrant(daemon, claim),
       summary: args.summary,
@@ -982,7 +978,7 @@ async function completeHandoff(
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),
     summary: args.summary,
-    verdict: args.verdict ?? "",
+    verdict: "",
     ...report,
     ...rating,
     ...(args.return_to === undefined ? {} : { returnTo: args.return_to }),

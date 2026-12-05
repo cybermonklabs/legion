@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -210,5 +211,66 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 		return records.SetCheckStatesSeq(ctx, tx, issue.Key, -1)
 	}); err == nil {
 		t.Fatal("SetCheckStatesSeq took -1, want a negative sequence refused")
+	}
+}
+
+// The fence of a tester's handoff at serial S passes only where the daemon holds every state event
+// of the issue from the lowest serial it holds through S: with 3, 4 and 6 held, the fence of 4
+// passes and the fence of 6 waits for 5. A serial below the lowest held is an event published
+// before the daemon held any, so its fence passes, and a fence of 0 is a handoff that carries no
+// serial, which passes at once. A daemon that holds no serial of the issue waits for any fence
+// above 0, and another issue's serials count for nothing. A serial is held once however often it
+// is put, and a serial below 1 is refused.
+func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	hold := func(issue string, serials ...int64) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			for _, serial := range serials {
+				must(t, records.PutCheckStateSerial(ctx, tx, issue, serial))
+			}
+		})
+	}
+	reached := func(issue string, serial int64) bool {
+		t.Helper()
+		var passes bool
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			passes, err = records.StatesFenceReached(ctx, tx, issue, serial)
+			must(t, err)
+		})
+		return passes
+	}
+
+	hold("ACME-2", 1, 2, 3, 4, 5, 6, 7)
+	if !reached("ACME-1", 0) || reached("ACME-1", 1) {
+		t.Fatal("with no serial of ACME-1 held, the fence of 0 must pass and the fence of 1 must wait, whatever ACME-2 holds")
+	}
+	hold("ACME-1", 3, 4, 6, 4)
+	for _, tc := range []struct {
+		serial int64
+		passes bool
+	}{{0, true}, {2, true}, {3, true}, {4, true}, {5, false}, {6, false}, {7, false}} {
+		if got := reached("ACME-1", tc.serial); got != tc.passes {
+			t.Errorf("with 3, 4 and 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
+		}
+	}
+	hold("ACME-1", 5)
+	for _, tc := range []struct {
+		serial int64
+		passes bool
+	}{{5, true}, {6, true}, {7, false}} {
+		if got := reached("ACME-1", tc.serial); got != tc.passes {
+			t.Errorf("with 3, 4, 5 and 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
+		}
+	}
+
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutCheckStateSerial(ctx, tx, "ACME-1", 0)
+	}); err == nil || !strings.Contains(err.Error(), "serial 0") {
+		t.Fatalf("putting serial 0 answered %v, want an error naming it: a serial counts from 1", err)
 	}
 }

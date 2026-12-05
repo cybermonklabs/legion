@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    Call `handoff_complete` without a verdict to finish a phase. Use `verdict` only when you report a production check.
+    To complete testing, name the commit you tested under `head` in the `test` handoff (`TESTED_HEAD_REQUIRED`).
+    The `HANDOFF_STALE_ENTRY` instruction now says to complete the new entry with a new handoff record, never the refused one; a commit you pushed that already does the new task's work stands.
+time: 2026-12-01T01:09:03Z
+custom:
+    Issue: testing-completion

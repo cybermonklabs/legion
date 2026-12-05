@@ -379,11 +379,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
-		// A check's state at a head is held in the record and moves nothing (workflow's
-		// checkState), so the child that stands in testing keeps its step and its run.
+		// A check's state at a head is held in the record, and moves an issue only where it stands
+		// in testing with its tester's completion waiting on the states (workflow's checkState and
+		// decideTesting): the child held from testing does not, so it keeps its step and its run.
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
 			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
-				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
+				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail", Serial: 1}, keeps: heldTesting}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass

@@ -100,12 +100,13 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		Repo: "acme/widgets", Number: 7, Branch: claim.IssueBranch(movedIssue), HeadSHA: "a1", UpdatedAt: at(2)})
 	assertMoved("a GitHub event of its pull request", at(2))
 
-	// A recorded handoff: the tester records its phase's handoff and reports no verdict, so the
-	// completion writes the phase row and moves the issue no further. It comes before the phase
+	// A recorded handoff: the tester records its phase's handoff, naming the head it tested, and
+	// the daemon holds no check state at that head yet, so the completion writes the phase row and
+	// moves the issue no further: the move waits for Dispatch's states. It comes before the phase
 	// change below so that this one write is the only thing that could have marked the movement.
 	now = at(3)
 	applyMovement(t, pool, admission, engine, "api", "tester-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"})
+		Role: claim.RoleTester, Generation: 1, Commit: "a1", HandoffRecord: "handoff-test"})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the tester's handoff, want testing still: the fact must record a handoff and move nothing else", movedIssue, got)
 	}

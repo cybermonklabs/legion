@@ -201,11 +201,7 @@ test("answerLegionTool tells the host an update answered and nothing of a comple
     },
     hook,
   )
-  await answerLegionTool(
-    runtime,
-    { op: "handoff_complete", summary: "tested", verdict: "pass" },
-    hook,
-  )
+  await answerLegionTool(runtime, { op: "handoff_complete", summary: "tested" }, hook)
   expect(calls).toEqual([])
   await answerLegionTool(runtime, { op: "ready_for_update", round: "update-1" }, hook)
   expect(calls).toEqual(["update"])
@@ -303,7 +299,7 @@ test("handoff_complete finds the record and commit for the issue's phase and the
       },
       branchHead: noBranchHead,
     },
-    { op: "handoff_complete", summary: "Implemented it.", verdict: "pass" },
+    { op: "handoff_complete", summary: "Implemented it." },
   )
   expect(lookups).toEqual(["implementing implementer"])
   expect(answer).toEqual(await daemonFixture("handoff-complete.json"))
@@ -316,7 +312,7 @@ test("handoff_complete finds the record and commit for the issue's phase and the
       body: {
         grantId: "grant-for-one-command",
         summary: "Implemented it.",
-        verdict: "pass",
+        verdict: "",
         commit: "a".repeat(40),
         handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
         handoffVersion: 2,
@@ -359,9 +355,7 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
   })
 })
 
-// A tester's fail names the step its task returns to through this tool as through every host's
-// (contract 219): `return_to` reaches the daemon as its own `returnTo`.
-test("a tester's fail sends return_to as returnTo", async () => {
+test("a tester's completion sends return_to as returnTo", async () => {
   const { client, requests } = await daemon({ state: stateAtPhase("testing") })
   const tested = "d".repeat(40)
   await executeLegionTool(
@@ -371,15 +365,15 @@ test("a tester's fail sends return_to as returnTo", async () => {
       handoffReport: async () => ({ commit: tested }),
       branchHead: noBranchHead,
     },
-    { op: "handoff_complete", summary: "Red.", verdict: "fail", return_to: 1 },
+    { op: "handoff_complete", summary: "Tests finished.", return_to: 1 },
   )
   expect(requests.at(-1)).toEqual({
     method: "POST",
     path: "/legion/v1/handoff/complete",
     body: {
       grantId: "grant-for-one-command",
-      summary: "Red.",
-      verdict: "fail",
+      summary: "Tests finished.",
+      verdict: "",
       commit: tested,
       returnTo: 1,
     },

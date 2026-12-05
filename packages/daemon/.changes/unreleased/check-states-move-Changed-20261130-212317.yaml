@@ -1,0 +1,42 @@
+kind: Changed
+body: |-
+    Daemon API contract entry `20261130212544` testing-moves-by-check-states: Dispatch's check
+    states at the tested head decide the testing phase. The route refuses a phase completion with
+    a verdict from a plugin at or above contract entry `20261201005038` (`VERDICT_NOT_TAKEN`);
+    it takes an older tester's completion and ignores its verdict. The completion names its `test`
+    record, whose `check_states_serial` the daemon keeps on the tester's row. The workflow holds each
+    `check.state_changed` event of an issue it records (the head's set of checks, the check's state
+    and the event's serial, which the decoder now requires from 1 up) in the event's own transaction.
+    The move waits until the daemon holds every state event of the issue through the record's serial;
+    at the head the record names, it then waits while a check of the head's set has no state, or no
+    result while its CI job runs, whatever the other checks read. Once every check holds a state it
+    ends at, the issue goes on to the task's next step, `reviewing` in the default steps, when every
+    check reads yes there, and otherwise back to the step the completion's `returnTo` named, or the
+    first implementation step before the tester, with a task naming each check that does not pass
+    with its state and reason. With `TestingLeavesCI` off, the move does not wait for a CI result
+    at a former head if the held state names no result and the job is not known to have ended,
+    and names the check, the tested head and the pull request's new head in the task.
+    A wait at the completion tells the architect once, in a
+    `phase-finished` notice whose `reason` names what the move waits for and whose fields `head`,
+    `waits_for` and `waiting` carry it; a move back carries the failing checks in `failing`. With no
+    state events, every tested issue stays in `testing`. The setting `TestingLeavesCI` (wired off)
+    would leave out the checks a CI job runs. The reviewer's task no longer names `Tester's
+    verdict:`, and a `phase-finished` notice no longer carries `verdict`. A step of a role that the
+    deployment defines keeps its pass or fail on its phases row, and its `phase-finished` notice
+    names it as `step_verdict`. A restart of the tester
+    clears its earlier completion. A `check.state_changed` whose `ci_case` this release does not know
+    is held with that case, and a state of it with no result waits as one whose CI job has not ended;
+    one whose state word this release does not know is refused, its serial counts toward no fence,
+    and the boot's catch-up reads it again at every boot. An event with a readable issue and serial
+    but another unreadable field counts toward the testing move's fence without changing any set
+    or state, even if it also names a new state word. Migrations
+    `20261204043300_check_state_serials` (also sets every `issues.check_states_seq` back to 0, so
+    the first boot holds the serial of every state event an earlier boot read),
+    `20261204043301_phase_verdict_gone` (keeps `phases.verdict` with the default `''`, adds the
+    nullable `phases.states_serial` at 0, strips `verdict` from each queued notice; its way back also
+    reopens each tester whose completion stands while its issue is in `testing`) and
+    `20261204043302_phase_return_to` (the nullable `phases.return_to` at 0); each header holds its
+    way back. Deploy a Dispatch that publishes check states before this daemon.
+time: 2026-11-30T21:23:17Z
+custom:
+    Issue: check-states-move

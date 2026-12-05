@@ -547,8 +547,9 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 
-			req := HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass"}
+			req := HandoffCompleteRequest{Summary: "tests pass"}
 			if at == phase.Testing {
+				req.Commit = headSHA
 				req.HandoffID, req.HandoffVersion = tester.writeHandoff("test", 1), 1
 			}
 			withID := req

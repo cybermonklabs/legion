@@ -895,6 +895,8 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // the running steps at it (RunningAt: at step the steps of the roles the plan names) are the steps
 // whose failure holds the issue and the steps the operator's retry of a phase worker acts for
 // (api's worksPhase), which read it here rather than each keeping a copy to drift from.
+// A tester whose completion the check states decide holds nothing on failure and is not reported
+// stranded (workflow's completedTestAt).
 func (i Issue) WorkingPhase() phase.Phase {
 	if i.Hold != nil {
 		return i.Hold.From
@@ -1243,7 +1245,22 @@ type PhaseRow struct {
 	// A new generation clears it (Store.ClearGeneration), so a tree sent back to the start
 	// tells again from its own first crossing.
 	CapTold int
+	// StatesSerial is, on the tester's row, the check states serial of the record its completion
+	// of testing named (intake.HandoffComplete.StatesSerial): the testing move decides once the
+	// daemon holds every state event of the issue through it (Store.StatesFenceReached), and 0, a
+	// record that carries none, passes that fence at once. Every other row holds 0. The next phase's
+	// start clears it with the rest of the handoff (workflow's clearHandoff).
+	StatesSerial int64
+	// Verdict is a deployment role's pass or fail; a tester's row reads no verdict.
 	Verdict string
+	// ReturnTo is, on the tester's row, the step of the issue's running task its completion of
+	// testing named for the task to return to (intake.HandoffComplete.ReturnTo), by its place in
+	// the task, 1 for its first, and 0 where it named none. The testing move reads no verdict and
+	// the check states can arrive after the completion, so the step is kept here with it: the
+	// testing move reads it when the states fail the step (workflow's decideTesting), and a pass
+	// does not use it. Every other row holds 0. The next phase's start clears it with the rest of
+	// the handoff (workflow's clearHandoff), and so does a new generation (ClearGeneration).
+	ReturnTo int
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string
@@ -3211,6 +3228,15 @@ type Store interface {
 	// HeadStates is what the store holds of issue's checks at head of repo: the head's set, nil
 	// where none is held, and the newest state of each check it holds a state of.
 	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
+	// PutCheckStateSerial records that the daemon applied the issue's state event of serial,
+	// whether or not it held a set or state from that event. It refuses a serial below 1.
+	PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error
+	// StatesFenceReached says whether a tester's handoff at serial may be judged on the states the
+	// store holds: true where serial is 0, a handoff that carries none, or where the daemon holds
+	// every serial of the issue from the lowest it holds through serial. A serial below the lowest
+	// held is reached, since its event came before the first the daemon applied; with none held,
+	// no serial above 0 is. An otherwise readable event with an unknown state word does not count.
+	StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error)
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
 	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises
 	// that row rather than a second row beside it. A row of that step standing beside the row of no
@@ -3546,15 +3572,15 @@ type Store interface {
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
-	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
-	// into its row now (PhaseRowOf). Each role keeps its claim and the handoff it last named, so a
-	// commit an earlier generation reported is never new again. It answers each issue whose gate
-	// rows it deleted, once, in key order, and queues nothing: the set Dispatch holds for such an
-	// issue is the one those rows recorded, so the caller queues the empty set's publication for
-	// each, in tx, through its own store, which is the one that wakes the issue's board lane on
-	// commit (workflow.Engine.ClearGeneration, the daemon's projectRecords). issue is the record as
-	// tx holds it.
+	// (DesignTold), each role's handoff, review rounds, check states serial, return step, deployment
+	// role verdict and summary, and the step each phases row ran in the last generation's plan.
+	// It folds the rows of a role into its row now (PhaseRowOf). Each role keeps its claim and the
+	// handoff it last named, so a commit an earlier generation reported is never new again.
+	// It answers each issue whose gate rows it deleted, once, in key order, and queues nothing:
+	// the set Dispatch holds for such an issue is the one those rows recorded, so the caller queues
+	// the empty set's publication for each, in tx, through its own store, which is the one that wakes
+	// the issue's board lane on commit (workflow.Engine.ClearGeneration, the daemon's projectRecords).
+	// issue is the record as tx holds it.
 	//
 	// Before it clears, it runs forget over every decision the tree keeps on a cleared issue, and
 	// every changes request the outbox holds on one (QueuedChanges), while that issue's gates
