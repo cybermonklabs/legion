@@ -205,6 +205,8 @@ test("a document page whose chunks arrived before the landing draws from it with
       ).toBeVisible();
       const until = performance.now() - from;
       const waves = wavesOf(reads.filter((read) => read.startedAt <= until));
+      // Read once, at the window's close: the content shows, so the landing has answered and
+      // every skeleton committed before that moment is already recorded.
       const { landedAt, skeletons } = await page.evaluate(() => {
         const entry = performance
           .getEntriesByType("resource")
