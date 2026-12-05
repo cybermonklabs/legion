@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # The tester's scratch proof of INFRA-7613 on a scratch branch that never merges: the head
-# e7228579 of pull request #6975 (main merged forward; the download curls now carry --retry 1
-# --retry-all-errors and the tar stage's apk add runs under retry-fetch.sh) plus this script and
-# its row. On a GitHub-hosted runner, whose kernel implements openat2, it drives the change through
-# its real surfaces and prints a verdict line for each expectation:
+# 2659225d of pull request #6975 (main merged forward; the download curls carry --retry 1
+# --retry-all-errors under `timeout 125`, and the tar stage's apk add runs under retry-fetch.sh)
+# plus this script and its row. On a GitHub-hosted runner, whose kernel implements openat2, it
+# drives the change through its real surfaces and prints a verdict line for each expectation:
 #   A. the tar stage of packages/daemon/docker/worker.Dockerfile, built with --no-cache-filter tar
 #      and hosts made unreachable with --add-host: 192.0.2.1 (TEST-NET-1, where nothing answers) or
 #      a listener on this runner that accepts the connection and never answers (a hanging host);
+#   D. the stage's own fetch(), cut from the Dockerfile, run in the built tar stage image as uid
+#      1000 against an HTTP server on this runner whose first address answers 503 with
+#      Retry-After: 300, so only `timeout 125` ends that address; and e7228579's fetch() beside it;
 #   B. tar-stress.sh with main's tar (read here from the worker image's digest) and with the
 #      head's tar from build A1;
 #   C. strace's fault injection of EAGAIN and ENOSYS into the shipped binaries' openat2 calls.
@@ -126,6 +129,57 @@ a6=$?
 expect "A6 main's stage fails with musl.libc.org down" eval '[ "$a6" -ne 0 ] && has "$ev/build-a6.log" "musl'"'"'s release did not download from https://musl.libc.org/"'
 
 sudo kill "$hang_pid" 2> /dev/null
+
+# D: the tar stage's own fetch(), cut from the Dockerfile, in the built tar stage image (its
+# coreutils timeout and its curl) as uid 1000, against an HTTP server on this runner. The first
+# address answers 503 with Retry-After: 300, which --retry-all-errors retries after that wait, so
+# only `timeout 125` ends the address; the second address serves the file.
+echo "== D fetch() against a 503 with Retry-After: 300"
+# cut_fetch FILE: prints the first fetch() function of FILE's tar stage, line-end backslashes removed.
+cut_fetch() { awk '/ AS tar$/ { tar = 1 } tar && /^    fetch\(\) \{ \\$/ { on = 1 } on { sub(/ \\$/, ""); print } on && /^    \};$/ { exit }' "$1"; }
+cut_fetch "$root/$df" > "$w/fetch-head.sh"
+git -C "$root" fetch -q --depth 1 origin e7228579cfafe06dbed83517995ad3854fc08d6d &&
+  git -C "$root" show e7228579cfafe06dbed83517995ad3854fc08d6d:"$df" > "$w/e7228579.Dockerfile" &&
+  cut_fetch "$w/e7228579.Dockerfile" > "$w/fetch-e7228579.sh"
+echo "-- fetch() at the head:"
+cat "$w/fetch-head.sh"
+echo "-- fetch() at e7228579:"
+cat "$w/fetch-e7228579.sh"
+python3 -c '
+import http.server, sys, time
+log = sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(log, "a") as f:
+            print(int(time.time()), self.path, flush=True, file=f)
+        if self.path.startswith("/slow"):
+            self.send_response(503); self.send_header("Retry-After", "300"); body = b"busy\n"
+        else:
+            self.send_response(200); body = b"the second address\n"
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+http.server.ThreadingHTTPServer((sys.argv[1], 8080), H).serve_forever()
+' "$hostip" "$ev/d-http.log" &
+http_pid=$!
+sleep 2
+# drive WHICH OUTER: runs fetch-WHICH.sh's fetch() over /slow?WHICH then /ok?WHICH, under an outer
+# `timeout OUTER` inside the container, and prints fetch's status, the seconds and the body.
+drive() {
+  docker run --rm -u 1000:1000 --add-host "mirror.test:$hostip" -v "$w/fetch-$1.sh:/f.sh:ro" tester-a1 \
+    sh -c '. /f.sh; d=$(mktemp -d); s=$(date +%s); timeout "$2" sh -c ". /f.sh; fetch \"\$0\" probe \"\$1\" \"\$2\"" "$d/out" "http://mirror.test:8080/slow?$1" "http://mirror.test:8080/ok?$1"; rc=$?; echo "fetch status $rc after $(($(date +%s) - s)) s; body: $(cat "$d/out" 2>/dev/null)"' sh "$1" "$2" > "$ev/d-$1.log" 2>&1
+  echo "D $1: $(tr '\n' '|' < "$ev/d-$1.log")"
+}
+drive e7228579 200 &
+old_pid=$!
+drive head 600
+wait "$old_pid"
+kill "$http_pid" 2> /dev/null
+echo "-- requests (epoch seconds, path):"
+cat "$ev/d-http.log"
+secs() { sed -n 's/.*fetch status [0-9]* after \([0-9]*\) s.*/\1/p' "$1"; }
+expect "D head: the 503 address ends with curl exit 124, then the second address serves the file" eval 'has "$ev/d-head.log" "probe did not download from http://mirror.test:8080/slow?head (curl exit 124)" && has "$ev/d-head.log" "probe from http://mirror.test:8080/ok?head" && has "$ev/d-head.log" "fetch status 0 " && has "$ev/d-head.log" "body: the second address"'
+expect "D head: about 125 s (120 to 140)" eval '[ "$(secs "$ev/d-head.log")" -ge 120 ] && [ "$(secs "$ev/d-head.log")" -le 140 ]'
+expect "D e7228579: still waiting on the Retry-After after 200 s (the outer timeout ends it, status 124, no address line)" eval 'has "$ev/d-e7228579.log" "fetch status 124 " && ! has "$ev/d-e7228579.log" "did not download" && ! grep -q "/ok?e7228579" "$ev/d-http.log"'
 
 echo "== the two tars"
 id=$(docker create tester-a1) && docker cp "$id:/out/tar" "$w/head-tar" && docker cp "$id:/out/openat2-enosys" "$w/openat2-enosys"
