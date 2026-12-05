@@ -58,6 +58,10 @@ const WARM_P90_LIMIT_MS = 1_000;
 const COLD_RUN_LIMIT_MS = 6_000;
 const RECOVERY_LIMIT_MS = 1_000;
 const FIRST_FRAME_DRAW_LIMIT_MS = 1_000;
+// How many comments the eventless group writes, at most, to time one the test hook indexed: an
+// attempt the servers' block index reconciliation indexed first times nothing
+// (`writeEventlessCitation`).
+const EVENTLESS_ATTEMPTS = 3;
 // How long the page must have had no `/api/` request in flight before its first load is counted
 // finished (Verification v35's `c-lag`).
 const FIRST_LOAD_QUIET_MS = 500;
@@ -101,6 +105,24 @@ interface FirstCountFrame {
   /** The reader's stored count the frame carried, or null for none. */
   readonly count: number | null;
 }
+
+/** The attempt of the eventless group whose comment the test hook indexed, as its sample reads
+ *  it. */
+interface HookAttempt {
+  readonly aOffset: number;
+  readonly bOffset: number;
+  /** When the page drew the attempt's count (`Date.now()`). */
+  readonly drawnAt: number;
+  /** From the hook's answer to the draw. */
+  readonly elapsedMs: number;
+  readonly expectedQ: number;
+  /** When the hook answered (`Date.now()`). */
+  readonly writeAnswerAt: number;
+}
+
+/** Which pass re-indexed the comment `writeEventlessCitation` wrote: the test hook, or the
+ *  servers' own block index reconciliation. */
+type ReindexPass = "background" | "hook";
 
 /** Nearest-rank p90 of a non-empty array of millisecond durations. */
 function nearestRankP90(values: readonly number[]): number {
@@ -442,6 +464,86 @@ async function assertNoCountEvent(issue: string): Promise<void> {
   ).toEqual([]);
 }
 
+/** Whether `res` is the reindex hook's refusal of `commentId` as a source a write moved after the
+ *  hook listed it: 500 TEST_HOOK_FAILED, "call it again" (`reindexOwedText`,
+ *  packages/envoy/internal/dispatch/api/backlink_test_hooks.go). */
+function movedRefusal(
+  res: { readonly body: string; readonly status: number },
+  commentId: string
+): boolean {
+  if (res.status !== 500) return false;
+  let body: unknown;
+  try {
+    body = JSON.parse(res.body);
+  } catch {
+    return false;
+  }
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "code" in body &&
+    body.code === "TEST_HOOK_FAILED" &&
+    "error" in body &&
+    body.error === `a write moved the comment ${commentId} the hook listed; call it again`
+  );
+}
+
+/** Writes a comment on `host` that cites with no event: inserts its row with `body` directly and
+ *  queues it in block_grammar_owed, with no refs yet, then calls POST /api/v1/_test/reindex-owed
+ *  on process A, which re-indexes the oldest comment, ask or message a queue owes
+ *  (`refs.ReindexOwed`) and appends no event. It answers which pass indexed the comment.
+ *
+ *  The hook can refuse with no defect of the product's. The servers' own block index
+ *  reconciliation (`docs.Service.RunBlockIndexReconciliation`, every
+ *  `BlockIndexReconcileInterval`, 30 s, on the one process that holds its lease) drains the same
+ *  queue with the same `refs.ReindexOwed`. When its tick lands between the insert and the hook's
+ *  listing, it indexes the comment first and settles the owed row in the same transaction; the
+ *  hook then finds the row it listed gone (`refs.StillOwed`) and answers 500 TEST_HOOK_FAILED "a
+ *  write moved the comment <id> the hook listed; call it again". The comment is indexed all the
+ *  same, with no event, at a moment the caller did not see: on that refusal this waits until
+ *  block_grammar_owed holds no row for the comment, and answers "background". Any other answer
+ *  fails with its status and body. */
+async function writeEventlessCitation(host: string, body: string): Promise<ReindexPass> {
+  const commentId = (
+    await sql(
+      `with inserted as (
+         insert into comments (issue_key, author, body)
+         values ('${host}', '{"kind":"user","id":"alice"}'::jsonb, '${body}')
+         returning id
+       ),
+       queued as (
+         insert into block_grammar_owed (kind, id)
+         select 'comment', id from inserted
+         on conflict do nothing
+       )
+       select id::text from inserted`
+    )
+  ).trim();
+  expect(commentId).not.toBe("");
+
+  const hookRes = await sendToProcess("a", "POST", "/api/v1/_test/reindex-owed");
+  if (hookRes.status === 204) return "hook";
+  expect(
+    movedRefusal(hookRes, commentId),
+    `POST /api/v1/_test/reindex-owed on process A failed: ${hookRes.status} ${hookRes.body}`
+  ).toBe(true);
+  await expect
+    .poll(
+      async () =>
+        (
+          await sql(
+            `select count(*) from block_grammar_owed where kind = 'comment' and id = '${commentId}'::uuid`
+          )
+        ).trim(),
+      {
+        message: `the reindex hook found comment ${commentId} moved, yet block_grammar_owed still owes it an index, so no other pass indexed it`,
+        timeout: 15_000,
+      }
+    )
+    .toBe("0");
+  return "background";
+}
+
 /** Terminates process B's `dispatch-backlink-relay <processB>` listening connection in Postgres. */
 async function terminateProcessBRelay(processB: string): Promise<number> {
   const appName = `dispatch-backlink-relay ${processB}`;
@@ -482,6 +584,9 @@ async function waitForProcessBRelayListening(processB: string): Promise<number> 
  *  line, failing if either is absent or names the wrong process, and logs the full split. */
 async function matchAndRecordSample(params: {
   readonly aOffset: number;
+  /** How many attempts before this one the servers' block index reconciliation indexed first
+   *  (`writeEventlessCitation`): the eventless group's alone. */
+  readonly backgroundAttempts?: number;
   readonly bOffset: number;
   readonly check: string;
   readonly drawnAtEpochMs: number;
@@ -554,6 +659,7 @@ async function matchAndRecordSample(params: {
   const totalMs = Math.max(0, params.drawnAtEpochMs - params.writeAnswerAtEpochMs);
   console.log(
     JSON.stringify({
+      background_attempts: params.backgroundAttempts,
       check: params.check,
       count_ms: Math.max(0, s.committedAtMs - s.claimedAtMs),
       drawing_total_ms: totalMs,
@@ -766,53 +872,54 @@ for (const issue of LAG_ISSUES) {
       const { control, sentinel } = await openIssuePinnedToB(page, issue, pageKind);
       await waitForProcessBRelayListening(logs.processB);
 
-      const beforeQ = await corpus.queryQNull(issue);
+      let beforeQ = await corpus.queryQNull(issue);
       await expect(control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
 
       const eventsBefore = await getIssueEvents(issue, { limit: 50 }, { process: "a" });
 
-      // Insert a comment row directly and queue it in block_grammar_owed with no event and no
-      // refs yet; calling POST /api/v1/_test/reindex-owed on process A then indexes its links
-      // with zero events appended.
-      const commentId = (
-        await sql(
-          `with inserted as (
-             insert into comments (issue_key, author, body)
-             values ('${host}', '{"kind":"user","id":"alice"}'::jsonb, 'Eventless reindex cites dispatch://${issue}.')
-             returning id
-           ),
-           queued as (
-             insert into block_grammar_owed (kind, id)
-             select 'comment', id from inserted
-             on conflict do nothing
-           )
-           select id::text from inserted`
-        )
-      ).trim();
-      expect(commentId).not.toBe("");
+      // Each attempt writes a citing comment with no event (writeEventlessCitation), and its time
+      // runs from the hook's answer. A comment the servers' block index reconciliation indexed
+      // before the hook did times nothing: its links were indexed all the same, so its delta is
+      // recorded and the page's draw of its count awaited, and the next attempt writes a new
+      // comment from a count the page shows, with log offsets of its own. Every attempt is
+      // eventless, so the events read before the first still hold after any of them.
+      let backgroundAttempts = 0;
+      let hookAttempt: HookAttempt | undefined;
+      for (let attempt = 1; attempt <= EVENTLESS_ATTEMPTS; attempt++) {
+        const aOffset = logOffset(logs.aPath);
+        const bOffset = statSync(logs.bPath).size;
+        const pass = await writeEventlessCitation(
+          host,
+          `Eventless reindex ${attempt} cites dispatch://${issue}.`
+        );
+        const writeAnswerAt = Date.now();
+        const started = performance.now();
+        corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
+        const expectedQ = await corpus.queryQNull(issue);
+        expect(expectedQ).toBe(beforeQ + 1);
 
-      const aOffset = logOffset(logs.aPath);
-      const bOffset = statSync(logs.bPath).size;
-
-      const hookRes = await sendToProcess("a", "POST", "/api/v1/_test/reindex-owed");
+        await expect(control).toHaveAccessibleName(`Referenced by (${expectedQ})`, {
+          timeout: 15_000,
+        });
+        if (pass === "hook") {
+          const elapsedMs = performance.now() - started;
+          const drawnAt = Date.now();
+          hookAttempt = { aOffset, bOffset, drawnAt, elapsedMs, expectedQ, writeAnswerAt };
+          break;
+        }
+        backgroundAttempts++;
+        beforeQ = expectedQ;
+      }
       expect(
-        hookRes.status,
-        `POST /api/v1/_test/reindex-owed on process A failed: ${hookRes.status} ${hookRes.body}`
-      ).toBe(204);
-      const writeAnswerAt = Date.now();
-      const started = performance.now();
-      corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
-      const expectedQ = await corpus.queryQNull(issue);
-      expect(expectedQ).toBe(beforeQ + 1);
-
-      await expect(control).toHaveAccessibleName(`Referenced by (${expectedQ})`, {
-        timeout: 15_000,
-      });
-      const elapsedMs = performance.now() - started;
-      const drawnAt = Date.now();
+        hookAttempt,
+        `the servers' block index reconciliation indexed the comment of each of the ${EVENTLESS_ATTEMPTS} attempts before the test hook did, so no attempt timed an eventless write`
+      ).toBeDefined();
+      const { aOffset, bOffset, drawnAt, elapsedMs, expectedQ, writeAnswerAt } =
+        hookAttempt as HookAttempt;
 
       await matchAndRecordSample({
         aOffset,
+        backgroundAttempts,
         bOffset,
         check: "c-lag:eventless",
         drawnAtEpochMs: drawnAt,
@@ -1216,34 +1323,19 @@ for (const issue of LAG_ISSUES) {
         const beforeQ = await corpus.queryQNull(issue);
         await expect(control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
 
-        // Write the citing link with no event, as the eventless group does: insert a comment row
-        // directly and queue it in block_grammar_owed, then POST /api/v1/_test/reindex-owed on
-        // process A indexes its links with zero events appended. No event of the issue can then
-        // make the page read it, so the held count can reach the page only through the
-        // subscription's first frame.
-        const commentId = (
-          await sql(
-            `with inserted as (
-               insert into comments (issue_key, author, body)
-               values ('${host}', '{"kind":"user","id":"alice"}'::jsonb, 'c-lag held subscription (${pageKind}) cites dispatch://${issue}.')
-               returning id
-             ),
-             queued as (
-               insert into block_grammar_owed (kind, id)
-               select 'comment', id from inserted
-               on conflict do nothing
-             )
-             select id::text from inserted`
-          )
-        ).trim();
-        expect(commentId).not.toBe("");
-
+        // Write the citing link with no event, as the eventless group does
+        // (writeEventlessCitation): its links are indexed with zero events appended. No event of
+        // the issue can then make the page read it, so the held count can reach the page only
+        // through the subscription's first frame. The time here does not run from the write: what
+        // this case needs is a count that commits while the subscription stands at its hold, with
+        // no event, and a comment the servers' block index reconciliation indexed before the hook
+        // did is such a count, so the case goes on whichever pass indexed it. A's log offset is
+        // taken before the insert, since that pass may store the count before the hook answers.
         const aOffset = logOffset(logs.aPath);
-        const hookRes = await sendToProcess("a", "POST", "/api/v1/_test/reindex-owed");
-        expect(
-          hookRes.status,
-          `POST /api/v1/_test/reindex-owed on process A failed: ${hookRes.status} ${hookRes.body}`
-        ).toBe(204);
+        await writeEventlessCitation(
+          host,
+          `c-lag held subscription (${pageKind}) cites dispatch://${issue}.`
+        );
         corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
         const expectedQ = await corpus.queryQNull(issue);
         expect(expectedQ).toBe(beforeQ + 1);
