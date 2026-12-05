@@ -146,10 +146,10 @@ const dequeueRetry = 20 * time.Millisecond
 //  9. The design gate closed and the merger's pod released: the merger is at work (the outbox's
 //     mergerAtWork: its issue in merging, and its claim serves the issue's run with no phase row
 //     naming a later entry), so the row wakes it while the gate is closed and tells it once, as
-//     when no version waits. Its negative control is main's deliverHeld (the call of
-//     mergerWaitsForTheDesignGate before it woke a released merger). With that call the row
-//     neither wakes nor tells the merger while the gate is closed, and the case fails waiting for
-//     the wake.
+//     when no version waits. Its negative control is deliveryWake calling
+//     mergerWaitsForTheDesignGate for every released merger, which holds a released merger at
+//     work for the gate as well. With that call the row neither wakes nor tells the merger while
+//     the gate is closed, and the case fails waiting for the wake.
 //  10. The issue's tree lingers: its root has closed, and a linger leaves every member where it
 //     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
 //     the workflow no longer works the phase. An issue that is its own root leaves merging when that

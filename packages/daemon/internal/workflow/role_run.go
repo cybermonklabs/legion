@@ -157,7 +157,8 @@ func startsWork(request record.SuperviseRequest) bool {
 // that still acts (actingStop), since that stop undoes every start older than it, and newer than
 // after. It does not stand where it carries no phase work and current names a phase: then the start
 // for current is the role's one task, and its work is the phase's. root is the issue's tree root as
-// recorded, which StopActs reads for a tree close.
+// recorded, which StopActs reads for a tree close. OpeningStartStands reads one task of a run, as
+// plan.Supported's list says.
 //
 // after is the id of the start for current where that start carries the opening's sentences
 // itself, and 0 for every other start: a start of the opening gives way only to a newer one.

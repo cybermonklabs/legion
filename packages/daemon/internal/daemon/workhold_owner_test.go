@@ -685,15 +685,16 @@ func TestStartHoldCatchUpAsksForTheAcceptanceAsEver(t *testing.T) {
 // here, never read from the code under test.
 const returnSignOff = "It waits on your sign_off, as an issue in accepting does."
 
-// H45 beside #4592's return out of awaiting_children. The root stands in accepting, its
-// owner's place, and the gate closes under `work`. An open child then holds it, and the admission
-// pass's stop moves it into awaiting_children (workflow.Engine.StopForChildren): its architect is
-// told that move at once, as ever, since that notice asks for no acceptance. Once no child is open,
-// its pull request having merged during the wait, the pass's return takes it back to the accepting
-// it held (workflow.Engine.ReturnFromChildren), and the return's notice tells the architect that it
-// waits on its sign_off. While the gate is closed that notice waits, as the phase-finished notice
-// of an owner's acceptance waits, and a later notice of the architect passes it. At the opening it
-// goes, once, and the opening tells the architect of its acceptance no second time.
+// H45 beside the return out of awaiting_children, which takes an issue back to the phase it held
+// once no Dispatch child of it is open. The root stands in accepting, its owner's place, and the
+// gate closes under `work`. An open child then holds it, and the admission pass's stop moves it
+// into awaiting_children (workflow.Engine.StopForChildren): its architect is told that move at
+// once, as ever, since that notice asks for no acceptance. Once no child is open, its pull request
+// having merged during the wait, the pass's return takes it back to the accepting it held
+// (workflow.Engine.ReturnFromChildren), and the return's notice tells the architect that it waits
+// on its sign_off. While the gate is closed that notice waits, as the phase-finished notice of an
+// owner's acceptance waits, and a later notice of the architect passes it. At the opening it goes,
+// once, and the opening tells the architect of its acceptance no second time.
 func TestWorkHoldHoldsTheReturnFromChildrenIntoTheOwnersAcceptanceUntilTheOpening(t *testing.T) {
 	t.Parallel()
 	r := newWorkHoldRig(t, legionTree(phase.Accepting, config.HoldWork))

@@ -291,13 +291,13 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	// A held message to a released merger at work, its issue in merging and its claim on the
 	// current entry (it served entry 1, the entry its phases row names): the gate holds nothing of
 	// it, so the message wakes the merger on a gate Dispatch does not show standing and on a closed
-	// record, with no read of Dispatch. Its negative control is main's deliverHeld, which reads
-	// mergerWaitsForTheDesignGate before it wakes a released merger. A held message to a released
-	// merger that is not at work, whose issue moved back out of merging and entered it again (it
-	// served entry 1, and its phases row stands on entry 2), reads the gate as every row of such a
-	// merger does (mergerWaitsForTheDesignGate): it wakes nothing, and waits on one read of
-	// Dispatch, which seeds the step, where the record shows the gate open, and on the record alone
-	// where it holds the gate closed.
+	// record, with no read of Dispatch. Its negative control is deliveryWake calling
+	// mergerWaitsForTheDesignGate for every released merger, which holds a released merger at work
+	// for the gate as well. A held message to a released merger that is not at work, whose issue
+	// moved back out of merging and entered it again (it served entry 1, and its phases row stands
+	// on entry 2), reads the gate as every row of such a merger does (mergerWaitsForTheDesignGate):
+	// it wakes nothing, and waits on one read of Dispatch, which seeds the step, where the record
+	// shows the gate open, and on the record alone where it holds the gate closed.
 	for _, gate := range []struct {
 		name string
 		gate *record.DesignGate

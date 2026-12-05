@@ -463,8 +463,8 @@ var noticeClasses = map[record.NoticeKind]noticeClass{
 	"checks-red": {}, "review-stuck": {}, "status-reasserted": {}, record.VolumeNearFullNotice: {},
 	record.WorkspaceKeptNotice: {}, record.WorkspaceTakenNotice: {},
 	"session-lost": {}, "session-forgotten": {}, "session-store-fault": {},
-	// A role's run of provider errors, hook prompts that ended undelivered (#5733) and a claim write
-	// the store refused for good (#5879) tell no approval.
+	// A role's run of provider errors, hook prompts that ended undelivered and a claim write the
+	// store refused for good tell no approval.
 	record.ProviderErrorsNotice: {}, record.HookPromptUndeliveredNotice: {},
 	record.ClaimWriteRefusedNotice: {}, "task-stopped": {}, "plan-not-taken": {}, "retro-held": {},
 	// A merge into the branch of another issue's pull request (Engine.merged) and the merge of the

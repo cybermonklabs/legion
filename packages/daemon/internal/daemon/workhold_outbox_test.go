@@ -1055,8 +1055,8 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 		controllerHolds claim.Role
 		// registers is the role the writer's left row is addressed to, which waits once the gate
 		// opens until the launch the opening started registers its session: a held message is
-		// published only to a launch that has registered (deliverHeld, cybermonklabs/legion#5312),
-		// so the role comes ready before the left row is to have run.
+		// published only to a launch that has registered (deliverHeld), so the role comes ready
+		// before the left row is to have run.
 		registers claim.Role
 	}
 	writers := []writer{
@@ -1174,11 +1174,11 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 			enqueueOutbox(r.t, r.pool, r.records, record.OutboxRow{Kind: record.OutboxKind(resume.Kind), Issue: r.tree.key,
 				Payload: resume.Payload, NextAt: r.clock.Now()})
 		}},
-		// The controller's agent actions (#4065, api's agentDoor) and claimstart's restart of a
-		// retired phase worker (restartWorkedPhase): each is refused 409 HELD_BY_WORK_HOLD while the
-		// gate is closed, whatever suspended the worker, and writes no start row; once the gate
-		// opens, the claim the opening does not start — one the controller took over from the hold,
-		// or one its stop retired — is started by the same request.
+		// The controller's agent actions (api's agentDoor) and claimstart's restart of a retired
+		// phase worker (restartWorkedPhase): each is refused 409 HELD_BY_WORK_HOLD while the gate
+		// is closed, whatever suspended the worker, and writes no start row; once the gate opens,
+		// the claim the opening does not start — one the controller took over from the hold, or one
+		// its stop retired — is started by the same request.
 		{name: "the controller's resume of a held worker it took over (agent door)", held: []claim.Role{claim.RoleImplementer},
 			writesNone: claim.RoleTester, controllerHolds: claim.RoleTester, act: func(r *workHoldRig) {
 				theControllerTakesOver(r, claim.RoleTester)
@@ -2021,8 +2021,10 @@ func (r *workHoldRig) outboxRowsOf(kind record.OutboxKind) []heldRow {
 // them, since a removal of an issue out of merging ends undelivered, and each answers a wait for
 // the gate; after it the rows themselves run. At the opening each runs once: the merger is
 // launched once, takes the task of entry 2, is told the row's message once, and merges. The
-// negative control is 8d5023e9's mergerHasNotStarted, under which the wake row, the held message
-// and the delivery's wake each launch the released merger while the gate is closed.
+// negative control lets every wake of a merger through the gate: designGateHoldsStart passes each
+// wake row (record.SuperviseRequest.WakeKind), and deliveryWake wakes each released merger with no
+// read of the gate. Under it the wake row, the held message and the delivery's wake each launch the
+// released merger while the gate is closed.
 func mergerThatMovedBackWaits(t *testing.T, hold config.Hold) {
 	t.Helper()
 	merger := claim.RoleMerger

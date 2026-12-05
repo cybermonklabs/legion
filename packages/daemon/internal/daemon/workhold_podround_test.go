@@ -846,12 +846,12 @@ func (h *heldRoundRig) controllerOpens() {
 	h.settle()
 }
 
-// The work hold changes only a round over a drift that breaks the pod (H47). A round
-// that does not break the pod ends as main's keep ends a round: a read that finds the unpushed
-// commit of the claim the hold stopped keeps the pod and ends the round, the answered architect
-// gets the task the round held, and no role is told of the hold or asked again. A drift that only
-// drains opens no round (dispatch://INFRA-4754), so the round of these cases is the one the
-// project's controller asks for (controllerOpens).
+// The work hold changes only a round over a drift that breaks the pod (H47). A round that does not
+// break the pod ends as the keep ends any round (roundKeeps): a read that finds the unpushed commit
+// of the claim the hold stopped keeps the pod and ends the round, the answered architect gets the
+// task the round held, and no role is told of the hold or asked again. A drift that only drains
+// opens no round (dispatch://INFRA-4754), so the round of these cases is the one the project's
+// controller asks for (controllerOpens).
 func TestWorkHoldNonBreakingRoundKeepsThePodAndEnds(t *testing.T) {
 	t.Parallel()
 	const architect, implementer = claim.RoleArchitect, claim.RoleImplementer
@@ -998,13 +998,12 @@ func (h *heldRoundRig) updateNotices(reason string) []record.ControllerNotice {
 	return notices
 }
 
-// The work hold's pod round over the project's controller's pod replacement
-// (#4065, requestPodUpdate): the round the controller asks for records its own reasons
-// (requestedPodUpdateReasons), a drift no pod breaks under, so it ends as main's keep ends a
-// round, after a read of the pod's workspace before the replacement (readReplacement, roundKeeps).
-// The implementer the work hold stopped left an unpushed commit that only the pod's disk holds:
-// the read finds it, the round ends with no replacement, the pod is kept, the architect goes on
-// in it, and the held claim stays the hold's.
+// The work hold's pod round over the project's controller's pod replacement (requestPodUpdate): the
+// round the controller asks for records its own reasons (requestedPodUpdateReasons), a drift no pod
+// breaks under, so it ends as the keep ends any round, after a read of the pod's workspace before
+// the replacement (readReplacement, roundKeeps). The implementer the work hold stopped left an
+// unpushed commit that only the pod's disk holds: the read finds it, the round ends with no
+// replacement, the pod is kept, the architect goes on in it, and the held claim stays the hold's.
 func TestWorkHoldTheControllersPodReplacementKeepsThePodOfHeldWork(t *testing.T) {
 	t.Parallel()
 	const architect, implementer = claim.RoleArchitect, claim.RoleImplementer
@@ -1029,13 +1028,13 @@ func TestWorkHoldTheControllersPodReplacementKeepsThePodOfHeldWork(t *testing.T)
 	h.wantHeld(implementer, 1, "after the controller's round ended")
 }
 
-// An upgrade boot from a release before main's #5326 can hold a breaking-drift round whose claims
-// still record the older, unmarked text while restateRoundReasons has already written the marked
-// breaking terms into podUpdateRestated and before the async PodUpdateOpen{Restate: true} post has
-// landed on each claim's machine. While the work hold keeps the round's pod, liftAnswerHolds
-// stamps UpdateHoldToldAt and calls sendPending on the answered architect's machine: the lift
-// releases the architect's held task at once, although c.UpdateReasons is still unmarked
-// (supervise's answeredOpenRound).
+// An upgrade boot from a release that recorded a round's reasons with no marker can hold a
+// breaking-drift round whose claims still record the older, unmarked text while restateRoundReasons
+// has already written the marked breaking terms into podUpdateRestated and before the async
+// PodUpdateOpen{Restate: true} post has landed on each claim's machine. While the work hold keeps
+// the round's pod, liftAnswerHolds stamps UpdateHoldToldAt and calls sendPending on the answered
+// architect's machine: the lift releases the architect's held task at once, although
+// c.UpdateReasons is still unmarked (supervise's answeredOpenRound).
 func TestWorkHoldLiftsAnAnsweredClaimWithUnmarkedReasonsOverRestatedTerms(t *testing.T) {
 	t.Parallel()
 	const architect, implementer = claim.RoleArchitect, claim.RoleImplementer

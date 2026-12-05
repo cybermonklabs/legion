@@ -17,10 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The controller's agent door over a work-hold rig (#4065's agent actions, api's agentDoor), as
-// the daemon's API serves it: the controller's grant, the rig's supervisor, and its workflow and
-// admission as the handlers the claimstart path's phase restart applies its fact through
-// (restartWorkedPhase).
+// The controller's agent door over a work-hold rig (api's agentDoor), as the daemon's API serves
+// it: the controller's grant, the rig's supervisor, and its workflow and admission as the handlers
+// the claimstart path's phase restart applies its fact through (restartWorkedPhase).
 const (
 	agentResume       = "/legion/v1/agents/resume"
 	agentRetry        = "/legion/v1/agents/retry"

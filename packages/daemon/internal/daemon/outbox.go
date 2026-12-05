@@ -6158,21 +6158,20 @@ func (r *outbox) settleHeldOpening(ctx context.Context, issue record.Issue, role
 
 // designGateHoldsStart is the fence of a start the design gate holds (R4 of
 // dispatch://INFRA-6065), under either hold: nil for every other start, and for one the gate lets
-// act. Those starts are every start of a merger not at work (mergerAtWork, over entry, the entry
-// the merger's phases row names, and the claim the executor found), which waits while its tree's
-// gate is closed and then on Dispatch's approval (mergerWaitsForTheDesignGate), and each member's
-// first phase (firstPhaseStart, over roleRow, the role's phases row the executor read), which the
-// waiting line gives only while the gate is open (record.Waiting), and which waits here while the
-// record reads the gate closed (readGateSnapshot) and then on Dispatch's approval
-// (designGateStandsInDispatch). A start's kind lets no start of a merger not at work through: a
-// transition into merging, the held phase's retry of that entry, the boot's, admission's and the
-// cutover repair's start of a merger behind its entry (workflow's sendOwedEntry), a start of no
-// entry, a start queued for news alone and a wake row (record.SuperviseRequest.WakeKind: a CI
-// settlement's task, the release backstop, a listener's wake) all wait. A merger at work goes on:
-// its wake rows and its other starts read no gate, and its start queued for news alone
-// (record.SuperviseRequest.News), which reads no Dispatch again (R3), waits on the record alone
-// (mergerHeldOnTheRecord). Every other start the gate holds is the work hold's
-// (startWaitsForTheHold), which reads the record.
+// act. Those starts are every start of a merger not at work (mergerAtWork, over entry and the claim
+// the executor found), which waits while its tree's gate is closed and then on Dispatch's approval
+// (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over roleRow, the
+// role's phases row the executor read), which the waiting line gives only while the gate is open
+// (record.Waiting), and which waits here while the record reads the gate closed (readGateSnapshot)
+// and then on Dispatch's approval (designGateStandsInDispatch). A start's kind lets no start of a
+// merger not at work through: a transition into merging, the held phase's retry of that entry, the
+// boot's, admission's and the cutover repair's start of a merger behind its entry (workflow's
+// sendOwedEntry), a start of no entry, a start queued for news alone and a wake row
+// (record.SuperviseRequest.WakeKind: a CI settlement's task, the release backstop, a listener's
+// wake) all wait. A merger at work goes on: its wake rows and its other starts read no gate, and
+// its start queued for news alone (record.SuperviseRequest.News), which reads no Dispatch again
+// (R3), waits on the record alone (mergerHeldOnTheRecord). Every other start the gate holds is the
+// work hold's (startWaitsForTheHold), which reads the record.
 func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRow record.PhaseRow,
 	entry int64, machine *supervise.Machine, found bool) error {
 	if payload.Role == claim.RoleMerger {
@@ -6259,9 +6258,7 @@ func entryFenced(payload record.SuperviseRequest) bool {
 // act, so its row is the last moment the daemon can hold it while Dispatch does not show the
 // approval standing.
 //
-// The gate holds no row of a merger at work: its wake rows, its starts, a held message to it once
-// released and a delivery's wake of it wait for its news alone (mergerWaitsForItsNews), and its
-// start of news alone waits on the record (mergerHeldOnTheRecord).
+// Its callers read mergerAtWork first, so no row of a merger at work waits here.
 func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue) error {
 	return r.gateHoldsStart(ctx, issue, "the merger of "+issue.Key, true)
 }
@@ -6646,15 +6643,12 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.
 // (record.Waiting) and at the start's own fence of a first phase (designGateHoldsStart), which
 // reads the gate under either hold.
 //
-// This fence holds no merger for the gate. Under either hold every row of a merger not at work
-// (mergerAtWork) waits for the gate at a fence of its own (mergerWaitsForTheDesignGate, which
-// designGateHoldsStart reads next for a start, and deliveryWake reads for a wake of a released
-// merger), whatever the row's kind, so one fence holds such a merger, and a merger at work goes on:
-// its wake for a CI settlement, a hook prompt or a merge-queue message runs while the gate is
-// closed. Here a merger waits for its news alone (mergerWaitsForItsNews). An architect is never
-// held, nor is the controller. The gate's opening releases the row's next try, within the
-// outbox's backoff (64 seconds at most), and tells every phase worker of the tree and the root's
-// architect as well (workflow's tellGateMoved).
+// This fence holds no merger for the gate: every row of a merger not at work (mergerAtWork) waits
+// for it at a fence of its own (mergerWaitsForTheDesignGate, which designGateHoldsStart reads next
+// for a start, and deliveryWake reads for a wake of a released merger). Here a merger waits for its
+// news alone (mergerWaitsForItsNews). An architect is never held, nor is the controller. The gate's
+// opening releases the row's next try, within the outbox's backoff (64 seconds at most), and tells
+// every phase worker of the tree and the root's architect as well (workflow's tellGateMoved).
 func (r *outbox) startWaitsForTheHold(ctx context.Context, issue record.Issue, role claim.Role, leftWorkflow bool) error {
 	if !r.holdIsWork() || leftWorkflow || !claim.HeldByWorkHold(role) {
 		return r.mergerWaitsForItsNews(ctx, issue, role)
