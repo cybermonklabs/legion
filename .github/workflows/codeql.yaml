@@ -93,7 +93,7 @@ jobs:
       # the runner image does not carry, and the Go extractor loads the packages with whatever
       # `go` is on the PATH. cache: false, as in every other Go job here: this workflow fills no
       # Actions cache entry, whose budget the repository keeps for its CI jobs.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
           go-download-base-url: https://go.dev/dl
@@ -103,7 +103,7 @@ jobs:
       # the three others take. Left unset, the three are extracted from source at analyze time, as
       # `none` extracts them, and go is extracted by the step after this one.
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: actions, go, javascript-typescript, python
       # Go is extracted once a module. As autobuild did, the step runs the extractor once for
@@ -163,7 +163,7 @@ jobs:
             fi
           done
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         # It writes one SARIF file a language to its default output, ../results, and sends none.
         with:
           upload: never
@@ -174,7 +174,7 @@ jobs:
       # repository's token, and the code-scanning rule of main's ruleset already waits for the
       # processed results before a pull request can merge.
       - name: Upload the actions results
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ../results/actions.sarif
           category: /language:actions
@@ -183,21 +183,21 @@ jobs:
       - name: Upload the go results
         # build-mode autobuild is the matrix value go's own job sent, and so names main's go
         # configuration; the step "Extract the Go code for CodeQL" says how go is extracted now.
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ../results/go.sarif
           category: /language:go
           matrix: ${{ toJSON(fromJSON('{"language":"go","build-mode":"autobuild"}')) }}
           wait-for-processing: false
       - name: Upload the javascript-typescript results
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ../results/javascript.sarif
           category: /language:javascript-typescript
           matrix: ${{ toJSON(fromJSON('{"language":"javascript-typescript","build-mode":"none"}')) }}
           wait-for-processing: false
       - name: Upload the python results
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ../results/python.sarif
           category: /language:python
