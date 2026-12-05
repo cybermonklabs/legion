@@ -765,7 +765,8 @@ test("a view whose first replay never arrived shows the top line while older tur
 // page of tool results, and keeps the reader's place until a page adds a turn. Only a read that
 // fails shows the error (dispatch://LINUX-2507/comment/4df06745-b65a-4f87-bd33-e1382fa378a8).
 test("a top press reads on past a page with no turn and shows an error only for a failed read", async () => {
-  const page = (earlier: string, frames: AgentStreamFrame[]): AgentStreamHistoryPage => ({
+  type Page = Awaited<ReturnType<typeof api.getAgentStreamHistory>>;
+  const page = (earlier: string, frames: AgentStreamFrame[]): Page => ({
     earlier,
     frames,
     kind: "history",
@@ -779,7 +780,7 @@ test("a top press reads on past a page with no turn and shows an error only for 
     v: 1,
   };
   const older = turn("t2", 2, AGENT_STREAM_TRANSCRIPT_SEQ);
-  const continuation = Promise.withResolvers<AgentStreamHistoryPage>();
+  const continuation = Promise.withResolvers<Page>();
   const read = spyOn(api, "getAgentStreamHistory")
     .mockResolvedValueOnce(page("before list", [listed]))
     .mockReturnValueOnce(continuation.promise)
@@ -1194,10 +1195,8 @@ test.each([true, false])("a duplicate page needs coverage to clear a gap (%s)", 
 // error. A retry reads the same page again and can prove no more there, so it asks for a fresh
 // replay, whose cursor's page proves that r1 precedes t3 and closes the line.
 test("a retry of a gap whose read reached the first record asks for a replay that closes it", async () => {
-  const page = (
-    earlier: string | undefined,
-    frames: AgentStreamFrame[]
-  ): AgentStreamHistoryPage => ({
+  type Page = Awaited<ReturnType<typeof api.getAgentStreamHistory>>;
+  const page = (earlier: string | undefined, frames: AgentStreamFrame[]): Page => ({
     ...(earlier !== undefined && { earlier }),
     frames,
     kind: "history",
@@ -1211,7 +1210,7 @@ test("a retry of a gap whose read reached the first record asks for a replay tha
     v: 1,
   });
   const stored = result1(AGENT_STREAM_TRANSCRIPT_SEQ);
-  const pages: Partial<Record<string, AgentStreamHistoryPage>> = {
+  const pages: Partial<Record<string, Page>> = {
     // The tail as the restarted session held it before it wrote t3.
     tail: page("before r1", [stored]),
     "before r1": page(undefined, [

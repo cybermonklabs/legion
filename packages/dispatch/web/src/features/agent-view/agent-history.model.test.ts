@@ -120,7 +120,10 @@ interface Journal {
 /** Each group lists its records in host order and, in `live`, its publication order. */
 function buildJournal(
   name: Journal["name"],
-  groups: readonly { readonly records: readonly JournalRecord[]; readonly live: readonly number[] }[],
+  groups: readonly {
+    readonly records: readonly JournalRecord[];
+    readonly live: readonly number[];
+  }[],
   state: readonly AgentStreamFrame[]
 ): Journal {
   const records = groups.flatMap((group) => group.records);
@@ -672,7 +675,9 @@ function checkTopPage(
   }
   run.coverage.add("top read on");
   if (due?.kind !== "top" || due.cursor.before !== earlier) {
-    run.fail(`top page at ${requested} added no turn, but the press does not read on at ${earlier}`);
+    run.fail(
+      `top page at ${requested} added no turn, but the press does not read on at ${earlier}`
+    );
   }
   if (after.top?.kind !== "page" || after.top.error) {
     run.fail(`top page at ${requested} reads on without a top line free of errors`);
@@ -1029,7 +1034,8 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
       } else if (response.kind === "page") {
         // The visible anchor selects the interval. The host ledger, not the cursor's
         // metadata, finds the shown turn before it.
-        const last = read.kind === "gap" ? position(journal, read.cursor.newer.id, run) : host.count;
+        const last =
+          read.kind === "gap" ? position(journal, read.cursor.newer.id, run) : host.count;
         let lower = read.kind === "gap" ? last - 1 : last;
         while (lower > 0 && !(has(delivered, lower) && has(journal.turnMask, lower))) lower -= 1;
         const covers = response.start < lower && lower <= response.end;
@@ -1721,7 +1727,7 @@ for (const witness of witnesses) {
       journals["journal" in witness ? witness.journal : "turns"],
       true,
       witness.pageSize,
-      "initialTurns" in witness ? witness.initialTurns : 2
+      ("initialTurns" in witness ? witness.initialTurns : undefined) ?? 2
     );
     let view = inspect(state, run);
     const events = witness.events.split(",");
@@ -1744,7 +1750,11 @@ for (const witness of witnesses) {
       }
       state = step(state, action, view, run);
       view = inspect(state, run);
-      if ("readOn" in witness && index + 1 === witness.readOn.after) {
+      if (
+        "readOn" in witness &&
+        witness.readOn !== undefined &&
+        index + 1 === witness.readOn.after
+      ) {
         expect(view?.top).toMatchObject({ error: false, kind: "page" });
         expect(state.mount && topReadDue(state.mount.actual.history)).toMatchObject({
           cursor: { before: cursor(state.host, witness.readOn.end) },
@@ -1760,7 +1770,7 @@ for (const witness of witnesses) {
       }
     }
     if ("waitingTop" in witness) expect(view?.top).toEqual({ disabled: true, kind: "waiting" });
-    if ("pendingTopEnd" in witness) {
+    if ("pendingTopEnd" in witness && witness.pendingTopEnd !== undefined) {
       expect(view?.top).toMatchObject({
         disabled: false,
         error: false,
@@ -1768,14 +1778,14 @@ for (const witness of witnesses) {
         read: { cursor: { before: cursor(state.host, witness.pendingTopEnd) }, kind: "top" },
       });
     }
-    if ("provedBefore" in witness) {
+    if ("provedBefore" in witness && witness.provedBefore !== undefined) {
       expect(has(state.mount?.proof ?? 0, witness.provedBefore)).toBe(true);
     }
-    if ("finalTurns" in witness) {
+    if ("finalTurns" in witness && witness.finalTurns !== undefined) {
       const turnIds = state.mount?.actual.conversation.messages.map(({ id }) => id);
       expect(turnIds).toEqual([...witness.finalTurns]);
     }
-    if ("gapBefore" in witness) {
+    if ("gapBefore" in witness && witness.gapBefore !== undefined) {
       const gap = view && select(view, witness.gapBefore);
       expect(gap).toMatchObject({ disabled: false, error: false, kind: "gap" });
     }
