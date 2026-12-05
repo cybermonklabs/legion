@@ -418,7 +418,9 @@ func armedSettleDelay(t *testing.T) time.Duration {
 // out, past the 10 minutes docs' settlesBeforeForTest looks ahead of each read there, is no work a
 // measurement meets, as a settlement of the fixtures that settle nothing during their test is
 // not (xidFixtureSettlesNothing): a wait not asked to wait for settlements returns with it still
-// armed and its document still owing it.
+// armed and its document still owing it. The spec is born converted and owes its settlement as
+// its issue's room (R5 of the issue-tree spec), whose pending-settlement row is keyed by the room
+// (documentRoomOf), so that row is the one read.
 func quietWaitSettlementArmedPastTheDeadline(t *testing.T) {
 	settle := xidFixtureSettlesNothing
 	if deadline, bounded := testwait.GiveUpAt(t); bounded {
@@ -426,8 +428,9 @@ func quietWaitSettlementArmedPastTheDeadline(t *testing.T) {
 	}
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{settle: settle})
 	issue := createInteractionIssue(t, handler, "QWH", "A settlement armed past the deadline", "A spec.\n")
+	room, _ := documentRoomOf(t, database.Pool, issue.PrimaryArtifactID)
 	run := startQuietWait(t, database, false, func() error {
-		owed, err := settlementOwed(database, issue.PrimaryArtifactID)
+		owed, err := settlementOwed(database, room)
 		if err != nil {
 			return err
 		}

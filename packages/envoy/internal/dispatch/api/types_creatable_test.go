@@ -62,7 +62,9 @@ func requireTypeSupertag(t *testing.T, database *store.Store, typ, address strin
 }
 
 // shapedRowNode is the node the block_refs row of the ask block a1's shaped to the block target
-// names, "" for a column that names none.
+// names, "" for a column that names none. artifactID is the artifact the row is keyed by: the
+// room's tree artifact for a block of a document converted into its issue's room
+// (decisionDocument.room), as the block index keys every row of a room's blocks.
 func shapedRowNode(t *testing.T, database *store.Store, artifactID, target string) (kind, address string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -74,26 +76,34 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 	return kind, address
 }
 
-// The decision and reading types and ask's shaped attribute are creatable from this build's block
-// schema version, 15, the version of the build that writes their nodes, which the test reads from
-// the installed manifest (pmdoc.SchemaVersion) rather than as a literal, and one write brings all
-// three in with their nodes. An agent's upload of the spec gives the answered ask a shaped to a
-// requirement and adds a decision shaping the same requirement, holding a reading. The write is
-// accepted, and with no block-index reconcile started the decision's node and the reading's carry
-// their own types' supertags, the reading states its part_of to the decision, and the requirement
-// holds one shaped tuple from the decision's node and one from the ask's node. Each of those tuples
-// carries the event that wrote the version, so the write itself wrote them.
+// newTypesCreatableVersion is the block schema version from which decision, reading and ask's
+// shaped are creatable: the version of the build that first wrote their nodes. A later build's
+// schema is of a higher version and keeps them creatable, as this build's is (INFRA-1253's R21:
+// "This child bumps the block schema once, to the version after dispatch://INFRA-1150's").
+const newTypesCreatableVersion = 15
+
+// The decision and reading types and ask's shaped attribute are creatable from block schema
+// version 15 (newTypesCreatableVersion), this build's installed schema is of that version or a
+// later one, and one write brings all three in with their nodes. An agent's upload of the spec
+// gives the answered ask a shaped to a requirement and adds a decision shaping the same
+// requirement, holding a reading. The write is accepted, and with no block-index reconcile started
+// the decision's node and the reading's carry their own types' supertags, the reading states its
+// part_of to the decision, and the requirement holds one shaped tuple from the decision's node and
+// one from the ask's node. Each of those tuples carries the event that wrote the version, so the
+// write itself wrote them.
 func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	t.Parallel()
-	creatable := pmdoc.SchemaVersion()
+	if installed := pmdoc.SchemaVersion(); installed < newTypesCreatableVersion {
+		t.Fatalf("the installed block schema is version %d, below version %d, from which the new types are creatable", installed, newTypesCreatableVersion)
+	}
 	for _, element := range []pmdoc.Element{
 		{Kind: pmdoc.TypedBlockElement, Name: "decision"},
 		{Kind: pmdoc.TypedBlockElement, Name: "reading"},
 		{Kind: pmdoc.AttributeElement, Block: "ask", Name: "shaped"},
 	} {
-		if versions, declared := element.Versions(); !declared || versions.CreatableSince != creatable {
-			t.Fatalf("the installed manifest declares %s %t, creatable from version %d; want it declared and creatable from version %d, this build's own, the version of the build that writes its nodes",
-				element, declared, versions.CreatableSince, creatable)
+		if versions, declared := element.Versions(); !declared || versions.CreatableSince != newTypesCreatableVersion {
+			t.Fatalf("the installed manifest declares %s %t, creatable from version %d; want it declared and creatable from version %d, the version of the build that first wrote its nodes",
+				element, declared, versions.CreatableSince, newTypesCreatableVersion)
 		}
 	}
 
@@ -141,7 +151,9 @@ func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 // spec whose ask block gives shaped to a requirement, and starts no block-index reconcile. An
 // agent's edit of one word of prose in another block of the spec moves the tie in its own write:
 // the row names the ask's node, one shaped tuple runs from the ask's node to the requirement, the
-// block node's tuple stands retracted, and both carry the event that wrote the edit's version.
+// block node's tuple stands retracted, and both carry the event that wrote the edit's version. The
+// issue is born converted, so the spec's block rows are keyed by the issue room's tree artifact
+// (spec.room), whose ref_key its blocks' node addresses carry.
 func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -166,7 +178,7 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 		{"the block_refs row of a1's shaped", `
 			update block_refs set node_kind = $1, node_address = $2
 			where artifact_id = $3::uuid and block_id = 'a1' and kind = $4 and to_kind = $1 and to_id = $5
-		`, []any{refs.BlockNodeKind, askBlock, spec.id, refs.TupleShaped, requirement}},
+		`, []any{refs.BlockNodeKind, askBlock, spec.room, refs.TupleShaped, requirement}},
 		{"the shaped tuple of a1", `
 			update graph_tuples set from_kind = $1, from_id = $2
 			where from_kind = $3 and from_id = $4 and kind = $5 and to_kind = $1 and to_id = $6
@@ -179,7 +191,7 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 	if err := seed.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	if kind, address := shapedRowNode(t, database, spec.id, requirement); kind != refs.BlockNodeKind || address != askBlock {
+	if kind, address := shapedRowNode(t, database, spec.room, requirement); kind != refs.BlockNodeKind || address != askBlock {
 		t.Fatalf("the seeded row of a1's shaped names the node (%s, %s), want the ask's block node (%s, %s)", kind, address, refs.BlockNodeKind, askBlock)
 	}
 	if held := currentTies(t, database, askBlock, refs.TupleShaped); len(held) != 1 || held[0].ToID != requirement {
@@ -216,7 +228,7 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 	}
 
 	// The row names the ask's node, and the one tie into the requirement runs from it.
-	if kind, address := shapedRowNode(t, database, spec.id, requirement); kind != graphstore.KindAsk || address != askID {
+	if kind, address := shapedRowNode(t, database, spec.room, requirement); kind != graphstore.KindAsk || address != askID {
 		t.Errorf("after this build's edit the block_refs row of a1's shaped names the node (%s, %s), want the ask's node (%s, %s)", kind, address, graphstore.KindAsk, askID)
 	}
 	fromAsk := graphstore.KindAsk + ":" + askID

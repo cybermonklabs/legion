@@ -965,22 +965,34 @@ func searchAsOfVersionThen(kind, post, cut string) string {
 }
 
 // searchAskBlocksMovedStatement reads, of the asks whose ids $1 holds (uuid[]), the id of each
-// ask whose typed block at the cut (the asks shadow) is in a document whose newest version at the
-// cut (the artifact_versions shadow) is not its present newest version (public.artifact_versions).
-// The graph indexes each document's newest version, so the graph now holds the nodes of the
-// document at the cut for every other ask's block.
+// ask whose href a search at the cut leaves out. One is an ask whose typed block at the cut (the
+// asks shadow) is in a document whose newest version at the cut (the artifact_versions shadow) is
+// not its present newest version (public.artifact_versions). The graph indexes each document's
+// newest version, so the graph now holds the nodes of the document at the cut for every other
+// such ask's block.
+//
+// The other is every ask keyed by an issue room's tree artifact (its block_artifact_id, which is
+// no doc), an ask of a converted issue. Its href names the document of the room whose fragment
+// holds its block, and the room's block index (issue_room_blocks) records only where the block
+// stands now: no table a read at a cut may read (asof.CutReadTables) gives the document that held
+// it at the cut, and its present placement is no proof of that one. The link the shown row would
+// give it in that document's place is the tree's, which no reader opens as a document, so a search
+// at a cut gives such an ask no href.
 const searchAskBlocksMovedStatement = `select k.id::text from asks k
-	where k.id = any($1::uuid[]) and k.block_artifact_id is not null and k.block_id is not null
-	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
-	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
+	where k.id = any($1::uuid[]) and k.block_artifact_id is not null
+	  and (exists (select 1 from artifacts room where room.id = k.block_artifact_id and room.kind <> 'doc')
+	       or k.block_id is not null
+	          and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
+	              is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id))`
 
 // searchAsksAtTheCut names what a search at a cut leaves out of each ask hit of results, from one
 // reading of the hits' asks:
-//   - the href, where the ask's typed block is in a document that changed after the cut
-//     (searchAskBlocksMovedStatement), with reason G. Such a hit's href links the block only while
-//     the block is a node of the reference graph (askBlockNodeSQL), and the graph is the graph
-//     now, which no record holds at the cut for that document. Every other ask hit's link is the
-//     one the graph gave at the cut.
+//   - the href, where the ask's typed block is in a document that changed after the cut, or the
+//     ask is keyed by an issue room's tree (searchAskBlocksMovedStatement), with reason G. Such a
+//     hit's href links the block only while the block is a node of the reference graph
+//     (askBlockNodeSQL), and the graph is the graph now, which no record holds at the cut for that
+//     document; and no record a read at a cut may read places a room's block in its document then.
+//     Every other ask hit's link is the one the graph gave at the cut.
 //   - the snippet, and its tree where the answer carries display trees (trees), where the ask's
 //     wording at the cut no record gives (reason E, asof.AsksWordingUnknownStatement). The snippet
 //     is cut from the ask as the asks shadow gives it at the cut (searchAsOfTexts), whose wording

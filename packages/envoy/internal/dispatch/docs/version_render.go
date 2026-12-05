@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +28,10 @@ import (
 // version - each one written before the tree was rendered from at all among them - answers the
 // markdown it stores, byte for byte, and says so. A version whose markdown is null holds no bytes,
 // and says that rather than answering an empty document. The boundary is the row and not a clock:
-// no tuple, whatever it is dated, moves a version that holds no row off its stored bytes.
+// no tuple, whatever it is dated, moves a version that holds no row off its stored bytes. A read at
+// a cut takes no fact off a tuple (the graph_tuples shadow holds no row, asof), so there every
+// version answers the markdown it stores: a version that renders from the tree stores that render,
+// byte for byte, or its row holds no time (tree_mismatch).
 
 // RenderSource is what a Rendering's bytes are, as the version routes name it in their
 // Dispatch-Render-Source header.
@@ -251,18 +255,31 @@ const versionRenderStatement = `
 	left join version_renders r on r.artifact_id = v.artifact_id and r.number = v.number
 	where v.artifact_id = $1 and v.number = $2`
 
+// versionStoredStatement is what a read of version $2 of document $1 at a cut needs: whether its
+// stored markdown is null, and that markdown, which the artifact_versions shadow gives.
+const versionStoredStatement = `
+	select v.markdown is null, v.markdown from artifact_versions v where v.artifact_id = $1 and v.number = $2`
+
 // RenderVersion is version number of the document artifactID as every read of it answers it: with
 // a version_renders row, RenderAt as of the row's time; without one, the version's stored markdown
 // byte for byte as StoredBytes, and NoBytes, with an empty Markdown, where that markdown is null.
-// For a reader other than the server's own, the stored bytes leave out the bytes of each block the
-// version held that the reader may not see, placed by what that version held of it, and keep the
-// rest byte for byte (withoutHiddenBlocks); a version whose hidden block cannot be placed answers
-// ErrHiddenNotPlaced and no bytes. A version the document does not hold is pgx.ErrNoRows.
+// At a cut ctx carries (asof.CutFrom), which reads no tuple, every version answers its stored
+// markdown so, a version that renders from the tree among them: its stored markdown is that render
+// as of the row's time, the bytes the read at the cut answered, which the tuples the cut hides
+// cannot render again. For a reader other than the server's own, the stored bytes leave out the
+// bytes of each block the version held that the reader may not see, placed by what that version
+// held of it, and keep the rest byte for byte (withoutHiddenBlocks); a version whose hidden block
+// cannot be placed answers ErrHiddenNotPlaced and no bytes. A version the document does not hold
+// is pgx.ErrNoRows.
 func RenderVersion(ctx context.Context, q Queryer, who model.Actor, artifactID string, number int) (Rendering, error) {
 	var at *time.Time
 	var empty bool
 	var markdown *string
-	if err := q.QueryRow(ctx, versionRenderStatement, artifactID, number).Scan(&at, &empty, &markdown); err != nil {
+	statement, read := versionRenderStatement, []any{&at, &empty, &markdown}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		statement, read = versionStoredStatement, []any{&empty, &markdown}
+	}
+	if err := q.QueryRow(ctx, statement, artifactID, number).Scan(read...); err != nil {
 		return Rendering{}, fmt.Errorf("read version %d of %s: %w", number, artifactID, err)
 	}
 	switch {

@@ -7,9 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -354,39 +352,51 @@ func storeUnreadableVersion(t *testing.T, database *store.Store, artifactID stri
 	}
 }
 
-// A browser edit through the document socket can store a version that the parser refuses:
-// settlement stores the editor's tree as it renders it, and reads nothing back. Here the editor
-// moves the text of a callout in a list item into a footnote definition in the callout. The
-// request and the person's approval of that version are refused with the finding unreadable,
+// A browser edit that an earlier release settled could store a version that the parser refuses:
+// that release's settlement stored the editor's tree as it rendered it, and read nothing back.
+// Here the editor moved the text of a callout in a list item into a footnote definition in the
+// callout. "No version Dispatch stores is one its own parser refuses" (R25 of the issue-tree
+// spec), so a browser edit of this build stores no such version
+// (TestABrowserEditThatDoesNotReadBackStoresNoVersion), and version 2 is written by SQL as the
+// earlier release stored it: the rendering of that edit of version 1, which the parser refuses.
+// The request and the person's approval of that version are refused with the finding unreadable,
 // whose detail names the version and says to write a new one, and the read route says that the
 // approval is refused.
 func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 	t.Parallel()
-	// The last peer's departure stores version 2 before the server lets its connection go
-	// (settleLastPeer), but only while the settlement timer is still armed. The default delay of
-	// 20 ms can pass between the edit and the departure on a loaded machine: the timer then settles
-	// on a goroutine of its own, closeAndWait returns before version 2 is stored, and the read below
-	// finds no row. With a delay of an hour, the departure's settlement is the only one.
-	handler, database, deps := newTestServer(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: time.Hour})
-	tree := seedSpecFormTree(t, handler, database, deps)
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	issue := createFormIssue(t, tree.handler, tree.root, "A spec that a browser edits", "# Spec\n\n"+
 		formRequirement("clean", "Dispatch shows each record.")+"\n- Lead.\n\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n  Gone.\n  :::\n")
-	peer := connectBrowserPeer(t, tree.handler, deps.Docs.(*docs.Service), issue.PrimaryArtifactID)
-	peer.edit(t, func(tree *pmdoc.Node) error {
-		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type != "callout" {
-				return true
-			}
-			node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "moved", "label": "n"}, Children: node.Children}}
-			return false
-		})
-		return nil
+	// The browser's edit of version 1's tree, rendered as the earlier release's settlement
+	// rendered it.
+	edited, err := pmdoc.ParseRendering(versionText(t, tree.database, issue.PrimaryArtifactID, 1))
+	if err != nil {
+		t.Fatalf("read version 1 of the spec: %v", err)
+	}
+	moved := false
+	pmdoc.Walk(edited, func(node *pmdoc.Node) bool {
+		if node.Type != "callout" {
+			return true
+		}
+		node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "moved", "label": "n"}, Children: node.Children}}
+		moved = true
+		return false
 	})
-	// The peer leaves once the room holds the edit, as in the package's other browser edit tests.
-	peer.barrier(t)
-	peer.closeAndWait(t)
-	if _, err := pmdoc.ParseRendering(versionText(t, database, issue.PrimaryArtifactID, 2)); err == nil {
-		t.Fatal("the browser edit stored a version 2 that the parser reads; the test needs one that it refuses")
+	if !moved {
+		t.Fatal("version 1 of the spec holds no callout to move the text of")
+	}
+	rendering, err := pmdoc.Render(edited)
+	if err != nil {
+		t.Fatalf("render the browser's edit of version 1: %v", err)
+	}
+	if _, err := tree.database.Pool.Exec(context.Background(), `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 2, $2, '[{"kind":"user","id":"alice"}]')
+	`, issue.PrimaryArtifactID, rendering); err != nil {
+		t.Fatalf("write version 2 of the spec as an earlier release stored it: %v", err)
+	}
+	if _, err := pmdoc.ParseRendering(versionText(t, tree.database, issue.PrimaryArtifactID, 2)); err == nil {
+		t.Fatal("the browser edit's rendering is a version 2 that the parser reads; the test needs one that it refuses")
 	}
 	const finding = "- document spec.md in spec.md version 2: Dispatch cannot read this version ("
 	const newVersion = "so it cannot judge its texts. Write a new version of the document."

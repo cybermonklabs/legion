@@ -38,6 +38,12 @@ import (
 func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	t.Parallel()
 	f := newHeldWriteFixture(t, 50*time.Millisecond)
+	// The create path arms the spec's settlement under the spec's own id (Docs.ScheduleSettlement).
+	// The spec is born converted and settles as its issue's room (R5 of the issue-tree spec), so
+	// that timer settles nothing: it arms the room's settlement a settle delay later (docs'
+	// settleRoomWithin). Run both out now, before anything is held, so the first settlement armed
+	// on the clock below is the one the room's typing arms, the document's own.
+	f.waitOutSettlement(t)
 	f.connectPlainSocket(t)
 	responses := f.startFailingEdit(t)
 	waitForBeforeApply(t, f.failure)

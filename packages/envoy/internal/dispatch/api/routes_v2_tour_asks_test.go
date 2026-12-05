@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func init() { addTourSteps("asks", asksTourSteps) }
@@ -136,7 +137,9 @@ type questionRow struct{ block, ask, ref string }
 // the same source (the route map's row 171): one row per question block of the source's document -
 // a block of its own and a copy of its ask in a second block alike - each naming its block, its ask
 // and the ask's address, with the document beside the page, whatever the asks' states; a source on
-// no document is 404 NOT_FOUND in both.
+// no document is 404 NOT_FOUND in both. The issue is born converted, so the asks of its spec's
+// blocks are keyed by the issue's room, each block placed in the spec's fragment
+// (seedQuestionBlockAsk, placeBlockInRoom), as the room's settlement keys them.
 func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -148,15 +151,12 @@ func TestTheAskListOfASourceAnswersItsQuestionMap(t *testing.T) {
 		insert into artifact_versions (artifact_id, number, markdown)
 		values ($1::uuid, (select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1::uuid), $2)
 	`, issue.Document, "# Spec\n\n:::ask{#q1}\nWhich way?\n:::\n\n:::ask{#q2 copied_from=\""+blockAsk+"\"}\nWhich way?\n:::\n")
-	seedExec(t, tour.database, "the ask settled for the question block", `
-		insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
-		values ($1::uuid, $2, $3::jsonb, 'Which way?', $4::uuid, 'q1')
-	`, blockAsk, issue.Key, idPrefixAuthor, issue.Document)
-	seedAskOpenedEvent(t, tour.database, issue.Key, blockAsk)
+	seedQuestionBlockAsk(t, tour.database, issue.Key, blockAsk, issue.Document)
 	// An answered ask is in the map too.
 	answered := tour.ask(t, issue)
+	placeBlockInRoom(t, tour.database, issue.Document, "q3")
 	seedExec(t, tour.database, "an answered ask of a third block", `
-		update asks set state = 'answered', block_artifact_id = $2::uuid, block_id = 'q3',
+		update asks set state = 'answered', block_artifact_id = `+refs.DocumentRoomSQL("$2::uuid")+`, block_id = 'q3',
 			answer = '{"user":"alice","selected":[],"text":"Left.","at":"2026-11-17T09:00:00Z"}'::jsonb
 		where id = $1::uuid
 	`, answered, issue.Document)

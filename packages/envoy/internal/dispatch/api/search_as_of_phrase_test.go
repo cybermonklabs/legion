@@ -376,9 +376,12 @@ func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler 
 
 // The names phraseLegBlocks gives the keyword legs, in the order the statements union them: a
 // leg is its kind, but for the second issue arm, the issues the query names by key; at a cut, the
-// document arm that reads artifact_versions, the leg of the documents whose present version is
-// after the cut (searchAsOfDocumentLegs); and, at a cut, the rows of the posts below their kind's
-// boundary, which carry no kind as a literal (searchAsOfBoundedTail).
+// second document arm, the leg of the documents whose present version is after the cut, which
+// searchAsOfDocumentLegs writes after the arm of those whose present version is at or before it;
+// and, at a cut, the rows of the posts below their kind's boundary, which carry no kind as a
+// literal (searchAsOfBoundedTail). A read of artifact_versions does not tell the two document
+// legs apart: the present's one document arm dates and ranks each document by its newest version
+// too (searchDocumentKeywordLegIn).
 const (
 	phraseLegIssueNamed    = "issue named by key"
 	phraseLegDocumentAfter = "document after the cut"
@@ -390,16 +393,16 @@ var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLe
 // phraseLegBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) under the
 // keyword scan's settings (explainSearchTwice), and answers the shared buffers each keyword leg
 // of the second run's plan hit and read, by the leg's name (phraseLegNames), and the plan. A leg
-// is a child of the first Append under the plan named `CTE legs`, with its whole subtree, as
-// kindsArms takes a meaning statement's arms: the select of one arm, the visibility test Postgres
-// pushes into it (searchSplitPlanOf), and, for the first arm to scan a CTE, that CTE's plan, which
-// runs as the scan pulls its rows (explaintest's Node).
+// is a child of the first Append under the plan named `CTE arms`, the union searchKindsCTE
+// materializes before its visibility join, with its whole subtree, as kindsArms takes a meaning
+// statement's arms: the select of one arm and, for the first arm to scan a CTE, that CTE's plan,
+// which runs as the scan pulls its rows (explaintest's Node).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
 	plan := explainSearchTwice(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement")
 	tree := newSearchPlanTree(t, plan)
 	union := -1
-	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
+	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE arms" }); cte >= 0 {
 		for queue := []int{cte}; len(queue) > 0; queue = queue[1:] {
 			if tree.nodes[queue[0]].Type == "Append" {
 				union = queue[0]
@@ -409,10 +412,10 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		}
 	}
 	if union < 0 {
-		t.Fatalf("the keyword statement's plan holds no Append under CTE legs:\n%s", explaintest.Outline(t, plan))
+		t.Fatalf("the keyword statement's plan holds no Append under CTE arms:\n%s", explaintest.Outline(t, plan))
 	}
 	legs := map[string]float64{}
-	issues := 0
+	issues, documents := 0, 0
 	for _, leg := range tree.children[union] {
 		if tree.nodes[leg].SubplanName != "" {
 			continue
@@ -425,13 +428,15 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 				break
 			}
 		}
-		switch {
-		case name == "issue":
+		switch name {
+		case "issue":
 			if issues++; issues == 2 {
 				name = phraseLegIssueNamed
 			}
-		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return tree.nodes[at].Relation == "artifact_versions" }):
-			name = phraseLegDocumentAfter
+		case "document":
+			if documents++; documents == 2 {
+				name = phraseLegDocumentAfter
+			}
 		}
 		if _, twice := legs[name]; twice {
 			t.Fatalf("the keyword statement's plan holds the %s leg twice:\n%s", name, explaintest.Outline(t, plan))

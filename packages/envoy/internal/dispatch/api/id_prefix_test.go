@@ -97,16 +97,26 @@ func seedAsk(t *testing.T, database *store.Store, issueKey, id, question string)
 // issue_room_blocks row names the document whose fragment holds q1 (refs.AsksOfDocumentSQL).
 func seedQuestionBlockAsk(t *testing.T, database *store.Store, issueKey, id, document string) {
 	t.Helper()
-	seedExec(t, database, "the question block's place in the room", `
-		insert into issue_room_blocks (tree_artifact_id, block_id, document_id)
-		select room, 'q1', $1::uuid from (select `+refs.DocumentRoomSQL("$1::uuid")+` as room) placed
-		where room <> $1::uuid
-	`, document)
+	placeBlockInRoom(t, database, document, "q1")
 	seedExec(t, database, "the ask settled for the question block", `
 		insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
 		values ($1::uuid, $2, $3::jsonb, 'Which way?', `+refs.DocumentRoomSQL("$4::uuid")+`, 'q1')
 	`, id, issueKey, idPrefixAuthor, document)
 	seedAskOpenedEvent(t, database, issueKey, id)
+}
+
+// placeBlockInRoom writes the issue_room_blocks row that names document as the holder of the block
+// block in the room document is edited in, as the room's block index records a block of a
+// converted document (graphstore.RoomBlockRowSQL), so an ask keyed by the room under that block
+// is an ask of document (refs.AskBlockDocumentSQL). A document that is its own room gets none: its
+// asks are keyed by its own id.
+func placeBlockInRoom(t *testing.T, database *store.Store, document, block string) {
+	t.Helper()
+	seedExec(t, database, "the question block's place in the room", `
+		insert into issue_room_blocks (tree_artifact_id, block_id, document_id)
+		select room, $2, $1::uuid from (select `+refs.DocumentRoomSQL("$1::uuid")+` as room) placed
+		where room <> $1::uuid
+	`, document, block)
 }
 
 // newIDPrefixFixture seeds PRE-1 with three asks, three comments, three issue messages and
@@ -815,7 +825,7 @@ func TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames(t *testing.T) 
 // document is 404.
 func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	t.Parallel()
-	settle := clocktest.Held()
+	settle := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMP", "A spec with a question", "# Spec\n\nA passage.")
 	// The create path seeds the spec through the document service and queues that document's
@@ -907,7 +917,7 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 // one id answers what the canonical id answers, and one nothing carries this route's own 404.
 func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
-	settle := clocktest.Held()
+	settle := clocktest.New(time.Now())
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: settle})
 	issue := createInteractionIssue(t, handler, "QMU", "A spec with a question", "# Spec\n\nA passage.")
 	// Run and wait for the settlement the create path queues for this spec, as the seed below
@@ -965,20 +975,29 @@ func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T)
 	}
 }
 
-// runCreatedSpecSettlement runs the settlement the create path queued for spec and waits until
-// the spec owes no settlement. The settlement runs on a timer of the document service's clock,
-// the fake settle, and that timer is the one the create arms on it (Docs.ScheduleSettlement,
-// scheduleSettleAfterLocked): the helper waits until it is armed, moves the fake to the deadline
-// that wait answers to run it, and then waits until the document owes no settlement. The move is
-// to the timer's own deadline, not by the settle delay the server was built with; it is never
-// back, since a held fake's Now follows the wall clock, which may already be past that deadline,
-// and Advance refuses a negative span.
+// runCreatedSpecSettlement runs the settlement the create path queued for spec, and each one that
+// settlement arms in turn, and waits until the spec owes no settlement. Each runs on a timer of the
+// document service's clock, the fake settle, a clocktest.New one, whose time passes only as the
+// test moves it. The create arms one, the spec's own (Docs.ScheduleSettlement,
+// scheduleSettleAfterLocked), and the helper waits until it is armed. An issue created through
+// the API is born converted, and its spec settles as the issue's room (R5 of the issue-tree spec):
+// the spec's timer, once it fires, arms the room's settlement a settle delay later (docs.Service's
+// settleRoomWithin), and the room's pending-settlement row, which the spec owes, stays until that
+// one runs. So the helper moves the fake to each deadline armed within a settle delay, one after
+// another, until the spec owes no settlement and none stands armed (awaitSettledOn).
 func runCreatedSpecSettlement(t *testing.T, settle *clocktest.Fake, database *store.Store, spec string) {
 	t.Helper()
-	due := settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement), "+
-		"the one timer the create arms on the document service's clock", spec), 1)[0]
-	settle.Advance(max(0, due.Sub(settle.Now())))
-	awaitSettled(t, database, spec)
+	settle.AwaitArmed(t, fmt.Sprintf("the settlement timer of spec %s that the create path arms (Docs.ScheduleSettlement)", spec), 1)
+	awaitSettledOn(t, fmt.Sprintf("spec %s to owe no settlement (the count of the pending settlements of the room it is edited in)", spec),
+		func() (int, bool) {
+			var pending int
+			if err := database.Pool.QueryRow(context.Background(), `
+				select count(*) from doc_settlements_pending where artifact_id = `+refs.DocumentRoomSQL("$1::uuid"),
+				spec).Scan(&pending); err != nil {
+				t.Fatalf("read the pending settlements of spec %s: %v", spec, err)
+			}
+			return pending, pending == 0
+		}, settle)
 }
 
 // `?to=` and `?from=` carry the other query-string id of these two routes, an item id inside a

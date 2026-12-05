@@ -128,6 +128,15 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 // person's own, which waits for nobody's review (decisionread), although no write of theirs made
 // it. So a version a person wrote names nobody.
 //
+// The version is one of the block's own document (refs.BlockDocumentSQL), as refs reads a block's
+// first version (blockFirstVersion): for an issue room, whose one pass reads every fragment under
+// the room's tree artifact, artifactID is that tree, whose rows of the blocks' texts each record a
+// version of the document whose fragment holds the block, which the block's issue_room_blocks row
+// names; for a document that is its own room, artifactID itself. A block of an issue room that has
+// stood in more than one fragment (refs.MovedRoomBlockSQL) has rows recording versions of more
+// than one document, and no row says which, so Dispatch knows no first version of it, and it is
+// absent.
+//
 // The length is read inside a case, which computes jsonb_array_length only for a row whose
 // authors is an array: that function refuses a scalar or an object, and its error would fail the
 // index of the whole document. An and beside the type test would not keep it off such a row,
@@ -136,12 +145,13 @@ func firstVersionAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids 
 	rows, err := tx.Query(ctx, `
 		select first.block_id, v.authors
 		from (
-			select t.block_id, min(t.version) as version from document_block_texts t
+			select t.artifact_id, t.block_id, min(t.version) as version from document_block_texts t
 			where t.artifact_id = $1::uuid and t.block_id = any($2::text[])
-			group by t.block_id
+			group by t.artifact_id, t.block_id
 		) first
-		join artifact_versions v on v.artifact_id = $1::uuid and v.number = first.version
+		join artifact_versions v on v.artifact_id = `+refs.BlockDocumentSQL("first")+` and v.number = first.version
 		where case when jsonb_typeof(v.authors) = 'array' then jsonb_array_length(v.authors) end = 1
+		  and not `+refs.MovedRoomBlockSQL("first.artifact_id", "first.block_id")+`
 	`, artifactID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the first versions of the blocks of %s: %w", artifactID, err)

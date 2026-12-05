@@ -46,6 +46,35 @@ func specWithTerms(lines ...string) string {
 	return "# Spec\n\n## Terms\n\n" + termList(lines)
 }
 
+// keptRecord is the requirement of a spec of specWithTermsAndRecord, and storedRecord its words
+// once redefine changes them.
+const (
+	keptRecord   = "Dispatch keeps each record."
+	storedRecord = "Dispatch stores each record."
+)
+
+// specWithTermsAndRecord is a spec of the requirement keep-record, keptRecord, whose heading Terms
+// holds lines.
+func specWithTermsAndRecord(lines ...string) string {
+	return "# Spec\n\n" + formRequirement("keep-record", keptRecord) + "\n## Terms\n\n" + termList(lines)
+}
+
+// redefine is the asking agent's version number of a spec of specWithTermsAndRecord, whose id is
+// artifactID: it replaces from with to, a term line or the heading Terms, and the words of the
+// requirement keep-record with storedRecord, and it waits for that version to settle. A spec's
+// approval covers the record of its Spec query, which takes "the memo callout first, where the
+// issue has one, then its criterion and requirement nodes" and no term line (INFRA-1253's R14), so
+// a version that changes its definitions alone leaves the approval standing, and a request of it
+// opens nothing: "a prose edit, an ask-attribute rewrite, a reading, a restore of the approved text
+// and a recorded result each leave the covered digest where it stands". The new words of the
+// requirement move that digest, so the version is one that a request hands the person and the
+// form judges.
+func redefine(t *testing.T, tree specFormTree, artifactID, from, to string, number int) {
+	t.Helper()
+	agentEdit(t, tree.handler, artifactID, number, replaceOp(from, to), replaceOp(keptRecord, storedRecord))
+	awaitSettled(t, tree.database, artifactID)
+}
+
 // termsMd is a terms.md that holds lines.
 func termsMd(lines ...string) string {
 	return "# Terms\n\n" + termList(lines)
@@ -169,11 +198,11 @@ func TestAChangeRequestsApprovedTermsJoinTheList(t *testing.T) {
 
 // A term that an approved change request defines is changed in that request, not in the root's
 // terms.md: a terms.md that defines it is refused, naming the request's spec, and a second version
-// of that spec with a changed definition is opened.
+// of that spec with a changed definition is opened (redefine, which changes its requirement too).
 func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-	change := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
+	change := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTermsAndRecord(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, change.PrimaryArtifactID)
 	terms := uploadFormDocument(t, tree.handler, tree.root, "terms.md",
 		termsMd(termLine("session", sessionDefinition), termLine("lease", otherLease)))
@@ -181,8 +210,7 @@ func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 		alreadyDefines("spec.md version 1 of "+change.Key))
 	requireFormRefusal(t, "request of terms.md", requestFormApproval(t, tree.handler, terms.ID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
-	reviseDocument(t, tree.handler, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
-	awaitSettled(t, tree.database, change.PrimaryArtifactID)
+	redefine(t, tree, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
@@ -260,11 +288,12 @@ func TestTheRepairPassDoesNotOpenARequestWithASecondDefinition(t *testing.T) {
 
 // A term that a closed issue defines is still in the list, and the refusal says to reopen that
 // issue first: a closed issue takes no approval request, which is the control that shows the step
-// is needed. Once reopened, its second version with a changed definition is opened.
+// is needed. Once reopened, its second version with a changed definition is opened (redefine,
+// which changes its requirement too).
 func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-	change := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
+	change := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTermsAndRecord(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, change.PrimaryArtifactID)
 	closeIssue(t, tree.handler, change.Key)
 	again := createFormIssue(t, tree.handler, tree.root, "Defines lease again", specWithTerms(termLine("lease", otherLease)))
@@ -282,8 +311,7 @@ func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 	if response := dispatchRequest(t, tree.handler, http.MethodPatch, "/api/v1/issues/"+change.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("reopen %s: status=%d body=%s", change.Key, response.Code, response.Body.String())
 	}
-	reviseDocument(t, tree.handler, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
-	awaitSettled(t, tree.database, change.PrimaryArtifactID)
+	redefine(t, tree, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
@@ -543,12 +571,15 @@ func TestTheRootsTermsMdComesFirstInTheList(t *testing.T) {
 
 // Of two documents under the root that define one term, the list holds the definition of the one
 // that joined the list first, here at its approval under the root, before the other moved in, and
-// keeps it when that document changes its definition. The read of the other document names that
-// definition, and its next approval request is refused.
+// keeps it there when that document changes its definition (redefine, which changes its
+// requirement too): the list reads the current version of a converted spec (approvedSpecTexts), so
+// it holds the changed definition at once, in the first one's place, and still after the person
+// approves that version. The read of the other document names that definition, and its next
+// approval request is refused.
 func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
-	first := createFormIssue(t, tree.handler, tree.root, "Defines lease first", specWithTerms(termLine("lease", leaseDefinition)))
+	first := createFormIssue(t, tree.handler, tree.root, "Defines lease first", specWithTermsAndRecord(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, first.PrimaryArtifactID)
 	later := createFormIssue(t, tree.handler, tree.outside, "Defines lease later",
 		specWithTerms(termLine("lease", otherLease))+"\n:::requirement{#store-comment}\nDispatch stores each comment.\n:::\n")
@@ -567,8 +598,8 @@ func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 	requireFormRefusal(t, "request of the later spec", requestFormApproval(t, tree.handler, later.PrimaryArtifactID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
 	const changedLease = "The time for which one session may hold one work unit."
-	reviseDocument(t, tree.handler, first.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", changedLease), 2)
-	awaitSettled(t, tree.database, first.PrimaryArtifactID)
+	redefine(t, tree, first.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", changedLease), 2)
+	requireTerms(t, tree.handler, first.PrimaryArtifactID, specFormTerm{Term: "lease", Definition: changedLease, Document: "spec.md", Version: 2, Issue: first.Key})
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, first.PrimaryArtifactID, nil)).Ask.ID
 	if response := answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
 		t.Fatalf("approve the first spec's version 2: status=%d body=%s, want 200", response.Code, response.Body.String())
@@ -1090,10 +1121,12 @@ func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 // writes version 2, which nobody has approved yet; then X's approved version 1 is made unreadable,
 // so the list of the root lacks lease. The read of X's version 2 answers that list and names X's
 // version 1 in unread, so a client can say that the list can lack terms. The control: the read of
-// another document (Y) names it too.
+// another document (Y) names it too. The issues have not converted (newUnconvertedSpecFormTree), so
+// the list reads X's approved version 1; on a converted issue it reads X's current version
+// (TestTheListReadsTheVersionThatTheApprovalStandsOn).
 func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	x := createFormIssue(t, tree.handler, tree.root, "X", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
 	y := createFormIssue(t, tree.handler, tree.root, "Y", specWithTerms(termLine("gale", "A strong wind of one coast.")))
@@ -1119,5 +1152,71 @@ func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	if !names(read) {
 		t.Errorf("the read of X's version 2 answers a list of %d terms that lacks lease, and unread %#v; want the line %q, so that the list says it can lack terms",
 			len(read.Terms), read.Unread, line)
+	}
+}
+
+// INFRA-1253's R14, by the root's R28 (dispatch://INFRA-1098/spec#b-r-approval-hash): "An approval
+// covers the digest of a query", the spec query returns the memo callout and the criterion and
+// requirement nodes "and nothing else", and "A change anywhere else leaves the digest where it
+// is". So on a converted issue a version that changes a definition alone leaves the approval
+// standing, and the list reads the version that approval stands on, the current one
+// (approvedSpecTexts): it lists the new definition with no approval and no review written, and
+// never a definition the text no longer holds. A term that such a version adds joins the list at
+// that version's write, so it takes no place from a definition that another document's approval
+// brought in before: the list keeps that one, and the read of the new version names it. On an
+// issue that has not converted, the list keeps main's rule: the version stales the approval, and
+// the list holds the approved definition until the person approves the new one.
+func TestTheListReadsTheVersionThatTheApprovalStandsOn(t *testing.T) {
+	t.Parallel()
+	for _, converted := range []bool{true, false} {
+		name := map[bool]string{true: "a converted issue", false: "an issue that has not converted"}[converted]
+		t.Run(name, func(t *testing.T) {
+			newTree := newSpecFormTree
+			if !converted {
+				newTree = newUnconvertedSpecFormTree
+			}
+			tree := newTree(t, testServerOptions{specRoots: "ACME-1"})
+			x := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
+			approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
+			reviseDocument(t, tree.handler, x.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
+			awaitSettled(t, tree.database, x.PrimaryArtifactID)
+			if reviews := documentReviews(t, tree.handler, x.PrimaryArtifactID); len(reviews) != 1 || reviews[0].Version != 1 {
+				t.Fatalf("the reviews of %s are %+v, want the person's approval of version 1 alone", x.Key, reviews)
+			}
+			approval := readApproval(t, tree.handler, x.PrimaryArtifactID).Approval
+			if !converted {
+				if approval == nil || approval.State != "stale" {
+					t.Fatalf("the approval of %s after a version that changes its definition is %+v, want stale", x.Key, approval)
+				}
+				requireTerms(t, tree.handler, x.PrimaryArtifactID, specFormTerm{Term: "lease", Definition: leaseDefinition, Document: "spec.md", Version: 1, Issue: x.Key})
+				approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
+				requireTerms(t, tree.handler, x.PrimaryArtifactID, specFormTerm{Term: "lease", Definition: otherLease, Document: "spec.md", Version: 2, Issue: x.Key})
+				return
+			}
+			if approval == nil || approval.State != "approved" || approval.Version == nil || *approval.Version != 1 || approval.LatestVersion != 2 {
+				t.Fatalf("the approval of %s after a version that changes its definition is %+v, want the approval of version 1 standing at version 2", x.Key, approval)
+			}
+			requireTerms(t, tree.handler, x.PrimaryArtifactID, specFormTerm{Term: "lease", Definition: otherLease, Document: "spec.md", Version: 2, Issue: x.Key})
+
+			// The join order: Y's approval brings gale in, and X's version 3, which its standing
+			// approval covers, then defines gale too. Y's definition joined first.
+			const galeOfY, galeOfX = "A strong wind of one coast.", "A cold wind of one valley."
+			y := createFormIssue(t, tree.handler, tree.root, "Defines gale", specWithTerms(termLine("gale", galeOfY)))
+			approveFormDocument(t, tree.handler, y.PrimaryArtifactID)
+			reviseDocument(t, tree.handler, x.PrimaryArtifactID, termLine("lease", otherLease), termLine("gale", galeOfX), 3)
+			awaitSettled(t, tree.database, x.PrimaryArtifactID)
+			listed := specFormTerm{Term: "gale", Definition: galeOfY, Document: "spec.md", Version: 1, Issue: y.Key}
+			if got, count := listedOf(t, tree.handler, y.PrimaryArtifactID, "gale"); count != 1 || got != listed {
+				t.Fatalf("the list holds gale %d times, as %#v; want once, as %#v: X's version 3 joined the list after Y's approval", count, got, listed)
+			}
+			if _, count := listedOf(t, tree.handler, y.PrimaryArtifactID, "lease"); count != 0 {
+				t.Fatalf("the list holds lease %d times, want none: X's current version holds it no longer", count)
+			}
+			finding := definitionFinding("spec.md", x.PrimaryArtifactID, 3, "gale", galeOfX, "term-second-definition",
+				alreadyDefines("spec.md version 1 of "+y.Key))
+			if read := specFormReadOf(t, tree.handler, x.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []specFormFinding{finding}) {
+				t.Fatalf("the read of %s's version 3 = findings %#v, want %#v", x.Key, read.Findings, []specFormFinding{finding})
+			}
+		})
 	}
 }

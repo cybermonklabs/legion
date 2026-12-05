@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -430,7 +430,10 @@ func TestTheRootsOwnDocumentsAreNotRefused(t *testing.T) {
 }
 
 // The nearest named root decides: a named root inside another covers its own subtree, and its own
-// spec is not covered.
+// spec is not covered. The child of the inner root is a view on the inner root's spec, which holds
+// a requirement, so the child's own spec holds none (INFRA-1253's R23: "A child issue is a view on
+// its ancestor's spec. It has no requirement of its own."); its scope is that of its spec all the
+// same.
 func TestTheNearestNamedRootDecides(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1,ACME-5"})
@@ -438,7 +441,7 @@ func TestTheNearestNamedRootDecides(t *testing.T) {
 		createFormIssue(t, tree.handler, "", filler, "# Filler\n\n"+filler+".\n")
 	}
 	inner := createFormIssue(t, tree.handler, tree.root, "The inner root", formFaults[0].document(formFaults[0].broken))
-	leaf := createFormIssue(t, tree.handler, inner.Key, "Under the inner root", formFaults[0].document(formFaults[0].clean))
+	leaf := createFormIssue(t, tree.handler, inner.Key, "Under the inner root", "# Under the inner root\n\nThe design of the child.\n")
 	if inner.Key != "ACME-5" || leaf.Key != "ACME-6" {
 		t.Fatalf("the inner root and its child are %s and %s, want ACME-5 and ACME-6", inner.Key, leaf.Key)
 	}
@@ -658,11 +661,13 @@ func TestTheGateKnowsTheComponentNamesUnderItsRoot(t *testing.T) {
 // reader that the rule of graph_reader.go names for a read whose answer every reader reads, and no
 // acting person: an issue under the root reserved for its author gives the judgment no approved
 // component name, also in the judgment of that author's own approval, so a person's name whose part
-// is that component's name is still a name there. No route writes an issue reserved for its author
-// yet, so the test writes the issue's node at the store, through the store's own writer and the
-// visibility that a write that asked for `author` would get (graphstoretest.VisibilityFor, handed
-// graphstore.ProvesAuthor), as the tests of node_visibility_test.go write theirs. The control: the
-// same issue, not reserved, gives the name, and the same approval passes.
+// is that component's name is still a name there. The store's writers take no issue reserved for
+// its author (graphstore.ErrVisibilityNotAdmitted), since not every read of an issue binds the
+// visibility predicate; the judgment's read of the issues under its root does
+// (refs.IssueDescendants binds the issue predicate), so the test moves the issue's node to
+// visibility author as such a write would store it (graphseedtest.SeedAuthorOnly), as the tests of
+// node_visibility_test.go seed theirs. The control: the same issue, not reserved, gives the name,
+// and the same approval passes.
 func TestTheGateReadsTheIssuesUnderItsRootAsEveryReader(t *testing.T) {
 	t.Parallel()
 	user := formFault{node: "reach-owner", kind: specform.KindStatement, broken: "Each issue reaches Dispatch Admin before its owner starts work.",
@@ -689,14 +694,16 @@ func TestTheGateReadsTheIssuesUnderItsRootAsEveryReader(t *testing.T) {
 	}
 }
 
-// reserveIssueForAuthor writes the store's node of the issue key reserved for its author, alice
-// (privateNodeAuthor), who approves the documents of the form tests (reviewFormDocument).
+// reserveIssueForAuthor reserves the store's node of the issue key for its author, alice
+// (privateNodeAuthor), who approves the documents of the form tests (reviewFormDocument), as the
+// rows a write that asked for `author` would store: the credential proves an author
+// (graphstore.VisibilityFor), and the rows are seeded straight into the store
+// (graphseedtest.SeedAuthorOnly).
 func reserveIssueForAuthor(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
 	author := privateNodeAuthor()
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
-	if err != nil {
+	if _, err := graphstore.VisibilityFor(graphstore.VisibilityAuthor, author); err != nil {
 		t.Fatalf("reserve issue %s for its author: %v", key, err)
 	}
 	tx, err := database.Pool.Begin(ctx)
@@ -704,10 +711,10 @@ func reserveIssueForAuthor(t *testing.T, database *store.Store, key string) {
 		t.Fatalf("begin the write of issue %s: %v", key, err)
 	}
 	defer tx.Rollback(ctx)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: "issue", ID: key, Supertag: "issue", Visibility: visibility, State: graphstore.StateLive,
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+		Kind: "issue", ID: key, Supertag: "issue", State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+	}); err != nil {
 		t.Fatalf("write the reserved issue %s: %v", key, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -1,0 +1,11 @@
+# State at the pod replacement (round pod:b8a0252b, 14:26Z)
+- prep head 6851bf0f74 (merge of #4173 adb512b440), pushed to legion/INFRA-1253-prep; uncommitted api workers' edits in legion/INFRA-1253-prep-wip (newest commit).
+- Jobs to read on the new pod (logs on the worker until 1h after they end):
+  - infra-1253-named-tests-87wb9: combo (spec form + visibility + docs whole), started 13:59Z, snapshot of 510eb7b67b + combo files.
+  - infra-1253-named-tests-cxc26: ApiSearchRooms' seven + neighbours (old item-4 version), started 14:03Z: failed.
+  - infra-1253-merge-check-2gmsh: merge-check at 6851bf0f74, started 14:12Z.
+  - infra-1253-named-tests-k9krd: ApiAsOfDocs (2 failed: past-time tables, typed block list item; the latter fixed since).
+- Workers to resume: ApiSpecForm (item 3 R28 test, README line ~9139, changelog), ApiAsOfTables (past-time tables), ApiSearchRooms (rerun TestAnAskHitAtACut... after the no-href rule).
+- Inbox fix: cybermonklabs/legion#7267 open from main (branch legion/INFRA-1253-inbox-race at 8f47b6a131); #4180 reverts it (c723f51cb6).
+- Before the push of legion/INFRA-1253: nine held-back lane labels; PR body with the ledger (.wip-notes/main-tests-ledger.md); visual baselines from CI's visual job (two runs, same bytes).
+- ApiAsOfTables' report (no edits made): history://ApiAsOfTables; statements list copied to .wip-notes/asof-stmts.txt. Decisions: issue_trees -> CutReadTables entry + joins in ReviewStandJoin and versionDigestOwed; document_rooms -> CutReadTables entry with guard `join artifacts room on room.id = moved.room` (in DocumentRoomSQL or cut-only statements); issue_room_blocks -> orchestrator's call (lean: leave out the room-keyed ask's block document at a cut, as the search href); artifact_review_carries -> carried_from_version listable, record_sha256 not; digests B/H/I (artifact_version_text_sha256 bare read, version_renders.record_sha256, digest_owed) -> leave out at a cut, design open; J hiddenVersionBlocksStatement unread.

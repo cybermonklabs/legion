@@ -502,9 +502,12 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		t.Fatalf("commit the older build's review: %v", err)
 	}
 
-	specHash := contentHash(versionMarkdown(t, world.handler, spec, 1))
-	notesHash := contentHash(versionMarkdown(t, world.handler, notes, 1))
-	if notesHash == contentHash(versionMarkdown(t, world.handler, notes, 2)) {
+	// A review pins the digest artifact_version_text_sha256 answers for its version (R14): the
+	// spec, a query document of an issue born converted, the digest of its query's record, and the
+	// notes, an upload no query covers, the sha256 of their stored markdown. The fill pins the same.
+	specHash := versionDigestOf(t, world.served.deps.Store, spec, 1)
+	notesHash := versionDigestOf(t, world.served.deps.Store, notes, 1)
+	if notesHash == versionDigestOf(t, world.served.deps.Store, notes, 2) {
 		t.Fatal("the two versions of the notes have one hash: the fixture cannot tell which version the fill pinned")
 	}
 	type pin struct{ hash, source string }

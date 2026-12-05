@@ -150,12 +150,12 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 		return model.IssueCoverage{}, nil, err
 	}
 	if tree.ViewOf == "" {
-		requirements, wholes, err := coverTreeRequirements(ctx, q, who, issueKey, own, issues, coverage.HasPlan, false, owed)
+		requirements, texts, err := s.coverTreeRequirements(ctx, q, who, issueKey, own, issues, coverage.HasPlan, false, owed)
 		if err != nil {
 			return model.IssueCoverage{}, nil, err
 		}
 		coverage.Requirements, coverage.Gaps = requirements, append(requirementGaps(requirements), owedGaps...)
-		registerTreeTexts(trees, coverage.Requirements, wholes)
+		registerTreeTexts(trees, coverage.Requirements, texts)
 		return coverage, owedGaps, nil
 	}
 	above, err := docs.WalkIssueTree(ctx, q, tree.ViewOf, refs.TreeCut{})
@@ -166,7 +166,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	if err != nil {
 		return model.IssueCoverage{}, nil, err
 	}
-	requirements, wholes, err := coverTreeRequirements(ctx, q, who, tree.ViewOf, ancestor, issues, coverage.HasPlan, true, owed)
+	requirements, texts, err := s.coverTreeRequirements(ctx, q, who, tree.ViewOf, ancestor, issues, coverage.HasPlan, true, owed)
 	if err != nil {
 		return model.IssueCoverage{}, nil, err
 	}
@@ -181,7 +181,7 @@ func (s *server) issueCoverage(ctx context.Context, q queryer, who model.Actor, 
 	if len(coverage.Requirements) == 0 && len(own.visible) == 0 {
 		coverage.Gaps = []string{noRequirementsGap}
 	}
-	registerTreeTexts(trees, coverage.Requirements, wholes)
+	registerTreeTexts(trees, coverage.Requirements, texts)
 	return coverage, owedGaps, nil
 }
 

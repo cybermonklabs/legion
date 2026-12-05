@@ -3,18 +3,18 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -118,14 +118,25 @@ func TestAskListsCarryBatchedBacklinkCounts(t *testing.T) {
 // TestAV2AskWriteCountsItsBacklinksAsItsCaller: a /api/v2 write of an ask answers the ask's
 // referenced_by_count as its caller counts it (writtenAskV2's read-back), as the no-op that
 // answers in the write's place and GET /api/v2/asks/{id} count it, so the route never answers
-// two counts of one ask depending on whether it wrote. The ask's one backlink is a mention
-// from a comment reserved for alice, its author, written through the store's own writer as
-// seedPrivateNode writes its private nodes: alice counts it and everyReader, which proves no
-// author, does not, so a read-back made as everyReader answers alice 0 where her read answers 1.
+// two counts of one ask depending on whether it wrote. The ask's one backlink is a mention from a
+// paragraph of the issue's spec whose node is reserved for alice, its author: alice counts it and
+// everyReader, which proves no author, does not, so a read-back made as everyReader answers alice
+// 0 where her read answers 1.
+//
+// The count binds the predicate of a mention's source only where the store can hold that source
+// reserved for its author (refs' authorOnlyGate): a block of a document is such a source, since
+// the store keys a finding of a lens as a block, and a comment is none, so a comment reserved for
+// alice would count for everyReader too. The store's writers take no block reserved for its author
+// (graphstore.ErrVisibilityNotAdmitted), so the paragraph's node is moved to visibility author as
+// such a write would store it (graphseedtest.SeedAuthorOnly), as
+// TestMeaningSearchNamesNoBlockOfAnIssueRoomItsReaderMayNotSee reserves one, and its mention of
+// the ask is a block_refs row naming no node, keyed by the room's tree artifact, as
+// seedPrivateNode writes the links of its chain.
 func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "ASKCT", "An ask a private comment cites", "A spec.")
+	const paragraph = "A spec."
+	issue := createInteractionIssue(t, handler, "ASKCT", "An ask a private paragraph cites", paragraph)
 	opened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
 		map[string]any{"question": "Which way does the issue go?"}, "alice")
 	if opened.Code != http.StatusCreated {
@@ -135,44 +146,44 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 
 	ctx := t.Context()
 	author := model.Actor{Kind: "user", ID: "alice"}
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
-	if err != nil {
-		t.Fatalf("reserve the comment for its author: %v", err)
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	block := blockIDsByText(t, handler, issue.PrimaryArtifactID)[paragraph]
+	if block == "" {
+		t.Fatalf("the spec of %s lists no block holding %q", issue.Key, paragraph)
 	}
-	comment := uuid.NewString()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the private comment's write: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: graphstore.KindComment, ID: comment, Supertag: graphstore.KindComment,
-		Visibility: visibility, State: graphstore.StateLive,
-		MadeAt: time.Now().UTC(), MadeBy: author, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
-		t.Fatalf("write the private comment's node: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into comments (id, issue_key, author, body, node_kind, node_address)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A remark alice keeps to herself.', $3, $1)
-	`, comment, issue.Key, graphstore.KindComment); err != nil {
-		t.Fatalf("write the private comment's row: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('comment', $1, 'mentions', 'ask', $2)
-	`, comment, ask); err != nil {
-		t.Fatalf("write the private comment's mention of the ask: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the private comment: %v", err)
+	citing := spec.address(block)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		node, found, err := graphstore.ReadNode(ctx, tx, refs.BlockNodeKind, citing)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("the store holds no node of the paragraph %s", citing)
+		}
+		if node.MadeBy.Kind != author.Kind || node.MadeBy.ID != author.ID {
+			return fmt.Errorf("the node of the paragraph %s was made by %+v, not by %+v", citing, node.MadeBy, author)
+		}
+		if _, err := graphstore.VisibilityFor(graphstore.VisibilityAuthor, author); err != nil {
+			return err
+		}
+		if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+			values ($1::uuid, $2, $3, 'ask', $4, 'mentions', 1)
+		`, spec.room, block, citing, ask)
+		return err
+	}); err != nil {
+		t.Fatalf("reserve the paragraph %s for alice and write its mention of the ask: %v", citing, err)
 	}
 
-	// The two views differ: everyReader counts no backlink of the ask, and alice, the comment's
+	// The two views differ: everyReader counts no backlink of the ask, and alice, the paragraph's
 	// author, counts its mention.
 	if counted, err := refs.BacklinkCounts(ctx, database.Pool, everyReader, "ask", []string{ask}, refs.AskBacklinkExclusions); err != nil {
 		t.Fatalf("count the ask's backlinks as everyReader: %v", err)
 	} else if counted[ask] != 0 {
-		t.Fatalf("everyReader counts %d backlink of the ask, want 0: the one comment citing it is reserved for alice", counted[ask])
+		t.Fatalf("everyReader counts %d backlink of the ask, want 0: the one paragraph citing it is reserved for alice", counted[ask])
 	}
 	countOf := func(what string, response *httptest.ResponseRecorder) int {
 		t.Helper()
@@ -186,7 +197,7 @@ func TestAV2AskWriteCountsItsBacklinksAsItsCaller(t *testing.T) {
 		return *count
 	}
 	if read := countOf("alice's GET /api/v2/asks/{id}", dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+ask, nil, "alice")); read != 1 {
-		t.Fatalf("alice's read of the ask counts %d backlink, want 1: her private comment's mention", read)
+		t.Fatalf("alice's read of the ask counts %d backlink, want 1: her private paragraph's mention", read)
 	}
 
 	route := "/api/v2/asks/" + ask + "/state"

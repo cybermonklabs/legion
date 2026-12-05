@@ -855,7 +855,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 			return body, nil, nil
 		}
 		var err error
-		if checks, err = verificationChecks(ctx, pool, issueKey, body.VerificationArtifactID, trees); err != nil {
+		if checks, err = s.verificationChecks(ctx, pool, issueKey, body.VerificationArtifactID, trees); err != nil {
 			return issueCheckResults{}, nil, err
 		}
 	}

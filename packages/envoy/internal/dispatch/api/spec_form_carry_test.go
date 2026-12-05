@@ -17,6 +17,23 @@ import (
 // through a judged route. Both kinds of carry go through the gate: the person's answer to an ask
 // block, whose version changes only the block's server-owned attributes (R5's case), and a version
 // whose text is the approved text again.
+//
+// Both carries run only on a document whose issue has not converted: INFRA-1253's R14 says "On a
+// converted query document `docs.carryApproval` writes no carry, the answer carry among them",
+// since such a version leaves the record's digest, and with it the approval, where it stands, and
+// "On a document whose issue has not converted, `main`'s carries, the answer carry among them, are
+// unchanged". So each tree of these tests creates its issues as before the issue room
+// (newUnconvertedSpecFormTree), where the carry writes the approval it carries.
+
+// newUnconvertedSpecFormTree is newSpecFormTree with each issue of the tree created as before the
+// issue room (holdIssuesUnconverted), its root and the issue outside every root among them, so a
+// version that the carry would approve writes a carried review, through the form gate.
+func newUnconvertedSpecFormTree(t *testing.T, options testServerOptions) specFormTree {
+	t.Helper()
+	handler, database, deps := newTestServer(t, options)
+	holdIssuesUnconverted(t, database)
+	return seedSpecFormTree(t, handler, database, deps)
+}
 
 // carryThreeSentences and carryTwoSentences are a statement that breaks the form and one that
 // keeps it.
@@ -56,7 +73,7 @@ func approvedVersions(t *testing.T, tree specFormTree, artifactID string) []int 
 // and the spec's id once version 3 is written.
 func answeredUnderTheRoot(t *testing.T, statement string) (specFormTree, string) {
 	t.Helper()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+	tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 	document := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
 	asks := insertDecisionBlocks(t, tree.handler, document.Key, document.PrimaryArtifactID, carryBlock(statement), 2,
 		map[string]string{"which": "Which statement does this spec keep?"})
@@ -122,7 +139,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 		{"the control: a changed word, in a text of two sentences", carryTwoSentences,
 			replaceOp("Dispatch keeps", "Dispatch stores"), replaceOp("Dispatch stores", "Dispatch keeps"), false, false},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		document := createFormIssue(t, tree.handler, tree.outside, "Keep each comment", carrySpec(test.statement))
 		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
 		reparentFormIssue(t, tree.handler, document.Key, tree.root)
@@ -164,7 +181,7 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 		{"The check passes when pull request #12 merges.", true},
 		{"The check passes when the change merges.", false},
 	} {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
 		verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md", "# Verification\n\n:::check{#c-merge}\n"+test.claim+"\n:::\n")
 		reviewDocument(t, tree.handler, issue.PrimaryArtifactID, "alice", "approved", "")
@@ -254,7 +271,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 	t.Parallel()
 	restored := func(t *testing.T, fault formFault, approved string) (specFormTree, string) {
 		t.Helper()
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
 		document := createFormIssue(t, tree.handler, tree.outside, "Restore "+fault.name, fault.document(approved))
 		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
 		reparentFormIssue(t, tree.handler, document.Key, tree.root)

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -745,7 +746,13 @@ func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(
 // parent_block_id set to null, with its node_kind and its node_address kept, the requirement's
 // member of the batched reference read answers the same bytes as the coverage read's
 // requirement: the tree of its content written at the top level, one paragraph, and not the tree
-// of its lines left four columns in, which read as an indented code block.
+// of its lines left four columns in, which read as an indented code block. The spec of an issue
+// born converted keys its blocks' rows by the room it is edited in (refs.DocumentRoomSQL), the
+// issue's tree artifact, so the requirement's row is read and changed there. A row's
+// parent_block_id projects the block's part_of (R1 of the issue-tree spec), and a requirement is
+// an authored node whose author places it (refs' placeAuthored): one that names no parent stands
+// under its issue, and its row records no container already. The list that holds its text is its
+// text_parent (R1), which the test reads to know the requirement stands in the list item.
 func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadDoes(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -761,18 +768,25 @@ func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadD
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
 			select coalesce(parent_block_id, ''), coalesce(node_kind, ''), coalesce(node_address, '')
-			from document_blocks where artifact_id = $1 and block_id = $2
+			from document_blocks where artifact_id = `+refs.DocumentRoomSQL("$1::uuid")+` and block_id = $2
 		`, issue.PrimaryArtifactID, "r1").Scan(&parent, &kind, &address); err != nil {
 			t.Fatalf("read r1's row of document_blocks: %v", err)
 		}
 		return parent, kind, address
 	}
-	parent, kind, address := row()
-	if parent == "" || kind == "" || address == "" {
-		t.Fatalf("r1's row records the container %q and the node %q at %q, want the list that holds it and its node",
-			parent, kind, address)
+	_, kind, address := row()
+	if kind == "" || address == "" {
+		t.Fatalf("r1's row records the node %q at %q, want its node", kind, address)
 	}
-	unset, err := database.Pool.Exec(ctx, `update document_blocks set parent_block_id = null where artifact_id = $1 and block_id = $2`,
+	held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, address, []string{refs.TupleTextParent})
+	if err != nil || len(held) != 1 || held[0].ToKind != refs.BlockNodeKind {
+		t.Fatalf("r1's text parents are %+v (%v), want the list that holds it", held, err)
+	}
+	var container string
+	if err := database.Pool.QueryRow(ctx, `select type from document_blocks where node_id = $1`, held[0].ToID).Scan(&container); err != nil || container != "ordered_list" {
+		t.Fatalf("r1's text parent %s is a block of type %q (%v), want the ordered_list that holds it", held[0].ToID, container, err)
+	}
+	unset, err := database.Pool.Exec(ctx, `update document_blocks set parent_block_id = null where artifact_id = `+refs.DocumentRoomSQL("$1::uuid")+` and block_id = $2`,
 		issue.PrimaryArtifactID, "r1")
 	if err != nil || unset.RowsAffected() != 1 {
 		t.Fatalf("set r1's parent_block_id to null: %d rows, %v, want 1 row", unset.RowsAffected(), err)

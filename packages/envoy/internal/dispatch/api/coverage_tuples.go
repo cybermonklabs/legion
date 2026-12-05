@@ -322,11 +322,12 @@ func (read treeRequirements) closed(target refs.Target) bool {
 
 // coverTreeRequirements is the coverage over the tuples of each requirement of read, the
 // requirements of the issue issueKey's tree, for who: what of the nodes of issues serves it, its
-// proof, its state and its gaps, as issueCoverage answers it, with the whole text each
-// one's text_tree is read from. With servedOnly, a requirement no check of issues serves is left
-// out, as a view lists only the requirements of its ancestor that its checks serve. While a
+// proof, its state and its gaps, as issueCoverage answers it, with the whole text each one's
+// words and text_tree are read from and the footnotes that text calls that its document defines
+// outside the block (readFootnotes). With servedOnly, a requirement no check of issues serves is
+// left out, as a view lists only the requirements of its ancestor that its checks serve. While a
 // document of the issue owes its block index, no requirement is marked as lacking a check or a plan task.
-func coverTreeRequirements(ctx context.Context, q queryer, who model.Actor, issueKey string, read treeRequirements, issues []string, hasPlan, servedOnly, owed bool) ([]model.RequirementCoverage, []string, error) {
+func (s *server) coverTreeRequirements(ctx context.Context, q queryer, who model.Actor, issueKey string, read treeRequirements, issues []string, hasPlan, servedOnly, owed bool) ([]model.RequirementCoverage, []typedBlockText, error) {
 	if len(read.visible) == 0 {
 		return nil, nil, nil
 	}
@@ -346,27 +347,26 @@ func coverTreeRequirements(ctx context.Context, q queryer, who model.Actor, issu
 	if err != nil {
 		return nil, nil, err
 	}
-	requirements := make([]model.RequirementCoverage, 0, len(read.visible))
-	wholes := make([]string, 0, len(read.visible))
+	texts := make([]typedBlockText, 0, len(read.visible))
 	for _, target := range read.visible {
 		if servedOnly && !slices.ContainsFunc(serving[target.ID], func(from refs.Target) bool {
 			return checks[from].typ == graphstore.BlockTypeCheck
 		}) {
 			continue
 		}
-		whole := facts[target].Values[graphstore.AttributeText]
+		texts = append(texts, typedBlockText{target: target, document: documents[target.ID].id, whole: facts[target].Values[graphstore.AttributeText]})
+	}
+	s.readFootnotes(ctx, "GET /api/v1/issues/{key}/coverage or /api/v2/issues/{key}/coverage", texts)
+	requirements := make([]model.RequirementCoverage, 0, len(texts))
+	for _, block := range texts {
+		target := block.target
 		_, blockID, _ := strings.Cut(target.ID, "#")
 		requirement := model.RequirementCoverage{
 			BlockID: blockID, State: cmp.Or(read.nodes[target].State, graphstore.StateLive), Gaps: []string{}, Proof: []model.RequirementProof{},
 		}
-		requirement.Ref, _ = text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: issueKey, ID: cmp.Or(documents[target.ID], "spec"), Block: blockID})
-		if parsed, err := pmdoc.ParseRendering(whole); err == nil {
-			pmdoc.Walk(parsed, func(node *pmdoc.Node) bool {
-				if node.Type == requirementBlockType && requirement.Text == "" {
-					requirement.Text = blockWords(node)
-				}
-				return true
-			})
+		requirement.Ref, _ = text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: issueKey, ID: cmp.Or(documents[target.ID].slug, "spec"), Block: blockID})
+		if node, err := typedBlockOf(block.whole, requirementBlockType, block.source.labels); err == nil && node != nil {
+			requirement.Text = blockWords(node)
 		}
 		closed := read.closed(target)
 		proved := false
@@ -407,20 +407,89 @@ func coverTreeRequirements(ctx context.Context, q queryer, who model.Actor, issu
 			}
 		}
 		requirements = append(requirements, requirement)
-		wholes = append(wholes, whole)
 	}
-	return requirements, wholes, nil
+	return requirements, texts, nil
+}
+
+// typedBlockText is what a read over the tuples holds of one typed block node it draws: the node,
+// the id of the document it is a block of (refs.BlockDocumentSQL), "" where no row names one, its
+// whole text - its text value, its slice of that document's rendering - and source, what its words
+// and its text_tree are read with beside that text (blockTreeSource), which readFootnotes fills.
+type typedBlockText struct {
+	target          refs.Target
+	document, whole string
+	source          blockTreeSource
+}
+
+// readFootnotes fills the source of each of texts whose whole text holds a call at all (`[^`) and
+// whose document is known: the footnotes that text calls that its document defines outside the
+// block, read from the parse of that document as it stands, as the batched reference read reads a
+// block's (calledFootnotes), from at most footnoteDocumentsMax documents, the rest logged under
+// route (footnoteDocuments.warnUnread). The text is a slice of its document, so it holds no
+// definition the document writes outside the block, and read alone it reads a call of such a
+// label as text, where the document reads, and the browser editor holds, a reference: the
+// coverage and the results reads read the block's words (typedBlockOf) and its tree
+// (registerBlockTree) with these labels, so one block answers one tree in each read that draws it
+// and its words leave out each call its document reads as a reference. Every other text keeps no
+// labels and reads no document.
+func (s *server) readFootnotes(ctx context.Context, route string, texts []typedBlockText) {
+	var keys []int
+	var drawn map[int]drawnText
+	for index, block := range texts {
+		if block.document == "" || !strings.Contains(block.whole, "[^") {
+			continue
+		}
+		if drawn == nil {
+			drawn = map[int]drawnText{}
+		}
+		_, blockID, _ := strings.Cut(block.target.ID, "#")
+		keys = append(keys, index)
+		drawn[index] = drawnText{block: refs.DocumentBlock{ArtifactID: block.document, BlockID: blockID}, text: block.whole}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	var budget footnoteDocuments
+	called, _ := calledFootnotes(ctx, s, keys, drawn, 0, &budget)
+	budget.warnUnread(route)
+	for index, source := range called {
+		texts[index].source = source
+	}
+}
+
+// typedBlockOf is the first block of blockType in whole, a typed block node's whole text, with the
+// prefix its containers write before each of its lines after the first taken off (fencePrefix,
+// withoutPrefix), as its text_tree is cut from it (registerTreeTexts), so a block in a quote or a
+// list item reads as one at the document's top level does, and read with a stand-in definition
+// after it of each of labels, the footnotes it calls that its document defines outside it
+// (pmdoc.WithStandInDefinitions, readFootnotes): a call of such a label reads in it as the
+// footnote reference its document holds, and not as words, as the document's own parse reads it.
+// It is nil where whole holds no such block.
+func typedBlockOf(whole, blockType string, labels []string) (*pmdoc.Node, error) {
+	parsed, err := pmdoc.ParseRendering(pmdoc.WithStandInDefinitions(withoutPrefix(whole, fencePrefix(whole)), labels))
+	if err != nil {
+		return nil, err
+	}
+	var block *pmdoc.Node
+	pmdoc.Walk(parsed, func(node *pmdoc.Node) bool {
+		if node.Type == blockType {
+			block = node
+		}
+		return block == nil
+	})
+	return block, nil
 }
 
 // registerTreeTexts registers with trees, the request's own reader, nil for a caller that asked
 // for no tree, the text_tree of each of requirements, the rows the answer carries, from the whole
-// text at its index of wholes, once the rows have stopped growing; with no reader it cuts no text.
-func registerTreeTexts(trees *displayTreeReader, requirements []model.RequirementCoverage, wholes []string) {
+// text at its index of texts with the footnotes it calls (registerBlockTree), once the rows have
+// stopped growing; with no reader it cuts no text.
+func registerTreeTexts(trees *displayTreeReader, requirements []model.RequirementCoverage, texts []typedBlockText) {
 	if trees == nil {
 		return
 	}
-	for index, whole := range wholes {
-		registerBlockTree(trees, pmdoc.DisplayLatest, &requirements[index].TextTree, blockTextContent(whole, true, fencePrefix(whole)), blockTreeSource{})
+	for index, block := range texts {
+		registerBlockTree(trees, pmdoc.DisplayLatest, &requirements[index].TextTree, blockTextContent(block.whole, true, fencePrefix(block.whole)), block.source)
 	}
 }
 
@@ -545,11 +614,15 @@ func checkProof(newest map[refs.Target]refs.TreeChild, facts map[refs.Target]ref
 	return provesPass
 }
 
-// blockDocuments is the slug of the document each block node of ids is a block of, as the block's
-// row names it (refs.BlockDocumentSQL).
-func blockDocuments(ctx context.Context, q queryer, ids []string) (map[string]string, error) {
+// blockDocument is the document a block node is a block of, as the block's row names it
+// (refs.BlockDocumentSQL): its id and its slug.
+type blockDocument struct{ id, slug string }
+
+// blockDocuments is the document each block node of ids is a block of (blockDocument), by the
+// node's id.
+func blockDocuments(ctx context.Context, q queryer, ids []string) (map[string]blockDocument, error) {
 	rows, err := q.Query(ctx, `
-		select d.node_id, doc.slug from document_blocks d
+		select d.node_id, doc.id::text, doc.slug from document_blocks d
 		cross join lateral (select `+refs.BlockDocumentSQL("d")+` as id) owner
 		join artifacts doc on doc.id = owner.id
 		where d.node_id = any($1)`, ids)
@@ -557,24 +630,26 @@ func blockDocuments(ctx context.Context, q queryer, ids []string) (map[string]st
 		return nil, fmt.Errorf("read the documents of %d blocks: %w", len(ids), err)
 	}
 	defer rows.Close()
-	slugs := map[string]string{}
+	documents := map[string]blockDocument{}
 	for rows.Next() {
-		var id, slug string
-		if err := rows.Scan(&id, &slug); err != nil {
+		var id string
+		var document blockDocument
+		if err := rows.Scan(&id, &document.id, &document.slug); err != nil {
 			return nil, fmt.Errorf("read the documents of %d blocks: %w", len(ids), err)
 		}
-		slugs[id] = slug
+		documents[id] = document
 	}
-	return slugs, rows.Err()
+	return documents, rows.Err()
 }
 
 // verificationChecks answers the check nodes of documentID that the issue's Verification query
 // takes, in the tree's order (docs' IssueTree.Takes). It reads the words and attributes from each
-// node's text value and its version and text sum from its document_blocks row. trees is the
+// node's text value, read with the footnotes it calls that its document defines outside it
+// (readFootnotes), and its version and text sum from its document_blocks row. trees is the
 // request's reader, nil for a caller that asked for none. Its one caller reads on the pool, outside
 // any transaction, so it sends no `set local jit = off` (refs.TurnJITOff), which would change
 // nothing there.
-func verificationChecks(ctx context.Context, q queryer, issueKey, documentID string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+func (s *server) verificationChecks(ctx context.Context, q queryer, issueKey, documentID string, trees *displayTreeReader) ([]model.CheckBlock, error) {
 	tree, err := docs.WalkIssueTree(ctx, q, issueKey, refs.TreeCut{})
 	if err != nil {
 		return nil, err
@@ -624,36 +699,34 @@ func verificationChecks(ctx context.Context, q queryer, issueKey, documentID str
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the checks of %s: %w", issueKey, err)
 	}
-	var contents []string
+	texts := make([]typedBlockText, 0, len(targets))
 	for _, target := range targets {
-		read, found := held[target.ID]
-		if !found {
-			continue
+		if read, found := held[target.ID]; found {
+			texts = append(texts, typedBlockText{target: target, document: read.document, whole: facts[target].Values[graphstore.AttributeText]})
 		}
-		whole := facts[target].Values[graphstore.AttributeText]
-		parsed, err := pmdoc.ParseRendering(whole)
+	}
+	s.readFootnotes(ctx, "GET /api/v1/issues/{key}/results or /api/v2/issues/{key}/checks", texts)
+	for _, block := range texts {
+		node, err := typedBlockOf(block.whole, graphstore.BlockTypeCheck, block.source.labels)
 		if err != nil {
-			return nil, fmt.Errorf("read the check %s: %w", target.ID, err)
+			return nil, fmt.Errorf("read the check %s: %w", block.target.ID, err)
 		}
 		var check model.CheckBlock
-		pmdoc.Walk(parsed, func(node *pmdoc.Node) bool {
-			if node.Type == graphstore.BlockTypeCheck && check.BlockID == "" {
-				check = docs.CheckBlockOf(node)
-				check.Text = blockWords(node)
-			}
-			return true
-		})
-		_, check.BlockID, _ = strings.Cut(target.ID, "#")
+		if node != nil {
+			check = docs.CheckBlockOf(node)
+			check.Text = blockWords(node)
+		}
+		read := held[block.target.ID]
+		_, check.BlockID, _ = strings.Cut(block.target.ID, "#")
 		check.IssueKey, check.ArtifactID, check.RowArtifactID = issueKey, read.document, read.room
 		check.Version, check.SHA256, check.Results = read.version, read.sum, []model.CheckResult{}
 		check.Ref, _ = text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: issueKey, ID: read.slug, Block: check.BlockID})
 		checks = append(checks, check)
-		if trees != nil {
-			contents = append(contents, blockTextContent(whole, true, fencePrefix(whole)))
-		}
 	}
-	for index, content := range contents {
-		registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, content, blockTreeSource{})
+	if trees != nil {
+		for index, block := range texts {
+			registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, blockTextContent(block.whole, true, fencePrefix(block.whole)), block.source)
+		}
 	}
 	return checks, nil
 }

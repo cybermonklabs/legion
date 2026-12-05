@@ -248,7 +248,9 @@ func olderUnreadLine(document string, version int, issue string) string {
 // way out that keeps A's definition is B's next version without lease: once the person approves
 // it, A's definition governs again. The root's terms.md is no way out, since a definition of lease
 // there is a second definition too. The control of each row: before the first version is made
-// unreadable, A keeps lease.
+// unreadable, A keeps lease. The rows run on issues that have not converted
+// (newUnconvertedSpecFormTree), whose list reads the latest approved version of each document; on
+// a converted issue it reads the current version (TestTheListReadsTheVersionThatTheApprovalStandsOn).
 func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 	t.Parallel()
 	const second, third = "The hold of one session on one work unit.", "The hold that one session keeps on one work unit."
@@ -260,7 +262,7 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 		{"B moves under the root before A's second approval", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+			tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 			a := createFormIssue(t, tree.handler, tree.root, "A", specWithTerms(termLine("lease", leaseDefinition)))
 			approveFormDocument(t, tree.handler, a.PrimaryArtifactID)
 			b := createFormIssue(t, tree.handler, tree.outside, "B", specWithTerms(termLine("lease", otherLease)))
@@ -330,10 +332,12 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 // definition. The refusal names the way out, a new version of the named document, and when that
 // version is refused for the same reason, that version first with no definition. That way out
 // clears both: Y's version with no definition opens and is approved, and then X's version with its
-// definition opens.
+// definition opens. The issues have not converted (newUnconvertedSpecFormTree), so the list reads
+// the latest approved versions, which Dispatch cannot read; on a converted issue it reads each
+// document's current version.
 func TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	x := createFormIssue(t, tree.handler, tree.root, "X", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
 	y := createFormIssue(t, tree.handler, tree.root, "Y", specWithTerms(termLine("gale", "A strong wind of one coast.")))
@@ -388,14 +392,16 @@ func namesUnread(unread []specFormUnread, artifactID string, version int, line s
 // reason that a reopen writes on its request that breaks the form. The gate keeps its own view:
 // the version that a request names stands in for the approved one, so the request of that
 // document with a definition opens. The control: the read of another document names that version
-// too.
+// too. Each row's issues have not converted (newUnconvertedSpecFormTree), so the list reads the
+// latest approved version; on a converted issue it reads the current version of each document,
+// which a newer version replaces (TestTheListReadsTheVersionThatTheApprovalStandsOn).
 func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRead(t *testing.T) {
 	t.Parallel()
 	fault := formFaults[0]
 	spec := "# Spec\n\n" + formRequirement(fault.node, fault.clean) + "\n## Terms\n\n" + termList([]string{termLine("lease", leaseDefinition)})
 	session := specFormTerm{Term: "session", Definition: sessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"}
 	t.Run("the document itself", func(t *testing.T) {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 		approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 		d := createFormIssue(t, tree.handler, tree.root, "D", spec)
 		approveFormDocument(t, tree.handler, d.PrimaryArtifactID)
@@ -430,7 +436,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		})
 	})
 	t.Run("a refusal", func(t *testing.T) {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 		approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 		d := createFormIssue(t, tree.handler, tree.root, "D", spec)
 		approveFormDocument(t, tree.handler, d.PrimaryArtifactID)
@@ -448,7 +454,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		})
 	})
 	t.Run("the reason of a reopen", func(t *testing.T) {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+		tree := newUnconvertedSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 		approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 		d := createFormIssue(t, tree.handler, tree.outside, "D", spec)
 		approveFormDocument(t, tree.handler, d.PrimaryArtifactID)
