@@ -641,7 +641,7 @@ where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`).
 `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not
 reach here. This project's argument is that nothing publishes its flaky rows. The job that
 runs it (.github/workflows/dispatch-browser.yaml's multiprocess job) writes no blob report,
-and the merge job that reports the run's flake rate reads the shard and alone legs' blobs
+and the report action that publishes the run's flake rate reads the shard and alone legs' blobs
 alone, so a row that failed and passed on a retry here would appear in no rate and no list.
 Its test-results upload is `if: failure()`, so a retried row would leave no trace either. With
 no retry the job stays what it has always been: a failed row fails it, the upload runs, and
@@ -1188,6 +1188,15 @@ count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the
 that number holds; the shard job names it in its own list for the same reason as above. With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
 reporter's own output (e2e/measure-reporter.ts); without it the run is untouched.
+With DISPATCH_E2E_LEG_ROWS_DIR set, `shard-reporter.ts` also writes the leg's two row lists
+there, `shard-<N>.selection.jsonl` and `shard-<N>.ran.jsonl`, and
+`bun e2e/tools/leg-rows.ts <rows-dir> shard-1 shard-2 ...`, from packages/dispatch, holds the
+lists of the legs it names against each other: it fails on a row of the selection that no leg
+ran, that two ran, that one leg ran twice or that is outside the selection. Each shard and alone
+leg of the CI lane runs it in its step "Compare the shard legs' row ids"
+(.github/scripts/dispatch-browser-leg-check.sh), over the legs' rows artifacts, and so can a
+person, over the lists of a local `--shard` run or of a CI run's
+`<job>-rows-shard-<N>-<attempt>` artifacts copied into one directory.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it

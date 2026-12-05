@@ -630,13 +630,15 @@ job and in no other, so that read is this gate's (ci_job_reads.py's dispatch_ui)
 
 The browser suite (dispatch-browser), which .github/workflows/dispatch-browser.yaml
 holds: the shards, the three `-alone` projects, the two-process job, the
-fake-embedder job, the visual review and the merge job. Every entry is something a
-browser row reads: the dashboard and its contracts, the Dispatch server its harness
-builds, and the two workflow files that hold the steps. The retired `dispatch` job's
+fake-embedder job and the visual review, and the report job ci.yaml runs after each call of
+it, which merges the legs' blob reports. Every entry is something a browser row, a leg's own
+checks or that report reads: the dashboard and its contracts, the Dispatch server its harness
+builds, the two workflow files that hold the steps and the report action,
+.github/actions/dispatch-browser-report/action.yml. The retired `dispatch` job's
 filter also held three fixture sets whose only readers are the dashboard's and the
 proof editor's unit tests, and they are not here: dispatch-ui's filter names all
 three, and with the dispatch_browser_pr output ungated on a pull request they would
-start the lane's shard machines and the merge job for a fixture-only change. The
+start the lane's shard machines and its report job for a fixture-only change. The
 dispatch_browser gate (browser_gate in .github/scripts/ci_job_reads.py) declares this
 suite's reads, and the changes job computes this filter from them. Both gates start
 with browser_gate. The full gate also keeps packages/envoy/internal/cipher/store/**.
@@ -664,7 +666,7 @@ whole suite's result before the merge can put it on a pull request with
 `lane:dispatch_browser`, and the group is where a change to that file meets it before main
 anyway. The nightly itself is not in this list:
 no step of this suite reads it, which rule 9's second direction refuses, since
-the lane's shard machines and the merge job would start over a change no row sees. It
+the lane's shard machines and the report job would start over a change no row sees. It
 is a read of the ci_filters gate instead, so a change to it re-runs this check,
 which holds this filter and that gate together.
 
@@ -672,18 +674,21 @@ which holds this filter and that gate together.
 
 The memory and CPU sampler the shard and alone jobs' browser steps start and read
 back, the reading of the lanes' PostgreSQL those two jobs run before the suite,
-the script the merge job runs to take each leg's newest attempt, and the script
-that makes the merge job's two reads of its own run, which reads this run's own
-attempt's jobs and says a refused blob download was a refused read. Beside them,
-the twelve scripts that hold the bodies of the shard, the alone, the visual and the
-merge jobs' steps: the shard job's wait for the file store it starts, its
-browser step and the record of what that run left behind, the alone job's
+the script the report action runs to take each leg's newest attempt, and
+.github/scripts/dispatch-browser-run-reads.sh, which reads this run's own attempt's jobs for the
+report job's step "Read this run's jobs", reads the run's jobs and artifacts for each shard and
+alone leg's own checks, and says a refused blob download was a refused read. Beside them, the
+report action, .github/actions/dispatch-browser-report/action.yml, which each call's report job
+in ci.yaml runs, and the twelve scripts that hold the bodies of the shard, the alone and the
+visual jobs' steps and of the report action's: the shard job's wait for the file store it
+starts, its browser step and the record of what that run left behind, the alone job's
 browser step and its own record step, whose text differs from the shard job's
 because no file store runs on that machine, the visual job's run against the
-baselines, and the merge job's merge of the legs' blob reports, its four
-readings - the rows, the flake rate, the leg exits and the row durations - and
-the verdict that fails the job on a red leg or a failed row. The Playwright
-install both jobs ran stood here too, with the pinned apt list it installed, the
+baselines, .github/scripts/dispatch-browser-leg-check.sh, which each shard and alone leg runs
+to check its own blob report and row lists and to compare the shard legs' row ids, and the
+report action's merge of the legs' blob reports and its four readings - the rows, the flake
+rate, the leg exits and the row durations. The Playwright
+install the shard and alone jobs ran stood here too, with the pinned apt list it installed, the
 key their apt archive cache was read under and the check that the list had not
 fallen behind Playwright: those two jobs run in the image this repository builds
 now, which carries the browsers and their host packages, so all four files are
@@ -704,10 +709,10 @@ which bytes it is: the row that pins its digest, the Dockerfile it is built from
 and the workflow that builds it. A change to any of them changes what those jobs
 run inside, so they run (dispatch://INFRA-1443). The row is named as the whole
 file because a paths filter matches files and not rows, so any row change
-re-runs the browser jobs; that is correct and cheap. The two-process and merge
-jobs are on this same filter and run in no container, so an image change runs
-them too, which costs a five-minute Chromium job and keeps one list rather than
-two.
+re-runs the browser jobs; that is correct and cheap. The two-process job is on
+this same filter and runs in no container, so an image change runs it too, and the
+call's report job after it, which costs a five-minute Chromium job and keeps one
+list rather than two.
 
 ## dispatch_browser: The one markdown fixture table: the browser row each
 
@@ -1254,10 +1259,21 @@ reason.
 The workflow that holds the lane's jobs, and the script that holds its spec files:
 .github/scripts/dispatch-browser-shard-suite.sh, the shard job's browser step, whose
 `references)` arm lists them, so a change to that arm changes what the lane runs. Beside them
-are the two scripts the merge job hands its caller's id, dispatch-references for this lane:
-.github/scripts/dispatch-browser-reading-rows.sh keeps the reading to that caller's jobs, and
-.github/scripts/dispatch-browser-latest-blobs.sh reads that caller's uploads by its prefix, so a
-change to either changes what the lane reports.
+are the files of the lane's own checks and of its report, each of which works on its caller's
+id, dispatch-references for this lane: .github/scripts/dispatch-browser-leg-check.sh, which each
+shard and alone leg runs to check its own blob report and row lists and to compare the shard
+legs' row ids, reading that caller's artifacts by its prefix;
+.github/scripts/dispatch-browser-run-reads.sh, which reads that caller's jobs and artifacts for
+those checks and for the step "Read this run's jobs" of its report job,
+dispatch-references-report; .github/scripts/dispatch-browser-fetch-artifact.sh, which retries
+the legs' downloads of the binaries and the dashboard and downloads the shard legs' rows
+artifacts for the comparison; and that report job's action,
+.github/actions/dispatch-browser-report/action.yml, with the scripts it runs:
+.github/scripts/dispatch-browser-latest-blobs.sh, which reads that caller's uploads by its
+prefix, .github/scripts/dispatch-browser-merge-reports.sh, and the four readings,
+.github/scripts/dispatch-browser-reading-rows.sh, dispatch-browser-reading-flake-rate.sh,
+dispatch-browser-reading-leg-exits.sh and dispatch-browser-reading-row-durations.sh. So a change
+to any of them changes what the lane checks or reports.
 
 ## dispatch_references: The eleven spec files, and the helpers only they share
 
@@ -1865,6 +1881,11 @@ and a required check is the repository owner's to change, so it carries no repor
 the verdict waits for nothing of it
 (.github/ci-notes/ci.md#the-reference-rows-preview-job
 says the rest).
+`dispatch-browser-report`, `dispatch-browser-pr-report` and `dispatch-references-report` each
+merge one browser call's blob reports and read them, after the call whatever it concluded: a
+reading for the author and the reviewer, which blocks nothing, so none of them carries a report
+step and the verdict waits for nothing of them
+(.github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite says the rest).
 `changelog-fragments` gives pull request authors warnings and never gates a merge.
 It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
 Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
@@ -1946,6 +1967,11 @@ is a standard runner of a public repository and bills nothing. Its timeout is 10
 fetches only when a priority pull request other than the event's own is approved or queued, and
 the script's header counts the git merge-tree runs it makes for each.
 
+The comments that stood on the priority-conflicts job in ci.yaml are in
+ci-job-priority-conflicts.md: [when it runs](ci-job-priority-conflicts.md#when-it-runs),
+[its runner](ci-job-priority-conflicts.md#the-runner) and
+[its checkout](ci-job-priority-conflicts.md#the-checkout).
+
 ## What the priority-conflicts job's scopes are for
 
 `pull-requests: read` is the script's one read: the open pull requests labelled priority,
@@ -1979,6 +2005,9 @@ therefore test nothing and post nothing; the jobs of it that do run are `ci-ok` 
 and each concludes the failure such an attempt must get in a step instead
 (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step and
 .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own say why).
+
+The comment that stood on the changes job's timeout in ci.yaml is in
+[ci-job-changes.md](ci-job-changes.md#the-jobs-timeout).
 
 ## Why the docs output is selected like any other
 
@@ -2110,6 +2139,9 @@ filter matched alone, the steps that run are exactly the steps naming that filte
 branch hands on its filter step's list and runs the steps it names, and every one runs on a run
 that selects every job, on a fall-open run and when changes did not succeed.
 
+The comment that stood on the `matched_filters` output in ci.yaml is in
+[ci-job-changes.md](ci-job-changes.md#matched_filters).
+
 ## Why the browser image's build carries no label term
 
 The browser image's build. No label term, and none is wanted: the image is what the
@@ -2236,6 +2268,11 @@ since every later push would run the slow suites again, unless a `ci_check` of t
 names one of them: then that job's own `lane:<output>` stays on, since without
 it that job's own check run (`test`) concludes `skipped`, no job of the file it calls starts, and
 the run the check names (`test / test`) is absent.
+
+The comments that stood on the changes job's outputs in ci.yaml are in ci-job-changes.md:
+[the outputs with a `lane:` term](ci-job-changes.md#the-outputs-with-a-lane-term),
+[dispatch_ui](ci-job-changes.md#dispatch_ui), [text_checks](ci-job-changes.md#text_checks) and
+[airlock_lean](ci-job-changes.md#airlock_lean).
 
 ## The changes job says what decided each slow suite
 
@@ -3331,9 +3368,9 @@ Every browser row of the Dispatch suite, which .github/workflows/dispatch-browse
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
 `-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
-pull-request and full lanes, the containerised visual review, and the merge job that joins the
-shard and alone reports into one and posts its caller's ci-ok report. Three jobs of this file
-call it.
+pull-request and full lanes and the containerised visual review, each ending with its caller's
+ci-ok report step. Three jobs of this file call it, and beside each a report job joins the
+shard and alone legs' reports into one (.github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite).
 
 Two lanes, and which run pays for which. dispatch-browser-pr runs `pull-request` on an ordinary
 pull request, over the `@pr` rows (.github/ci-notes/ci.md#what-the-lane-input-reads). Such a run
@@ -3357,20 +3394,20 @@ engines (dispatch://INFRA-1443), and the two-process job installs Chromium whate
 `.github/workflows/large-pr-lanes.yaml#approval`. An ordinary pull request's browser checks are
 `dispatch-browser-pr / shard (1)` and the like. Under `lane:dispatch_browser`, the
 full lane supplies `dispatch-browser / shard (1)` instead. An approval-time run's checks are
-`approval / dispatch-browser / shard (1)`. A `ci_check` naming `dispatch-browser / merge`
+`approval / dispatch-browser / shard (1)`. A `ci_check` naming `dispatch-browser / shard (1)`
 finds no run on a pull request without the label: the dispatch-browser job's own run concludes
 `skipped`, and no job of
-dispatch-browser.yaml starts under it. The merge job reads only the jobs named under its own
-caller, every artifact name starts with the id so callers that share a run share none, and
-the merge job's ci-ok report names it.
+dispatch-browser.yaml starts under it. Each leg's checks and the call's report job read only
+the jobs and artifacts named under their own caller, every artifact name starts with the id so
+callers that share a run share none, and each job's ci-ok report names it.
 
-The matrix is in the called workflow and cannot be here. Every leg of a matrix shares one
-job id, and .github/actions/ci-ok-report posts the failing ci-ok of a merge-group run from
-the job whose own result decides that run, as that job's last step: legs written here would
-each be `dispatch-browser`, so a decided group would take one such post per leg that failed,
-each posting under a job id several legs answer to. A called workflow's legs are jobs of
-that workflow, and one job of it - the merge job, which needs every other - posts the single
-report its caller's id gets.
+The matrix is in the called workflow, beside the steps its legs run, which the three calls here
+and the nightly share: written on a job of this file that calls the workflow, a matrix would
+run the whole called workflow once per leg, its binaries and dashboard builds with each. Every
+leg of a matrix shares one job id, and each job of the called workflow, each leg among them,
+ends with .github/actions/ci-ok-report under its caller's id, the workflow's `job` input, so the
+first job of a call that fails posts the failing ci-ok of a merge-group run its result decides
+(.github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow).
 
 No timeout-minutes: GitHub's keywords for a job that calls a reusable workflow leave it out.
 Each job of dispatch-browser.yaml carries its own limit.
@@ -3382,9 +3419,11 @@ called workflow the default GITHUB_TOKEN permissions rather than this file's blo
 dispatch-browser and dispatch-browser-pr each declare the same three, and dispatch-references
 two of them
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
-`contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is the
-merge job's `gh api .../actions/runs/<id>/jobs` read of this run's jobs, and `checks: write`
-that job's last step, the ci-ok report.
+`contents: read` is every job of dispatch-browser.yaml's checkout; `actions: read` is each shard
+and alone leg's reads of this run's jobs and artifacts, for its own check and its comparison of
+the shard legs' row ids, and the ci-ok report step's read of the run's jobs; `checks: write` is
+that step's post, the last step of every job of that file. The report jobs beside the three
+calls declare their own (.github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite).
 
 ## What the lane input reads
 
@@ -3411,13 +3450,14 @@ What it runs, and why it gates nothing.
 The reference rows' preview: every Chromium row of the eleven spec files
 the reference framework's Verification document names and the nine of the reading list's
 walk, through the `references` lane of dispatch-browser.yaml - its binaries job, its dashboard
-job, its shard legs and its merge job, and none of its
+job and its shard legs, whose reports dispatch-references-report merges, and none of its
 alone, two-process, embedder or visual jobs. The pull-request lane, the dispatch-browser-pr job,
 runs only the few of those rows that carry `@pr`, so without this job a change to the
 reference framework got the rest from a run by hand.
 
 Outside ci-ok on purpose: CI_OK_EXEMPT names it, ci-ok does not need it, and it passes no
-`ci-ok-changes`, so its merge job posts no ci-ok report. What a required check runs is the
+`ci-ok-changes`, so no job of the call posts a ci-ok report: the report step that ends each one
+skips. What a required check runs is the
 repository owner's decision, and the `@pr` budget the pull-request lane is held to
 (packages/dispatch/e2e/__tests__/pull-request-lane.test.ts) stays as it is, so this job adds
 rows to no check that gates. A red here does not block a merge: it is a reading for the
@@ -3437,8 +3477,8 @@ dispatch-browser.yaml's, as the dispatch-browser and dispatch-browser-pr jobs' a
 a ci-job-dispatch-references.yaml of its own: they are the jobs of the one suite under another
 lane, and a second copy of them would drift from the first. It passes its own id as that file's
 `job`, as they do, so its checks read `dispatch-references / shard (1)` and the like, every
-artifact it uploads starts with `dispatch-references-`, and its merge job reads only its own
-legs when dispatch-browser-pr shares its run
+artifact it uploads starts with `dispatch-references-`, and its legs' checks and its report job,
+dispatch-references-report, read only its own legs when dispatch-browser-pr shares its run
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
 
 Pull requests alone: the merge queue's full lane already runs these rows, so a merge group
@@ -3459,7 +3499,8 @@ the preview ran each of its rows a second time in the same run and reported the 
 own failures again under a check that gates nothing. Measured over every pull-request run of
 ci.yaml created on 2026-11-26: the preview ran in 495 attempts for 7,213 runner-minutes, 346 of
 those attempts (5,170 runner-minutes) beside the full lane. It failed 275 jobs that day, 179
-shard legs and 96 merge jobs, and 267 of them were in such attempts; in each of the eleven
+shard legs and 96 runs of the job that then merged the legs' reports, and 267 of them were in
+such attempts; in each of the eleven
 attempts read row by row, one per pull request, every row the preview failed also failed on the
 full lane's `chromium` project. The other 8 were the only browser reading of those rows, on
 #3513 and #5677, and neither was a flake: each failed on every attempt at its head. The term
@@ -3475,9 +3516,77 @@ Its `permissions:` block is its own, for the reason the dispatch-browser job's
 (.github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs)
 gives: a caller that declares no `permissions:` hands the called workflow the default
 GITHUB_TOKEN permissions rather than ci.yaml's block. `contents: read` is every job's checkout
-and `actions: read` the merge job's read of this run's jobs. No `checks: write`, which only that
-job's ci-ok report needs: this call passes no `ci-ok-changes`, so the report step skips, as it
-does in dispatch-browser-nightly.yaml's call, which declares these same two.
+and `actions: read` the shard and alone legs' reads of this run's jobs and artifacts. No
+`checks: write`, which only the ci-ok report step that ends each job needs: this call passes no
+`ci-ok-changes`, so that step skips, as it does in dispatch-browser-nightly.yaml's call, which
+declares these same two.
+
+## The report jobs of the browser suite
+
+dispatch-browser-report, dispatch-browser-pr-report and dispatch-references-report: one beside
+each call of .github/workflows/dispatch-browser.yaml here, each needing its call, as
+dispatch-browser-nightly.yaml's dispatch-browser-report needs its own. Each merges its call's
+blob reports and runs the four readings of them through .github/actions/dispatch-browser-report,
+given the call's id, and posts no check. No job of the called file joins the legs' reports any
+more: each leg checks its own output and compares the shard legs' row ids, and every job of it
+ends with the ci-ok report step
+(.github/ci-notes/dispatch-browser.md#what-the-report-action-and-its-jobs-report-and-why-no-verdict-waits-for-them).
+
+Outside ci-ok's accounting. CI_OK_EXEMPT names all three, no job ci-ok needs, directly or through
+`needs:`, needs any of them, and none carries the ci-ok report step, which check-ci-filters.sh
+refuses on an exempt job. The verdict on the browser suite is the calls' results, which ci-ok
+judges, and each job of a call posts its own failure on a merge group it decides. A report ci-ok
+waited for would hold the verdict for a reading, and a refused download of the blobs, or a merge
+that fails, would fail a run whose every row passed. A red report job is a reading for the author
+and the reviewer, and blocks nothing.
+
+Their `if:` has three terms. `!cancelled()` runs the report after the call whatever the call
+concluded, a failed call most of all, and not after a cancelled run, for the reason
+.github/ci-notes/dispatch-browser.md#what-the-report-action-and-its-jobs-report-and-why-no-verdict-waits-for-them
+gives against `always()`. `!cancelled()` is a status function, so with it alone a job whose need
+was skipped still runs; `needs.<caller>.result != 'skipped'` keeps a report off a call that did
+not run, such as dispatch-browser-pr under `lane:dispatch_browser` or dispatch-browser on an
+ordinary pull request. The merge-group attempt term is the one check-ci-filters.sh's rule 12 holds
+every job of ci.yaml to. The nightly's report job carries the first two, since no merge group
+runs that file.
+
+The report is best effort under a cancelled run, as
+.github/ci-notes/dispatch-browser.md#what-the-report-action-and-its-jobs-report-and-why-no-verdict-waits-for-them
+says (dispatch://INFRA-7837/comment/47266b7b-d57a-40aa-90b9-64407a24b076).
+
+Their permissions are `contents: read`, for the checkout and the pinned tools setup-bun downloads,
+and `actions: read`, for the step "Read this run's jobs" alone: the action's download of the
+legs' blob reports passes no `github-token`, so it reads them through the runner's artifact
+service and not the API (.github/scripts/dispatch-browser-run-reads.sh's head says how).
+No `checks: write`: a report job posts no check. They run on arm64, as the job that made the
+report before did
+(.github/ci-notes/dispatch-browser.md#why-the-report-jobs-run-on-arm64).
+
+Three steps each. The checkout; "Read this run's jobs", which runs
+.github/scripts/dispatch-browser-run-reads.sh's jobs mode for the caller and writes
+$RUNNER_TEMP/jobs.json, which readings one and three read; and the report action, given the
+caller's id. The jobs read is a step of the job and not of the action, so the jobs API lists it
+among the job's steps, which do not show the steps inside a composite action. Its
+`timeout-minutes` and STEP_TIMEOUT_MINUTES are 4, which
+.github/ci-notes/dispatch-browser.md#the-report-jobs-measured-steps-and-their-budget derives. The
+action's step carries `if: ${{ !cancelled() }}`: a step with no condition runs on `success()`
+alone, so a refused jobs read would skip the whole report, where with it the download, the merge
+and the upload still run and readings one and three name that step. Each job's `timeout-minutes`
+and JOB_TIMEOUT_MINUTES are 5, which check-workflow-files.sh holds equal:
+.github/ci-notes/dispatch-browser.md#the-report-jobs-measured-steps-and-their-budget derives them,
+240 + 40 = 280 s at the next whole minute above.
+
+The setup of Bun and the frozen install are the action's first two steps, and not steps of each
+job, for the bytes of this file: check-workflow-files.sh holds it to 64,000, and three copies of
+two steps here cost what one copy costs in the action, with each job held to one comment line, so
+every figure above is written here and not in ci.yaml
+(dispatch://INFRA-7837/comment/00b237d4-a933-4356-8eb4-3c6f3a1a4da6). The merge of the blobs
+(`bunx playwright merge-reports`), reading one's call of packages/dispatch/e2e/tools/leg-rows.ts
+and reading three's per-leg merge need them, so they come before the download, each under
+`!cancelled()` as the action's other steps are, so a refused jobs read skips neither. The steps are
+an action and not a reusable workflow because a reusable workflow would be one more of the unique
+reusable workflows that .github/workflows/large-pr-lanes.yaml reaches through ci.yaml, which
+check-workflow-files.sh's rule 5 holds to 46.
 
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
@@ -4358,6 +4467,9 @@ step) and its `attest` job's id-token and attestations: write. A pull request ru
 `attest` (its `if:` requires `github.event_name != 'pull_request'`), and, passing no
 `attest_digest`, leaves it empty, so the build job runs.
 
+The comment that stood on the worker-image job in ci.yaml is in
+[ci-job-worker-image.md](ci-job-worker-image.md#what-it-builds).
+
 ## Why the browser image's build runs on a merge group too
 
 The browser image's build: browser-image.yaml builds .github/docker/browser.Dockerfile and
@@ -4425,6 +4537,9 @@ a check run, and a skipped one is a pass; GitHub does not evaluate the name of a
 so on a draft's run, which skips this one, the check run carries its `name:` expression's own
 text and not `pr-title`
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+
+The comment that stood on the pr-title job's runner in ci.yaml is in
+[ci-job-pr-title.md](ci-job-pr-title.md#the-runner).
 
 ## What the pr-title job's scopes are for
 
@@ -4536,6 +4651,9 @@ failed, and cancel-started succeeded in all 90, so the act's refusals are not to
 status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
 ladder, and a read still refused there ends its job red with nothing cancelled.
 
+The comment that stood on the cancel-started job's runner in ci.yaml is in
+[ci-job-cancel-started.md](ci-job-cancel-started.md#the-runner).
+
 ## What the cancel-started job checks out
 
 The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
@@ -4600,6 +4718,9 @@ the reconcile step reads this head's ci-ok check runs and PATCHes them with that
 `contents: read`, as `cancel-started`'s does not — this repository is public, and GitHub serves
 a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
 queue's refs needs no token at all.
+
+The comments that stood on the ci-ok job in ci.yaml are in ci-job-ci-ok.md:
+[its runner](ci-job-ci-ok.md#the-runner) and [its timeout](ci-job-ci-ok.md#the-jobs-timeout).
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh and
 

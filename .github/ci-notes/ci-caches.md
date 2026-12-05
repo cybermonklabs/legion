@@ -803,6 +803,10 @@ the changes job's restore key word for word, its `steps.base.outputs.sha` this c
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
 GitHub drops each after seven days unread, so they are not deleted.
 
+The comments that stood on the changes job's two restores in ci.yaml are in ci-job-changes.md:
+[main's objects](ci-job-changes.md#mains-objects) and
+[the base's filters](ci-job-changes.md#the-bases-filters).
+
 ## Which changes-git entry stays
 
 ci-caches-changes.yaml's superseded job runs cache-superseded.sh's commit mode, as
