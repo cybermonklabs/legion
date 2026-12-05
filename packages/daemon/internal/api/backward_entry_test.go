@@ -1,13 +1,21 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // A phase worker's move carries the entry its claim serves (PhaseEntry), which the workflow holds
@@ -40,6 +48,99 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 			want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: phase.Implementing, Reason: "the build is broken", By: tester.token, PhaseEntry: tc.entry}}
 			if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 				t.Fatalf("facts = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+// A tester claim keyed to a reviewer's step moves that step back as the reviewer, at its own
+// served entry 2, even after retiring both that task and tester entry 4. The real workflow takes
+// the move at reviewer entry 2 and refuses it once that row advances to 3, changing no task.
+func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
+	const key = "LEGION-212"
+	for _, tc := range []struct {
+		name  string
+		entry int64
+	}{
+		{"the reviewer moves its own entry back", 2},
+		{"a stale reviewer entry is refused", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories})
+			seedIssueAt(t, h, key, phase.Implementing)
+			ctx, records := context.Background(), record.NewStore()
+			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+				GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
+			tasks := []record.PlanTask{
+				{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
+				{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+			}
+			steps := []record.PlanStep{
+				{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+				{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing", AgentKey: "k", Agent: "tester"},
+				{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+				{Issue: key, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: "review", AgentKey: "k", Agent: "tester"},
+			}
+			if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+					return err
+				}
+				if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+					return err
+				}
+				return records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+			}); err != nil {
+				t.Fatalf("seed the plan of %s: %v", key, err)
+			}
+			keyed := newLiveClaim(t, h, key, claim.RoleTester)
+			keyed.worksTask(t, supervise.RequestDeliver{ID: "outbox:tester-entry-4", Task: "Test task a.",
+				Phase: phase.Testing, Generation: 1, Entry: 4, Role: claim.RoleTester, PlanTask: "a"})
+			machine := keyed.worksTask(t, supervise.RequestDeliver{ID: "outbox:reviewer-entry-2", Task: "Review task b.",
+				Phase: phase.Reviewing, Generation: 1, Entry: 2, Role: claim.RoleReviewer, PlanTask: "b"})
+			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: keyed.token}); err != nil {
+				t.Fatalf("retire the reviewer's entry 2: %v", err)
+			}
+			if c := machine.Claim(); c.Pending != nil || c.ServingEntry(claim.RoleTester) != 4 || c.ServingEntry(claim.RoleReviewer) != 2 {
+				t.Fatalf("the retired claim = %+v, want no pending task, tester entry 4 and reviewer entry 2", c)
+			}
+			if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: keyed.token,
+					StepTask: "b", StepPlace: 2, Entry: tc.entry, EntryTask: "Review task b."})
+			}); err != nil {
+				t.Fatalf("seed the reviewer's entry: %v", err)
+			}
+
+			request := PhaseBackwardRequest{GrantID: keyed.grant(t), To: phase.Implementing, Reason: "the review found a defect", Task: "a"}
+			refused(t, h.request(http.MethodPost, "/legion/v1/phase/backward", request, nil), http.StatusBadRequest, "TASK_NOT_GRANTS")
+			other := newLiveClaim(t, h, key, claim.RoleReviewer)
+			refused(t, h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{
+				GrantID: other.grant(t), To: request.To, Reason: request.Reason, Task: "b"}, nil), http.StatusBadRequest, "TASK_NOT_GRANTS")
+			request.GrantID, request.Task = keyed.grant(t), ""
+			answer := h.request(http.MethodPost, "/legion/v1/phase/backward", request, nil)
+			wantPlace := 1
+			if tc.entry > 2 {
+				refusedSaying(t, answer, http.StatusConflict, "BACKWARD_REFUSED",
+					key+" handed the reviewer phase reviewing again: this move back is of entry 2, which is 1 behind the entry 3 the phase is on, so it changed nothing. "+
+						"End this turn without moving the issue. The task of the entry the phase is on is owed to this claim, and the daemon sends it by itself: judge that task's work at the head it names, and move the issue back in its turn if that work calls for it")
+				if got := facts.recorded(); len(got) != 0 {
+					t.Fatalf("the refused moves applied %#v, want no fact", got)
+				}
+				wantPlace = 2
+			} else {
+				if answer.Code != http.StatusOK {
+					t.Fatalf("the keyed claim's reviewer move = %d %s, want 200", answer.Code, answer.Body)
+				}
+				want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleReviewer, To: request.To,
+					Reason: request.Reason, By: keyed.token, PhaseEntry: 2, Task: "b"}}
+				if got := facts.recorded(); !reflect.DeepEqual(got, want) {
+					t.Fatalf("facts = %#v, want %#v", got, want)
+				}
+			}
+			standing := planTasksOf(t, h, key)
+			for task, place := range map[string]int{"a": 1, "b": wantPlace} {
+				if got := standing[task]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: place}) {
+					t.Fatalf("task %s after the move = %+v, want running at step %d", task, got, place)
+				}
 			}
 		})
 	}
