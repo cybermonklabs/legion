@@ -5,7 +5,9 @@
 -- that dump, verbatim: the relation statistics of events and of each of its indexes, and the
 -- attribute statistics of the columns roleEventsStatement reads (actor, created_at, issue_key) and
 -- of events_session_actor_created_at_idx's expression, actor->>'id'. The test states each
--- relation's relpages again after this file, as the pages the relation holds (it says why).
+-- relation's relpages again after this file, as the pages the relation holds (it says why). The
+-- dump also held events_repo_project's relation statistics; migration 20261204012632 drops that
+-- index, so its statement is left out.
 
 SELECT * FROM pg_catalog.pg_restore_relation_stats(
 	'version', '180007'::integer,
@@ -276,15 +278,6 @@ SELECT * FROM pg_catalog.pg_restore_relation_stats(
 	'version', '180007'::integer,
 	'schemaname', 'public',
 	'relname', 'events_project_setting',
-	'relpages', '1'::integer,
-	'reltuples', '0'::real,
-	'relallvisible', '0'::integer,
-	'relallfrozen', '0'::integer
-);
-SELECT * FROM pg_catalog.pg_restore_relation_stats(
-	'version', '180007'::integer,
-	'schemaname', 'public',
-	'relname', 'events_repo_project',
 	'relpages', '1'::integer,
 	'reltuples', '0'::real,
 	'relallvisible', '0'::integer,
