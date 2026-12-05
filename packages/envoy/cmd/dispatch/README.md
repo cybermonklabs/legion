@@ -7812,9 +7812,9 @@ Each item below names a path with its method and identity, then its purpose.
     Branch names match exactly and repository names ignore case.
     If none match, the check compares with nothing and `pass_stands` answers `no` for `no_pull_request_on_branches`.
     A part is a pull request that matches a `branches` entry of any check in the Verification document.
-    A `before_merge` check with no `branches` is not yet due while any part is open.
+    A `before_merge` check with no `branches` is not yet due while any part is open; one that carries `ci_repo` is a check of that repository alone, not yet due only while a part of that repository is open (below).
     It compares with nothing, has no subjects, and `pass_stands` answers `no` for `not_yet_due`, not a failure.
-    If no part is open, a check without `branches` uses all the issue's heads.
+    Once it is due, a check without `branches` uses all the issue's heads, or that repository's heads alone where it carries `ci_repo`.
     Each result can stand only at a head in its own repository.
     Required heads are selected across every repository in scope together, not separately for each repository; a check CI proves that carries `ci_repo` has that repository's pull requests alone in scope (below).
     If any pull request in scope is open, every open head in scope is required.
@@ -7954,7 +7954,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`), and an old name of a renamed repository read as its new name (`refs.Renames.Canonical`), under which every row is stored (`api/results_ci.go`, `issueCIHeads`, `ciRepoScopeOf`; `api/results_head_bases.go`, `repositoryHeads`).
     Each choice above is made among those pull requests alone: the open heads there, or with none open there the final head of the one that merged last there (the lowest `delivery.AttributedHead.MergeRank` among them, `newestMergedHead`), and `read_failed` where those merges cannot be ordered.
     Those heads alone are the check's bases and its required heads, and no check run of another repository is read for it.
-    Such a check with no `branches` is not yet due only while a part is open in that repository: a part open in another repository does not hold it back.
+    So a part open in another repository does not hold such a check back.
     Where the check also names `branches`, its entries narrow those heads as above.
     A check that carries no `ci_repo` reads the heads of every repository, as above.
 

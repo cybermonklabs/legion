@@ -2763,7 +2763,10 @@ export const dispatchToolSpecs = [
       "pull request heads, limited to its branches if it names any. " +
       "Its pass must stand at each open head, or at the final head of the last matching pull " +
       "request to merge if none is open. A check without branches is not yet due while any open " +
-      "pull request matches a branch named by a check. An after_merge result counts only at a commit that holds the work's merge " +
+      "pull request matches a branch named by a check. A check that names a repository in " +
+      "ci_repo is a check of that repository alone: it compares only with that repository's " +
+      "heads, and without branches it is not yet due only while such a pull request is open " +
+      "there. An after_merge result counts only at a commit that holds the work's merge " +
       "on the compared branch. A default_branch check names the default branch alone. " +
       "With no known merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
