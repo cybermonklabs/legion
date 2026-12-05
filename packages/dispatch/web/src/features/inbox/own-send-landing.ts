@@ -356,14 +356,12 @@ function landAfterOwnSend(form: HTMLElement, oldOrdinal: number | undefined): vo
 
 /** The ref detaches before the form disappears. Changing callbacks must not detach it. */
 export function useSendFormRef({
-  landed,
   onAttach,
   onOtherRemoval,
 }: {
-  landed: () => boolean;
   onAttach?: (form: HTMLFormElement) => void;
   onOtherRemoval?: (form: HTMLFormElement) => void;
-}) {
+} = {}) {
   const host = useContext(InboxOwnSendContext);
   const formRef = useRef<HTMLFormElement>(null);
   const ordinal = useRef<number | undefined>(undefined);
@@ -376,15 +374,15 @@ export function useSendFormRef({
     const list = row.closest(`[${LIST_ATTRIBUTE}]`);
     if (list !== null) ordinal.current = [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
   });
-  const latest = useRef({ landed, host, onAttach, onOtherRemoval });
-  latest.current = { landed, host, onAttach, onOtherRemoval };
+  const latest = useRef({ host, onAttach, onOtherRemoval });
+  latest.current = { host, onAttach, onOtherRemoval };
   const track = useCallback((form: HTMLFormElement | null) => {
     formRef.current = form;
     if (form === null) return;
     latest.current.onAttach?.(form);
     return () => {
-      const { landed, host, onOtherRemoval } = latest.current;
-      if (host?.canLand(form) ?? landed()) {
+      const { host, onOtherRemoval } = latest.current;
+      if (host?.canLand(form)) {
         landAfterOwnSend(form, ordinal.current);
       } else {
         onOtherRemoval?.(form);

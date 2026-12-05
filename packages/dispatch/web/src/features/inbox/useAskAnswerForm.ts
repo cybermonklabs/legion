@@ -188,7 +188,6 @@ export interface AskAnswerForm {
   readonly formRefusal: ApiError | null;
   readonly inInbox: boolean;
   readonly onFormAttached: (form: HTMLFormElement) => void;
-  readonly ownSendLanded: () => boolean;
   readonly isApproval: boolean;
   readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
@@ -331,7 +330,6 @@ export function useAskAnswerForm({
   // the ask reads that one write, through the read of the Inbox after an Inbox Send too
   // (`useInboxSendHold`).
   const inboxHold = useInboxSendHold(AskAnswerWritesContext, "answer", ask.id);
-  const landedAnswer = useRef<AnswerPress | undefined>(undefined);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
@@ -425,7 +423,6 @@ export function useAskAnswerForm({
     refreshesUnanswered: (press) => press.inboxSend,
     onPress: (press) => {
       if (!press.inboxSend) return;
-      if (drawnFor(press)) landedAnswer.current = undefined;
       if (!changesAnswer(press)) inboxHost?.onAskSendStart(press);
     },
     onError: (error, press) => {
@@ -471,7 +468,6 @@ export function useAskAnswerForm({
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
-        if (press.inboxSend) landedAnswer.current = press;
         replacing.current = undefined;
         setChanging(false);
         // Answered either way; with no answer to give, the card reads the ask afresh instead of
@@ -839,11 +835,6 @@ export function useAskAnswerForm({
     mutation,
     onFormAttached,
     otherSelected,
-    ownSendLanded: () =>
-      inInbox &&
-      landedAnswer.current !== undefined &&
-      landedAnswer.current === mutation.variables &&
-      !mutation.isError,
     questionReads: question.reads,
     reasonFieldShownBefore,
     reasonRequired,

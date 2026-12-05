@@ -222,7 +222,6 @@ export function AskBody({
     mutation,
     onFormAttached,
     otherSelected,
-    ownSendLanded,
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,
@@ -275,7 +274,6 @@ export function AskBody({
   const [formRef, trackForm] = useAnswerFormFocus({
     formRefusal,
     onFormAttached,
-    ownSendLanded,
     pending: mutation.isPending,
     takeFormRefusalFocus,
   });

@@ -935,7 +935,6 @@ export function MentionComposer({
     composeAddress,
     landed: (sent, answer) => landed(sent, answer),
     refused: (held) => {
-      landedThread.current = undefined;
       replaceDraft(held.draft.draft);
     },
   });
@@ -978,10 +977,7 @@ export function MentionComposer({
    *  handle it hands back: the text as the reader left it, and the focus. */
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
-  const landedThread = useRef<string | undefined>(undefined);
-  const [formRef, trackForm] = useSendFormRef({
-    landed: () => inInbox && landedThread.current === outgoing.inboxThreadId,
-  });
+  const [formRef, trackForm] = useSendFormRef();
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -1197,7 +1193,6 @@ export function MentionComposer({
    *  seeds. The host receives Dispatch's answer. The issue page's line stays where it is, and
    *  its host moves the focus to what was sent, so it is not closed. */
   const landed = ({ edit: sentEdit }: SentRequest, answer: unknown) => {
-    landedThread.current = outgoing.inboxThreadId;
     clearDraft();
     onSent(answer);
     if (!inline && sentEdit === undefined && !outlined) onClose();
@@ -1611,7 +1606,6 @@ export function MentionComposer({
     if (prepared !== undefined && prepared.refusal !== null) return;
     outgoing.send(
       (refused) => {
-        landedThread.current = undefined;
         hostDraft?.onSend?.();
         setConfirmingDiscard(false);
         field.current?.closePicker();

@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useRef, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
@@ -315,11 +315,7 @@ export function AskReplyComposer({
 }): ReactNode {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach } = useInboxAskForm();
-  const landedReply = useRef<ReplyPress | undefined>(undefined);
-  const [, trackForm] = useSendFormRef({
-    landed: () => inInbox && landedReply.current?.ask.id === ask.id,
-    onAttach,
-  });
+  const [, trackForm] = useSendFormRef({ onAttach });
   const tooltips = useTooltips();
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
@@ -365,14 +361,12 @@ export function AskReplyComposer({
     write: (press, bounds) => postAskComment(press.ask, press.text, bounds, reply),
     onPress: (press) => {
       if (!press.inboxSend) return;
-      if (press.ask.id === ask.id) landedReply.current = undefined;
       inboxHost?.onAskSendStart(press);
     },
     onError: (_error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
     },
     onSuccess: (_comment, press, focus) => {
-      if (press.inboxSend && press.ask.id === ask.id) landedReply.current = press;
       landReply(press);
       if (!press.inboxSend) return;
       const readBack = holdReadThrough(

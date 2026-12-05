@@ -26,9 +26,6 @@ export type AnswerForm = [
 interface AnswerFormFocusOptions {
   /** Dispatch's refusal of this card's Approve for the form of The Spec, kept for the ask. */
   formRefusal: ApiError | null;
-  /** Whether the reader's own Inbox Send of this form landed, so the form's removal is its doing
-   *  (`useSendFormRef`). */
-  ownSendLanded: () => boolean;
   /** Called with the form as it enters the page (`useInboxAskForm`'s `onAttach`). */
   onFormAttached: (form: HTMLFormElement) => void;
   /** Whether the card's answer is out. */
@@ -49,7 +46,6 @@ interface AnswerFormFocusOptions {
 export function useAnswerFormFocus({
   formRefusal,
   onFormAttached,
-  ownSendLanded,
   pending,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
@@ -72,7 +68,6 @@ export function useAnswerFormFocus({
   // are `aria-disabled`, not `disabled`, so this moves no focus then. The control it took the
   // focus from is kept for a refusal of the form, below.
   const [formRef, trackForm] = useSendFormRef({
-    landed: ownSendLanded,
     onAttach: onFormAttached,
     onOtherRemoval: handOffFocus,
   });
