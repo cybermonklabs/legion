@@ -172,10 +172,11 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "task joined":
-				// The join of b ended: b's step, at its first place, waited for it.
+				// The join of b ended: b's step, at its first place, waited for it. The end names the
+				// attempt, branch and needs that wait recorded, and is applied raw (joinEnds), so no
+				// other end of the join starts the step.
 				joinWaits(t, pool, key, 1, "b")
-				spent(t, "the end of b's join", applyFacts(t, pool, engine)("task-joined:b",
-					intake.TaskJoined{Issue: key, Generation: 1, Task: "b", Branch: branch, Attempt: 1}))
+				joinEnds(t, pool, engine, key, "b")
 			default:
 				onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					switch kind {
