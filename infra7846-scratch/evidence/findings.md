@@ -17,3 +17,4 @@
 - finding: a claim that is not true | deep-worker W9bLimits (part 3) | "All the checks pass except two harnesses" (setup-fetch.test.sh, which it did not run, failed 2 cases on its new limits; fixed by the implementer)
 - findings: none | deep-worker NotesPass
 - findings: none | deep-worker SelfBound
+- finding: a change outside the brief | deep-worker CiRed | "I changed the rule that decides when a slow, unshortened fetch counts as served" (kept: it reads the same served test as the brief's fix, with a case)
