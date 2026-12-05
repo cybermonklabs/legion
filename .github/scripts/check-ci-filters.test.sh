@@ -224,7 +224,7 @@ ask() {
 # carries the report step and neither may carry the term that skips a job on a re-run attempt of
 # a merge-group run. The third, private-names, is posted on a merge group alone, and under a name
 # of its own on a scheduled run: exempt too, with the name and `if:` of a merge-group check, the
-# attempt term among them. Every job of the fixture is thus in exactly one of ci-ok's three classes.
+# attempt term among them. Every job of the fixture is thus in exactly one of ci-ok's four classes.
 # The site filter gates no job and is kept by hand too (.github/ci-gates/site.py): site.yaml,
 # which PUSH_WORKFLOWS pairs with it, runs on a push whose paths are that filter. The root
 # package.json has the one workspace packages/widget, which WORKSPACES names, since rule 13 holds

@@ -62,7 +62,6 @@ on:
         type: string
         required: false
         default: ""
-  # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
 permissions:

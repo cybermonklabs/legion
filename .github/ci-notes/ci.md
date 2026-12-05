@@ -1550,7 +1550,8 @@ selection, and a job it fails that the merge groups before it skipped points at 
 from that job's gate under .github/ci-gates.
 
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
-while a scheduled run replaces none.
+while a scheduled run replaces none, and worker-image, which runs on a merge group's first attempt
+alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
@@ -1955,8 +1956,9 @@ the two named for a required check — `ci-ok` and `pr-title`, each of which ref
 attempt in a step instead — carries:
 `(github.event_name != 'merge_group' || github.run_attempt == '1')` in
 a job that runs on more than one event, and `github.run_attempt == '1'` in
-`cancel-started`, which runs on merge_group alone, and in `private-names`, beside its
-`github.event_name == 'merge_group'`. No job may lean on this one's skip
+`cancel-started`, which runs on merge_group alone, in `private-names`, beside its
+`github.event_name == 'merge_group'`, and in `worker-image`, beside its own
+(.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only). No job may lean on this one's skip
 instead: `gh run rerun --failed` leaves out a `changes` that succeeded and hands the attempt
 that job's outputs again, so an `if:` testing only `needs.changes.outputs.<x> == 'true'`
 would run the job again in full, and its own report step would post a failing ci-ok on the

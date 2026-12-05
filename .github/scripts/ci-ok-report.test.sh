@@ -533,7 +533,7 @@ check "names the merge-group-only job in selected_by and merge_group_only and in
     '["merge_group_only","selected_by"]')"
 check "names the ones no output gates, changes among them" "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint"]')"
 check "leaves the exempt job out of every class" \
-  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .merge_group_only[]?] | index("ci-ok")' <<<"$classes")" null)"
+  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .merge_group_only[]] | index("ci-ok")' <<<"$classes")" null)"
 check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 
 echo "case: a test that an output is not 'true' counts, and the list of matched filters selects no job"

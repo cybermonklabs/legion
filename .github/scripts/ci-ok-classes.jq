@@ -47,12 +47,16 @@ def not_true_outputs:
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)\\s*!=\\s*'[Tt][Rr][Uu][Ee]'"; "g") | .captures[0].string]
   | map(select(. != "matched_filters"));
 
+# Whether the `if:` holds `github.event_name == '<event>'`.
+def tests_event($event):
+  (.if // "") | tostring | test("github\\.event_name\\s*==\\s*'" + $event + "'");
+
 exempt as $exempt
 | [(.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)
    | {job: .key, outputs: (.value | tested_outputs),
       classed: ((.value | tested_outputs | length) <= 1 and (.value | not_true_outputs | length) == 0),
-      pull_request: ((.value.if // "") | tostring | test("github\\.event_name\\s*==\\s*'pull_request'")),
-      merge_group: ((.value.if // "") | tostring | test("github\\.event_name\\s*==\\s*'merge_group'"))}]
+      pull_request: (.value | tests_event("pull_request")),
+      merge_group: (.value | tests_event("merge_group"))}]
 | {selected_by: (map(select(.classed and (.outputs | length) == 1) | {key: .job, value: .outputs[0]}) | from_entries),
    pull_request_only: [.[] | select(.classed and (.outputs | length) == 1 and .pull_request) | .job],
    merge_group_only: [.[] | select(.classed and (.outputs | length) == 1 and .merge_group) | .job],
