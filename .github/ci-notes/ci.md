@@ -32,7 +32,8 @@ router-outputs harnesses read them. A script run by hand computes them with
 reads its one paths-filter step, and rule 19 of .github/scripts/check-ci-filters.sh refuses an
 output naming a filter no gate declares. On pull_request
 dorny/paths-filter reads the file list from the API, a rename read as the delete of the old name
-and the add of the new one; on a merge group it diffs base_sha..head_sha with git. A dispatched run
+and the add of the new one; on a merge group it diffs, with git, main's commit under the group to
+the group's head_sha (#the-commit-a-change-is-measured-against). A dispatched run
 computes the file too: a dispatch of a branch diffs its commit with its merge base with main
 (.github/ci-notes/ci.md#what-the-filter-step-diffs-on-a-dispatched-run), and a run that selects
 every job filters nothing.
@@ -42,7 +43,7 @@ the two scripts that run them, or a file they read such as package.json (the gen
 them) - can make many filters select less while no filter selects the change: a read dropped from
 a helper every Bun gate shares narrows two dozen filters, and the committed file used to show that
 drop because every filter named the file. So when the run's base commit is known (the commit the
-change lands onto: a merge group's base, the first parent of a pull request's merge commit, a
+change lands onto: a merge group's merge base with main, the first parent of a pull request's merge commit, a
 dispatched branch's merge base with main, #the-commit-a-change-is-measured-against, which the
 generation step hands the script as `CI_FILTERS_BASE`) and the change touches one of those files,
 the script computes the base tree's filters too, with the base tree's own engine, and each filter whose
@@ -1507,7 +1508,8 @@ no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft s
 `closed`: tests-closed.yaml cancels a closed pull request's run
 (.github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled).
 merge_group runs the router on the merge queue's commit of each queued group: `changes` selects
-by what the queued change touches against the queue base (the group's base_sha..head_sha), and
+by what the group's tree changes from main's commit under it, the entries ahead of it included
+(#the-commit-a-change-is-measured-against), and
 ci-ok reports there, so the required checks pass on the merged tree before anything lands. No
 `push`: the queue tests every change on the tree it lands as, so a run on a push to main would
 only test that tree again, and .github/workflows/ci-caches.yaml fills the Go caches on that push
@@ -1650,8 +1652,8 @@ a merge group with the same verdict selects, and every job when every filter say
 dispatch, `every-job` and a scheduled run select every job.
 
 The changes job's step "Find the commit this run's change is measured against"
-runs on such a dispatch, on a pull request (#the-commit-a-change-is-measured-against) and on no
-run that selects every job. It runs
+runs on such a dispatch, on a pull request and on a merge group
+(#the-commit-a-change-is-measured-against), and on no run that selects every job. It runs
 .github/scripts/edited-migrations-base.sh, which finds the same commit for envoy-go-build's
 migration check: it fetches main into refs/remotes/origin/main and both histories deep enough that
 no newer common commit hides past the fetch, and prints the merge base, or fails the step when
@@ -1666,10 +1668,13 @@ The step must come before the generation step: the runner evaluates a step's `en
 step starts, so a generation step that ran first would read `steps.base.outputs.sha` unwritten and
 be handed no base. ci-router-outputs.test.sh holds the base the generation is handed on each
 event, reading the generation's `env:` where the step starts (.github/scripts/ci_router_outputs.py
-evaluates each step there), and five copies of ci.yaml fail it: one whose generation step reads
-no `steps.base.outputs.sha`, one whose generation step reads the pull request event's own
-`base.sha` first, one whose base step runs on no pull request, one whose base step runs on a
-dispatch of main, and one whose base step comes after the generation step.
+evaluates each step there; its `--group-base` is a merge group event's own base_sha, apart from
+the base step's commit), and these copies of ci.yaml fail it: one whose generation step reads
+no `steps.base.outputs.sha`, one whose generation step reads the merge group event's own
+`base_sha` first, one whose generation step reads the pull request event's own `base.sha` first,
+one whose filter step takes no base on a merge group, one whose base step runs on no pull
+request, on no approval's run or on no merge group, one whose base step runs on a dispatch of
+main, and one whose base step comes after the generation step.
 
 ## A dispatch that names a previous build runs the two-build job alone
 
@@ -1717,14 +1722,15 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 
 The changes job hands the filter generation the commit the run's change lands onto
 (`CI_FILTERS_BASE`), and the generation compares the base tree's filters with this tree's when the
-change touches a file the filters are computed with: a merge group's `base_sha`; on a pull
+change touches a file the filters are computed with: on a merge group, main's commit under the
+group, the merge base of the group's head with main; on a pull
 request, and on the approval-time run of a large one, which runs under pull_request_review and
 checks out the same merge commit
 (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), the first parent of the
 merge commit the run checked out, which is main as GitHub merged the branch into it; on a
 dispatch of a branch, its merge base with main
 (#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job). The step "Find the
-commit this run's change is measured against" finds the last two with
+commit this run's change is measured against" finds all three with
 .github/scripts/edited-migrations-base.sh, which picks the base of envoy-go-build's migration
 check by the same rule.
 
@@ -1739,6 +1745,35 @@ job though no file of the pull request reaches it: 474 job-minutes (530 billed) 
 the browser suite's pull-request lane, dispatch-ui and envoy-infra-build among them. The
 paths-filter step takes no base on a pull request: it reads GitHub's list of the pull request's
 own files.
+
+A merge group's own `merge_group.base_sha` is not that commit either. The queue builds each group
+on the head of the group ahead of it, so for every group behind the queue's front that base is the
+group ahead's head, and a diff from it holds the group's own entry alone: a group that passed had
+run its own entry's jobs and checks, and no other entry's. With the queue's "Only merge
+non-failing pull requests" setting off (`HEADGREEN` grouping), the queue merges the entries ahead of
+a passing group although their own groups failed, and an entry would land on the pass of a group
+that never checked it. Measured from main's commit under the group, a group runs the jobs and
+checks of every entry ahead of it too, so a group that passes has checked every entry it lands.
+The cost: a group of several entries runs the union of its entries' jobs and checks, more than its
+own entry selects, and while the setting stays on every group must pass anyway, so until the
+setting is turned off that union is spent for nothing. Once the group ahead has merged, main's tip
+is that group's head, and the base moves up to it.
+
+Every step that checks a merge group's change against a base reads this one commit, which
+edited-migrations-base.sh finds: the filter generation and the paths-filter step's `base`,
+envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
+text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
+daemon API contract check and its ShellCheck step, which both read the commit the job's step
+"Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
+merge base for its negative control, and the ratchet of dispatch-ui's clone gate
+(packages/dispatch/web/scripts/clone-gate.ts), which reads the base's clone baseline. Each job
+finds it for itself: lint and text-checks run when the changes job failed too, and a changes
+output carries only filter verdicts and `ref_is_main` (`.github/scripts/check-ci-filters.sh`).
+The steps whose purpose is the group's own entry keep the
+event's `base_sha`: the ci-ok job's hold, which waits until the queue's branch is at the group's
+parent, ci-ok's report (.github/actions/ci-ok-report), which names the group's parent and the
+queue's branch, and .github/scripts/priority-conflicts.sh, which names the pull requests the
+group's own commits carry.
 
 ## The commit main pointed at before the push the bypass check read
 
@@ -2666,10 +2701,12 @@ deepens both until git finds one), and lists what the commit changed since it
 and the filter generation thus measure the branch from one commit
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job).
 The commit, not the branch name, so a push to the branch after the dispatch does not change what
-this run selects. On a pull request and a merge group both inputs are empty, which paths-filter
-reads as unset: a pull
-request's files come from the API and a merge group's from its own base_sha..head_sha, and a
-non-empty `base` would override the merge group's. On a run that selects every job the step is
+this run selects. On a pull request both inputs are empty, which paths-filter reads as unset: a
+pull request's files come from the API. On a merge group `base` is the base step's commit, main's
+commit under the group, and `ref` is empty, which paths-filter reads as the event's head_sha, so it
+diffs the two with git (src/main.ts getChangedFiles and getChangedFilesFromGit); an empty `base`
+would read the event's base_sha, the head of the group ahead
+(#the-commit-a-change-is-measured-against). On a run that selects every job the step is
 skipped, since the outputs take 'true' without it, and a run of main has no merge base to diff
 with but its own tip.
 
@@ -2680,7 +2717,8 @@ with `checks: write` and names the run's jobs in it with `actions: read`. The qu
 the one: its post step uses `checks: write` for the `quality-report` check run, and its report
 step reads this job's own record with `actions: read`, for the queue wait its busy limit tests
 (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job). `contents: read` is the checkout's.
-The daemon API contract check reads no pull request: it fetches its base from origin with git,
+The daemon API contract check reads no pull request: it, or on a merge group the job's step "Find
+main's commit under this merge group", fetches its base from origin with git,
 with no token. The pull request's text is the `pr-title` job's, which declares the scopes its own
 routes read.
 
@@ -2716,15 +2754,21 @@ and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
 severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
 with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
-adds or changes: `git diff --no-renames --diff-filter=d` from the event's base commit to the
+adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
 checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The step is written
-inline, with Git and that image alone, so it adds no script, no harness and no gate file. When the
+inline, with Git, that image and, on a merge group, edited-migrations-base.sh, so it adds no
+script, no harness and no gate file. When the
 change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class
 file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
 list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
 holds no error, the changed files are the whole set that can hold a new one. On a pull request the
 base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
-adds files to the set, never removes one. `!cancelled()` lets the step report beside a failed
+adds files to the set, never removes one. On a merge group it is main's commit under the group,
+which the job's step "Find main's commit under this merge group" found with
+edited-migrations-base.sh for the daemon API contract check too, so both checks measure the group
+from one commit and the group checks the files of every entry ahead of it
+(#the-commit-a-change-is-measured-against); where an earlier failure skipped that step, this step
+finds the commit itself. `!cancelled()` lets the step report beside a failed
 census step or any earlier failed step. When the `shell` class lists no tracked file, the step
 prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census
 step, since every path still has a value, and would leave this step nothing to read and a pass. A
