@@ -1,0 +1,80 @@
+# tools/bazelci/testdata
+
+The fixtures of `tools/bazelci/execlog` and `tools/bazelci/bep`, each captured from the real program by `tools/bazelci/cmd/bazel-capture`.
+No fixture is written by hand.
+Each fixture directory holds `command.txt`, the exact commands that made it, setup commands included; the sections below list every command.
+
+## The workspaces the captures run
+
+| Directory | What it is |
+| --- | --- |
+| `capture-ws/` | A Bazel 8.9.0 workspace of its own (`MODULE.bazel`, `.bazelversion`): `pass_test`, `fail_test`, `timeout_test` (sleeps past `--test_timeout=3`), `sharded_test` (`shard_count = 2`), `flaky_test` (fails on its first try and passes on its second), `reports_test` (writes its own `test.xml` and `playwright-report.json` into `$TEST_UNDECLARED_OUTPUTS_DIR`, the path the browser targets' Playwright JSON report takes) and the `genrule` `gen`. |
+| `capture-ext/` | The module `ext`, which `capture-ws` takes by `local_path_override`: its `ext_test` has a runfiles tree with no file of `capture-ws`, so the compact log gives it a `_main/.runfile` input with no digest. |
+| `capture-playwright/` | One Playwright spec that needs no browser: it fails while its marker file is absent, writes it, and so passes on its retry (`retries: 1`). |
+
+These are test data, not packages of the repository's own build.
+
+## The commands
+
+The pod has no Bazel on its PATH, so the two Go tools come from `go install` under the scratch directory first:
+
+```sh
+GOBIN=/legion/scratch/tmp/infra-7803/bin go install github.com/bazelbuild/bazelisk@v1.31.0
+GOBIN=/legion/scratch/tmp/infra-7803/bin go install github.com/buchgr/bazel-remote/v2@v2.6.4
+```
+
+Then, from the repository's root (`go -C tools run` is `cd tools && go run`):
+
+```sh
+go -C tools run ./bazelci/cmd/bazel-capture playwright --scratch=/legion/scratch/tmp/infra-7803/capture
+go -C tools run ./bazelci/cmd/bazel-capture bazel --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
+go -C tools run ./bazelci/cmd/bazel-capture artifact --head-sha=d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd --scratch=/legion/scratch/tmp/infra-7803/capture --bazel=/legion/scratch/tmp/infra-7803/bin/bazelisk --bazelisk-home=/legion/scratch/tmp/infra-7803/bazelisk --output-user-root=/legion/scratch/tmp/infra-7803/bazel-root --bazel-remote=/legion/scratch/tmp/infra-7803/bin/bazel-remote
+```
+
+The exact line of every command each capture ran, in order, is in `playwright/command.txt`, `bazel/command.txt` and `artifacts/command.txt`, and each fixture directory's own `command.txt` holds the lines that made it.
+What each one ran, after the common flags below (`<cache>` is a CI job's cache flags):
+
+| Fixture | Commands |
+| --- | --- |
+| `playwright` | `bun add --exact @playwright/test@1.64.1` in a scratch directory with a bare `package.json`, a copy of `capture-playwright/` there, then `PLAYWRIGHT_JSON_OUTPUT_FILE=…/report.json CAPTURE_MARKER_DIR=<empty directory> bunx playwright test --reporter=json` |
+| `bazel/cold` | `bazel clean`; `bazel test <cache> //:pass_test //:reports_test @ext//:ext_test //:gen` with a new disk cache and an empty bazel-remote; the disk cache and the tests' testlogs directories copied |
+| `bazel/disk-hit` | `bazel clean`; the cold command again, on the cold run's disk cache |
+| `bazel/remote-hit` | each file of the cold run's disk cache PUT into bazel-remote's HTTP API (`/cas/<hash>`, then `/ac/<hash>`); `bazel clean`; the cold command with a new disk cache |
+| `bazel/failure` | `bazel test <cache> //:fail_test` (exit 3) |
+| `bazel/timeout` | `bazel test <cache> --test_timeout=3 //:timeout_test` (exit 3) |
+| `bazel/sharded` | `bazel test <cache> //:sharded_test` |
+| `bazel/flaky` | the marker directory emptied; `bazel test <cache> --flaky_test_attempts=2 --test_env=CAPTURE_MARKER_DIR=<it> --sandbox_writable_path=<it> //:flaky_test`; its testlogs directory copied |
+| `bazel/audit` | `bazel clean`; `bazel test <cache> --nocache_test_results --noremote_accept_cached` on the cold run's targets |
+| `bazel/action-cache-hit` | `bazel shutdown`; the cold command again (Bazel's persistent action cache serves each test) |
+| `bazel/expanded` | `bazel clean`; `bazel test //:pass_test //:reports_test @ext//:ext_test //:sharded_test //:gen` with no cache; `bazel clean`; the same with `--execution_log_json_file=…/execution-log.json` in place of the compact log |
+| `bazel/cut` | no command: the cold log decompressed, cut inside its last spawn entry, compressed again |
+| `bazel/query` | `bazel query --lockfile_mode=off 'deps(//...)' --output=streamed_jsonproto` |
+| `bazel-remote-bucket` | bazel-remote `--storage_mode=uncompressed --http_proxy.url=http://127.0.0.1:<stand-in port>`; `bazel clean`; `bazel test --remote_cache=grpc://127.0.0.1:19092 --remote_upload_local_results=true //:pass_test //:gen`; a wait until the stand-in has had no PUT for 5 s |
+| `artifacts/executed` | `bazel clean`; `bazel test <cache> //:pass_test //:reports_test @ext//:ext_test` with a new disk cache and an empty bazel-remote; `bep.Bundle` |
+| `artifacts/served` | the executed run's disk cache PUT into bazel-remote's HTTP API; `bazel clean`; the executed command with a new disk cache; `bep.Bundle`; the served-download proof |
+| `artifacts/sharded` | `bazel test <cache> //:sharded_test` with a new disk cache; `bep.Bundle` |
+| `artifacts/retry` | the marker directory emptied; `bazel test <cache> --flaky_test_attempts=2 --test_env=CAPTURE_MARKER_DIR=<it> --sandbox_writable_path=<it> //:flaky_test` with a new disk cache; `bep.Bundle` |
+| `artifacts/audit` | `bazel clean`; `bazel test --nocache_test_results --noremote_accept_cached //:pass_test //:reports_test @ext//:ext_test` with no remote and no disk cache; `bep.Bundle` with no disk cache |
+
+Both `bazel` and `artifact` end with `bazel shutdown`.
+
+Without `--bazel` and `--bazel-remote` the command runs `go run github.com/bazelbuild/bazelisk@v1.31.0` and `go run github.com/buchgr/bazel-remote/v2@v2.6.4` itself.
+Every Bazel command has the pod's startup flags (`--output_user_root=… --host_jvm_args=-Xmx1536m`), `USE_BAZEL_VERSION=8.9.0`, and an environment of `PATH`, `HOME`, `USER` and `TMPDIR` alone, because Bazel writes its client's whole environment into the build events (`--client_env` in the unstructured command line).
+Every invocation has `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048`, `--nozip_undeclared_test_outputs` (today's report carriage) and `--nobuild_event_json_file_path_conversion`: with a remote cache on, Bazel otherwise writes each report reference as a `bytestream://` URI of the cache, which names no file on the runner, and `bep.Bundle` reads only `file://` references.
+A CI job's cache flags are `--disk_cache=<new directory> --remote_cache=grpc://127.0.0.1:<port> --remote_upload_local_results=false --remote_download_minimal --remote_download_regex=.*testlogs/.*`, with bazel-remote `--storage_mode=uncompressed` on 127.0.0.1 ports 19092 (gRPC) and 19093 (HTTP).
+
+## The fixtures
+
+| Fixture | Made by | What it holds |
+| --- | --- | --- |
+| `playwright/report.json` | `playwright` | Playwright 1.64.1's `--reporter=json` report (`PLAYWRIGHT_JSON_OUTPUT_FILE`) of one row that fails on its first try and passes on its retry: status `flaky`, results `failed` then `passed`. |
+| `bazel/<shape>/bep.json`, `execution-log.binpb.zst` | `bazel` | One build-event stream and compact execution log per shape: `cold`, `disk-hit`, `remote-hit` (through bazel-remote), `failure`, `timeout`, `sharded`, `flaky` (`--flaky_test_attempts=2`), `audit` (`--nocache_test_results --noremote_accept_cached`), `action-cache-hit` (`cachedLocally`, after `bazel shutdown`), and `expanded` (no cache; with `execution-log.json`, Bazel's own expanded log of a second run of the same targets). |
+| `bazel/cut/execution-log.binpb.zst` | `bazel` | The cold log cut inside its last spawn entry and compressed again (`cut/command.txt` says where). |
+| `bazel/cold/disk-cache/`, `disk-cache.txt` | `bazel` | The disk cache the cold run left with `--disk_cache`, `--remote_cache` and `--remote_upload_local_results=false`: `ac/<D>` holds the ActionResult of each executed spawn's digest D. |
+| `bazel/cold/testlogs/`, `bazel/flaky/testlogs/` | `bazel` | Copies of the tests' testlogs directories the shape's references name, for the `bep.Bundle` tests. |
+| `bazel/query/deps.streamed_jsonproto` | `bazel` | `bazel query 'deps(//...)' --output=streamed_jsonproto` over `capture-ws`. |
+| `bazel-remote-bucket/` | `bazel` | Each object that bazel-remote `--storage_mode=uncompressed --http_proxy.url=…` PUT to a recording stand-in of its HTTP backend (bazel-capture's own Go server) for one build's results: `objects/<name>`, `objects.json` (name, length, SHA-256) and `requests.txt`. |
+| `artifacts/<case>/results/`, `artifacts/<case>/cache/` | `artifact` | Paired invocation artifacts that `bep.Bundle` wrote after real invocations: `executed`, `served` (a remote hit of the executed run's results, which reach bazel-remote through its HTTP API the way the uploader puts `bazel-new` into the bucket), `sharded`, `retry` and `audit` (no remote and no disk cache, so no action digest, and a cache artifact of `invocation-id.txt` alone). |
+| `artifacts/served-proof.txt` | `artifact` | The served-download proof: each report the served run names, against the executed run's copy, by bytes and SHA-256. |
+
+Git keeps no empty directory, so the testlogs copies and the artifacts' `testlogs/` hold no `test.raw_splitlogs/`; nothing reads one.
