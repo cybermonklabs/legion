@@ -40,6 +40,7 @@ const judgment = new RegExp(
 const judgeLine = new RegExp(
   String.raw`^- (Review\d+): review (${reviewKinds}); own-pass (${ownPasses})(?:; behaviorFindings \[([\d, ]*)\])?\.$`
 );
+const leftLine = /^- (Review\d+): (.+)\.$/;
 
 function acceptedIdentifiers(text: string, file: string) {
   const fields = identifiers.exec(text)?.groups;
@@ -86,7 +87,9 @@ function verdictOf(tail: string, file: string): VerdictIndex | undefined {
   return { id, review, ownPass, behaviorFindings: findingIndexes(indexes, file) } as VerdictIndex;
 }
 
-/** The original record has two lists; newly written records put both halves on one line. */
+/** The original record has two lists; newly written records put both halves on one line. A record
+ * that lists an act's review in `## Left the record` and also on a case row or in `## Judges` is
+ * refused. */
 export function parseCaseManifest(markdown: string): RecordedCase[] {
   const cases = new Map<string, string>();
   const verdicts = new Map<string, { sha256: string; kind: Kind; tail: string }>();
@@ -141,29 +144,54 @@ export function parseCaseManifest(markdown: string): RecordedCase[] {
     rows.push({ ...act, file, sha256, kind, mutation, check, verdict });
   }
   if (verdicts.size !== rows.length) throw new Error("A verdict has no identifiers in Cases");
+  const left = parseLeftRecord(markdown);
+  for (const { verdict } of rows)
+    if (verdict && left.has(verdict.id))
+      throw new Error(`${verdict.id}: in Left the record and on a case row`);
+  for (const id of parseRecordedJudges(markdown).keys())
+    if (left.has(id)) throw new Error(`${id}: in Left the record and in Judges`);
   return rows;
+}
+
+/** The list rows of one `## ` section of a record. */
+function* sectionRows(markdown: string, name: string) {
+  let section = "";
+  for (const line of markdown.split(/\r?\n/)) {
+    if (line.startsWith("## ")) section = line.slice(3);
+    else if (section === name && line.startsWith("- ")) yield line;
+  }
 }
 
 /** The `## Judges` section: one verdict for each act the search judged or applied a verdict to,
  * acts that made no case included. A refresh judges none of these acts again. */
 export function parseRecordedJudges(markdown: string): Map<string, RecordedJudge> {
   const judges = new Map<string, RecordedJudge>();
-  let section = "";
-  for (const line of markdown.split(/\r?\n/)) {
-    if (line.startsWith("## ")) section = line.slice(3);
-    else if (section === "Judges" && line.startsWith("- ")) {
-      const [, id, review, ownPass, indexes] = judgeLine.exec(line) ?? [];
-      if (!id || !review || !ownPass) throw new Error("Malformed row in Judges");
-      if (judges.has(id)) throw new Error(`${id}: duplicate row in Judges`);
-      judges.set(id, {
-        id,
-        review,
-        ownPass,
-        ...(indexes !== undefined && { behaviorFindings: findingIndexes(indexes, id) }),
-      } as RecordedJudge);
-    }
+  for (const line of sectionRows(markdown, "Judges")) {
+    const [, id, review, ownPass, indexes] = judgeLine.exec(line) ?? [];
+    if (!id || !review || !ownPass) throw new Error("Malformed row in Judges");
+    if (judges.has(id)) throw new Error(`${id}: duplicate row in Judges`);
+    judges.set(id, {
+      id,
+      review,
+      ownPass,
+      ...(indexes !== undefined && { behaviorFindings: findingIndexes(indexes, id) }),
+    } as RecordedJudge);
   }
   return judges;
+}
+
+/** The `## Left the record` section, after `## Judges`: the reason each act left the record with
+ * its cases, by review, from lines `- Review<id>: <reason>.`. A refresh neither judges these acts
+ * nor builds their cases. */
+export function parseLeftRecord(markdown: string): Map<string, string> {
+  const left = new Map<string, string>();
+  for (const line of sectionRows(markdown, "Left the record")) {
+    const [, id, reason] = leftLine.exec(line) ?? [];
+    if (!id || !reason) throw new Error("Malformed row in Left the record");
+    if (left.has(id)) throw new Error(`${id}: duplicate row in Left the record`);
+    left.set(id, reason);
+  }
+  return left;
 }
 
 export function recordedActKey({ issue, pull, head, role, session, at }: RecordedAct): string {

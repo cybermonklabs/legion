@@ -14,6 +14,7 @@ import {
 import {
   groupRecordedCases,
   parseCaseManifest,
+  parseLeftRecord,
   parseRecordedJudges,
   type RecordedCase,
   type RecordedJudge,
@@ -50,17 +51,25 @@ type SearchOptions = {
   previous?: readonly RecordedCase[];
   /** The previous record's `## Judges` section. */
   judges?: ReadonlyMap<string, RecordedJudge>;
+  /** The previous record's `## Left the record` section: each reason, by review. */
+  left?: ReadonlyMap<string, string>;
 };
 
 export async function search(dir: string, date: string, options: SearchOptions) {
-  const { previous, judges = new Map(), sources, judge = new Judge(dir) } = options;
+  const {
+    previous,
+    judges = new Map(),
+    left = new Map(),
+    sources,
+    judge = new Judge(dir),
+  } = options;
   const maxDays = previous ? 1 : searchMaxDays;
   const dates = [...days(date, maxDays)];
   const listed = groupRecordedCases(previous ?? []);
   const listedFiles = new Set(previous?.map(({ file }) => file));
   const found = new Set<string>();
   const index = new SearchIndex(sources);
-  const record = new SearchRecord(dir);
+  const record = new SearchRecord(dir, left);
   const replay = new Replay(index, record.note);
   const actKey = ({ facts, role }: Candidate) =>
     recordedActKey({
@@ -100,9 +109,10 @@ export async function search(dir: string, date: string, options: SearchOptions) 
         for (let offset = 0; offset < candidates.length; offset += judgeLimit) {
           const judging = candidates.slice(offset, offset + judgeLimit).map((candidate) => {
             const prior = listed.get(actKey(candidate));
-            return { candidate, prior, recorded: recordedVerdict(candidate, prior, judges) };
+            return { candidate, prior, recorded: recordedVerdict(candidate, prior, judges, left) };
           });
-          // An act the record lists keeps its verdict; only an act it lists nowhere is judged.
+          // An act the record lists keeps its verdict, and one that left the record is not judged;
+          // only an act it lists nowhere is judged.
           // Keep case writes, verdicts and drops in candidate order, including on a judge failure.
           const verdicts = await Promise.allSettled(
             judging.map(({ candidate, prior, recorded }) =>
@@ -112,6 +122,13 @@ export async function search(dir: string, date: string, options: SearchOptions) 
           for (const [i, { candidate, prior, recorded }] of judging.entries()) {
             acts++;
             const { facts } = candidate;
+            if (recorded && "left" in recorded) {
+              record.note(
+                "left-record",
+                `${facts.issue} #${facts.pull.number} ${recorded.left}: left the record.`
+              );
+              continue;
+            }
             const key = turnKey(facts.session, facts.turn.at);
             let group = groups.get(key);
             if (!group) {
@@ -238,6 +255,7 @@ if (import.meta.main) {
       sources,
       previous,
       judges: text === undefined ? undefined : parseRecordedJudges(text),
+      left: text === undefined ? undefined : parseLeftRecord(text),
     });
   }
 }

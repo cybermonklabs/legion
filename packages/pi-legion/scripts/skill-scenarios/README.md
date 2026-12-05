@@ -161,6 +161,8 @@ A saved judgment for the same input and rubric is reused.
 `record.md` gives dates, counts and case identifiers, SHA-256 hashes and verdict indexes without quoting evidence.
 Its `## Judges` section holds every verdict the search applied or made, one line per review, acts that made no case included.
 Each line reads `- Review<id>: review <kind>; own-pass <yes|no|unknown>.`, with `; behaviorFindings [<indexes>]` before the full stop where the verdict has finding indexes.
+Its `## Left the record` section, after `## Judges`, names each act that left the record with its cases, one line per review: `- Review<id>: <reason>.`
+A record that lists a review there and also on a case row or in `## Judges` is refused, with the review named.
 The private files `case-facts.jsonl`, `cases/`, `read-cache/`, and `judges/` hold replay inputs, case facts and judgments.
 `read-cache/` keeps one value for each read in a run: where two loads of one read miss it together, both take the first value written.
 `queries.jsonl` records the reads, `drops.jsonl` records reasons for missing inputs, and `matched-turns.jsonl` indexes candidate turns.
@@ -180,8 +182,10 @@ Files with a different hash go in `not-to-run/`.
 To write the next version of the record, give the same command `--date YYYY-MM-DD`.
 It rereads the complete UTC day **before** that date.
 An act the record lists, on a case row or in its `## Judges` section, keeps that verdict and is not judged again.
+An act whose review its `## Left the record` section lists is neither judged nor made a case: it is noted as a `left-record` drop.
 Only an act that the record lists nowhere is judged.
 A `## Judges` line without finding indexes is read as well.
+The next record keeps the `## Left the record` section as it read it.
 It writes fresh hashes to `record.md` and names listed cases it could not rebuild.
 Use the next record for later hash checks if the case format changed; a new hash is not a match to the old record.
 

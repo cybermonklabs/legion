@@ -15,16 +15,22 @@ import { RecordedVariantCache, rebuildVariant } from "./own-work-search-variants
 
 type RecordedBuild = { kase: Case; details: CaseDetails };
 
-/** The verdict the record holds for this act: on its case rows, else in its `## Judges` section.
- * An act with one keeps it: it is not judged again, and the record's cases keep their
- * classification. */
+/** An act whose review the record's `## Left the record` section lists, by that review. */
+type LeftAct = { left: string };
+
+/** What the record holds for this act: that it left the record, where its `## Left the record`
+ * section lists the act's review; else the verdict on its case rows, else in its `## Judges`
+ * section. An act with a verdict keeps it: it is not judged again, and the record's cases keep
+ * their classification. An act that left is neither judged nor made a case. */
 export function recordedVerdict(
   candidate: Candidate,
   prior: readonly RecordedCase[] | undefined,
-  judges: ReadonlyMap<string, RecordedJudge>
-): RecordedJudge | undefined {
+  judges: ReadonlyMap<string, RecordedJudge>,
+  left: ReadonlyMap<string, string>
+): RecordedJudge | LeftAct | undefined {
   if (!candidate.review) return undefined;
   const id = `Review${candidate.review.id}`;
+  if (left.has(id)) return { left: id };
   return prior?.find((row) => row.verdict?.id === id)?.verdict ?? judges.get(id);
 }
 

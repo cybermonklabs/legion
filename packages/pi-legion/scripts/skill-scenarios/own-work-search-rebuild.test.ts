@@ -7,6 +7,7 @@ import { at, base, type Example, example, FixtureSources, head } from "./own-wor
 import { Judge, JudgeFailure } from "./own-work-search-judge";
 import {
   parseCaseManifest,
+  parseLeftRecord,
   parseRecordedJudges,
   type RecordedCase,
   type RecordedJudge,
@@ -244,6 +245,49 @@ test.each(["no", "unknown"] as const)(
   }
 );
 
+test("refresh neither judges nor makes a case of an act that left the record, notes it as left-record and keeps the section", async () => {
+  const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
+  const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
+  try {
+    await initialRecord(input, [example(12)]);
+    const leftLine = "- Review13: its judge input differs at version 6.";
+    const text = (await readFile(path.join(input, "record.md"), "utf8")).replace(
+      "\n## Unresolved records",
+      `\n## Left the record\n\n${leftLine}\n\n## Unresolved records`
+    );
+    const previous = parseCaseManifest(text);
+    const left = parseLeftRecord(text);
+    const calls: string[] = [];
+    // The day holds the act that left (example 13), which no other section lists.
+    await search(output, date, {
+      previous,
+      judges: parseRecordedJudges(text),
+      left,
+      sources: new FixtureSources(output, [example(12), example(13)]),
+      judge: fixtureJudge(output, 2, calls),
+    });
+    expect(calls).toEqual([]);
+    expect(await readdir(path.join(output, "cases"))).toEqual([previous[0]?.file]);
+    const drops = (await readFile(path.join(output, "drops.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(drops).toEqual([
+      { stage: "left-record", message: "DEMO-13 #13 Review13: left the record." },
+    ]);
+    const nextRecord = await readFile(path.join(output, "record.md"), "utf8");
+    expect(parseCaseManifest(nextRecord).map(({ pull }) => pull)).toEqual([12]);
+    expect([...parseRecordedJudges(nextRecord).values()]).toEqual([listedVerdict(previous[0])]);
+    expect(parseLeftRecord(nextRecord)).toEqual(left);
+    expect(nextRecord).toContain(`\n${leftLine}\n`);
+    expect(nextRecord.indexOf("\n## Left the record\n")).toBeGreaterThan(
+      nextRecord.indexOf("\n## Judges\n")
+    );
+  } finally {
+    await Promise.all([rm(input, { recursive: true }), rm(output, { recursive: true })]);
+  }
+});
+
 test("refresh applies a verdict that only the Judges section holds, and judges no act listed there", async () => {
   const input = await mkdtemp(path.join(tmpdir(), "own-work-record-input."));
   const output = await mkdtemp(path.join(tmpdir(), "own-work-record-output."));
@@ -379,6 +423,54 @@ test("reads a record's Judges section, with or without finding indexes, beside i
   expect(() =>
     parseRecordedJudges(`${record}\n\n## Judges\n\n- Review31: review cleanup; own-pass no.`)
   ).toThrow("Review31: duplicate row in Judges");
+});
+
+test("reads a record's Left the record section, and refuses a review it lists that a case row or a Judges line lists too", () => {
+  const { issue, pull, session } = example(31);
+  const source = caseId(session, at);
+  const file = `${source}-own-work-1.json`;
+  const record = (judges: string[], left: string[]) =>
+    [
+      "## Case files and their verdicts",
+      "",
+      `- \`${file}\`; sha256 \`${"d".repeat(64)}\`; own-work-1; ${issue}, PR #${pull.number}, ${head}, reviewer, ${session}, ${at}, source ${source}; real; 1 findings, behavior []; judge Review31: review cleanup, own-pass no, behaviorFindings [].`,
+      "",
+      "## Judges",
+      "",
+      ...judges,
+      "",
+      "## Left the record",
+      "",
+      ...left,
+      "",
+      "## Unresolved records",
+      "",
+      "- 0 drops: none. Details stay in private `drops.jsonl`.",
+    ].join("\n");
+  const kept = record(
+    ["- Review31: review cleanup; own-pass no."],
+    ["- Review32: its judge input differs at version 6.", "- Review33: its case left."]
+  );
+  expect(parseCaseManifest(kept).map(({ file }) => file)).toEqual([file]);
+  expect([...parseLeftRecord(kept)]).toEqual([
+    ["Review32", "its judge input differs at version 6"],
+    ["Review33", "its case left"],
+  ]);
+  expect(parseLeftRecord("## Judges\n")).toEqual(new Map());
+  expect(() => parseCaseManifest(record([], ["- Review31: its case left."]))).toThrow(
+    "Review31: in Left the record and on a case row"
+  );
+  expect(() =>
+    parseCaseManifest(
+      record(["- Review34: review cleanup; own-pass no."], ["- Review34: its case left."])
+    )
+  ).toThrow("Review34: in Left the record and in Judges");
+  expect(() => parseLeftRecord(record([], ["- Review35 left."]))).toThrow(
+    "Malformed row in Left the record"
+  );
+  expect(() =>
+    parseLeftRecord(record([], ["- Review35: its case left.", "- Review35: again."]))
+  ).toThrow("Review35: duplicate row in Left the record");
 });
 
 test("legacy tester variant carries the recorded check ID, not its quoted words", () => {

@@ -107,7 +107,12 @@ export class SearchRecord {
   realCi = false;
   realControl = false;
 
-  constructor(private readonly dir: string) {
+  /** `left` is the refreshed record's `## Left the record` section, which this record keeps as
+   * read. */
+  constructor(
+    private readonly dir: string,
+    private readonly left: ReadonlyMap<string, string> = new Map()
+  ) {
     this.record = path.join(dir, "record.md");
   }
 
@@ -308,6 +313,13 @@ export class SearchRecord {
       "Every verdict this search applied or made, one line per review. A refresh applies each one and judges none of these acts again.\n",
       ...[...this.judges.values()].map(judgeRecordLine)
     );
+    if (this.left.size) {
+      lines.push(
+        "\n## Left the record\n",
+        "Each act that left the record with its cases, one line per review, as the refreshed record lists it. A refresh neither judges these acts nor builds their cases.\n",
+        ...[...this.left].map(([id, reason]) => `- ${id}: ${reason}.`)
+      );
+    }
     if (this.notRebuilt.length) {
       lines.push("\n## Listed cases not rebuilt\n");
       for (const file of this.notRebuilt) lines.push(`- \`${file}\`: not to run.`);
