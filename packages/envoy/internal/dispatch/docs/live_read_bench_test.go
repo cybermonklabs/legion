@@ -209,13 +209,7 @@ func benchmarkLiveDocument(b *testing.B, size int) *crdt.Doc {
 	b.Helper()
 	var markdown strings.Builder
 	for section := 0; markdown.Len() < size; section++ {
-		fmt.Fprintf(&markdown, "## Section %d\n\n", section)
-		fmt.Fprintf(&markdown, "Paragraph %d holds **bold text**, `inline code`, *emphasis* and a "+
-			"[link](https://example.com/%d) among the ordinary words a spec's paragraph runs to.\n\n",
-			section, section)
-		markdown.WriteString("- the first item\n- the second item with `code`\n- the third item\n\n")
-		fmt.Fprintf(&markdown, "| Column | Value |\n| --- | --- |\n| row %d | cell |\n| other | cell |\n\n", section)
-		markdown.WriteString("```go\nfunc example() int {\n\treturn 1\n}\n```\n\n")
+		writeProseSection(&markdown, section, "")
 	}
 	tree, err := pmdoc.Parse(markdown.String())
 	if err != nil {

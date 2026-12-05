@@ -65,7 +65,7 @@ type renderPaths struct {
 	observerIncremental, observerUntouched             uint64
 	observerMarginOnly                                 uint64
 	beforeFromReplica, beforeFromWrite, beforeRendered uint64
-	catchUpFromLoad, catchUpRendered                   uint64
+	catchUpFromLoad, catchUpFromRead, catchUpRendered  uint64
 }
 
 func readRenderPaths(service *Service) renderPaths {
@@ -80,6 +80,7 @@ func readRenderPaths(service *Service) renderPaths {
 		beforeFromWrite:     counts.beforeFromWrite.Load(),
 		beforeRendered:      counts.beforeRendered.Load(),
 		catchUpFromLoad:     counts.catchUpFromLoad.Load(),
+		catchUpFromRead:     counts.catchUpFromRead.Load(),
 		catchUpRendered:     counts.catchUpRendered.Load(),
 	}
 }
@@ -95,6 +96,7 @@ func (p renderPaths) minus(base renderPaths) renderPaths {
 		beforeFromWrite:     p.beforeFromWrite - base.beforeFromWrite,
 		beforeRendered:      p.beforeRendered - base.beforeRendered,
 		catchUpFromLoad:     p.catchUpFromLoad - base.catchUpFromLoad,
+		catchUpFromRead:     p.catchUpFromRead - base.catchUpFromRead,
 		catchUpRendered:     p.catchUpRendered - base.catchUpRendered,
 	}
 }
@@ -106,11 +108,11 @@ func (p renderPaths) observed() int {
 }
 
 // withoutCatchUps is p without the counts of the replica's starts (catchUpFromLoad,
-// catchUpRendered): which of the two a first start counts turns on whether a collection ran
-// between the room's load and its first commit, which a test that does not control the collector
-// cannot say.
+// catchUpFromRead, catchUpRendered). Which of the three a first start counts depends on whether
+// the collector ran between the room's load and its first commit, which a test that does not
+// control the collector cannot say.
 func (p renderPaths) withoutCatchUps() renderPaths {
-	p.catchUpFromLoad, p.catchUpRendered = 0, 0
+	p.catchUpFromLoad, p.catchUpFromRead, p.catchUpRendered = 0, 0, 0
 	return p
 }
 
@@ -1888,7 +1890,7 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 			t.Fatal("the replica holds no rendering of the load before its first commit")
 		}
 		firstCatchUpCommit(t, service, artifactID, sh, m, resume)
-		expectCatchUps(t, m, 1, 0)
+		expectCatchUps(t, m, 1, 0, 0)
 		if heldLoadRendering(replica) != nil {
 			t.Error("the replica still holds the load's rendering after its first run")
 		}
@@ -1902,7 +1904,28 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 			t.Fatal("the load's rendering outlived a collection, so something holds it strongly")
 		}
 		firstCatchUpCommit(t, service, artifactID, sh, m, func() {})
-		expectCatchUps(t, m, 0, 1)
+		expectCatchUps(t, m, 0, 0, 1)
+	})
+	t.Run("a first run takes a generation-zero read's rendering when the load's is gone", func(t *testing.T) {
+		service, artifactID, sh := newRenderReuseService(t)
+		m := sh.measure()
+		resume := pauseCollections(t)
+		replica := loadRoomForCatchUp(t, service, artifactID)
+		if _, err := service.Blocks(context.Background(), artifactID); err != nil {
+			t.Fatalf("read the room at generation zero: %v", err)
+		}
+		// Simulate a collection of the load's weak rendering.
+		// The read's base must still be available for the first commit.
+		replica.resident.mu.Lock()
+		replica.resident.loaded = weak.Pointer[replicaRendering]{}
+		hasReadBase := replica.resident.base != nil
+		replica.resident.mu.Unlock()
+		if !hasReadBase {
+			t.Fatal("the replica holds no base from the generation-zero read")
+		}
+		resume()
+		firstCatchUpCommit(t, service, artifactID, sh, m, func() {})
+		expectCatchUps(t, m, 0, 1, 0)
 	})
 	t.Run("a run after a recover renders", func(t *testing.T) {
 		service, artifactID, sh := newRenderReuseService(t)
@@ -1910,7 +1933,7 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 		resume := pauseCollections(t)
 		replica := loadRoomForCatchUp(t, service, artifactID)
 		firstCatchUpCommit(t, service, artifactID, sh, m, resume)
-		expectCatchUps(t, m, 1, 0)
+		expectCatchUps(t, m, 1, 0, 0)
 		m = sh.measure()
 		// As E8 does: a replica that holds no document hands the next update to recover.
 		forceRecover(replica)
@@ -1920,7 +1943,7 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 		waitForLandedAppends(t, service, artifactID)
 		sh.check(t)
 		m.expect(t, renderPaths{observerIncremental: 1}, 1)
-		expectCatchUps(t, m, 0, 1)
+		expectCatchUps(t, m, 0, 0, 1)
 	})
 	t.Run("a recover before the first run drops the load's rendering", func(t *testing.T) {
 		service, artifactID, sh := newRenderReuseService(t)
@@ -1938,7 +1961,7 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 			t.Fatal("the recovered replica still holds the load's rendering")
 		}
 		firstCatchUpCommit(t, service, artifactID, sh, m, func() {})
-		expectCatchUps(t, m, 0, 1)
+		expectCatchUps(t, m, 0, 0, 1)
 	})
 }
 
@@ -1975,9 +1998,9 @@ func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *rend
 
 // heldLoadRendering is the load's rendering replica still holds, or nil.
 func heldLoadRendering(replica *renderedReplica) *replicaRendering {
-	replica.mu.Lock()
-	defer replica.mu.Unlock()
-	return replica.loaded.Value()
+	replica.resident.mu.Lock()
+	defer replica.resident.mu.Unlock()
+	return replica.resident.loaded.Value()
 }
 
 // firstCatchUpCommit makes the loaded room's first commit, a browser's edit of one paragraph,
@@ -1992,11 +2015,12 @@ func firstCatchUpCommit(t *testing.T, service *Service, artifactID string, sh *r
 	m.expect(t, renderPaths{observerIncremental: 1}, 0)
 }
 
-// expectCatchUps asserts how many replica runs took the load's rendering and how many rendered
-// their base since m.
-func expectCatchUps(t *testing.T, m renderMeasure, fromLoad, rendered uint64) {
+// expectCatchUps asserts how many replica runs took the load's rendering, took a resident
+// read's rendering, or rendered their base since m.
+func expectCatchUps(t *testing.T, m renderMeasure, fromLoad, fromRead, rendered uint64) {
 	t.Helper()
-	if got := m.since(); got.catchUpFromLoad != fromLoad || got.catchUpRendered != rendered {
-		t.Errorf("catch-ups: %d from the load, %d rendered; want %d and %d", got.catchUpFromLoad, got.catchUpRendered, fromLoad, rendered)
+	if got := m.since(); got.catchUpFromLoad != fromLoad || got.catchUpFromRead != fromRead || got.catchUpRendered != rendered {
+		t.Errorf("catch-ups (from load, from read, rendered): got (%d, %d, %d), want (%d, %d, %d)",
+			got.catchUpFromLoad, got.catchUpFromRead, got.catchUpRendered, fromLoad, fromRead, rendered)
 	}
 }
