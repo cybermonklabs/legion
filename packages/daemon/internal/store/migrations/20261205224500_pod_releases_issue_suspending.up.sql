@@ -1,0 +1,25 @@
+-- 20261205224500_pod_releases_issue_suspending.up.sql — the index the stranded report's read of
+-- each issue's newest release that suspended a role uses.
+--
+-- The unfinished form of store's podResumesWithoutAFirstTurn, which the stranded report and the
+-- state route read through UnfinishedPodResumesTx, keeps a resume by two correlated subqueries over
+-- the releases of the resume's project and issue that suspended a role: the newest of them
+-- (`select max(id) from pod_releases where project = r.project and issue = r.issue and roles <>
+-- ''`), which the resume must name, and, for a resume a pause held, whether one was recorded after
+-- the newest release the resume saw (`exists (select 1 from pod_releases where project = r.project
+-- and issue = r.issue and roles <> '' and id > r.seen_release)`). pod_releases had no index that
+-- bounds either, only its key, 20261102002500's pod_releases_project_at (project, at desc) and
+-- 20261124143026's unique index on issue_release_id. So the planner walked the key backwards from
+-- the table's newest release, filtering out every newer release of every other issue, once for
+-- each resume the read judges, and read every release above seen_release for a held one. On a
+-- seed of one deployment's own release records (46,985 releases, 67,000 resumes, 406 of them
+-- without a first turn) that read took 63,785 shared blocks a call, 631 ms at the median of eleven
+-- calls; with this index it reads each issue's newest release from the index alone, in 1,524
+-- shared blocks and 3.1 ms on the same machine.
+--
+-- The index is partial: both subqueries filter on roles <> '', which its predicate matches
+-- exactly, and a release that suspended no role is never one either reads.
+--
+-- It carries no way back: a release before this one reads and writes pod_releases the same with
+-- the index in place, so a rollback leaves it standing.
+create index pod_releases_issue_suspending on pod_releases (project, issue, id) where roles <> '';
