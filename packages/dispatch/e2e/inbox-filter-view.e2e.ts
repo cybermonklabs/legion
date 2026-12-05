@@ -2,9 +2,9 @@
  * The census is independent of the product's option arrays. Its source is the inventory
  * of main at 650c28c40 and f00c7526d (panels design, section 3, F1–F18, V1–V6, D1–D17,
  * A1–A19). Dismissed and Answered by you now share Done; no narrowing or action disappears.
- * These rows need the real server: Move to Inbox and Change answer are written and read back,
- * and Done merges the server's cursor-paged dismissals with its offset-paged answers.
- * No row is @pr. The iphone project reads the rows at 390 px with touch. */
+ * No row is @pr. The iphone project reads the rows at 390 px with touch.
+ * @stack real Move to Inbox and Change answer are written and read back, and Done merges the
+ * server's cursor-paged dismissals with its offset-paged answers */
 
 import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 

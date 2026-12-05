@@ -731,7 +731,7 @@ test("the compact size draws the chip and both actions at the header's size, wit
       const approve = classOf(scope.getByRole("button", { name: "Approve" }));
       expect(approve).toContain("min-h-6");
       expect(approve).toContain("bg-page-ink");
-      expect(approve).not.toContain("bg-sky-700");
+      expect(approve).not.toContain("bg-primary");
       // Outlined beside the one primary, which is what the design's rule 3 asks of a secondary
       // (step 9's review, fix 17): ghost everywhere it stands alone.
       expect(scope.getByRole("button", { name: "Request changes" }).getAttribute("class")).toBe(
@@ -1287,7 +1287,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
     },
     outside: {
       free: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1310,7 +1310,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '", takeable now"',
       ],
       held: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1323,7 +1323,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
       ],
       lapsed: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1341,7 +1341,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '"not running"',
       ],
       unchecked: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1354,7 +1354,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
       ],
       waiting: [
-        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1">',
+        '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1">',
         '<span class="inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap">',
         '<span class="shrink-0">',
         '"Claimed by"',
@@ -1559,7 +1559,7 @@ test("the priorities' trigger has the height of its siblings in Details", async 
         // square it drew among ghost controls (Part 5, 21.2 rule 3; step 9's review, fix 17);
         // on a phone, after a chip, its square stands 8 px after it.
         expect(trigger.getAttribute("class")).toBe(
-          "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair group max-md:relative w-7 justify-center px-0 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2"
+          "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair group max-md:relative w-7 justify-center px-0 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2"
         );
       }
     } finally {
@@ -1576,7 +1576,7 @@ test("chipClassName replaces the chip's class and lets labels wrap", async () =>
   const given = "rounded-[5px] border px-1.5 leading-5";
   // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
   const mainChip =
-    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
+    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
   // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
   const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
   const labels = (chipClassName: string | undefined) => (
@@ -1634,7 +1634,7 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
   expect(long).toHaveLength(40);
   expect(long).not.toMatch(/\s/u);
   const mainChip =
-    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
+    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
   const wraps = ["[overflow-wrap:anywhere]", "max-w-full"];
 
   for (const chipClassName of [undefined, given]) {
@@ -2075,19 +2075,19 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
 test("the default shapes keep their recorded class strings", async () => {
   const want: Record<string, string | null> = {
     "approvalPillClassName approved":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-emerald-700 dark:border-emerald-400 text-emerald-700 dark:text-emerald-400",
+      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-success text-success",
     "approvalPillClassName awaiting":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
+      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
     "approvalPillClassName changes_requested":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-rose-700 dark:border-rose-400 text-rose-700 dark:text-rose-400",
+      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-danger text-danger",
     "approvalPillClassName draft":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
+      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-line-strong text-ink-secondary",
     "approvalPillClassName stale":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
+      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
     // `main`'s own: the surfaces #3729 draws keep it, and this part's control height is a look
     // of its own (`badgeSelectDesignWrapper`), carried by the surfaces its design draws.
     badgeSelectWrapper:
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus",
 
     "ApprovalSteps list's host": "flex w-full min-w-0 flex-col gap-2",
     // One step to a line, each a grid of the label's column and the value's, so every chip of
@@ -2098,76 +2098,74 @@ test("the default shapes keep their recorded class strings", async () => {
       "grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] items-start gap-x-2 gap-y-1",
     // The label's line box is the chip's own height, so the two read as one line and the
     // label's room is no padding off the spacing scale.
-    "ApprovalSteps step name":
-      "text-xs font-medium leading-7 max-md:leading-9 text-slate-500 dark:text-slate-400",
+    "ApprovalSteps step name": "text-xs font-medium leading-7 max-md:leading-9 text-ink-muted",
     "ApprovalSteps chip":
-      "inline-flex min-w-0 items-center rounded-full border px-2 ds-control min-h-7 py-0.5 max-md:min-h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
+      "inline-flex min-w-0 items-center rounded-full border px-2 ds-control min-h-7 py-0.5 max-md:min-h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-warning-line text-warning-ink",
     "ApprovalSteps Not requested":
-      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
+      "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-line-strong text-ink-secondary",
     // Both actions are ghost controls at the design language's one control height: the sidebar
     // drew a second filled blue Approve beside the card's and an outlined Request changes
     // among ghosts (the design's Part 5, 22.5 fault 5 and 21.2 rule 3; the triage's items 28
     // and 31).
     "ApprovalSteps Approve":
-      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair text-slate-700 dark:text-slate-300",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair text-ink-secondary",
     "ApprovalSteps Request changes":
-      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair text-slate-700 dark:text-slate-300",
-    "ApprovalSteps reason":
-      "min-w-0 text-xs [overflow-wrap:anywhere] text-slate-700 dark:text-slate-300",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair text-ink-secondary",
+    "ApprovalSteps reason": "min-w-0 text-xs [overflow-wrap:anywhere] text-ink-secondary",
 
     // `main`'s features/doc/ApprovalChip.tsx: the Reviews dialog's backdrop, its box, its heading,
     // Close, the line it says while the reviews load, once their read failed and with none yet,
     // and a review with its reason.
-    "ApprovalChip reviews backdrop": "fixed inset-0 z-40 bg-slate-950/40",
+    "ApprovalChip reviews backdrop": "fixed inset-0 z-40 bg-backdrop/40",
     "ApprovalChip reviews dialog":
-      "pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
-    "ApprovalChip reviews heading": "text-sm font-semibold text-slate-700 dark:text-slate-300",
-    "ApprovalChip reviews Close": "text-sm font-medium text-slate-500 dark:text-slate-400",
-    "ApprovalChip reviews loading": "text-sm text-slate-500 dark:text-slate-400",
-    "ApprovalChip reviews unread": "text-sm text-rose-700 dark:text-rose-400",
-    "ApprovalChip no reviews": "text-sm text-slate-500 dark:text-slate-400",
-    "ApprovalChip review": "text-sm font-medium text-slate-900 dark:text-slate-100",
-    "ApprovalChip review's reason": "mt-1 text-sm text-slate-700 dark:text-slate-300",
+      "pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl border-line bg-surface",
+    "ApprovalChip reviews heading": "text-sm font-semibold text-ink-secondary",
+    "ApprovalChip reviews Close": "text-sm font-medium text-ink-muted",
+    "ApprovalChip reviews loading": "text-sm text-ink-muted",
+    "ApprovalChip reviews unread": "text-sm text-danger",
+    "ApprovalChip no reviews": "text-sm text-ink-muted",
+    "ApprovalChip review": "text-sm font-medium text-ink-primary",
+    "ApprovalChip review's reason": "mt-1 text-sm text-ink-secondary",
     // The Request changes dialog of features/doc/ApprovalChip.tsx: its backdrop, its box, its
     // heading, its label, the reason box, a refused request's line, Cancel and its Request changes.
     // `growingField` keeps the reason box at least two lines tall below `xl` with a coarse pointer.
-    "ApprovalChip request backdrop": "fixed inset-0 z-40 bg-slate-950/40",
+    "ApprovalChip request backdrop": "fixed inset-0 z-40 bg-backdrop/40",
     "ApprovalChip request dialog":
-      "pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
-    "ApprovalChip request heading": "text-sm font-semibold text-slate-700 dark:text-slate-300",
+      "pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl border-line bg-surface",
+    "ApprovalChip request heading": "text-sm font-semibold text-ink-secondary",
     // The reason box is the shared field (features/conversation/MentionField.tsx), which draws
     // the label around the box, then its own classes and the dialog's text size.
-    "ApprovalChip request label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
+    "ApprovalChip request label": "block text-sm font-medium text-ink-secondary",
     "ApprovalChip request reason box":
-      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 text-sm field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
-    "ApprovalChip request refused": "text-sm text-rose-700 dark:text-rose-400",
+      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-line-strong bg-surface-recessed focus:border-focus text-ink-primary text-sm field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
+    "ApprovalChip request refused": "text-sm text-danger",
     "ApprovalChip request Cancel":
-      "rounded-lg border px-3 py-1.5 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
+      "rounded-lg border px-3 py-1.5 text-sm font-medium border-line-strong text-ink-secondary not-refused:hover:border-accent",
     // A `RefusableButton` in its primary look.
     "ApprovalChip request Request changes":
-      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
+      "rounded-lg px-3 py-2 text-sm font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary ",
 
     "AssigneeControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "AssigneeControl badge, assigned":
-      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-badge-info text-badge-info-ink",
     "AssigneeControl badge, unassigned":
-      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
     "PriorityControl wrapper":
-      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "PriorityControl badge, P0":
-      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-badge-danger text-badge-danger-ink",
     "PriorityControl badge, P1":
-      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-badge-warning text-warning-ink",
     "PriorityControl badge, none":
-      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold bg-surface-muted text-ink-secondary",
 
     // features/issue/ClaimChip.tsx outside `NoTooltips` as INFRA-5200 draws it: the pill in the
     // shape that wraps, its Holder group holding its line, where the name ellipsizes, and its
     // Since group, whose parts - the dots, the age, "not running", an unresponsive holder's
     // words - move to the next line whole, so a board card or a table's cell cuts none of them.
     "ClaimChip, held":
-      "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 min-w-0 max-w-full gap-1",
+      "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted-strong text-ink-secondary min-w-0 max-w-full gap-1",
     "ClaimChip holder group": "inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap",
     "ClaimChip holder": "min-w-0 [overflow-wrap:anywhere] min-w-0 truncate",
     "ClaimChip since group": "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1",
@@ -2175,7 +2173,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "ClaimChip dot": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip age": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip, lapsed":
-      "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 min-w-0 max-w-full gap-1",
+      "inline-flex min-w-0 max-w-full flex-wrap items-center rounded-full px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] bg-surface-muted text-ink-muted-strong min-w-0 max-w-full gap-1",
     "ClaimChip not running": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip lapsed dot": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip unresponsive dot": "min-w-0 [overflow-wrap:anywhere]",
@@ -2188,50 +2186,47 @@ test("the default shapes keep their recorded class strings", async () => {
     // repository and the box of an inherited one, the clear control, the box's description and
     // the refusal of a value that is not owner/name.
     "RepoControl line":
-      "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
+      "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-ink-secondary",
     // The shared list wraps the badge in a trigger and puts the clear action inside the list
     // as Inherit. The trigger has a separate description. The wrapper and the trigger are this
     // part's (`badge-select.ts`): the wrapper is the design language's one control height,
     // 28 px from `md` and 36 px below it, and `ds-control` on the trigger gives it that height
     // and its 44 px press square in place of `main`'s 44 px box pulled back by a margin.
     "RepoControl wrapper":
-      "relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
+      "relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9 has-focus-visible:ring-2 has-focus-visible:ring-focus ",
     "RepoControl box, its own":
       "ds-control flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed min-w-0 max-w-full",
     "RepoControl box, inherited":
       "ds-control flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed min-w-0 max-w-full",
     "RepoControl clear": null,
     "RepoControl description": "sr-only",
-    "RepoControl refusal":
-      "border-t px-3 py-2 text-sm border-slate-200 dark:border-slate-800 text-rose-700 dark:text-rose-400",
+    "RepoControl refusal": "border-t px-3 py-2 text-sm border-line text-danger",
 
     // features/issue/IssueComponentsLine.tsx as today's Details draws it: a line that wraps, and
     // chips and words that break inside themselves.
     "IssueComponentsLine line":
-      "flex min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
+      "flex min-w-0 flex-wrap items-center gap-2 text-sm text-ink-secondary",
     "IssueComponentsLine chip":
-      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-badge-info text-badge-info-ink",
     "IssueComponentsLine retired chip":
-      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
-    "IssueComponentsLine inherited from":
-      "min-w-0 [overflow-wrap:anywhere] text-xs text-slate-500 dark:text-slate-400",
+      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-badge-warning text-warning-ink",
+    "IssueComponentsLine inherited from": "min-w-0 [overflow-wrap:anywhere] text-xs text-ink-muted",
     "IssueComponentsLine inherited link":
-      "dispatch-inline-link underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "IssueComponentsLine not attached": "text-slate-500 dark:text-slate-400",
+      "dispatch-inline-link underline text-link hover:text-link-hover",
+    "IssueComponentsLine not attached": "text-ink-muted",
     // `main`'s features/issue/IssueComponentsLine.tsx: a none attachment with its reason, and a
     // refused save's line.
-    "IssueComponentsLine none": "text-slate-500 dark:text-slate-400",
-    "IssueComponentsLine refusal":
-      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
+    "IssueComponentsLine none": "text-ink-muted",
+    "IssueComponentsLine refusal": "max-w-full [overflow-wrap:anywhere] text-xs text-danger",
 
     "IssueLabels line": "relative mt-2 flex flex-wrap items-center gap-2",
     "IssueLabels rail line": "relative flex min-w-0 flex-wrap items-center gap-1",
     "IssueLabels chip":
-      "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
+      "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary",
     // A ghost control, never an outlined button standing alone among the group's ghosts (the
     // triage's item 28); with no label before it, it hangs its padding outside the line.
     "IssueLabels trigger":
-      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair text-xs whitespace-nowrap text-slate-700 dark:text-slate-300 refused:text-slate-400 dark:refused:text-slate-600",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair text-xs whitespace-nowrap text-ink-secondary refused:text-ink-disabled",
 
     // features/priorities/IssuePriorityLine.tsx, outside `NoTooltips`: the line as the value of
     // the Advances row of today's issue header's Details (INFRA-5200), each priority's link and
@@ -2244,143 +2239,139 @@ test("the default shapes keep their recorded class strings", async () => {
     "IssuePriorityLine link":
       "group inline-flex shrink-0 items-center max-md:relative max-md:min-w-0! max-md:after:absolute max-md:after:inset-y-0 max-md:after:left-1/2 max-md:after:w-11 max-md:after:-translate-x-1/2",
     "IssuePriorityLine chip":
-      "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-transparent bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+      "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-transparent bg-badge-info text-badge-info-ink",
     "IssuePriorityLine inherited chip":
-      "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400",
+      "rounded-sm border px-1.5 py-0.5 text-xs font-semibold tabular-nums whitespace-nowrap group-hover:underline border-dashed border-line-strong text-ink-muted",
     // The ghost control of Part 5's rule 3, which draws no bordered square of its own any more
     // (step 9's review, fix 17), so the square's own recording is gone with it.
     "IssuePriorityLine trigger":
-      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair group max-md:relative w-7 justify-center px-0 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-focus hover:bg-page-hair group max-md:relative w-7 justify-center px-0 max-md:w-9 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2",
     "IssuePriorityLine trigger square": null,
     "IssuePriorityLine priorities unread":
-      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
-    "IssuePriorityLine not saved":
-      "max-w-full [overflow-wrap:anywhere] text-xs text-rose-700 dark:text-rose-400",
+      "max-w-full [overflow-wrap:anywhere] text-xs text-danger",
+    "IssuePriorityLine not saved": "max-w-full [overflow-wrap:anywhere] text-xs text-danger",
 
     "AgentName link":
-      "rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
+      "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover",
     "AgentName inline link":
-      "rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 dispatch-inline-link underline",
+      "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline",
     "AgentName live link":
-      "ml-1 px-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
+      "ml-1 px-1 rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover",
     "AgentName mark, running":
-      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-emerald-500 dark:bg-emerald-400",
+      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle bg-dot-success",
     "AgentName mark, unresponsive":
-      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border-2 border-solid border-amber-500 dark:border-amber-400",
+      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border-2 border-solid border-dot-warning",
     "AgentName mark, not running":
-      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border-2 border-solid border-slate-400 dark:border-slate-600",
+      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border-2 border-solid border-ink-disabled",
     "AgentName mark, unknown":
-      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border border-dashed border-slate-400 dark:border-slate-500",
-    AgentUnresponsiveNote: "shrink-0 text-xs text-amber-800 dark:text-amber-300",
+      "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle border border-dashed border-dot-unknown",
+    AgentUnresponsiveNote: "shrink-0 text-xs text-warning-ink",
 
-    RouteReachUnknownMarker: "text-xs text-slate-500 dark:text-slate-400",
+    RouteReachUnknownMarker: "text-xs text-ink-muted",
     UnresponsiveRouteMarker:
-      "inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-slate-500 dark:text-slate-400",
+      "inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-ink-muted",
     UnreachableRouteMarker:
-      "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 text-amber-950 dark:text-amber-300",
+      "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold border-callout-warning-line bg-callout-warning text-callout-warning-title",
 
     // A layout fix: the link's parts wrap, as the new page's do, since today's page draws it in
     // the sidebar's column, where one unbroken line ran past the column (`GitHubLink`).
     "GitHubLink link":
-      "inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
+      "inline-flex max-w-full flex-wrap items-center gap-2 text-sm underline text-link hover:text-link-hover",
     "GitHubLink state":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-surface-muted text-ink-secondary",
     // `main`'s features/issue/GitHubLink.tsx: a pull request's state chip, merged, and its
     // checks chip.
     "GitHubLink state, merged":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-surface-muted text-ink-secondary",
     "GitHubLink checks":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-surface-muted text-ink-secondary",
 
-    "SubscribedAgents heading": "text-sm font-semibold text-slate-700 dark:text-slate-300",
+    "SubscribedAgents heading": "text-sm font-semibold text-ink-secondary",
 
-    Pill: "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 ",
+    Pill: "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-surface-muted text-ink-muted-strong ",
     "LabelPill, selected":
-      "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 ",
+      "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-surface-muted-strong text-ink-secondary ",
     StatusPill:
-      "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 gap-1.5 font-semibold tracking-wide uppercase",
-    "StatusPill dot": "size-1.5 rounded-full bg-slate-500 dark:bg-slate-400",
+      "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-surface-muted text-status-pill-ink gap-1.5 font-semibold tracking-wide uppercase",
+    "StatusPill dot": "size-1.5 rounded-full bg-ink-muted",
 
     // Both boxes from `components/copy-button-classes.ts`: the same
     // tokens as `main`'s, `shrink-0` written after the base box both forms share.
     "CopyButton, icon":
-      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
+      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-link hover:text-link-hover ",
     "CopyButton, labelled":
-      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 shrink-0 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
-    "CopyButton copied": "ml-1 text-xs font-medium text-emerald-700 dark:text-emerald-400",
-    "CopyButton failed": "ml-1 text-xs font-medium text-rose-700 dark:text-rose-400",
+      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 shrink-0 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-link hover:text-link-hover ",
+    "CopyButton copied": "ml-1 text-xs font-medium text-success",
+    "CopyButton failed": "ml-1 text-xs font-medium text-danger",
     // `main`'s components/CopyButton.tsx: the `<code>` a failed copy prints the value in.
     "CopyButton failed value": "select-all font-mono",
 
     // `main`'s own box, which the surfaces #3729 draws keep: this part's control height is a
     // look of its own (`PinButton`'s `design`), taken where its design draws the toggle.
     "PinButton, pinned":
-      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11 md:min-h-8 md:min-w-8 bg-sky-700 text-white not-refused:hover:bg-sky-800 ",
+      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11 md:min-h-8 md:min-w-8 bg-primary text-on-accent not-refused:hover:bg-primary-hover ",
     "PinButton, unpinned":
-      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11 md:min-h-8 md:min-w-8 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 ",
+      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11 md:min-h-8 md:min-w-8 border-line-strong text-ink-secondary not-refused:hover:border-accent ",
     "PinButton, quiet":
-      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11  text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 ",
+      "flex shrink-0 items-center justify-center rounded-lg disabled:cursor-not-allowed disabled:opacity-50 min-h-11 min-w-11  text-ink-muted hover:text-ink-secondary ",
 
     "RefusableButton primary":
-      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
+      "rounded-lg px-3 py-2 text-sm font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary ",
     "RefusableButton secondary-compact":
-      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
+      "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-line-strong text-ink-secondary not-refused:hover:border-accent refused:text-ink-disabled ",
 
-    "ConnectionDot connected": "h-2.5 w-2.5 rounded-full bg-emerald-500 dark:bg-emerald-400",
-    "ConnectionDot connecting": "h-2.5 w-2.5 rounded-full bg-amber-500 dark:bg-amber-400",
-    "ConnectionDot failed": "h-2.5 w-2.5 rounded-full bg-rose-500 dark:bg-rose-400",
-    "ConnectionDot offline": "h-2.5 w-2.5 rounded-full bg-slate-400 dark:bg-slate-500",
-    "ConnectionDot notice": "text-xs text-slate-500 dark:text-slate-400",
+    "ConnectionDot connected": "h-2.5 w-2.5 rounded-full bg-dot-success",
+    "ConnectionDot connecting": "h-2.5 w-2.5 rounded-full bg-dot-warning",
+    "ConnectionDot failed": "h-2.5 w-2.5 rounded-full bg-dot-danger",
+    "ConnectionDot offline": "h-2.5 w-2.5 rounded-full bg-dot-unknown",
+    "ConnectionDot notice": "text-xs text-ink-muted",
 
     // The default is now the shared list's, from #3729: the trigger's padding comes from its
     // size, and the panel takes its layer from `AnchoredPanel` rather than `z-50`.
     "MultiSelect trigger":
-      "rounded-lg border text-sm font-semibold min-h-11 px-3 py-2 border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "rounded-lg border text-sm font-semibold min-h-11 px-3 py-2 border-line bg-surface-muted text-ink-secondary",
     "MultiSelect panel":
-      "max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800",
-    "MultiSelect search's host":
-      "sticky top-0 border-b p-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
+      "max-h-72 w-64 max-w-[calc(100vw-1rem)] overflow-auto rounded-lg border shadow-lg border-line bg-surface border-line",
+    "MultiSelect search's host": "sticky top-0 border-b p-2 border-line bg-surface",
     "MultiSelect search":
-      "block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400",
+      "block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none border-line-strong bg-surface-recessed focus:border-focus",
     "MultiSelect row, active":
-      "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300 bg-sky-50 dark:bg-sky-950 border-sky-500 dark:border-sky-400",
+      "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 text-ink-secondary hover:border-accent-soft bg-callout-info border-accent",
     "MultiSelect row":
-      "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300 ",
+      "flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 text-ink-secondary hover:border-accent-soft border-line",
     "MultiSelect checkbox":
-      "grid size-4 shrink-0 place-items-center rounded border text-xs leading-none border-slate-300 dark:border-slate-700",
+      "grid size-4 shrink-0 place-items-center rounded border text-xs leading-none border-line-strong",
     "MultiSelect option label": "truncate min-w-0 flex-1",
-    "MultiSelect option detail": "shrink-0 text-xs tabular-nums text-slate-500 dark:text-slate-400",
-    "MultiSelect empty": "px-3 py-2 text-sm text-slate-500 dark:text-slate-400",
-    "MultiSelect refusal":
-      "border-t px-3 py-2 text-sm border-slate-200 dark:border-slate-800 text-rose-700 dark:text-rose-400",
-    "MultiSelect clear's host":
-      "sticky bottom-0 border-t p-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
+    "MultiSelect option detail": "shrink-0 text-xs tabular-nums text-ink-muted",
+    "MultiSelect empty": "px-3 py-2 text-sm text-ink-muted",
+    "MultiSelect refusal": "border-t px-3 py-2 text-sm border-line text-danger",
+    "MultiSelect clear's host": "sticky bottom-0 border-t p-2 border-line bg-surface",
     "MultiSelect clear":
-      "min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+      "min-h-11 w-full rounded-lg px-3 py-2 text-sm font-medium bg-surface-muted text-ink-secondary",
 
     // `main`'s features/doc/ProofDocument.tsx: the open-decisions `<nav>`.
     "ProofDocument open decisions navigator": "flex min-h-11 items-center gap-2 md:h-7 md:min-h-0",
     "ProofDocument open decisions":
-      "inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+      "inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold bg-badge-info text-badge-info-ink",
     "ProofDocument open decision link":
-      "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
+      "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-link hover:text-link-hover",
     "ProofDocument Next open decision":
-      "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 border-slate-300 dark:border-slate-700 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 text-slate-700 dark:text-slate-300",
+      "ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 border-line-strong not-refused:hover:border-accent text-ink-secondary",
     // Moved: the count centred in its circle at every width (INFRA-6758's second picture round,
     // item 68); it was "pointer-events-auto absolute right-0 min-h-11 min-w-11 rounded-full
     // text-xs font-semibold …", whose count stood at the circle's left below 80 rem under a
     // finger, where every button is an inline flex box.
     "ProofDocument block references":
-      "pointer-events-auto absolute right-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+      "pointer-events-auto absolute right-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold bg-badge-info text-badge-info-ink",
     // `main`'s features/doc/ProofDocument.tsx: the line naming what changed since the reader's
     // last read.
-    "ProofDocument read line": "text-sm text-slate-700 dark:text-slate-300",
-    "ProofDocument repair refusal": "text-rose-700 dark:text-rose-400",
-    "ProofDocument rebuild refusal": "text-rose-700 dark:text-rose-400",
+    "ProofDocument read line": "text-sm text-ink-secondary",
+    "ProofDocument repair refusal": "text-danger",
+    "ProofDocument rebuild refusal": "text-danger",
     "ProofDocument Rebuild":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
-    "ProofDocument rebuild failure": "text-rose-700 dark:text-rose-400",
-    "ProofDocument load failure": "text-rose-700 dark:text-rose-400",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-line-strong text-ink-secondary not-refused:hover:border-accent",
+    "ProofDocument rebuild failure": "text-danger",
+    "ProofDocument load failure": "text-danger",
 
     "AskCard card": "relative w-full rounded-lg border border-page-line bg-page-pane",
     // The card's head (`inbox/AskFrameHead.tsx`; the design's Part 2, 9.2 row 1): the one line
@@ -2400,7 +2391,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard kind":
       "inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 text-page-ink",
     "AskCard turn line":
-      "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-700 dark:text-slate-300",
+      "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-ink-secondary",
     // Asked of nobody, the turn is the words "Waiting on a person", which carry no class.
     "AskCard turn": null,
     // The turn an agent holds, whose name stands on one line in its chip, cut with an ellipsis
@@ -2409,14 +2400,14 @@ test("the default shapes keep their recorded class strings", async () => {
     // The card's reference and its copy handles stand in the head's "⋯" menu now
     // (`AskFrameHead`'s `MoreMenu`), so the line they stood on is that menu's panel.
     "AskCard handles line":
-      "absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] border-page-hair bg-page-paper right-0 gap-1 text-sm text-page-ink",
+      "absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] border-page-hair bg-page-paper right-0 gap-1 text-sm text-page-ink",
     // The asker's name is the link to its live conversation, named by its own words
     // (`refs/AgentName.tsx`), with no disclosure over it.
     "AskCard asker":
-      "rounded outline-none focus-visible:ring-2 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 dispatch-inline-link underline",
+      "rounded outline-none focus-visible:ring-2 focus-visible:ring-focus text-link hover:text-link-hover dispatch-inline-link underline",
     "AskCard asker's name": "min-w-0 [overflow-wrap:anywhere]",
     "AskCard hand-on line":
-      "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-700 dark:text-slate-300",
+      "mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-ink-secondary",
     // The words of the control that hands the question on, which wrap inside it
     // (`ask-body/AskHandOn.tsx`).
     "AskCard hand-on badge": "min-w-0 max-w-full [overflow-wrap:anywhere]",
@@ -2427,19 +2418,19 @@ test("the default shapes keep their recorded class strings", async () => {
     // around the box, whose name is its `aria-label` while it draws no words, then the box with
     // the field's own classes and the card's weight. `growingField` gives the box a two-line
     // minimum below `xl` with a coarse pointer.
-    "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
+    "AskCard answer label": "block text-sm font-medium text-ink-secondary",
     "AskCard answer box":
-      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
+      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-line-strong bg-surface-recessed focus:border-focus text-ink-primary font-normal field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
     // Answer, Ask back and Answer with it anyway are `RefusableButton`s on the design language's
     // one control height (`dsControlBox`), and Cancel wears the same box.
     "AskCard Answer":
-      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary ",
     "AskCard Ask back":
-      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300 ",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-line text-ink-secondary hover:border-accent-soft ",
     "AskCard Ask back instead":
-      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 font-semibold bg-primary text-on-accent not-refused:hover:bg-primary-hover refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary",
     "AskCard Answer with it anyway":
-      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300 ",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-line text-ink-secondary hover:border-accent-soft ",
     "AskCard compact card": "relative w-full rounded-lg border border-page-line bg-page-pane",
     "AskCard compact head":
       "@container/askhead flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3  bg-page-mark",
@@ -2448,31 +2439,27 @@ test("the default shapes keep their recorded class strings", async () => {
     // An approval request's kind, in the head beside its urgency.
     "AskCard approval requested":
       "inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 text-page-ink",
-    "AskCard approval document":
-      "mt-1 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "AskCard reason label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
-    "AskCard submit hint": "text-xs text-slate-500 dark:text-slate-400",
+    "AskCard approval document": "mt-1 text-sm text-link hover:text-link-hover",
+    "AskCard reason label": "block text-sm font-medium text-ink-secondary",
+    "AskCard submit hint": "text-xs text-ink-muted",
     // `main`'s features/inbox/UnsentText.tsx, as AskCard draws it: the unsent answer's box, its
     // note and its words.
-    "AskCard unsent answer": "rounded-xl border p-3 border-slate-200 dark:border-slate-800 mt-3",
-    "AskCard unsent answer note": "text-xs text-slate-500 dark:text-slate-400",
-    "AskCard unsent answer words":
-      "mt-1 text-sm whitespace-pre-wrap text-slate-900 dark:text-slate-100",
+    "AskCard unsent answer": "rounded-xl border p-3 border-line mt-3",
+    "AskCard unsent answer note": "text-xs text-ink-muted",
+    "AskCard unsent answer words": "mt-1 text-sm whitespace-pre-wrap text-ink-primary",
     // `main`'s features/inbox/UnsentText.tsx as UnsentReply draws it with no `className`.
-    "AskThread unsent reply": "rounded-xl border p-3 border-slate-200 dark:border-slate-800 ",
-    "AskThread unsent reply note": "text-xs text-slate-500 dark:text-slate-400",
-    "AskThread unsent reply words":
-      "mt-1 text-sm whitespace-pre-wrap text-slate-900 dark:text-slate-100",
+    "AskThread unsent reply": "rounded-xl border p-3 border-line ",
+    "AskThread unsent reply note": "text-xs text-ink-muted",
+    "AskThread unsent reply words": "mt-1 text-sm whitespace-pre-wrap text-ink-primary",
     // `main`'s features/inbox/AskCard.tsx: a decision question's "Open in document" line, the
     // warning that the question changed under the reader, and Cancel while an answer is changed.
     // The line's own `mt-2` is gone: what the question is about now stands under the question,
     // in a group that takes the space over it and draws none for an ask about no document
     // (`ask-body/AskBody.tsx`; step 9's review, fix 3).
-    "AskCard block link":
-      "text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "AskCard question changed": "mt-3 text-sm font-medium text-amber-800 dark:text-amber-300",
+    "AskCard block link": "text-sm text-link hover:text-link-hover",
+    "AskCard question changed": "mt-3 text-sm font-medium text-warning-ink",
     "AskCard Cancel, changing an answer":
-      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-line text-ink-secondary hover:border-accent-soft",
   };
 
   const read: Record<string, string | null> = {};
@@ -3347,7 +3334,7 @@ test("the default shapes keep their recorded class strings", async () => {
     expect(classOf(words)).toEqual(
       // The design language's 14 px body on the card's question (Part 3), in place of `main`'s
       // 15 px medium.
-      expect.arrayContaining(["text-sm", "leading-5", "text-slate-900", "dark:text-slate-100"])
+      expect.arrayContaining(["text-sm", "leading-5", "text-ink-primary"])
     );
     classAt("AskCard bullet", article.querySelector("[data-ask-bullet] > i"));
     // The kind stands in the head, and the head above the question's words. It stands in the

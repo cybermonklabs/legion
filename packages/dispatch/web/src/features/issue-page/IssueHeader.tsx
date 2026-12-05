@@ -218,7 +218,7 @@ export function IssueHeader({
       <div
         className={`z-20 flex min-w-0 flex-col px-4 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-8 min-[761px]:pt-2 min-[761px]:pb-0.5 ${pagePaperBg} ${pageInkText} ${
           condensed
-            ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3 shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]"
+            ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3 shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
               ? "shadow-[0_1px_0_var(--color-page-line)]"
               : ""

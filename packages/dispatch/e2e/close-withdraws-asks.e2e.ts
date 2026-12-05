@@ -1,3 +1,4 @@
+/** @stack real close withdraws asks server-side, then reopen and version history are re-read */
 import type { Actor } from "../web/src/api/types";
 import {
   createAsk,

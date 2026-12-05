@@ -4,6 +4,8 @@
  * bar and an opened item under its one strip. Side by side, no vertical band of the
  * Inbox is left empty, and the divider keeps the list and the pane readable; on the phone layout
  * a row holds only who wrote, where, when, its marks and two lines of its text.
+ * @stack real each row seeds questions, approval requests and threads through the server, and the
+ * Inbox draws the items the server lists for the reader
  */
 import { setLiveSessions } from "./agents";
 import {

@@ -10,6 +10,9 @@
  * fewer; a row that reads with a finger opens a context with touch.
  * Each row and audit that reads 390 px carries `@phone`, and the `iphone` project reads it at
  * 390 px alone, with touch (`widths`).
+ * @stack real each row seeds its issues, questions and approval requests through the server and
+ * reads back through the API what the header's controls and the ask card write: the issue's
+ * status, priority, title and blockers, and the answer each question records
  */
 import {
   ASK_APPROVAL_WORDS,

@@ -1474,13 +1474,21 @@ func main() {
 
 	// A webhook that never arrived leaves a head's record behind GitHub. Every interval one
 	// process takes up the open pull request heads an event moved since a pass last looked, and
-	// reads from GitHub those whose record does not carry them (cireconcile.Reconciler.Pass): a
-	// head no webhook reached, a fork's head, a head whose record no webhook has marked (every
-	// record written before this release, until a webhook of the head marks it), and a head whose
-	// record holds no check run. No pass lists a repository's open pull requests, so a run missed
-	// whole on a head other webhooks recorded, and a head whose pull_request event was lost, are
-	// not repaired. It is a timer over rows the `pull_request` events write, so a pass with no
-	// unread head reads nothing of GitHub.
+	// beside a listener of the release before, where the process knows which listener ran in the
+	// last hour, every open head, and reads from GitHub those whose record does not carry them
+	// (cireconcile.Reconciler.Pass): a head no webhook reached, a fork's head, a head whose record
+	// no webhook has marked (every record written before this release, until a webhook of the head
+	// marks it), and a head whose record holds no check run. No pass lists a repository's open pull
+	// requests, so a run missed whole on a head other webhooks recorded, and a head whose
+	// pull_request event was lost, are not repaired. It is a timer over rows the `pull_request`
+	// events write, so beside a listener that marks records a pass with no unread head reads
+	// nothing of GitHub for heads. After the heads it lists the runs of the two CI-results
+	// workflows of each project's default repository
+	// created since its last listing of them, never before 7 days ago, and in a process's first
+	// pass and once a day after those of the last 72 days, the longest a run can hold a fresh
+	// report after a re-run (cireconcile.CIResultsSweepReach), and reads each completed run whose
+	// latest attempt no read is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns),
+	// with the reader ciReconciler builds on the pass's own client and the rename pairs read above.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
@@ -1499,7 +1507,7 @@ func main() {
 	// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
 	// serving path. Passing it as a defer argument would capture zero during boot.
 	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, renames)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)

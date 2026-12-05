@@ -64,6 +64,24 @@ test("a phone strip's issue owner has one hidden floor measure and keeps its who
   }
 });
 
+test("a phone strip keeps an opening emoji whole in the owner's floor and in the title's one-character minimum", () => {
+  const view = render(
+    <MemoryRouter>
+      <AskOwnerLink fitStrip owner={{ issue: { key: "🚀 Launch", title: "🚀 Lift-off" } }} />
+    </MemoryRouter>
+  );
+  try {
+    const sizes = [...view.container.querySelectorAll("[data-strip-size]")].map((measure) =>
+      measure.getAttribute("data-strip-size")
+    );
+    // The title's own measures (`StripText`) stand inside the link, before the owner's floor
+    // (`StripTitle`), which is the cell's one measure.
+    expect(sizes).toEqual(["🚀…", "🚀 Lift-off", "🚀 L…"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a short phone owner key measures its whole width without adding text", () => {
   const key = "TSK-4";
   const view = render(

@@ -1,7 +1,7 @@
 import type { Oklch } from "./contrast";
 
 /**
- * Every Tailwind color shade this app renders, named. OKLCH values are copied from
+ * Every colour this app renders, named. The Tailwind shades' OKLCH values are copied from
  * `tailwindcss`'s default theme (`node_modules/tailwindcss/theme.css`) — Tailwind v4 defines its
  * default palette in OKLCH, not hex, and several hues moved meaningfully from Tailwind v3's
  * published hex constants (`sky-700` renders as `#0069a8` now, not v3's `#0369a1`), so this is
@@ -9,8 +9,10 @@ import type { Oklch } from "./contrast";
  *
  * `classes.ts` is the only other module allowed to import this one for anything other than
  * tests: it is the sole place color *roles* (surface, text-primary, danger, ...) are assigned to
- * a swatch. The two class modules (`classes.ts` and `shell-classes.ts`) are the sole place a
- * component-facing `dark:`-paired className string is built.
+ * a swatch in each scheme. Each role is a colour token of `styles.css`, declared in `@theme` with
+ * its light swatch and set to its dark swatch in the dark scheme's `:root`, so the class string
+ * the two class modules (`classes.ts` and `shell-classes.ts`) build names one token for both
+ * schemes.
  * Nothing outside `theme/` should import `palette.ts` directly or write a Tailwind color utility
  * literal — see `no-raw-colors.test.ts`, which enforces that mechanically.
  */
@@ -54,6 +56,7 @@ export const ROSE_100 = swatch("rose-100", 0.941, 0.03, 12.58);
 export const ROSE_200 = swatch("rose-200", 0.892, 0.058, 10.001);
 export const ROSE_300 = swatch("rose-300", 0.81, 0.117, 11.638);
 export const ROSE_400 = swatch("rose-400", 0.712, 0.194, 13.428);
+export const ROSE_500 = swatch("rose-500", 0.645, 0.246, 16.439);
 export const ROSE_700 = swatch("rose-700", 0.514, 0.222, 16.935);
 export const ROSE_800 = swatch("rose-800", 0.455, 0.188, 13.697);
 export const ROSE_900 = swatch("rose-900", 0.41, 0.159, 10.272);
@@ -75,6 +78,7 @@ export const EMERALD_100 = swatch("emerald-100", 0.95, 0.052, 163.051);
 export const EMERALD_200 = swatch("emerald-200", 0.905, 0.093, 164.15);
 export const EMERALD_300 = swatch("emerald-300", 0.845, 0.143, 164.978);
 export const EMERALD_400 = swatch("emerald-400", 0.765, 0.177, 163.223);
+export const EMERALD_500 = swatch("emerald-500", 0.696, 0.17, 162.48);
 export const EMERALD_600 = swatch("emerald-600", 0.596, 0.145, 163.225);
 export const EMERALD_700 = swatch("emerald-700", 0.508, 0.118, 165.612);
 export const EMERALD_800 = swatch("emerald-800", 0.432, 0.095, 166.913);
@@ -105,6 +109,44 @@ export const GREEN_400 = swatch("green-400", 0.792, 0.209, 151.711);
 export const RED_400 = swatch("red-400", 0.704, 0.191, 22.216);
 // biome-ignore lint/suspicious/noApproximativeNumericConstant: Tailwind's own lightness, not √½.
 export const GRAY_400 = swatch("gray-400", 0.707, 0.022, 261.325);
+
+/**
+ * The colours `styles.css` writes as hex or `rgb()` that no Tailwind v4 shade renders. A `-v3`
+ * swatch is a Tailwind v3 hex constant: the delivery charts and a collaborator's presence read
+ * their tokens as 6-digit hex, since the charts' library parses no `oklch()` and a presence
+ * colour reaches the other collaborators as `#rrggbb`, and the margin sheet's shadow is v3's
+ * `slate-900`. `pure-white` and `pure-black` are white and black under a hyphenated name, which
+ * an annotation of `styles.css` needs (`css-colors.ts`'s `ANNOTATION_PATTERN`). Each OKLCH value
+ * renders its hex exactly (`oklchToSrgb8`), so `styles-css-pin.test.ts` holds each literal to it.
+ */
+export const SLATE_300_V3 = swatch("slate-300-v3", 0.869, 0.0198, 252.8943);
+export const SLATE_400_V3 = swatch("slate-400-v3", 0.7107, 0.0351, 256.7878);
+export const SLATE_500_V3 = swatch("slate-500-v3", 0.5544, 0.0407, 257.4166);
+export const SLATE_700_V3 = swatch("slate-700-v3", 0.3717, 0.0392, 257.287);
+export const SLATE_800_V3 = swatch("slate-800-v3", 0.2795, 0.0368, 260.031);
+export const SLATE_900_V3 = swatch("slate-900-v3", 0.2077, 0.0398, 265.7549);
+export const STONE_400_V3 = swatch("stone-400-v3", 0.7161, 0.0091, 56.259);
+export const SKY_400_V3 = swatch("sky-400-v3", 0.7535, 0.139, 232.6615);
+export const SKY_600_V3 = swatch("sky-600-v3", 0.5876, 0.1389, 241.9661);
+export const PINK_400_V3 = swatch("pink-400-v3", 0.7253, 0.1752, 349.7607);
+export const LIME_400_V3 = swatch("lime-400-v3", 0.8493, 0.2073, 128.8497);
+export const ORANGE_400_V3 = swatch("orange-400-v3", 0.7576, 0.159, 55.9344);
+export const ORANGE_700_V3 = swatch("orange-700-v3", 0.5534, 0.1739, 38.4022);
+export const PURPLE_400_V3 = swatch("purple-400-v3", 0.7217, 0.1767, 305.5038);
+export const YELLOW_400_V3 = swatch("yellow-400-v3", 0.8606, 0.1731, 91.9357);
+export const TEAL_400_V3 = swatch("teal-400-v3", 0.7845, 0.1325, 181.912);
+export const RED_400_V3 = swatch("red-400-v3", 0.7106, 0.1661, 22.2162);
+export const RED_500_V3 = swatch("red-500-v3", 0.6368, 0.2078, 25.3313);
+export const INDIGO_400_V3 = swatch("indigo-400-v3", 0.6801, 0.1583, 276.9349);
+export const INDIGO_700_V3 = swatch("indigo-700-v3", 0.4568, 0.2146, 277.0229);
+export const GREEN_400_V3 = swatch("green-400-v3", 0.8003, 0.1821, 151.711);
+export const GREEN_500_V3 = swatch("green-500-v3", 0.7227, 0.192, 149.5793);
+export const AMBER_500_V3 = swatch("amber-500-v3", 0.7686, 0.1647, 70.0804);
+export const VIOLET_600_V3 = swatch("violet-600-v3", 0.5413, 0.2466, 293.009);
+export const EMERALD_700_V3 = swatch("emerald-700-v3", 0.5081, 0.1049, 165.6121);
+export const ROSE_700_V3 = swatch("rose-700-v3", 0.5143, 0.1978, 16.935);
+export const PURE_WHITE = swatch("pure-white", 1, 0, 0);
+export const PURE_BLACK = swatch("pure-black", 0, 0, 0);
 
 /**
  * The issue page's own colours, each the value the approved prototype's stylesheet declares

@@ -1,3 +1,4 @@
+/** @stack real every row lives in the live document room, its connections and versions */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -552,7 +553,7 @@ test("a dropped document transport reconnects the mounted editor and leaves one 
 
 /** How long a document socket that has delivered nothing is given before its provider closes it:
  *  `messageReconnectTimeout`, the HocuspocusProviderWebsocket default the editor's connection
- *  keeps (`web/src/features/doc/connection.ts`). */
+ *  keeps (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`). */
 const DOCUMENT_RECEIVE_TIMEOUT_MS = 30_000;
 /** How far past that timeout the rows below take an idle document, so the provider has had every
  *  chance to close its socket. */

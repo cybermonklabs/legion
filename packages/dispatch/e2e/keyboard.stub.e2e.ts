@@ -1,9 +1,10 @@
-/** The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
+/** @stack stub
+ *  The global keyboard as the page draws it: the chord indicator and its expiry, the shortcut
  *  help's own listing and filter, the Inbox selection the keys walk, and the board's roving.
  *
  *  Each reads what the browser does over one fixed answer, so each runs against a recording
- *  rather than against a harness (packages/dispatch/README.md, "The stubbed layer"). The row
- *  that creates an issue and the one that moves a card between statuses stayed in
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  The row that creates an issue and the one that moves a card between statuses stayed in
  *  `keyboard.e2e.ts`: both are writes read back from the server.
  */
 import { expect } from "@playwright/test";

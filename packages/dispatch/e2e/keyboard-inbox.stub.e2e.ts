@@ -1,11 +1,12 @@
-/** The Inbox's keyboard, in the rows that read only what the page draws: where a mark goes,
+/** @stack stub
+ *  The Inbox's keyboard, in the rows that read only what the page draws: where a mark goes,
  *  where Escape leaves the reader, what each row's controls are named, what a narrowed list
  *  counts, and the reading pane's own `l` and Escape.
  *
  *  None of them writes and reads that write back: a bulk snooze whose answer this layer would
  *  have to invent, and the thread walk whose `e` dismisses a row, stayed in `keyboard-inbox.e2e.ts`
- *  with the rest (packages/dispatch/README.md, "The stubbed layer"). Every refusal below is the
- *  row's own `page.route`, which replays as readily as it ran.
+ *  with the rest (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Every refusal below
+ *  is the row's own `page.route`, which replays as readily as it ran.
  */
 import { expect } from "@playwright/test";
 
