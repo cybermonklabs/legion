@@ -455,4 +455,7 @@ var postCalls = map[string]postCall{
 	// and no row of a project-owned kind. Its one row serves both versions (declareRow), which the
 	// loop over the rows served at /api/v1 reaches beside the eval writes.
 	"POST /api/v1/search-records/{id}/opened-hits": noObject,
+	// A stop can mark a session's delivery attempts withdrawn, and creates no node and no row of a
+	// project-owned kind. Its one row serves both versions (declareRow), as an opened hit's does.
+	"POST /api/v1/agents/{session_id}/interrupts": noObject,
 }
