@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1182,6 +1184,10 @@ func (c *flightContext) Done() <-chan struct{} {
 // brokerPanic is what panickingBroker panics with.
 const brokerPanic = "the broker stand-in panicked"
 
+// panicLogged is the message of the record the verifier writes when it recovers a panic in an
+// introspection.
+const panicLogged = "ciphertoken: a broker token's introspection panicked"
+
 // panickingBroker is a transport that marks each introspection that reaches it on entered, holds
 // it until release closes and then panics with brokerPanic.
 type panickingBroker struct {
@@ -1204,10 +1210,15 @@ func (b panickingBroker) RoundTrip(*http.Request) (*http.Response, error) {
 // has waiters on a goroutine of its own, which no caller's recovery reaches, so without the
 // verifier's own recovery this test binary stops. A request's Verify opens the flight, which the
 // broker stand-in holds (panickingBroker), and a LiveKeptUntil caller joins it (flightContext)
-// before the stand-in panics.
+// before the stand-in panics. The verifier's log then holds one error record of the panic, with
+// its value and its stack, however many callers shared the flight.
 func TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt(t *testing.T) {
 	broker := panickingBroker{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	rig := newRig(t, func(o *ciphertoken.Options) { o.HTTP = &http.Client{Transport: broker} })
+	logged := &logtest.Buffer{}
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.HTTP = &http.Client{Transport: broker}
+		o.Logger = slog.New(slog.NewJSONHandler(logged, nil))
+	})
 	release := sync.OnceFunc(func() { close(broker.release) })
 	t.Cleanup(release)
 	caller := newSigner(t)
@@ -1237,6 +1248,14 @@ func TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt(
 			!strings.Contains(err.Error(), "panickingBroker.RoundTrip") {
 			t.Fatalf("%s answered %v, want ErrBrokerUnreachable carrying the panic %q and its stack", waiter.name, err, brokerPanic)
 		}
+	}
+	// The flight writes the record before it answers, so both answers above follow it.
+	lines := logtest.JSONLines(t, logged.String())
+	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["msg"] != panicLogged || lines[0]["panic"] != brokerPanic {
+		t.Fatalf("the verifier logged:\n%s\nwant one ERROR record %q carrying the panic %q", logged.String(), panicLogged, brokerPanic)
+	}
+	if stack, _ := lines[0]["stack"].(string); !strings.Contains(stack, "panickingBroker.RoundTrip") {
+		t.Fatalf("the panic's record carries the stack %q, want one naming panickingBroker.RoundTrip", stack)
 	}
 }
 

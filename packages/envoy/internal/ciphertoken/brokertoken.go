@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -315,6 +316,9 @@ type Options struct {
 	// does an answer's 'exp', which the broker dated — so a test's clock starts from the real one
 	// and moves forward from there rather than naming an arbitrary instant.
 	Now func() time.Time
+	// Logger is where the verifier writes the one thing it logs, a panic in an introspection it
+	// recovered (join); nil is slog.Default().
+	Logger *slog.Logger
 	// The three switches below each admit one limited token by one rule: a verifier built with the
 	// switch accepts that token and marks its Caller (ReadOnly, ResultsOnly or ApproveOnly), and
 	// the service holds every route it does not choose closed to such a caller. Without the switch
@@ -351,6 +355,8 @@ type Verifier struct {
 	cache     *answerCache
 	flight    singleflight.Group
 	now       func() time.Time
+	// logger is Options.Logger, where join writes a panic it recovered.
+	logger *slog.Logger
 
 	// servesReadOnly is Options.ServesReadOnly: whether live lets a read-only answer through;
 	// servesResults is Options.ServesResults, whether it lets a results answer through; and
@@ -421,6 +427,10 @@ func New(options Options) (*Verifier, error) {
 	if now == nil {
 		now = time.Now
 	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Verifier{
 		// The trailing slash goes so BrokerURL + IntrospectPath is one path, as cipher.New
 		// trims it for the same reason.
@@ -433,6 +443,7 @@ func New(options Options) (*Verifier, error) {
 		addresses: ratelimit.NewKeyed(limit),
 		cache:     newAnswerCache(),
 		now:       now,
+		logger:    logger,
 
 		servesReadOnly:    options.ServesReadOnly,
 		servesResults:     options.ServesResults,
@@ -717,7 +728,10 @@ const unspentFlight = "/unspent"
 // caller that shares it: singleflight panics again a panic of a call that has waiters on a
 // goroutine of its own, which no request's recovery reaches, so the process would stop. It is
 // ErrBrokerUnreachable because no answer came, and whoever mounts this check reads any error but
-// the sentinels as a failure of its own (Dispatch's proof store).
+// the sentinels as a failure of its own (Dispatch's proof store). The panic is logged once, there,
+// at error through Options.Logger, with its value and that same stack: the flight runs once
+// however many callers share it, and most callers log no more of the error than its outcome, so
+// without that record a panic that recurs would read as a broker outage with no stack anywhere.
 func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key [sha256.Size]byte, flight string, spend bool) (cachedAnswer, error) {
 	if err := ctx.Err(); err != nil {
 		return cachedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
@@ -725,7 +739,11 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 	results := v.flight.DoChan(flight, func() (shared any, err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				err = fmt.Errorf("%w: the introspection panicked: %v\n%s", ErrBrokerUnreachable, recovered, debug.Stack())
+				stack := debug.Stack()
+				// The record names no part of the token, the request or the caller.
+				v.logger.Error("ciphertoken: a broker token's introspection panicked",
+					"panic", fmt.Sprint(recovered), "stack", string(stack))
+				err = fmt.Errorf("%w: the introspection panicked: %v\n%s", ErrBrokerUnreachable, recovered, stack)
 			}
 		}()
 		// The flight's own look at the cache: a request that waited for this flight's
