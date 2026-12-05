@@ -222,14 +222,15 @@ function triggerOf(root: Element): HTMLElement | null {
 /**
  * The chips at the top of the trigger's panel, each with its remove control. The list is a focus
  * place of its own (`useFocusPlace`), as the bar's line is: a chip taken off hands the focus to the
- * chip now at its place, else to the one before it, rather than to the panel's next field, which
- * `PanelTrigger`'s own hand-off, counting the whole panel, would land on. Its check runs
+ * chip now at its place, else to the one before it, rather than to the panel's next control,
+ * which `PanelTrigger`'s own hand-off, counting the whole panel, would land on. Its check runs
  * before the panel's, a child's effect before its parent's, so it lands first. The list goes with
- * its last chip, and the panel's hand-off then lands on the control now at its place, the panel's
- * first field. A chip's press arms the hand-off at the list's root (`armOnPress`), as every
- * component that hands its focus off arms it at its own, so its going is the reader's. A chip that
- * takes the focus stands whole in the panel's box, as every control in an anchored panel does
- * (`AnchoredPanel`).
+ * its last chip, and the panel's hand-off then lands on the control now at its place: **Clear
+ * filters**, which stands after the list below 640 px of the bar's width while the page still
+ * gives it, else the panel's first field. A chip's press arms the hand-off at the list's root
+ * (`armOnPress`), as every component that hands its focus off arms it at its own, so its going
+ * is the reader's. A chip that takes the focus stands whole in the panel's box, as every control
+ * in an anchored panel does (`AnchoredPanel`).
  */
 function PanelChips({
   chips,
@@ -324,8 +325,8 @@ export interface ControlRowProps<TData = unknown> {
    *  from what is above and below it. The order inside it is the bar's. */
   readonly className?: string;
   /** What **Clear filters** does: sets the narrowings back to the page's own. Given only while
-   *  something its press sets back differs from the page's own, and drawn only where the bar is
-   *  640 px wide or wider. */
+   *  something its press sets back differs from the page's own, and drawn beside the trigger
+   *  where the bar is 640 px wide or wider, and in the trigger's panel after its chips below. */
   readonly clear?: () => void;
   /** A table's columns menu. */
   readonly columns?: ColumnsMenuProps<TData>;
@@ -386,23 +387,24 @@ export interface ControlRowProps<TData = unknown> {
  * **Filter** reads **Filter · N** while N narrowings differ from the page's own, on a tint, with
  * **Clear filters**, a × button, beside it in the same tinted group: two buttons, not one inside
  * the other. Its panel lists each narrowing that is on at its top, above the page's own fields,
- * each with its remove control, at every width: below 640 px it is where the reader takes one off.
- * **More** (⋯) is drawn only while it holds an action: the actions the page keeps there, check
- * items among them, and every action below 640 px of the bar's width.
+ * each with its remove control, at every width: below 640 px it is where the reader takes one
+ * off, and where **Clear filters** stands, after the chips, under the same name and with the same
+ * press. **More** (⋯) is drawn only while it holds an action: the actions the page keeps there,
+ * check items among them, and every action below 640 px of the bar's width.
  *
  * The bar reads its own width (a `ResizeObserver` on the bar, not the window), so a narrow window
  * and a narrow box, the Inbox drawer, take the same rule, and it has two layouts split at 640 px
  * of that width. From 640 px it is as above. Below it the chips leave the line, and **Filter**
- * shows their count as a badge on its glyph, with no **Clear filters** beside it. A bar with
- * chips and no **Filter** - the priorities table's - keeps one `+N more` chip in the line, and no
- * other chip, which lists them all. Every action moves into **More**, and **Filter**, the display
- * menu, **More** and the main action show their glyphs alone, each keeping its name for a screen
- * reader. The switch keeps its labels, but a part the page gives a short label draws it, its name
- * unchanged (the Inbox's **All** and **You · N**); and where the page sets the bar's narrow
- * display rule (`narrowDisplayInMore`, the Inbox, its drawer and the Issues tab's List) the
- * display menu is an item of **More** too. A bar laid out nowhere, as in a test DOM, takes the
- * wide layout. A panel open when the bar crosses 640 px stays open on its trigger, which the bar
- * keeps.
+ * shows their count as a badge on its glyph, with no **Clear filters** beside it: that one is in
+ * its panel, after the chips. A bar with chips and no **Filter** - the priorities table's - keeps
+ * one `+N more` chip in the line, and no other chip, which lists them all. Every action moves
+ * into **More**, and **Filter**, the display menu, **More** and the main action show their glyphs
+ * alone, each keeping its name for a screen reader. The switch keeps its labels, but a part the
+ * page gives a short label draws it, its name unchanged (the Inbox's **All** and **You · N**);
+ * and where the page sets the bar's narrow display rule (`narrowDisplayInMore`, the Inbox, its
+ * drawer and the Issues tab's List) the display menu is an item of **More** too. A bar laid out
+ * nowhere, as in a test DOM, takes the wide layout. A panel open when the bar crosses 640 px
+ * stays open on its trigger, which the bar keeps.
  *
  * On a phone with its own head (`phone`), the page's bar takes the place of that line. Its
  * options panel shows the full labels of the switch, **Filter**, the actions and the display
@@ -469,7 +471,10 @@ export interface ControlRowProps<TData = unknown> {
  * A chip taken off in the trigger's panel hands it to the panel's chip now at its place, else to
  * the one before it, as the line's chips do: the panel's list of chips is a focus place of its own
  * (`PanelChips`). Its last chip takes the list with it, and `PanelTrigger` then hands the focus on
- * inside the panel, to its first field.
+ * inside the panel, to the control now at its place: below 640 px **Clear filters**, where the page
+ * still gives it, else the panel's first field. **Clear filters** pressed in the panel takes the
+ * chips and itself away and leaves the panel open, and `PanelTrigger` hands the focus to the
+ * panel's first field the same way.
  *
  * Any other focused control the reader's own press takes out of a slot while the bar stays hands
  * the focus on too (`useFocusPlace`): to the control now at its place in that slot, else to the
@@ -761,12 +766,23 @@ export function ControlRow<TData = unknown>({
     );
 
   // **Filter** and **Clear filters**, one group. The trigger's panel lists the chips at its top,
-  // above the page's own fields, each with its remove control.
+  // above the page's own fields, each with its remove control, and below 640 px of the bar's
+  // width **Clear filters** after them.
   let triggerSlot: ReactNode = null;
   if (trigger !== undefined) {
     const tinted = trigger.count !== undefined && trigger.count > 0;
     const clearShown = clear !== undefined && !narrowBar;
     const fields = trigger.children;
+    // **Clear filters** in the panel, under the name and with the press of the line's ×: one of
+    // the panel's removals, outside the chips' own focus place (`PanelChips`), so its going with
+    // the chips leaves the panel open and hands the focus to the control now at its place
+    // (`PanelTrigger`'s hand-off), as the going of the panel's last chip does.
+    const clearInPanel =
+      clear !== undefined && narrowBar ? (
+        <button className={barButton(size, "quiet")} onClick={() => clear()} type="button">
+          Clear filters
+        </button>
+      ) : null;
     triggerSlot = (
       <div className="flex shrink-0 items-stretch" data-row-slot="">
         <PanelTrigger
@@ -782,6 +798,7 @@ export function ControlRow<TData = unknown>({
               {chips === undefined || chips.length === 0 ? null : (
                 <PanelChips chips={chips} size={size} />
               )}
+              {clearInPanel}
               {fields(close)}
             </>
           )}

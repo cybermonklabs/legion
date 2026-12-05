@@ -613,14 +613,13 @@ test("Done's header and Open's first row stay where they are through a narrowing
       const grown = ((await row.boundingBox())?.height ?? 0) - rowBefore;
       expect(Math.abs(grown), `${where}: the narrowing grew the bar`).toBeLessThanOrEqual(1);
       expect(await topOf(head), `${where}: the narrowing moved the header`).toBeCloseTo(before, 0);
-      // Clear filters stands beside Filters where the bar is 640 px wide or wider; below that the
-      // bar draws none, and the narrowing's chip at the top of the Filters panel takes it off.
+      // Clear filters stands beside Filters where the bar is 640 px wide or wider; below that it
+      // stands in the Filters panel with the narrowing's chip, and its press there takes the
+      // narrowing off.
       if (width >= 640) await clear.click();
       else {
         const panel = await openFilterPanel(page, page.getByTestId("main-content"));
-        await panel
-          .getByRole("button", { exact: true, name: "Remove Priority: P0 filter" })
-          .click();
+        await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
         await page.keyboard.press("Escape");
         await expect(panel).toHaveCount(0);
       }

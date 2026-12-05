@@ -2260,8 +2260,8 @@ async function expectFlagAndColumn(
 /** `k-bar`'s reading of a bar whose trigger counted the `count` narrowings on (`settledBar`): in
  *  the wide layout the chips that do not fit stand behind one `+N more`, each chip once; in the
  *  narrow one none stands in the line, the trigger's badge says their number and no Clear filters
- *  is drawn; at every width the trigger's panel lists them all at its top, each with the control
- *  that removes it. `at` names the page, its width and the narrowings on. */
+ *  stands in the line either; at every width the trigger's panel lists them all at its top, each
+ *  with the control that removes it. `at` names the page, its width and the narrowings on. */
 async function expectNarrowingsListed(
   page: Page,
   bar: Locator,
@@ -2368,8 +2368,8 @@ async function restingTriggerFill(page: Page, bar: Locator, where: string): Prom
  *  trigger is drawn on a fill; in the wide layout Clear filters is the control right after the
  *  trigger, in the trigger's group, and a press on it takes both off - the trigger counts
  *  nothing, the line draws no chip and no `+N more`, Clear filters goes, and the address holds
- *  neither narrowing's key; in the narrow layout none is drawn. `at` names the page, its width
- *  and the tab. */
+ *  neither narrowing's key; in the narrow layout none is drawn in the line. `at` names the page,
+ *  its width and the tab. */
 async function expectClearTakesBoth(
   page: Page,
   bar: Locator,
@@ -2603,8 +2603,8 @@ export async function expectBarDesign(
 
   // Six at 1280x800 (the search bar's four), three at the phone width: in the wide layout the
   // chips that do not fit stand behind one `+N more`, and in the narrow one none stands in the
-  // line, the trigger's badge says their number and no Clear filters is drawn; at every width the
-  // panel lists them all.
+  // line, the trigger's badge says their number and no Clear filters stands in the line; at every
+  // width the panel lists them all.
   const wanted = phone ? 3 : 6;
   const count = name === "search bar" ? Math.min(wanted, SEARCH_BAR_PICKS.length) : wanted;
   const at = `${where}, ${await narrowBar(page, name, scene, surface, count, phone, where)}`;

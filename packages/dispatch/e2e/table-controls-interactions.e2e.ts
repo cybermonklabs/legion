@@ -499,7 +499,8 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
   // R8: Clear filters stays in the bar wherever the bar is 640 px wide or wider, and it is the
   // one press that takes nine narrowings off. A mouse's own wheel does not scroll a strip
   // sideways, so a control scrolled out of view is one a pointer reader cannot find. Below 640 px
-  // no Clear filters is drawn: the reader takes the narrowings off in the Filter panel.
+  // no Clear filters is drawn in the bar: it stands in the Filter panel with the chips, where the
+  // page gives one at all (the phone's Inbox gives none).
   expect(hidden, hidden.join("; ")).toEqual([]);
 });
 

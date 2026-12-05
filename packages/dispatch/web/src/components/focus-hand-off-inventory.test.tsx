@@ -174,6 +174,18 @@ test("ControlRow: a chip in the Filter panel arms the bar's hand-off", async () 
   expectArms(within(panel).getByRole("button", { name: "Remove Alpha filter" }));
 });
 
+// Below 640 px of the bar's width Clear filters stands in the Filter panel with the chips, and
+// its press arms the hand-off at the panel's root (`PanelTrigger`), which lands the focus once it
+// has gone with the chips.
+test("ControlRow: Clear filters in the narrow bar's Filter panel arms the panel's hand-off", async () => {
+  const user = userEvent.setup();
+  restores.push(layOutBar({ width: 390 }));
+  draw(<FilterRow names={["Alpha", "Beta"]} />);
+  await user.click(screen.getByRole("button", { name: "Filter · 2" }));
+  const panel = screen.getByRole("dialog", { name: "Filter" });
+  expectArms(within(panel).getByRole("button", { name: "Clear filters" }));
+});
+
 test("ControlRow: a page's action in the bar's line, which goes once it has run, arms the bar's hand-off", () => {
   draw(<FilterRow names={[]} />);
   expectArms(screen.getByRole("button", { name: "Archive all" }));

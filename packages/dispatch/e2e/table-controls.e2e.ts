@@ -3035,9 +3035,9 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
 
   // Under Blocked on you a field's narrowing stands beside it, and Clear filters takes off the
   // fields and the assignee and leaves the words, the sort, the grouping and the switch's choice
-  // (ST7 rows 5, 6 and 11). The drawer's bar draws Clear filters only where it is 640 px wide or
-  // wider, which it is where the drawer is as wide as a window below 768 px, so the window is
-  // that wide for it.
+  // (ST7 rows 5, 6 and 11). The drawer's bar draws Clear filters beside its trigger only where it
+  // is 640 px wide or wider (below, it stands in the Filter panel), which it is where the drawer
+  // is as wide as a window below 768 px, so the window is that wide for it.
   await pickInboxField(page, "type", /^Question,/, peek);
   await expect(blocked, "a field's narrowing took Blocked on you off").toHaveAttribute(
     "aria-pressed",

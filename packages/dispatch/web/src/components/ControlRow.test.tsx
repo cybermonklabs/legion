@@ -731,6 +731,103 @@ test("below 640 px Clear filters is drawn at no count", () => {
   }
 });
 
+/** The accessible names of the buttons in `panel`, in its order. */
+function buttonNames(panel: HTMLElement): string[] {
+  return within(panel)
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label") ?? wordsOf(button));
+}
+
+// Spec v128's Design, which the owner approved and the architect ruled on
+// (dispatch://INFRA-3221/comment/2da1f7b0-8cbe-45e9-846f-bd2c84e2c64e): "Clear filters is the
+// bar's own: it shows while a narrowing differs from the view's own, and below 640 px of the
+// bar's width it is in the Filters panel with the chips." The narrow line draws none beside the
+// trigger, so the panel is where the reader takes every narrowing off at once; a bar that widens
+// past 640 px draws it beside its trigger again, and its panel none, so it is drawn once.
+test("below 640 px the Filter panel holds Clear filters after its chips, a press calls the page's handler, and a bar widened past 640 px draws it beside the trigger instead", async () => {
+  const user = userEvent.setup();
+  const clear = mock(() => {});
+  const sizes = installResizeObserver();
+  const bar = { width: 390 };
+  const restore = layOutBar(bar);
+  const view = render(<Bar clear={clear} narrowings={["Type: Question", "Urgency: High"]} />);
+  try {
+    expect(within(row()).queryByRole("button", { name: "Clear filters" })).toBeNull();
+    await user.click(within(row()).getByRole("button", { name: "Filter · 2" }));
+    const panel = screen.getByRole("dialog", { name: "Filter" });
+    // With the chips at the panel's top, after them and above the page's own fields; the panel
+    // still opens on its first chip.
+    expect(buttonNames(panel)).toEqual([
+      "Remove Type: Question filter",
+      "Remove Urgency: High filter",
+      "Clear filters",
+    ]);
+    const button = within(panel).getByRole("button", { name: "Clear filters" });
+    expect(precedes(button, within(panel).getByText("The fields."))).toBe(true);
+    expect(chip("Type: Question")).toHaveFocus();
+    await user.click(button);
+    expect(clear).toHaveBeenCalledTimes(1);
+
+    bar.width = 1280;
+    sizes.resize();
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBe(panel);
+    expect(within(panel).queryByRole("button", { name: "Clear filters" })).toBeNull();
+    expect(within(row()).getByRole("button", { name: "Clear filters" })).toBeTruthy();
+  } finally {
+    view.unmount();
+    restore();
+    sizes.restore();
+  }
+});
+
+/** A bar whose chips each take their narrowing off, and whose Clear filters takes them all off, as
+ *  every page's do, with **Filter** over one field of the page's own, **Project**. */
+function FilterFieldsRow({ names }: { readonly names: readonly string[] }): ReactNode {
+  const [on, setOn] = useState(names);
+  const [open, setOpen] = useState(false);
+  return (
+    <ControlRow
+      chips={on.map((label) => ({
+        label,
+        remove: () => setOn((left) => left.filter((other) => other !== label)),
+      }))}
+      clear={on.length === 0 ? undefined : () => setOn([])}
+      search={{ label: "Search", onChange: () => undefined, value: "" }}
+      trigger={{
+        children: () => <button type="button">Project</button>,
+        count: on.length,
+        label: "Filter",
+        onOpenChange: setOpen,
+        open,
+        stacked: true,
+      }}
+    />
+  );
+}
+
+// A press of the panel's Clear filters is one of the panel's removals: it takes the chips off and
+// goes with them, the panel stays open, and the focus goes to the control now at its place, the
+// panel's first field (`PanelTrigger`'s hand-off), as it does when the panel's last chip goes.
+test("Clear filters in the narrow bar's Filter panel takes every chip off, leaves the panel open and hands the focus to its first field", async () => {
+  const user = userEvent.setup();
+  const restore = layOutBar({ width: 390 });
+  const view = render(<FilterFieldsRow names={["Type: Question", "Urgency: High"]} />);
+  try {
+    await user.click(within(row()).getByRole("button", { name: "Filter · 2" }));
+    const panel = screen.getByRole("dialog", { name: "Filter" });
+    act(() => within(panel).getByRole("button", { name: "Clear filters" }).focus());
+    await user.keyboard("{Enter}");
+    expect(queryChip("Type: Question")).toBeNull();
+    expect(queryChip("Urgency: High")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBe(panel);
+    expect(within(panel).queryByRole("button", { name: "Clear filters" })).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Project" })).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 // --- ST8: the bar's layout by its own width -----------------------------------------------------
 
 test("a bar with no width read draws the wide layout", () => {
