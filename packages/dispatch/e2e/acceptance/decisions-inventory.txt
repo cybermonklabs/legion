@@ -2011,3 +2011,16 @@ skills/legion-architect/references/merge-window.md	no
 skills/legion-controller/references/watched-workflows.md	no
 skills/legion-worker/references/gh-and-credentials.md	no
 skills/legion-worker/references/github-reads.md	no
+docs/rollbacks/20261203110224_claim_session_agent.md	no
+docs/rollbacks/20261204000100_task_held.md	no
+docs/rollbacks/20261204000200_step_wait.md	no
+docs/rollbacks/20261204000201_waited_starts.md	no
+docs/rollbacks/20261204000300_delivery_branch.md	no
+docs/site/src/content/docs/legion/repository-guides.md	no
+packages/envoy/loadtest/testdata/opendocs/README.md	no
+packages/pi-legion/scripts/skill-scenarios/README.md	no
+skills/legion-controller/references/workspace-notices.md	no
+skills/legion-worker/references/repository-guides.md	no
+skills/plain-words/LICENSE	no
+skills/plain-words/references/patterns.md	no
+skills/plain-words/references/terminology.md	no

@@ -21,8 +21,8 @@ body: |-
   answered `duplicate: true` once the stream names that attempt's copy, or `503` with
   `code: maybe_stored` when its time runs out first, and a bus message's hand-off gets 10 s,
   after which the message is NAKed. While the
-  deployed stream, as the listener last read its subjects, does not capture the hand-off
-  subject, as during a hub move's quiesce, the hand-off sends nothing: a send or role publish
+  deployed stream does not capture the hand-off subject, as a read of its subjects made for the
+  hand-off confirms, as during a hub move's quiesce, the hand-off sends nothing: a send or role publish
   gets the `503` that says the message was not sent and may be sent again later, recorded
   `subject_not_deployed`, and the refused hand-off costs its sender nothing; a bus message is
   NAKed. Otherwise

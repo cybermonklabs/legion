@@ -30,8 +30,8 @@ import {
   pressIsArmedOwn,
   pressMadeIn,
   pressOnRowMark,
+  registerBarSelection,
   repeatTookFocusFrom,
-  SELECTION_BAR,
   scrollToNearest,
   visibleMarkPoint,
   yieldMarkPressTo,
@@ -42,7 +42,8 @@ export interface SelectionBarProps {
   /** The bar's own element, for a page that reads it: where the page's keymap puts the reader on
    *  it, Escape from a control inside the bar focuses the bar itself when the press has left no
    *  row to return to; the project List arms the bar's hand-off at it for the press that answers
-   *  a dialog the bar opened (`IssuesTable`). */
+   *  a dialog the bar opened (`IssuesTable`); and each page names it to its hand-off as the one
+   *  bar that covers its list (`MarkedList`'s `bar`). */
   readonly barRef?: RefObject<HTMLElement | null>;
   /** What one press does to every selected row. */
   readonly children: ReactNode;
@@ -51,8 +52,25 @@ export interface SelectionBarProps {
   /** What stands after the count in one group with it, which moves as one when the line wraps:
    *  the project List's **Select all N matching**. Unset, the count stands alone. */
   readonly countAction?: ReactNode;
+  /** Whether the bar stands at the foot of the screen at every width, as it does from `sm` up,
+   *  rather than under the shell's header below `sm`: for a page the shell draws no header over -
+   *  the Inbox on a phone (#6159), whose own bar of 44 px scrolls away with its list - where a bar
+   *  under that header would stand over the list's first rows and an opened item's strip. At the
+   *  foot it publishes its band, as every bar at the foot does, under its own property
+   *  (`roomProperty`), from which the list it stands over keeps that much room at its end while
+   *  the bar is drawn, and a landing of its hand-off counts it as a cover at the bottom edge
+   *  (`barAtFoot`), so a mark it lands on stands wholly above it. */
+  readonly foot?: boolean;
   /** The toolbar's accessible name. */
   readonly label: string;
+  /** The rows the page's own selection holds, as the page draws them now: the element of each
+   *  marked row of the list the bar stands over (`row-marker.ts`'s `ROW_SELECTOR`), and each
+   *  element the list names as its row (`rows`) while that row is marked. The bar's hand-off reads
+   *  a row as marked by this alone, never by a checkbox drawn in it (`focus-place.ts`'s
+   *  `registerBarSelection`): a control the bar's running action holds in such a row is the
+   *  bar's press's own (`holds`). Read whenever a press needs it, so it answers the selection as
+   *  it stands then. */
+  readonly marked: () => readonly Element[];
   /** A refusal, or anything else the reader must read before pressing again: its own line inside
    *  the bar, so it never squeezes the actions off the end of theirs. */
   readonly notice?: ReactNode;
@@ -68,24 +86,34 @@ export interface SelectionBarProps {
    *  the hand-off asked the table to draw the row and focus its checkbox once drawn
    *  (`MarkedList`'s `drawRow`). */
   readonly returnFocus?: () => HTMLElement | null;
+  /** The property on the document element the bar publishes its band under while it stands at
+   *  the foot (`useFootInset`'s `topProperty`), `SELECTION_BAR_TOP_PROPERTY` where none is given,
+   *  whose doc says what the band holds. The list the bar stands over reads that property for its
+   *  end room, so a list keeps room only for its own bar: the project List reads the default, and
+   *  the Inbox, on its page and in the drawer alike, its own (`Inbox`'s
+   *  `INBOX_SELECTION_BAR_TOP_PROPERTY`). So the drawer opened over the List keeps no room at its
+   *  list's end for the List's bar, which the drawer covers, and the List keeps none for the
+   *  drawer's. */
+  readonly roomProperty?: string;
   /** The elements the list the bar stands over names as its rows where their markup makes them
-   *  none (`MarkedPlace`'s `rows`, from `MarkedList`'s `row`), such as a reading view a page
-   *  draws for the row it shows. The bar hands them to the press it arms at its root
-   *  (`armOnPress`), so a control its running action holds in one of them that is marked is that
-   *  press's own, as a control it holds in a marked row is (`focus-place.ts`'s `holds`). */
+   *  none (`MarkedPlace`'s `rows`, from `MarkedList`'s `row`): the Inbox's reading view for the
+   *  row it shows. The bar hands them to the press it arms at its root (`armOnPress`), so a
+   *  control its running action holds in one of them that `marked` names is that press's own, as
+   *  a control it holds in a marked row is (`focus-place.ts`'s `holds`). */
   readonly rows?: () => readonly Element[];
   /** The page's size (`ControlSize`): the bar's own padding and how its line of actions lays out
-   *  (`BAR_BOX`, `BAR_LINE`), and at the compact size the band it publishes for the room the
-   *  project List keeps at its end (`SELECTION_BAR_TOP_PROPERTY`). The actions in it are the
-   *  page's, and each carries the page's size itself. */
+   *  (`BAR_BOX`, `BAR_LINE`). The band the bar publishes at the foot for the room the list it
+   *  stands over keeps at its end (`roomProperty`) is published at every size. The actions in
+   *  it are the page's, and each carries the page's size itself. */
   readonly size?: ControlSize;
-  /** The bar's own words in place of the count, for what a count cannot say: words such as
-   *  `Every row selected`, which covers rows a fold or a page is holding back, or `Snoozing 3…`,
-   *  which is the press that is in the air rather than what is still marked. */
+  /** The bar's own words in place of the count, for what a count cannot say: the Inbox's
+   *  `Every row selected`, which covers rows a fold or a page is holding back, and its
+   *  `Snoozing 3…`, which is the press that is in the air rather than what is still marked. */
   readonly state?: ReactNode;
 }
 
-/** A list the selection bar stands over, as the bar's hand-off reads it (`useLastMarkedPlace`). */
+/** A list the selection bar stands over, as the bar's hand-off reads it (`useLastMarkedPlace`).
+ *  Its `bar` is the host's own selection bar. */
 export interface MarkedList {
   /** The ids of the rows the list holds now, in its order. A table that draws only a window of
    *  its rows names the rows it has not drawn too. */
@@ -100,11 +128,11 @@ export interface MarkedList {
   /** The element that counts as row `id` where the hand-off reads where the focus stands, in a
    *  row the list names as leaving or in any row of it, while the page draws that row; else null.
    *  A focus anywhere inside it is a focus in that row. A list whose rows are each the row around
-   *  their mark (`ROW_SELECTOR`) leaves this out, and that row is read. A page can give a reading
-   *  view for the row it shows: the view is no row by its markup, and a row marker on it would
-   *  make it one for `components/focus-place.ts`'s row hand-offs inside it too. The page hands
-   *  these elements to its bar as well (`MarkedPlace`'s `rows`), where the first checkbox in each
-   *  is its mark, as a row's own mark is. */
+   *  their mark (`ROW_SELECTOR`) leaves this out, and that row is read. The Inbox gives its reading
+   *  view for the row it shows: the view is no row by its markup, and a row marker on it would make
+   *  it one for `components/focus-place.ts`'s row hand-offs inside it too. The page hands these
+   *  elements to its bar as well (`MarkedPlace`'s `rows`), and names the ones whose row is marked
+   *  among the bar's `marked`. */
   readonly row?: (id: string) => Element | null;
   /** Draws row `id`, which the list holds (`order`) and its window has not drawn (`control` is
    *  null), and lands on its mark once drawn, calling `onLand` with that mark in the task that
@@ -126,6 +154,12 @@ export interface MarkedList {
   /** The list's sticky head, which its rows scroll under, else null. A mark the hand-off lands is
    *  shown whole below it (`landNearest`). */
   readonly head?: () => Element | null;
+  /** The host's own selection bar while it is drawn, the element the host hands its bar as
+   *  `SelectionBarProps`'s `barRef`, else null. Only the host's own bar covers its list: a landing
+   *  reads this bar's edges alone as a cover (`barOverRows`, `barAtFoot`), and no other bar the
+   *  document draws, as it draws the project List's under the Inbox's drawer, whose list keeps no
+   *  room for that bar either (`SelectionBarProps`'s `roomProperty`). */
+  readonly bar: () => Element | null;
   /** The list's own element. It takes the focus at its own stop where no row in sight can. */
   readonly list: () => HTMLElement | null;
 }
@@ -177,12 +211,17 @@ export interface MarkedList {
  * which centres a control it scrolls to, and is shown whole at its nearest edge below that head
  * and inside a box's own scroll padding, the least scroll (`landNearest`). While the bar stays
  * drawn under the header, below `sm`, its band covers the rows as that head does, so the mark is
- * shown whole below the bar's bottom edge too (`barOverRows`). The rows are read as they stand
- * when the landing is made, so a landing after the reader's wheel is chosen from what they can
- * see after it and never scrolls back to where they scrolled away from. Every landing is
- * made once the foot's own pass has given the list the room the bar's foot had back
- * (`hooks/useFootInset.ts`'s `afterFootPass`), since that pass moves the box the reader sees the
- * rows through. Before fitting the list (`MarkedList`'s `fit`), the hand-off runs `footPassNow`
+ * shown whole below the bar's bottom edge too (`barOverRows`); while it stays drawn at the foot,
+ * from `sm` up or at every width (`foot`), the mark is shown whole above its top edge, in the
+ * window and in a box the bar stands over (`barAtFoot`). That bar is the host's own
+ * (`MarkedList`'s `bar`): only the host's own bar covers its list, so a landing of the Inbox's
+ * drawer reads no edge of the project List's bar drawn under the drawer, and a landing made once
+ * the host's own bar has gone reads no bar at all. The rows
+ * are read as they stand when the landing is made, so a landing after the reader's wheel is
+ * chosen from what they can see after it and never scrolls back to where they scrolled away from.
+ * Every landing is made once the foot's own pass has given the list the room the bar's foot had
+ * back (`hooks/useFootInset.ts`'s `afterFootPass`), since that pass moves the box the reader sees
+ * the rows through. Before fitting the list (`MarkedList`'s `fit`), the hand-off runs `footPassNow`
  * to account for floats whose boxes changed before their observers ran. Where the list holds the
  * row marked last and its window has not drawn it, a list with `drawRow` draws and lands on the
  * row itself after the fit. The hand-off owes that landing and holds what takes it back. Without
@@ -209,7 +248,7 @@ export interface MarkedList {
  * Shift+Tab is the act, and it starts from the parked mark. Where the act left the focus is read
  * once the act has been answered (`afterAnswer`): a task after a wheel; a task after a press's
  * own `pointerup` or `pointercancel`, by which its click has run and the page has named the row
- * that click takes away, as a row's own action names its row; a task after a key's own
+ * that click takes away, as an Inbox row's own Dismiss names its row; a task after a key's own
  * keyup, by which the page's keymap has moved the focus and Space has ticked the mark; and a task
  * after the keydown of a key pressed with Meta, as ⌘C is, since Chromium and WebKit on macOS send
  * no keyup for a key released while Meta is held.
@@ -452,15 +491,19 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
     (live: MarkedList, last: string | null): void => {
       const order = live.order();
       const head = live.head?.() ?? null;
+      const bar = live.bar();
+      const foot = barAtFoot(bar);
       const listed = last !== null && order.includes(last);
       const id = listed
         ? last
         : last === null
-          ? firstMarkShown(order, live.control, head)
-          : markAtPlace(order, before.current, last, live.control, head);
+          ? firstMarkShown(order, live.control, head, foot)
+          : markAtPlace(order, before.current, last, live.control, head, foot);
       const mark = id === null ? null : live.control(id);
       if (mark !== null) {
-        if (landNearest(mark, head, undefined, barOverRows())) refitAfterLand(live, mark);
+        if (landNearest(mark, head, undefined, barOverRows(bar), foot)) {
+          refitAfterLand(live, mark);
+        }
         return;
       }
       if (listed && drawLast(live, last)) return;
@@ -723,7 +766,7 @@ function readerActed(event: Event): boolean {
 /** Ends the wait for the reader's act and calls `finish` with whether to read the focus.
  *  A wheel is read in the next task. A press is read in a task after its own `pointerup` or
  *  `pointercancel` (the same `pointerId`), so the click its release makes has run: that click is
- *  what names a row the press takes away, as a row's own action does. Both are heard on
+ *  what names a row the press takes away, as an Inbox row's own Dismiss does. Both are heard on
  *  the document's capture, so the release of a press whose control has left the page is still
  *  heard. A key is read in a task after the keyup with the same `code`, so Space can tick its
  *  mark and a modifier's keyup cannot run the read early. A key pressed with Meta is read in the
@@ -782,7 +825,7 @@ function afterAnswer(
  *  the commit that takes the press's rows away makes it, wherever the park left the focus. */
 function park(list: MarkedList, last: string | null): void {
   const mark = last === null ? null : list.control(last);
-  if (mark === null || !markShown(mark, new Map(), list.head?.() ?? null)) {
+  if (mark === null || !markShown(mark, new Map(), list.head?.() ?? null, barAtFoot(list.bar()))) {
     focusListStop(list.list());
     return;
   }
@@ -794,28 +837,49 @@ function park(list: MarkedList, last: string | null): void {
  *  that ran as the bar went keeps a scroller's end room while a box it holds stands at its end,
  *  and a landing that scrolls that box off its end lets this pass take the room away before the
  *  first painted frame, so the box never resizes a frame after the focus lands. Moves nothing
- *  where the mark already stands whole below the head and below the bar over the rows
- *  (`barOverRows`). */
+ *  where the mark already stands whole below the head, below the host's own bar over the rows
+ *  (`barOverRows`) and above its bar at the foot (`barAtFoot`). */
 function refitAfterLand(live: MarkedList, mark: HTMLElement): void {
   const roomChanged = footPassNow();
   if (!roomChanged && live.fit === undefined) return;
   live.fit?.();
   if (document.activeElement === mark) {
-    scrollToNearest(mark, live.head?.() ?? null, undefined, barOverRows());
+    const bar = live.bar();
+    scrollToNearest(mark, live.head?.() ?? null, undefined, barOverRows(bar), barAtFoot(bar));
   }
 }
 
-/** The selection bar while it is drawn under the header, below `sm` (`SM_VIEWPORT_QUERY`), else
- *  null. It is fixed over the top of the rows there and the list keeps no room for it, so a
- *  landing of the hand-off reads its bottom edge as it reads the sticky head's: a mark under the
- *  bar is not whole in sight, and the window scrolls the least that shows it whole below the bar
- *  (`scrollToNearest`'s `over`). From `sm` up the bar stands at the foot, where the list keeps room
- *  for it at its end (`SELECTION_BAR_TOP_PROPERTY`), and a bar that has gone covers nothing. */
-function barOverRows(): Element | null {
-  return window.matchMedia(SM_VIEWPORT_QUERY).matches
-    ? null
-    : document.querySelector(SELECTION_BAR);
+/** `bar`, the host's own selection bar (`MarkedList`'s `bar`), while it is drawn under the header,
+ *  below `sm` (`SM_VIEWPORT_QUERY`), else null. It is fixed over the top of the rows there and
+ *  the list keeps no room for it, so a landing of the hand-off reads its bottom edge as it reads
+ *  the sticky head's: a mark under the bar is not whole in sight, and the window scrolls the
+ *  least that shows it whole below the bar (`scrollToNearest`'s `over`). From `sm` up, and at
+ *  every width for a bar at the foot at every width (`foot`, `BAR_FOOT`), the bar stands at the
+ *  foot instead, which is `barAtFoot`'s, and a bar that has gone covers nothing. */
+function barOverRows(bar: Element | null): Element | null {
+  return barAtFoot(bar) === null ? bar : null;
 }
+
+/** `bar`, the host's own selection bar (`MarkedList`'s `bar`), while it is drawn at the foot -
+ *  from `sm` up, and at every width for a bar at the foot at every width (`foot`, `BAR_FOOT`) -
+ *  else null. The bar is fixed over the bottom edge of the screen, so a landing of the hand-off
+ *  reads its top edge as a cover there: in the window, and in each box whose scrollport it
+ *  stands over, such as the Inbox's list column from 1280 px, a mark under the bar is not whole
+ *  in sight, and that scroller moves the least that shows it whole above the bar
+ *  (`scrollToNearest`'s `foot`); a mark wholly under it is no mark
+ *  the reader sees (`visibleMarkPoint`'s `foot`). The list the bar stands over keeps room at its
+ *  end for the bar's band, by the property the bar publishes it under (`roomProperty`), which
+ *  lets its last row scroll clear of it: the project List at the end of its box, which then ends
+ *  above the bar and leaves the cover nothing to take, and the Inbox after its list, in the
+ *  window or in its column. A bar that has gone covers nothing, and one with no box, or beside
+ *  the mark rather than under it, covers nothing either. */
+function barAtFoot(bar: Element | null): Element | null {
+  if (bar === null) return null;
+  return window.matchMedia(SM_VIEWPORT_QUERY).matches || bar.hasAttribute(BAR_FOOT) ? bar : null;
+}
+
+/** The mark of a bar that stands at the foot at every width (`SelectionBarProps`'s `foot`). */
+const BAR_FOOT = "data-bar-foot";
 
 /** Puts the focus on a list's own stop with no scroll, as a component's hand-off gives a region
  *  its own (`focusOwnStop`). It is where the selection bar's hand-off ends when no row in sight can
@@ -829,8 +893,9 @@ export function focusListStop(stop: HTMLElement | null): null {
 
 /** The row whose mark the focus takes after the row `last` left the list: the row now at its
  *  place in `kept`, the rows the list still holds, when the reader can see any part of its mark
- *  there (`markShown`), else the nearest row before it whose mark they can see, else the nearest
- *  row after it whose mark they can see, else null. The place is the place of the first row after
+ *  there below `head` and above `foot` (the host's own bar at the foot, `MarkedList`'s `bar`; see
+ *  `markShown`), else the nearest row before it whose mark they can see, else the nearest row
+ *  after it whose mark they can see, else null. The place is the place of the first row after
  *  `last` in `before`, the order last read with it, that `kept` holds; past the last row where
  *  none is; none where `before` does not hold `last`. Each row is read as it stands: the landing
  *  is made once the rows the press took away have gone. A row after the place takes the focus
@@ -841,7 +906,8 @@ function markAtPlace(
   before: readonly string[],
   last: string,
   control: (id: string) => HTMLElement | null,
-  head: Element | null
+  head: Element | null,
+  foot: Element | null
 ): string | null {
   const from = before.indexOf(last);
   if (from === -1) return null;
@@ -857,40 +923,47 @@ function markAtPlace(
   const clips = new Map<Element, boolean>();
   for (let index = Math.min(place, kept.length - 1); index >= 0; index -= 1) {
     const mark = control(kept[index]);
-    if (mark !== null && markShown(mark, clips, head)) return kept[index];
+    if (mark !== null && markShown(mark, clips, head, foot)) return kept[index];
   }
   // Nothing at the place or before it is in sight: the rows the going took away stood above the
   // reader's view, or the reader scrolled past the place long before, so the nearest row after it
   // that they can see is their place now. Only where none is does the list's own stop take it.
   for (let index = place + 1; index < kept.length; index += 1) {
     const mark = control(kept[index]);
-    if (mark !== null && markShown(mark, clips, head)) return kept[index];
+    if (mark !== null && markShown(mark, clips, head, foot)) return kept[index];
   }
   return null;
 }
 
 /** The row whose mark the focus takes when no row is marked: the first row in `kept`, the rows
- *  the list holds, whose mark the reader can see below whatever the page draws over the list
- *  (`markShown`), else null. */
+ *  the list holds, whose mark the reader can see below `head` and above `foot`, the host's own
+ *  bar at the foot (`markShown`), else null. */
 function firstMarkShown(
   kept: readonly string[],
   control: (id: string) => HTMLElement | null,
-  head: Element | null
+  head: Element | null,
+  foot: Element | null
 ): string | null {
   const clips = new Map<Element, boolean>();
   for (const id of kept) {
     const mark = control(id);
-    if (mark !== null && markShown(mark, clips, head)) return id;
+    if (mark !== null && markShown(mark, clips, head, foot)) return id;
   }
   return null;
 }
 
 /** Whether the reader can see the mark now. Hit-test the middle of its visible part, clipped to
- *  the window and scroll boxes and below the sticky head: the mark's own centre can be hidden even
+ *  the window and scroll boxes, below the sticky head and above `foot` (the host's own bar at
+ *  the foot, `MarkedList`'s `bar`; see `barAtFoot`): the mark's own centre can be hidden even
  *  when part of it is visible. The hit must be in the mark's row. When happy-dom reports no hit,
  *  use the geometry alone. */
-function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Element | null): boolean {
-  const point = visibleMarkPoint(mark, clips, head);
+function markShown(
+  mark: HTMLElement,
+  clips: Map<Element, boolean>,
+  head: Element | null,
+  foot: Element | null
+): boolean {
+  const point = visibleMarkPoint(mark, clips, head, foot);
   if (point === null) return false;
   const drawn = document.elementFromPoint(point.x, point.y);
   return drawn === null || (mark.closest(ROW_SELECTOR) ?? mark).contains(drawn);
@@ -904,7 +977,8 @@ function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Elemen
  * selecting a row leaves the top of the list's first row where it was, and a bar drawn in the
  * page would push every row down the moment the first one was marked. It sits under the header
  * on a narrow screen and at the foot of the screen from `sm`, so the rows a reader is marking
- * stay in sight at either width.
+ * stay in sight at either width; on a page the shell draws no header over (`foot`), at the foot
+ * at every width.
  *
  * The comfortable and toolbar bars are one line of actions that scrolls sideways - an action
  * pushed onto a second line would make the bar taller under the reader's hand - and a notice,
@@ -954,8 +1028,8 @@ export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactN
   // After every commit, so after the one that removed the bar's element, or the control, and
   // dropped the focus with it. No dependency list: the `returnFocus` called is this commit's own,
   // so a page that hands a new function on every render starts nothing by it. Passive rather than
-  // layout: a list's `ViewportAnchor` keeps its rows in place from its `componentDidUpdate`, in
-  // the layout phase, which can run after this bar's own layout effects and would scroll the list
+  // layout: the Inbox's `ViewportAnchor` keeps its rows in place from its `componentDidUpdate`,
+  // which runs in the layout phase after this bar's own layout effects and would scroll the list
   // back over the target that focusing brought into view.
   useEffect(() => {
     const held = wentHolding.current;
@@ -985,17 +1059,22 @@ const BAR_LINE: Record<ControlSize, string> = {
   toolbar: "flex-nowrap overflow-x-auto",
 };
 
-/** The property on the document element that holds how far above the screen's bottom edge the
- *  compact bar's top stands while it is drawn at the foot, from `sm` up - its whole height and the
- *  1rem under it - and is unset while it is not. The foot inset writes it from the bar's band
- *  (`useFootInset`'s `topProperty`). From `sm` up the project List keeps that much room at its
- *  end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its last rows
- *  scroll clear of the bar whatever lines the bar wraps onto. */
+/** The property on the document element a bar publishes its band under where it is given no other
+ *  (`roomProperty`): how far above the screen's bottom edge the bar's top stands while it is drawn
+ *  at the foot - its whole height and the 1rem under it - and unset while it is not. The foot
+ *  inset writes it from the band of every bar at the foot that publishes under it, whatever its
+ *  size: from `sm` up, and at every width for a bar at the foot at every width (`foot`)
+ *  (`useFootInset`'s `topProperty`). It is the project List's: from `sm` up the List keeps that
+ *  much room at its end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its
+ *  last rows scroll clear of the bar whatever lines the bar wraps onto. The Inbox's bar publishes
+ *  its band under the Inbox's own property, which the Inbox reads for the room after its list, in
+ *  the window or in its column (`Inbox`'s `INBOX_SELECTION_BAR_TOP_PROPERTY`), so its last row
+ *  scrolls clear of its own bar too, and neither list keeps room for the other's bar. */
 export const SELECTION_BAR_TOP_PROPERTY = "--selection-bar-top";
 
-/** The bar's own box at each size. The comfortable size is the bar's default. The compact size
- *  is the smaller box of a page whose controls are compact, in the padding the compact controls
- *  take (`controlPadding`); the toolbar size's controls take that padding too. */
+/** The bar's own box at each size. The comfortable size is the bar the Inbox draws. The compact
+ *  size is the smaller box of a page whose controls are compact, in the padding the compact
+ *  controls take (`controlPadding`); the toolbar size's controls take that padding too. */
 const BAR_BOX: Record<ControlSize, string> = {
   comfortable: "px-4 py-2",
   compact: "px-2 py-1",
@@ -1033,8 +1112,11 @@ function DrawnBar({
   children,
   count,
   countAction,
+  foot = false,
   label,
+  marked,
   notice,
+  roomProperty = SELECTION_BAR_TOP_PROPERTY,
   rows,
   size = "comfortable",
   state,
@@ -1049,12 +1131,13 @@ function DrawnBar({
   const ref = barRef ?? ownRef;
   // From `sm` up the bar sits at the foot of the screen, in the foot's page layer
   // (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), so the hook holds
-  // its band, its box on the screen, and the floats keep clear of its controls. The compact bar's
-  // band gives the list under it its room as well (`SELECTION_BAR_TOP_PROPERTY`). Below `sm` the
-  // bar sits under the header, at the top of the screen and not at its foot, so it counts nothing
-  // there and publishes no band.
-  const atFoot = useMediaQuery(SM_VIEWPORT_QUERY);
-  useFootInset(ref, atFoot, "page", size === "compact" ? SELECTION_BAR_TOP_PROPERTY : undefined);
+  // its band, its box on the screen, and the floats keep clear of its controls. The band, which
+  // it publishes under its own property (`roomProperty`), gives the list it stands over its room
+  // as well, whatever the bar's size, and no other list. Below `sm` the bar sits under the
+  // header, at the top of the screen and not at its foot, so it counts nothing there and
+  // publishes no band - save on a page that asks for the foot at every width (`foot`).
+  const atFoot = useMediaQuery(SM_VIEWPORT_QUERY) || foot;
+  useFootInset(ref, atFoot, "page", roomProperty);
   // What inside the bar took the focus last, the bar's own element included, until the reader
   // moves the focus off it: a focus event bubbles up to the bar from every control in it.
   const focused = useRef<Element | null>(null);
@@ -1083,6 +1166,19 @@ function DrawnBar({
       }
     };
   }, [ref, wentHolding]);
+  // The page's selection, which the bar's hand-off reads a row as marked by
+  // (`registerBarSelection`), registered for the bar's element while it is drawn. Through a ref
+  // that each commit sets, so a press armed at an earlier commit reads the selection as it stands
+  // when the press asks.
+  const markedNow = useRef(marked);
+  useLayoutEffect(() => {
+    markedNow.current = marked;
+  });
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (node === null) return;
+    return registerBarSelection(node, () => markedNow.current());
+  }, [ref]);
   // What the bar's root arms the hand-off with at a press inside it, as every component's root
   // does (`ARM_ON_PRESS`), with the rows the page names besides (`rows`).
   const armAtRoot = (event: SyntheticEvent) => armOnPress(event, rows);
@@ -1119,8 +1215,9 @@ function DrawnBar({
   return (
     <div
       aria-label={label}
-      className={`fixed inset-x-2 top-14 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`}
+      className={`fixed inset-x-2 z-30 mx-auto flex w-fit max-w-[calc(100vw-1rem)] flex-col gap-2 rounded-2xl border text-sm shadow-xl outline-none focus-visible:ring-2 ${foot ? "bottom-4" : "top-14 sm:top-auto sm:bottom-4"} ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`}
       data-control={CONTROL.selectionBar}
+      data-bar-foot={foot ? "" : undefined}
       onChangeCapture={armAtRoot}
       onClickCapture={armAtRoot}
       onKeyDownCapture={(event) => armOnBarKey(event, rows)}

@@ -885,6 +885,8 @@ export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-ink",
+  // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
+  // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
   chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
@@ -937,11 +939,10 @@ export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
   "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
-/** The one shape both menus of the filter row wear, the prototype's `#menu`: the presets' own at
- *  1024 px and below, and the node menu's at every width. The caller says which edge it hangs
- *  from (`left-0` or `right-0`). */
+/** The shape of the issue page's Add menu (`IssueAddMenu.tsx`), the prototype's `#menu`. The
+ *  caller says which edge it hangs from (`left-0` or `right-0`). */
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`;
-/** One item of those menus, the prototype's `.mi`: 14 px in the ink, the mark grey under the
+/** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
 export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
@@ -986,16 +987,9 @@ for (const [kind, tint] of [
 ] as const) {
   registerText(`${kind} text on ${tint}`, pageColor(kind), pageColor(tint));
 }
-registerText(
-  "page-paper text on page-waiting-text",
-  pageColor("page-paper"),
-  pageColor("page-waiting-text")
-);
-registerText(
-  "page-paper text on page-question",
-  pageColor("page-paper"),
-  pageColor("page-question")
-);
+for (const ground of ["page-waiting-text", "page-question", "page-failed"] as const) {
+  registerText(`page-paper text on ${ground}`, pageColor("page-paper"), pageColor(ground));
+}
 registerText(
   "page-ink text on page-waiting-tint",
   pageColor("page-ink"),

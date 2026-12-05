@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,17 +67,17 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			standsIn := PhaseAt(Line(steps), tc.at, TaskRunning)
-			row, place, found := RoleRowAt(tc.rows, tc.role, "t", tc.at, steps, standsIn)
+			standsIn := PhaseAt(Line(steps, true), tc.at, TaskRunning)
+			row, place, found := RoleRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn)
 			if !reflect.DeepEqual(row, tc.want) || place != tc.place || found != tc.found {
 				t.Fatalf("RoleRowAt(%s, %+v) = %+v at place %d, found %d; want %+v at place %d, found %d", tc.role, tc.at, row, place, found, tc.want, tc.place, tc.found)
 			}
-			if got := PhaseRowAt(tc.rows, tc.role, "t", tc.at, steps, standsIn); !reflect.DeepEqual(got, row) {
+			if got := PhaseRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn); !reflect.DeepEqual(got, row) {
 				t.Fatalf("PhaseRowAt(%s, %+v) = %+v, want RoleRowAt's row %+v", tc.role, tc.at, got, row)
 			}
 		})
 	}
-	if row, place, found := RoleRowAt(rows[3:], claim.RoleImplementer, "", step(2), nil, phase.Reviewing); !reflect.DeepEqual(row, rows[4]) || place != 0 || found != RowNow {
+	if row, place, found := RoleRowAt(rows[3:], claim.RoleImplementer, "", step(2), nil, true, phase.Reviewing); !reflect.DeepEqual(row, rows[4]) || place != 0 || found != RowNow {
 		t.Fatalf("RoleRowAt with no plan rows = %+v at place %d, found %d; want the role's row now, %+v, at place 0, found %d", row, place, found, rows[4], RowNow)
 	}
 }
@@ -108,7 +110,7 @@ func TestARolesRowIsReadAtTheTasksPlaceOrItsIssuesPhaseOnTheLine(t *testing.T) {
 		{"a task at no act in admitted", claim.RoleImplementer, TaskPlace{}, phase.Admitted, rows[0]},
 		{"a task at no act in a phase its line does not hold", claim.RoleImplementer, TaskPlace{}, phase.Testing, rows[0]},
 	} {
-		if got, place, found := RoleRowAt(rows, tc.role, "t", tc.at, steps, tc.standsIn); !reflect.DeepEqual(got, tc.want) || place != tc.want.StepPlace || found != RowOfTheStep {
+		if got, place, found := RoleRowAt(rows, tc.role, "t", tc.at, steps, true, tc.standsIn); !reflect.DeepEqual(got, tc.want) || place != tc.want.StepPlace || found != RowOfTheStep {
 			t.Errorf("%s: RoleRowAt(%s, %+v, %s) = %+v at place %d, found %d; want %+v, the row of its step", tc.name, tc.role, tc.at, tc.standsIn, got, place, found, tc.want)
 		}
 	}
@@ -195,6 +197,94 @@ func TestAnIssueHandedOffIsReadFromItsImplementersRowNow(t *testing.T) {
 		must(t, records.PutPhase(ctx, tx, now))
 		if got := read(tx); len(got) != 1 || got[0].Issue.Key != issue.Key || got[0].Commit != "step-3-head" {
 			t.Fatalf("the issues handed off after the report of the row now = %+v, want %s once, at its commit", got, issue.Key)
+		}
+	})
+}
+
+// Of a plan of several tasks, each task that runs at its implementer's step while its issue stands
+// at a step is listed as handed off with no pull request at the commit of that step's row, whatever
+// row of the role stands above it. Tasks a and b of LEGION-298 run at their implementer's steps:
+// b's implementer reported b-head with no pull request recorded, and a's implementer started
+// since, so a's row, which holds no commit, is the implementer's row now (PhaseRowOf). The issue is
+// listed once, for task b at b-head; a pull request open on a's branch lists it all the same, and
+// one open on b's branch lists it no more. LEGION-299 holds the same plan and rows and stands in
+// awaiting_children, where it has no running step (RunningOf), and is never listed.
+//
+// The faults it catches are a task of a plan of several read off the implementer's row now, which
+// lists the issue at another task's commit, or not at all (its control: handedOffSQL as the one
+// lateral read of every issue's implementer's row now, `order by phaseRowNowOrder limit 1`, with
+// its filter `phase = implementing`: its join
+// `" join lateral (" + handedOffNowSQL + ") handed (handed_commit, handed_task)" +`
+// and handedOffNowSQL's line
+// `" where issues.phase = '" + string(phase.Implementing) + "'" +`
+// in place of the join of handedOffNowSQL `union all` handedOffTasksSQL and of that line's count
+// of the tasks, under which LEGION-298 is not listed); and a task listed while its issue stands at
+// no step, whose read tells nothing (its control: handedOffTasksSQL without its line
+// `" and " + issueStandsAtStepSQL +`, under which LEGION-299 is listed for task b at b-head).
+func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-298")
+	waiting := issueFixture("LEGION-299")
+	waiting.Phase = phase.AwaitingChildren
+	waiting.ChildrenWait = &ChildrenWait{Start: phase.Implementing, Task: "Build a.", Reason: "a child of it is open", Since: planGivenAt.Add(time.Minute)}
+	plan := func(key string) (PlanVersion, []PlanTask, []PlanStep) {
+		v := PlanVersion{Issue: key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+		var tasks []PlanTask
+		var steps []PlanStep
+		for _, id := range []string{"a", "b"} {
+			tasks = append(tasks, PlanTask{Issue: key, Generation: issue.Generation, Task: id, PlanVersion: 1, BlockText: "Build " + id + ".",
+				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+			steps = append(steps,
+				PlanStep{Issue: key, Generation: issue.Generation, Task: id, Position: 1, Role: "implementer", Type: "implementation"},
+				PlanStep{Issue: key, Generation: issue.Generation, Task: id, Position: 2, Role: "reviewer", Type: "review"})
+		}
+		return v, tasks, steps
+	}
+	read := func(tx pgx.Tx) []string {
+		t.Helper()
+		handedOff, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, issue.Project)
+		must(t, err)
+		listed := make([]string, len(handedOff))
+		for i, one := range handedOff {
+			listed[i] = one.Issue.Key + " task " + one.Task + " at " + one.Commit
+		}
+		return listed
+	}
+	open := func(number int, branch string) PullRequest {
+		return PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: number, Branch: branch, HeadSHA: "head-" + branch, State: PullRequestOpen,
+			Failing: []string{}, Cancelled: []string{}}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, one := range []Issue{issue, waiting} {
+			must(t, records.PutIssue(ctx, tx, one))
+			v, tasks, steps := plan(one.Key)
+			putPlan(t, tx, v, tasks, steps)
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer"),
+				StepTask: "b", StepPlace: 1, Entry: 1, HandoffCommit: "b-head"}))
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer-2"),
+				StepTask: "a", StepPlace: 1, Entry: 2}))
+		}
+		branches := map[string]string{}
+		for _, id := range []string{"a", "b"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, id)
+			must(t, err)
+			branches[id] = branch
+		}
+		want := []string{"LEGION-298 task b at b-head"}
+		if got := read(tx); !slices.Equal(got, want) {
+			t.Fatalf("the tasks handed off with no pull request = %q, want %q: b's commit, read off b's own step's row, and no task of LEGION-299, which stands at no step",
+				got, want)
+		}
+		must(t, records.PutPullRequest(ctx, tx, open(86, branches["a"])))
+		if got := read(tx); !slices.Equal(got, want) {
+			t.Fatalf("the tasks handed off with a's pull request open on %s = %q, want %q: a's pull request is not b's", branches["a"], got, want)
+		}
+		must(t, records.PutPullRequest(ctx, tx, open(87, branches["b"])))
+		if got := read(tx); len(got) != 0 {
+			t.Fatalf("the tasks handed off with b's pull request open on %s = %q, want none", branches["b"], got)
 		}
 	})
 }
