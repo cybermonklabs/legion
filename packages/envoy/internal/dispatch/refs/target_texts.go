@@ -40,7 +40,7 @@ func BlockTexts(ctx context.Context, q Queryer, targets []Target) (map[Target]st
 			select d.node_id, d.artifact_id::text, d.block_id, held.text
 			from document_blocks d
 			join lateral (
-				select t.text from document_block_texts t
+				select t.text from document_block_history t
 				where t.artifact_id = d.artifact_id and t.block_id = d.block_id
 				order by t.version desc limit 1
 			) held on true

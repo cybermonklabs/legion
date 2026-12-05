@@ -51,8 +51,45 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 	return kept
 }
 
+// recordedBlock names one text the block index recorded: a block of a document and the version
+// that recorded it.
+type recordedBlock struct {
+	ID      string
+	Version int
+}
+
+// recordedBlockTexts reads the text recorded of block ids[i] of document artifactID at exactly
+// versions[i], for each i, through document_block_history: the text that version stored for the
+// block, whatever a later version stored. A pair whose version recorded the block deleted, or
+// recorded nothing of it, has no entry. It is one statement for every pair.
+func recordedBlockTexts(ctx context.Context, q Queryer, artifactID string, ids []string, versions []int) (map[recordedBlock]string, error) {
+	rows, err := q.Query(ctx, `
+		select t.block_id, t.version, t.text
+		from unnest($2::text[], $3::integer[]) as c (id, version)
+		join document_block_history t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
+		where t.present
+	`, artifactID, ids, versions)
+	if err != nil {
+		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
+	}
+	defer rows.Close()
+	recorded := make(map[recordedBlock]string, len(ids))
+	for rows.Next() {
+		var block recordedBlock
+		var body string
+		if err := rows.Scan(&block.ID, &block.Version, &body); err != nil {
+			return nil, fmt.Errorf("scan a recorded block text of %s: %w", artifactID, err)
+		}
+		recorded[block] = body
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
+	}
+	return recorded, nil
+}
+
 // respelledBlocks keeps, of candidates (aloneCandidates), each block that holds the same tree as
-// the text recorded for it at its storedAt (document_block_texts), spelled by another renderer
+// the text recorded for it at its storedAt (recordedBlockTexts), spelled by another renderer
 // version: that text stood where it reads alone there (startsLinesOnly), and reads as its text
 // now, both alone (pmdoc.FragmentReadsAs). A text that does not occur in storedAt's stored
 // markdown, and a version that holds no markdown, keep nothing.
@@ -73,33 +110,15 @@ func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidat
 	for index, candidate := range candidates {
 		ids[index], versions[index] = candidate.block.ID, candidate.storedAt
 	}
-	rows, err := q.Query(ctx, `
-		select t.block_id, t.text
-		from unnest($2::text[], $3::integer[]) as c (id, version)
-		join document_block_texts t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
-		where t.text is not null
-	`, artifactID, ids, versions)
+	recorded, err := recordedBlockTexts(ctx, q, artifactID, ids, versions)
 	if err != nil {
-		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
+		return nil, err
 	}
-	defer rows.Close()
-	recorded := make(map[string]string, len(ids))
-	for rows.Next() {
-		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
-			return nil, fmt.Errorf("scan a recorded block text of %s: %w", artifactID, err)
-		}
-		recorded[id] = body
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
-	}
-	rows.Close()
 	readsAlone := candidates[:0]
 	var numbers []int
 	markdowns := make(map[int]string)
 	for _, candidate := range candidates {
-		if body, held := recorded[candidate.block.ID]; held && pmdoc.FragmentReadsAs(body, candidate.body) {
+		if body, held := recorded[recordedBlock{ID: candidate.block.ID, Version: candidate.storedAt}]; held && pmdoc.FragmentReadsAs(body, candidate.body) {
 			readsAlone = append(readsAlone, candidate)
 			if _, named := markdowns[candidate.storedAt]; !named {
 				markdowns[candidate.storedAt] = ""
@@ -110,7 +129,7 @@ func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidat
 	if len(readsAlone) == 0 {
 		return nil, nil
 	}
-	rows, err = q.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select number, markdown from artifact_versions
 		where artifact_id = $1 and number = any($2::integer[]) and markdown is not null
 	`, artifactID, numbers)
@@ -132,7 +151,7 @@ func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidat
 	rows.Close()
 	kept := readsAlone[:0]
 	for _, candidate := range readsAlone {
-		if startsLinesOnly(markdowns[candidate.storedAt], recorded[candidate.block.ID]) {
+		if startsLinesOnly(markdowns[candidate.storedAt], recorded[recordedBlock{ID: candidate.block.ID, Version: candidate.storedAt}]) {
 			kept = append(kept, candidate)
 		}
 	}

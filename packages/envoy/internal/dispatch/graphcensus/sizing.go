@@ -116,8 +116,9 @@ type SizingReport struct {
 // the last 28 days of events, the size of every table this branch's migrations touch, the
 // tuples and nodes a write of each kind states, where graph_tuples and graph_nodes reach in a
 // year at the rate the database has been written at, and what the block-index reconciliation
-// still owes documents.
-func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
+// still owes documents. history is the block history as its statements read it
+// (blockHistoryRows), of the relation the census locked before its snapshot.
+func readSizing(ctx context.Context, tx pgx.Tx, history string) (*SizingReport, error) {
 	report := &SizingReport{Limit: pgmigrate.CensusTableLimit}
 	events, err := readEventRates(ctx, tx)
 	if err != nil {
@@ -139,7 +140,7 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 		sizes[table.name] = size
 		report.Tables = append(report.Tables, size)
 	}
-	kinds, err := readStoreKinds(ctx, tx)
+	kinds, err := readStoreKinds(ctx, tx, history)
 	if err != nil {
 		return nil, err
 	}

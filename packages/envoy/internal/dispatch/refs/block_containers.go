@@ -11,7 +11,7 @@ import (
 // outermost container and that container's current stored text: the block at the document's top
 // level that holds it, which the walk up from the block reaches through the block its row's
 // parent_block_id names, the block that block's names, and so on, its text the newest
-// document_block_texts row of its block, as BlockTexts reads a block's text. The block index
+// document_block_history row of its block, as BlockTexts reads a block's text. The block index
 // places each block in the innermost block of its document that holds it and that the renderer
 // gives an id (blockParents, placeBlocks): every block but a list item, so a block in a list item
 // is held by the list. The outermost container's text and the block's own are slices of one
@@ -42,7 +42,7 @@ import (
 // It is one recursive statement for every block, which walks up each block's holders through
 // document_blocks's primary key, one lookup a step (the lateral's limit keeps the planner from
 // joining the whole table instead), and reads the text of each distinct outermost container once,
-// through document_block_texts's primary key, however many of the blocks it holds: each row of
+// through the key of the block history's table, however many of the blocks it holds: each row of
 // the answer is one container, named and with its text, beside the blocks whose outermost
 // container it is. So a request costs one statement however many blocks it reads, no blocks cost
 // none, and the answer names each block's container (Outermost.Holders) and holds each
@@ -84,7 +84,7 @@ func OutermostContainers(ctx context.Context, q Queryer, blocks []DocumentBlock)
 			   and bool_or(chain.depth > 0 and chain.parent_block_id is null)
 		)
 		select array_agg(outermost.ordinality), outermost.artifact_id::text, outermost.block_id, (
-			select t.text from document_block_texts t
+			select t.text from document_block_history t
 			where t.artifact_id = outermost.artifact_id and t.block_id = outermost.block_id
 			order by t.version desc limit 1
 		)
@@ -137,7 +137,7 @@ func (o Outermost) Of(block DocumentBlock) (text string, held bool) {
 // step's block at or before the version's time that still asserts, read as graphstore.AsOfOut
 // reads a node's state at a moment, through graph_tuples_as_of_out, until a step reaches the
 // document's own artifact; the outermost container is the block of the last step before it, and
-// its text is its document_block_texts row of the highest version at or below version, as
+// its text is its document_block_history row of the highest version at or below version, as
 // BlockTextAt reads a block's text at a version. The texts of the containers inside it are not
 // read, for the reason OutermostContainers gives. It is one recursive statement, whose walk ends
 // at the document, and at a block met twice as OutermostContainers' does.
@@ -185,7 +185,7 @@ func OutermostContainerAt(ctx context.Context, q Queryer, block DocumentBlock, v
 		             and t.at <= (select at from pinned)
 		       ),
 		       (
-		           select t.text from document_block_texts t
+		           select t.text from document_block_history t
 		           where t.artifact_id = $1::uuid and t.block_id = (select block_id from outermost) and t.version <= $3
 		           order by t.version desc limit 1
 		       )

@@ -99,9 +99,9 @@ type Deps struct {
 	MaxDocConnections int
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
-	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// Zero or less means deferBlockIndexBlocks, 1,600, and a deployment leaves it zero. Only a
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
-	// than two thousand.
+	// than sixteen hundred.
 	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
@@ -406,6 +406,10 @@ type Service struct {
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
 	// none of the three survived it.
 	afterBlockIndexWrite func(artifactID string) error
+	// blockTextsCopy is the block-index tick's copy of the old block texts into
+	// document_block_spans (block_spans_copy.go): its limits and test hooks, which only a test
+	// sets, and the caps a missed deadline halved. Its zero value copies by the copy's constants.
+	blockTextsCopy blockTextsCopy
 	// afterExcerptRead runs in reconcileReferenceExcerpts once it has read one document outside a
 	// transaction and cut its excerpts, and before it opens the transaction that takes the
 	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer

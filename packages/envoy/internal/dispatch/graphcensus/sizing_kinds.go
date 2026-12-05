@@ -487,13 +487,13 @@ func reachesANode(topic string) string {
 
 // sizingWritesWith is the sets of rows several terms count over, each read once for every term
 // that counts it: the comments written inside the window with the facts each one's write states
-// beside its node; the document_block_texts rows of the versions written inside it, each with
-// whether the block's row before it held a text (null for the block's first row); the messages
-// written inside it, and each issue message's thread root, found up in_reply_to as
-// user_threads_message finds it; the thread of each comment, issue message and answer written
-// inside it, with its writer as user_threads_record names one; the ask events inside it; the
-// people a comment first names, the roles an event first addresses, and the components an
-// import inside it wrote.
+// beside its node; the rows of history, the block history (blockHistoryRows), of the versions
+// written inside it, each with whether it holds a text and whether the block's row before it held
+// one (null for the block's first row); the messages written inside it, and each issue message's
+// thread root, found up in_reply_to as user_threads_message finds it; the thread of each comment,
+// issue message and answer written inside it, with its writer as user_threads_record names one;
+// the ask events inside it; the people a comment first names, the roles an event first addresses,
+// and the components an import inside it wrote.
 //
 // A comment's facts are read off its row as their writers read them: its author as commentAuthor
 // does (graphstore.AuthorOf), a document it is anchored to or owned by only where the document's
@@ -505,7 +505,8 @@ func reachesANode(topic string) string {
 //
 // The people are the ones the census holds to a node (commentWriterPeople), each with the time
 // the first comment naming them was written.
-var sizingWritesWith = `
+func sizingWritesWith(history string) string {
+	return `
 	with recursive sized_comments as (
 		select c.id, coalesce(c.ask_id, c.reply_to, c.id) as thread,
 		       case when c.author->>'kind' = 'user' then user_threads_login(c.author->>'id') end as writer,
@@ -531,11 +532,11 @@ var sizingWritesWith = `
 		where c.created_at > ` + sizingWindow + `
 	),
 	sized_texts as (
-		select t.text is not null as written, earlier.held as earlier
+		select t.present as written, earlier.held as earlier
 		from artifact_versions v
-		join document_block_texts t on t.artifact_id = v.artifact_id and t.version = v.number
+		join ` + history + ` t on t.artifact_id = v.artifact_id and t.version = v.number
 		left join lateral (
-			select p.text is not null as held from document_block_texts p
+			select p.present as held from ` + history + ` p
 			where p.artifact_id = t.artifact_id and p.block_id = t.block_id and p.version < t.version
 			order by p.version desc limit 1
 		) earlier on true
@@ -587,11 +588,13 @@ var sizingWritesWith = `
 		join architecture_snapshots s on s.id = c.snapshot_id
 		where s.imported_at > ` + sizingWindow + `
 	)`
+}
 
 // readStoreKinds reads how many writes of each term the window holds: every term a statement
 // counts in one statement over sizingWritesWith, so each set of rows it names is read once, the
-// moved parents by replayParents, and an assumed term from the writes it is assumed at.
-func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
+// moved parents by replayParents, and an assumed term from the writes it is assumed at. history
+// is the block history both read (blockHistoryRows).
+func readStoreKinds(ctx context.Context, tx pgx.Tx, history string) ([]StoreKind, error) {
 	kinds := storeKinds()
 	counts := make([]string, 0, len(kinds))
 	targets := make([]any, 0, len(kinds))
@@ -602,14 +605,14 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		counts = append(counts, kinds[index].count)
 		targets = append(targets, &kinds[index].Writes)
 	}
-	if err := tx.QueryRow(ctx, sizingWritesWith+"\n\tselect "+strings.Join(counts, ",\n\t\t")).Scan(targets...); err != nil {
+	if err := tx.QueryRow(ctx, sizingWritesWith(history)+"\n\tselect "+strings.Join(counts, ",\n\t\t")).Scan(targets...); err != nil {
 		return nil, fmt.Errorf("read the writes of each kind inside the window: %w", err)
 	}
 	for index := range kinds {
 		kind := &kinds[index]
 		switch {
 		case kind.Name == movedParents:
-			replayed, err := replayParents(ctx, tx)
+			replayed, err := replayParents(ctx, tx, history)
 			if err != nil {
 				return nil, err
 			}

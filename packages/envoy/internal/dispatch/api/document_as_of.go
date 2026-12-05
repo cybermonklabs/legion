@@ -31,7 +31,7 @@ const versionAtTheCutStatement = `
 
 // blockIndexAtTheCutStatement reads what the block index recorded of the blocks of document $1's
 // newest version at the cut, N, which the artifact_versions shadow gives: each block id with the
-// text of the latest row of document_block_texts at or before N, the text recorded at the version
+// text of the latest row of document_block_history at or before N, the text recorded at the version
 // in which the text of the block last changed at N. A version writes a row where it changes the
 // text of a block, and a row with no text where it deletes the block (refs.PlanBlocks): such a
 // block is not read. The statement reads the rows only where document_indexed_versions holds N: no
@@ -42,7 +42,7 @@ const blockIndexAtTheCutStatement = `
 		from (select max(v.number) as number from artifact_versions v where v.artifact_id = $1) n
 		cross join lateral (
 			select distinct on (b.block_id) b.block_id, b.text
-			from document_block_texts b
+			from document_block_history b
 			where b.artifact_id = $1 and b.version <= n.number
 			order by b.block_id, b.version desc
 		) t
