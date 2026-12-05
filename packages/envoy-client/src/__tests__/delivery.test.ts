@@ -4257,6 +4257,7 @@ describe("what a card carries", () => {
         },
       ],
       "message.delivery": "a delivery receipt",
+      "message.withdrawn": "a withdrawal of a message's delivery, which carries no text",
       "message.accepted": "a delivery receipt",
       "role.undelivered":
         "the event whose copy for a role reached no session, and Dispatch's reason",
