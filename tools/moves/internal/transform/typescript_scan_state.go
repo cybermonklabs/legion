@@ -696,8 +696,7 @@ func (s *tsScanner) isForOf(prev tsToken) bool {
 // a variable's name (let in o). Every other word after as const, and the name after the const of
 // a type parameter, is read in a type, so declares none.
 func (s *tsScanner) isDeclaredName(name, before tsToken) bool {
-	return name.kind == tokIdent && !name.newLine && !s.inAnyType() &&
-		!name.isWord(s.src, "in") && !name.isWord(s.src, "instanceof") &&
+	return name.kind == tokIdent && !name.newLine && !s.inAnyType() && !s.isExpressionOperator(name) &&
 		(before.isWord(s.src, "let") || before.isWord(s.src, "const") || before.isWord(s.src, "var"))
 }
 

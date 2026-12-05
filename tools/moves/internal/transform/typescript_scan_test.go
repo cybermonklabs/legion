@@ -245,29 +245,22 @@ func TestScanSpecifiersDeclaredName(t *testing.T) {
 		name string
 		path string
 		src  string
-		want []transform.SpecifierForm
+		form transform.SpecifierForm // the form of the one specifier ./real, or "" for none
 	}{
-		{"prefix_bang_string", "src/a.ts", "let v\n!{} /'/ + import(\"./real\") // '\n", nil},
-		{"as_const_in_string", "src/a.ts", `const k = "a" as const in {} /'/ + import("./real") // '` + "\n", nil},
-		{"as_const_instanceof_string", "src/a.ts", `const k = "a" as const instanceof {} /'/ + import("./real") // '` + "\n", nil},
-		{"let_in_string", "src/a.js", "let in {} /'/ + import(\"./real\") // '\n", nil},
-		{"prefix_bang_division", "src/a.ts", "let v\n!{} / 2 + import(\"./real\") / '/'\n", []transform.SpecifierForm{transform.FormImportCall}},
-		{"let_of_regex", "src/a.ts", "let of\n/'/.test(s); import(\"./real\"); //'\n", []transform.SpecifierForm{transform.FormImportCall}},
+		{"prefix_bang_string", "src/a.ts", "let v\n!{} /'/ + import(\"./real\") // '\n", ""},
+		{"as_const_in_string", "src/a.ts", `const k = "a" as const in {} /'/ + import("./real") // '` + "\n", ""},
+		{"as_const_instanceof_string", "src/a.ts", `const k = "a" as const instanceof {} /'/ + import("./real") // '` + "\n", ""},
+		{"let_in_string", "src/a.js", "let in {} /'/ + import(\"./real\") // '\n", ""},
+		{"prefix_bang_division", "src/a.ts", "let v\n!{} / 2 + import(\"./real\") / '/'\n", transform.FormImportCall},
+		{"let_of_regex", "src/a.ts", "let of\n/'/.test(s); import(\"./real\"); //'\n", transform.FormImportCall},
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			specs, err := transform.ScanSpecifiers(tc.path, []byte(tc.src))
-			if err != nil {
-				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
+			if tc.form == "" {
+				requireNoSpecifier(t, tc.path, tc.src)
+				return
 			}
-			if len(specs) != len(tc.want) {
-				t.Fatalf("got %+v, want %d specifiers of the forms %v", specs, len(tc.want), tc.want)
-			}
-			for i, form := range tc.want {
-				if specs[i].Value != "./real" || specs[i].Form != form {
-					t.Errorf("specs[%d] = {Value:%q Form:%q}, want {Value:\"./real\" Form:%q}", i, specs[i].Value, specs[i].Form, form)
-				}
-			}
+			requireOneSpecifier(t, tc.path, tc.src, tc.form)
 		})
 	}
 }
@@ -275,7 +268,8 @@ func TestScanSpecifiersDeclaredName(t *testing.T) {
 // TestScanSpecifiersLineStart reads the token that starts a line as TypeScript 5.9.3 does. A "!"
 // there is a prefix one: the type of an as expression before it ends, and in a type the "{" after
 // it opens an object type. as and satisfies there are names, not operators, at which a type can
-// end; a "<" after the type of an as expression is an operator, not type arguments; and in or
+// end; a "<" there ends the type of an as expression, and compares where no type argument list
+// closes after it (y as const, then < b and a line whose "||" no type holds); and in or
 // instanceof after a name is an operator, whose "{" opens an object literal. Each import after it
 // is a call.
 func TestScanSpecifiersLineStart(t *testing.T) {
@@ -300,10 +294,12 @@ func TestScanSpecifiersLineStart(t *testing.T) {
 }
 
 // TestScanSpecifiersConditionalTypeArguments reads a "?" or ":" between a "<" and a ">" as
-// TypeScript 5.9.3 does: outside every bracket of a type argument list, only a conditional type's
-// comes, after its extends. So in a < b ? 1 : 2 > c and in { k: a < b, c: d > e } the "<" and ">"
-// compare and the "/" after ">" starts a regular expression, while f<A extends B ? C : D>(1)
-// holds type arguments, after whose call a "/" divides. Each import is a call.
+// TypeScript 5.9.3 does: outside every bracket of a type argument list, a ":" comes only in a
+// conditional type, after its extends and "?", and a "?" that is no type's only there too
+// (TestScanSpecifiersNullableTypeArguments holds the types). So in a < b ? 1 : 2 > c and in
+// { k: a < b, c: d > e } the "<" and ">" compare and the "/" after ">" starts a regular
+// expression, while f<A extends B ? C : D>(1) holds type arguments, after whose call a "/"
+// divides. Each import is a call.
 func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
 	rows := []struct {
 		name string
@@ -318,6 +314,38 @@ func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
 	}
 }
 
+// TestScanSpecifiersNullableTypeArguments reads a "?" type in a type argument list as TypeScript
+// 5.9.3 does: a "?" where a type starts is a type of its own (?string, or ? alone), and one on a
+// type's line before a ">", a "," or a conditional type's ":" is that type's (string?), also in a
+// nested list, after an array or a tuple, in a union, and in a conditional type's branches. Each
+// list holds type arguments, which end the expression at the line break, so the "/" that starts
+// the next line divides and the import after it is a string's text. Where a "?" is a ternary's
+// (a < b ? c : d > e), the list ends at it: the "<" and ">" compare, the "/" after ">" starts a
+// regular expression, and the import after it is a call.
+func TestScanSpecifiersNullableTypeArguments(t *testing.T) {
+	const probe = `/'/.test(s) ? import("./real") : 0 // '` + "\n"
+	rows := []struct {
+		name string
+		line string
+	}{
+		{"trailing", "const v = f<string?>"},
+		{"leading", "const v = f<?string>"},
+		{"alone", "const v = f<?>"},
+		{"nested_list", "const v = f<Map<string, number?>>"},
+		{"array", "const v = f<string[]?>"},
+		{"union", "const v = f<string | number?>"},
+		{"tuple", "const v = f<[string, number]?>"},
+		{"conditional_true_type", "const v = f<A extends B ? C? : D>"},
+		{"conditional_false_type", "const v = f<A extends B ? C : D?>"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) { requireNoSpecifier(t, "src/a.ts", tc.line+"\n"+probe) })
+	}
+	t.Run("ternary", func(t *testing.T) {
+		requireOneSpecifier(t, "src/a.ts", "const v = a < b ? c : d >\n"+probe, transform.FormImportCall)
+	})
+}
+
 // requireOneSpecifier scans src as the file path and requires one specifier in it: ./real, of
 // the form form.
 func requireOneSpecifier(t *testing.T, path, src string, form transform.SpecifierForm) {
@@ -328,5 +356,17 @@ func requireOneSpecifier(t *testing.T, path, src string, form transform.Specifie
 	}
 	if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != form {
 		t.Fatalf("got %+v, want one {Value:\"./real\" Form:%q}", specs, form)
+	}
+}
+
+// requireNoSpecifier scans src as the file path and requires no specifier in it.
+func requireNoSpecifier(t *testing.T, path, src string) {
+	t.Helper()
+	specs, err := transform.ScanSpecifiers(path, []byte(src))
+	if err != nil {
+		t.Fatalf("ScanSpecifiers(%s) error: %v", path, err)
+	}
+	if len(specs) != 0 {
+		t.Fatalf("got %+v, want no specifier", specs)
 	}
 }

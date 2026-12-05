@@ -853,6 +853,19 @@ func tsHazards() []tsRow {
 			`const r = x as N<string> / f(require("../shell/roving")) / 2;`,
 			`const q = x satisfies N<string> / f(require("../shell/roving")) / 2;`)),
 		moved("division_after_instantiation_expression", ".ts", tsLines(`const i = f<string> / g(require("../shell/roving")) / 2;`)),
+		// A "?" type in type arguments (string?, ?string or ? alone, also in a nested list, after
+		// an array or a tuple, and in a union) keeps them type arguments, which end the
+		// expression at the line break: the "/" that starts the next line divides, and the
+		// import after it is a string's text.
+		same("division_after_nullable_type_arguments", ".ts", tsLines(
+			`const a = f<string?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
+			`const b = f<?string>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
+			`const c = f<?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`)),
+		same("division_after_nested_nullable_type_arguments", ".ts", tsLines(
+			`const d = f<Map<string, number?>>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
+			`const e = f<string[]?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
+			`const g = f<string | number?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`,
+			`const h = f<[string, number]?>`, `/'/.test(s) ? import("../shell/roving") : 0 // '`)),
 		// The of of a for head goes before an expression; of as a name stays a name.
 		same("regex_after_for_of", ".ts", tsLines(`for (const m of /'/.exec("'") ?? []) {}`)),
 		moved("division_after_of_name", ".ts", tsLines(`let of = 2;`, `const h = of / f(require("../shell/roving")) / 2;`)),

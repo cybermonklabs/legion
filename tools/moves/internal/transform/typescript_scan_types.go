@@ -57,9 +57,10 @@ func (s *tsScanner) looksLikeGenericCallTypeArgs(afterLT int) bool {
 
 // skipTypeArguments reads a type argument list from afterLT, just past its "<", to the ">" that
 // closes it, and returns the token after that ">". ok is false where a token that no type
-// argument list holds comes first, where a "?" or ":" outside every bracket in the list is no
-// conditional type's (a < b ? c : d > e), at which TypeScript's list ends with no ">", and where
-// the ">" starts ">=", which TypeScript reads again as an operator.
+// argument list holds comes first, where a "?" outside every bracket in the list is neither a
+// type's (?, ?T, T?) nor a conditional type's, or a ":" there is no conditional type's
+// (a < b ? c : d > e), at which TypeScript's list ends with no ">", and where the ">" starts
+// ">=", which TypeScript reads again as an operator.
 func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 	tmp := tsScanner{tsState: tsState{pos: afterLT, inType: true, typeAngleDepth: 1}, src: s.src, trialDepth: 1}
 	angleDepth := 1
@@ -67,11 +68,16 @@ func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 	// The conditional types outside every bracket whose extends is read and "?" is not, and
 	// whose "?" is read and ":" is not.
 	condPending, condOpen := 0, 0
+	// Whether a type starts at the next token outside every bracket, and the two tokens read
+	// before tok.
+	typeStarts := true
+	var prev, prevPrev tsToken
 	for angleDepth > 0 {
 		tok, err := tmp.nextToken()
 		if err != nil || tok.kind == tokEOF {
 			return tsToken{}, false
 		}
+		postfix := false
 		switch tok.kind {
 		case tokLParen, tokLBracket, tokLBrace:
 			bracketDepth++
@@ -99,12 +105,17 @@ func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 				condPending++
 			}
 		case tokQuestion:
-			if bracketDepth == 0 {
-				if condPending == 0 {
+			// A "?" where a type starts is a type (? or ?T).
+			if bracketDepth == 0 && !typeStarts {
+				switch {
+				case tmp.isPostfixQuestion(tok):
+					postfix = true
+				case condPending > 0:
+					condPending--
+					condOpen++
+				default:
 					return tsToken{}, false
 				}
-				condPending--
-				condOpen++
 			}
 		case tokColon:
 			if bracketDepth == 0 {
@@ -121,6 +132,10 @@ func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 				}
 			}
 		}
+		if bracketDepth == 0 {
+			typeStarts = !postfix && s.typeStartsAfter(tok, prev, prevPrev, typeStarts)
+		}
+		prevPrev, prev = prev, tok
 	}
 	if tmp.pos < len(s.src) && s.src[tmp.pos] == '=' {
 		return tsToken{}, false
@@ -130,6 +145,67 @@ func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 		return tsToken{}, false
 	}
 	return next, true
+}
+
+// typeStartsAfter reports whether a type starts after tok, read outside every bracket of a type
+// argument list after prev and prevPrev, where starts says whether one started at tok: as
+// TypeScript 5.9.3's type parser reads them, one starts after the list's "<", a ",", "|", "&" or
+// "-", a "=>", "=" or "...", a conditional type's extends, "?" or ":", a prefix "!" or "?", a type
+// operator where a type starts (keyof, readonly, unique; after a "." each is a name), a type
+// predicate's is (this is T, asserts x is T, => x is T), and in a template literal type's
+// substitution. A "?" where a type starts is a type of its own (parseNonArrayType), not the
+// postfix one of the type before it (parsePostfixTypeOrHigher).
+func (s *tsScanner) typeStartsAfter(tok, prev, prevPrev tsToken, starts bool) bool {
+	switch tok.kind {
+	case tokLT, tokComma, tokColon, tokQuestion, tokArrow, tokEq, tokSpread, tokTemplateHead, tokTemplateMiddle:
+		return true
+	case tokBang:
+		return starts
+	case tokOtherPunct:
+		raw := string(s.src[tok.start:tok.end])
+		return raw == "|" || raw == "&" || raw == "-"
+	case tokIdent:
+		if prev.kind == tokDot || prev.kind == tokQuestionDot {
+			return false
+		}
+		switch string(s.src[tok.start:tok.end]) {
+		case "extends":
+			return true
+		case "keyof", "readonly", "unique":
+			return starts
+		case "is":
+			// asserts takes its name on its line, and is after it on any; this is and x is,
+			// where a function type's return type starts, take is on the name's line.
+			if prevPrev.isIdentText(s.src, "asserts") && prev.kind == tokIdent && !prev.newLine {
+				return true
+			}
+			return !tok.newLine && (prev.isIdentText(s.src, "this") || (prevPrev.kind == tokArrow && prev.kind == tokIdent))
+		}
+	}
+	return false
+}
+
+// isPostfixQuestion reports whether q, a "?" just read after a type outside every bracket of a
+// type argument list, is that type's postfix one (T?), with which TypeScript 5.9.3's list goes on
+// (parsePostfixTypeOrHigher): on the type's line, before a ">" or "," of the list, a conditional
+// type's ":" or extends, or the end of a template literal type's substitution, at none of which a
+// type starts. Before a token at which a type starts, the "?" is a conditional type's or ends the
+// list; before any other token, the list ends at that token.
+func (s *tsScanner) isPostfixQuestion(q tsToken) bool {
+	if q.newLine {
+		return false
+	}
+	st := s.save()
+	next, err := s.nextToken()
+	s.restore(st)
+	if err != nil {
+		return false
+	}
+	switch next.kind {
+	case tokGT, tokComma, tokColon, tokTemplateMiddle, tokTemplateTail:
+		return true
+	}
+	return next.isWord(s.src, "extends")
 }
 
 // canFollowTypeArguments reports whether next, the token after a type argument list, keeps the
