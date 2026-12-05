@@ -90,6 +90,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   test:
     if: inputs.job == 'test'
@@ -114,6 +115,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       # release-push.test.sh renders its fold-notes cases with the real changie; where changie is
@@ -722,6 +724,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       # The very command release.yaml's claude_envoy_build runs, so a pull request whose source

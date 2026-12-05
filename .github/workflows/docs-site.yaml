@@ -59,6 +59,7 @@ env:
   # check.
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -120,6 +121,7 @@ jobs:
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       - name: Typecheck the docs site
         run: bun run typecheck

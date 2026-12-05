@@ -53,6 +53,7 @@ permissions:
   contents: read
   actions: read
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # A calling job that declares no `permissions:` hands the called workflow the default
   # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
@@ -154,6 +155,7 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
       # The step of this name in .github/workflows/dispatch-browser.yaml's shard job, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first

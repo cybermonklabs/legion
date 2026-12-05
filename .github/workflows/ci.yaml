@@ -57,6 +57,7 @@ env:
       "private-names"
     ]
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # why: .github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries
   changes:
@@ -206,7 +207,7 @@ jobs:
         timeout-minutes: 3
         uses: ./.github/actions/setup-bun
       - name: Install dependencies
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: .github/scripts/install-frozen-bun.sh 90
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against

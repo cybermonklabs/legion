@@ -128,6 +128,7 @@ env:
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
   ref:
@@ -339,6 +340,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       - name: Set release version
@@ -472,6 +474,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       # The committed manifest declares no contract number: the pack writes the one of this tree
@@ -608,6 +611,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       - name: Set release version

@@ -45,6 +45,7 @@ on:
         type: string
         required: true
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   proof-sdk-offline:
     runs-on: ubuntu-24.04-arm
@@ -135,6 +136,7 @@ jobs:
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       # The same install again, over the cache and the node_modules the step above left: the
@@ -144,6 +146,7 @@ jobs:
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       # The verdict, read off the proxy's log: every refusal it wrote while the two installs

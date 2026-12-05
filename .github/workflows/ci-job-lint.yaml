@@ -42,6 +42,7 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# why: .github/ci-notes/step-limits.md#the-reading
 jobs:
   lint:
     runs-on: ubuntu-24.04-arm
@@ -212,6 +213,7 @@ jobs:
         uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
+        timeout-minutes: 4 # 2 × (90 + 5) + 10 = 200 s
         run: .github/scripts/install-frozen-bun.sh 90
 
       # A citation under .github is one token, a path and a name, never a line: a line number
