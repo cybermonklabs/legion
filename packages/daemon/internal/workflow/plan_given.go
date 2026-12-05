@@ -372,9 +372,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 }
 
 // mergeChangeRefusals adds refusals where a version changes whether a task merges by itself.
-// A step can end on the new line; a retro or merge that has started or is held cannot.
-// A done task cannot start a merge it never made. Tasks already refused for a block change
-// keep that reason alone.
+// A step can end on the new line; a retro or merge that runs, waits for its agent, or is held
+// cannot. A done task cannot start a merge it never made. Tasks already refused for a block
+// change keep that reason alone.
 func (e *Engine) mergeChangeRefusals(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, refused []plan.Refusal) ([]plan.Refusal, error) {
 	was, will := stored.Merging(), plan.Merging(fact.Plan.Tasks)
 	var prs []record.PullRequest
@@ -386,7 +386,7 @@ func (e *Engine) mergeChangeRefusals(ctx context.Context, tx pgx.Tx, fact intake
 		}
 		switch {
 		case task.State.RunningOrHeld() && task.Place.AfterSteps():
-			refused = append(refused, intake.MergeOfStartedActChanged(task.Task, task.Place.Kind, task.State == record.TaskHeld))
+			refused = append(refused, intake.MergeOfStartedActChanged(task.Task, task.Place.Kind))
 		case task.State == record.TaskDone && mergesByNewPlan:
 			if !readPRs {
 				var err error

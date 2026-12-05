@@ -924,7 +924,7 @@ The daemon refuses a step completion with `CHECK_LOOK_NOT_SERVED` in `done`, or 
 while the agent's claim serves a look. A refusal records nothing.
 A look's task ends when its look ends, and the daemon sends no task of a look that has ended.
 A child set back to `todo` keeps its open checks while it runs again.
-The earlier run's checks close as not run when its new merge opens a check or when the run leaves with no merge.
+The earlier run's checks close as not run when its new merge enters `verifying`, or when the run leaves with no merge.
 Checks of different merges in the same run stay open together; the close waits for each one.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but

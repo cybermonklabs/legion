@@ -3050,46 +3050,6 @@ commit;
 The earlier release decides again on the next read of each such head that finds it conflicting, and asks the implementer.
 An ask of the merger that has landed stays: the earlier release reads it as a landed merge forward, as it reads its own.
 
-#### Rollback order above outbox kinds
-
-Stop every project daemon that shares the database before undoing these migrations.
-Run the linked blocks in the order below, only for versions the database records and the target release does not include.
-Then continue with the older rollback blocks for the target release.
-
-1. [`20261204060000_production_check_of_each_merge`](rollbacks/20261204060000_production_check_of_each_merge.md)
-   restores one check per issue and removes the opening key from bound rows.
-   Save the list of issues with multiple checks and follow the linked instructions before the earlier release starts.
-
-2. [`20261204000500_stacked_merge_snapshots`](rollbacks/20261204000500_stacked_merge_snapshots.md)
-   removes the version row without restoring stacked merge snapshots.
-
-3. [`20261204000400_tree_run`](rollbacks/20261204000400_tree_run.md)
-   restores the functions that read the root's issue generation and rewrites queued pod rows to use it.
-   Run it before a rollback drops `issues.tree_generation`.
-
-4. [`20261204000300_delivery_branch`](rollbacks/20261204000300_delivery_branch.md)
-   removes `branch` from queued starts and drops the pending-delivery branch column.
-
-5. [`20261204000201_waited_starts`](rollbacks/20261204000201_waited_starts.md)
-   drops the saved start report, task, source phase and move-back mark.
-
-6. [`20261204000200_step_wait`](rollbacks/20261204000200_step_wait.md)
-   drops the step wait, its date and its reason.
-
-7. [`20261204000100_task_held`](rollbacks/20261204000100_task_held.md)
-   removes `planTask` from queued starts and drops the pending-delivery task and task hold fields.
-   It returns held tasks to `running` and restores the earlier task state check.
-
-8. [`20261203110224_claim_session_agent`](rollbacks/20261203110224_claim_session_agent.md)
-   removes `agent` from queued `supervise` rows and drops `claims.session_agent`, `claim_agent_from_steps` and the version row.
-   Earlier releases reject the `agent` key when they decode a queued start.
-
-9. [`20261203085337_phase_step_key`](rollbacks/20261203085337_phase_step_key.md)
-   keeps the highest entry for each role and restores the phases key `(issue, role)`.
-   Earlier releases need that key to write a phases row; with the newer key the write fails with SQLSTATE 42P10.
-
-On upgrade, the database applies these versions in the reverse order.
-
 #### Rolling back the release that removes the project merge holds
 
 This release removes the project merge holds (dispatch://INFRA-6534 R15).
@@ -3108,7 +3068,7 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
 1. Stop every daemon of the database, for every project.
 
-2. Run, in this order, each way back below that the store needs (see [Rollback order above outbox kinds](#rollback-order-above-outbox-kinds)):
+2. Run, in this order, each way back below that the store needs:
 
    - On a store that recorded `20261204060000_production_check_of_each_merge`, first run the way back of [Rolling back the release that keeps a production check for each merge](rollbacks/20261204060000_production_check_of_each_merge.md#rolling-back-the-release-that-keeps-a-production-check-for-each-merge) in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it.
      It restores one check per issue and removes the opening key from bound rows; save the list of issues with multiple checks and follow the linked instructions before the earlier release starts.

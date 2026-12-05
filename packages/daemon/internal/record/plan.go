@@ -542,7 +542,9 @@ func (t *PlanTask) Block() plan.Task {
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
-// the merge where the task merges (StoredPlan.Merging).
+// the merge where the task merges in the merge set its caller chooses: the plan in force
+// (StoredPlan.Merging), the set as it stood at a recorded merge (StoredPlan.TasksThatMerge), a
+// one-task list, or none for a step's end.
 func Line(steps []PlanStep, merges bool) []phase.Phase {
 	return plan.Line(NamedSteps(steps), merges)
 }

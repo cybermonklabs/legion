@@ -46,9 +46,11 @@ type Walk struct {
 	// Line is the phases the task walks: one for each step, then retro and merging where the task
 	// merges.
 	Line []phase.Phase
-	// Merges says whether the task's work merges by itself under the plan in force
-	// (record.StoredPlan.Merging). Its line then ends with Legion's retro and merge; otherwise
-	// it ends at the task's last step. It is true for a run with no plan rows.
+	// Merges says whether the task's work merges by itself in the merge set its caller chooses
+	// (walkOfTask): the plan in force (record.StoredPlan.Merging), the set as it stood at a recorded
+	// merge (mergeSlotsAsStood, record.StoredPlan.TasksThatMerge), a one-task list, or none for a
+	// step's end. Its line then ends with Legion's retro and merge; otherwise it ends at the task's
+	// last step. It is true for a run with no plan rows.
 	Merges bool
 	// State and Place are where the task stands (record.PlanTask); zero where the run has no
 	// plan rows, whose place is the issue's phase alone.
@@ -188,41 +190,35 @@ func (w Walk) endingRole(from phase.Phase) claim.Role {
 	return RoleFor(from)
 }
 
-// stepAt is the plan step whose agent does the work of place on w, as an issue's running steps read
-// it (pods.RunningColumn): for a step, that step, so the steps of one key are one agent; for the
-// retro, the task's last step of the type implementation, which runs it. A walk with no plan rows
-// holds none, and neither does the merge or a place the task does not hold.
-func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
-	if !w.Stored {
-		return record.PlanStep{}, false
-	}
-	switch place.Kind {
-	case record.PlaceStep:
-		if place.Position >= 1 && place.Position <= len(w.Steps) {
-			return w.Steps[place.Position-1], true
-		}
-	case record.PlaceRetro:
-		for i := len(w.Steps) - 1; i >= 0; i-- {
-			if w.Steps[i].Type == plan.TypeImplementation {
-				return w.Steps[i], true
-			}
-		}
-	}
-	return record.PlanStep{}, false
-}
-
-// waitAgentOf names the agent whose availability gates a planned act. A step or retro takes its
-// agent from stepAt; a step of the key owner and a run with no plan rows do not wait. Merges share
-// the merger, except a merge GitHub has already made starts without waiting (startStandingStep).
+// waitAgentOf names the agent whose availability gates a planned act (placeAgent). A run with no
+// plan rows does not wait. A merge GitHub has already made starts without waiting
+// (startStandingStep).
 func waitAgentOf(w *Walk, place record.TaskPlace) claim.Agent {
 	if !w.Stored {
 		return ""
 	}
-	if place.Kind == record.PlaceMerge {
+	return placeAgent(w.Steps, place)
+}
+
+// placeAgent names the agent that works place of a task whose plan steps are steps, as an issue's
+// running steps read it (pods.RunningColumn): for a step, that step's agent, so the steps of one
+// key are one agent; for the retro, the agent of the task's last step of the type implementation,
+// which runs it; for the merge, the merger, which every merge shares. A step of the key owner and
+// a place the task does not hold name none.
+func placeAgent(steps []record.PlanStep, place record.TaskPlace) claim.Agent {
+	switch place.Kind {
+	case record.PlaceStep:
+		if place.Position >= 1 && place.Position <= len(steps) {
+			return steps[place.Position-1].AgentName()
+		}
+	case record.PlaceRetro:
+		for i := len(steps) - 1; i >= 0; i-- {
+			if steps[i].Type == plan.TypeImplementation {
+				return steps[i].AgentName()
+			}
+		}
+	case record.PlaceMerge:
 		return record.PlaceAgent(record.PlanStep{}, false, phase.Merging)
-	}
-	if step, ok := w.stepAt(place); ok {
-		return step.AgentName()
 	}
 	return ""
 }

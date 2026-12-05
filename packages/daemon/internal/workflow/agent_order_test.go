@@ -113,8 +113,7 @@ func TestARetroWaitsWhileItsAgentRunsAStepOfAnotherTask(t *testing.T) {
 	assertActs(t, pool, root.Key, claim.RoleImplementer, "x step 1", "y step 1", "y retro 0", "x retro 0")
 }
 
-// Both tasks reach their merges, but b starts only when GitHub's merge of a ends
-// a's run. With no agent to wait for at a merge, b starts beside a.
+// Both tasks reach their merges, but b starts only when GitHub's merge of a ends a's run.
 func TestTwoMergesOfOneIssueAreOneAtATime(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

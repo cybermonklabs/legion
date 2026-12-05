@@ -79,7 +79,8 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 // that place derives, nil when it does. The phase and the task's row are read in one select, so
 // the two are the store's at one moment; want is the phase the move should have reached, which
 // holds the derivation (record.PhaseAt) to the line as well as to itself. An issue in verifying
-// stands over its merged task done at its merge, which derives done (writeIssueOn).
+// stands over its merged task done at its merge, which derives done (derivedStanding, which
+// WriteIssue holds each write to).
 func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, place record.TaskPlace, state record.TaskState, want phase.Phase) error {
 	t.Helper()
 	var got string

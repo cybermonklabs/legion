@@ -2516,8 +2516,8 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange), one that changes whether a task merges while its retro or merge
-// is started or held (MergeOfStartedActChanged), or one that leaves a done task to merge work it
+// its text (plan.RunningChange), one that changes whether a task merges while the task stands at
+// its retro or merge (MergeOfStartedActChanged), or one that leaves a done task to merge work it
 // did not merge (DoneTaskWouldMerge). The message holds every reason in order.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
@@ -2527,16 +2527,12 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
 }
 
-// MergeOfStartedActChanged refuses a change to whether a task merges while its retro or merge
-// has started or is held.
-func MergeOfStartedActChanged(task, act string, held bool) plan.Refusal {
-	stands := "has started"
-	if held {
-		stands = "is held"
-	}
+// MergeOfStartedActChanged refuses a change to whether a task merges while the task stands at its
+// act, its retro or merge, which runs, waits for its agent, or is held.
+func MergeOfStartedActChanged(task, act string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf(
-		"task %s stands at its %s, which %s, so this version cannot change whether its work merges. Keep each need on task %s as it is until it is done.",
-		task, act, stands, task)}
+		"task %s stands at its %s, which runs, waits for its agent, or is held, so this version cannot change whether its work merges. Keep each need on task %s as it is until it is done.",
+		task, act, task)}
 }
 
 // DoneTaskWouldMerge refuses the removal of the last need on a done task whose work did not merge.

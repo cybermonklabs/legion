@@ -591,20 +591,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		e.logUnheldPullRequest(ctx, *issue, pr.Branch, pr.Number)
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
-	// The issue's merge is the pull request of a task that merges (Walk.Merges: the task of a run
-	// with no plan rows, and each task of a plan whose work merges by itself, record.StoredPlan.Merging:
-	// one whose block says it merges and each top-level task no task needs), which the scope reads
-	// (pullRequestScope). This handler writes the issue's merge snapshot only for the merge of such
-	// a task, and takes only that merge (closeMerged): a merged pull request of a task whose work
-	// merges only through another task's is no merge of the issue, and the architect is told of it
-	// below as of a merge outside merging, since that task's line holds no merging. The store writes
-	// the snapshot too, and filters no row by its task's merge (record.PullRequest.merges, which
-	// record.Store.PullRequestsOf reads). record.Store.PutPullRequest saves the merge of the merged
-	// row it replaces on a branch with another number, whatever that row's task. The clear saves the
-	// merge of one merged row it deletes (record's clearPullRequests): clearedMerge prefers the row
-	// of the plan's one task that merges (record.StoredPlan.MergingTask), and takes a lone merged row
-	// of any task. Both save only the merge of a task that merges because plan.Supported refuses a
-	// plan of more than one task, so every merged row of an issue is the row of its one task.
+	// Only the merge of a task whose work merges by itself (Walk.Merges) is the issue's merge and
+	// writes its merge snapshot: a merged pull request of a task whose work merges only through
+	// another task's is no merge of the issue.
 	if s.walk.Merges {
 		if err := e.rememberMerge(ctx, tx, issue, pr); err != nil {
 			return intake.Result{}, err
@@ -1036,7 +1025,7 @@ func taskMergingAt(issue record.Issue, stored *record.StoredPlan, pr *record.Pul
 				return fmt.Sprintf("task %s stands at %s, not at its merge", task.Task, taskPlaceWords(stored, task))
 			case task.State != record.TaskRunning:
 				return fmt.Sprintf("task %s is %s at its merge", task.Task, task.State)
-			case task.StepWait == record.StepWaitAgent || record.StartHeldByChildren(issue, stored, task.Task, phase.Merging):
+			case task.StepWait == record.StepWaitAgent:
 				return fmt.Sprintf("task %s is waiting for its merger", task.Task)
 			case slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
 				return step.Task == task.Task && step.Phase == phase.Merging && issue.HoldsStep(step)
@@ -1066,14 +1055,13 @@ func taskPlaceWords(stored *record.StoredPlan, task record.PlanTask) string {
 }
 
 // leftMergingAt says why the workflow no longer works the merge of number at head, or ""
-// while it does. For a planned run, stands is the pull request's task's refusal; otherwise
-// the issue itself must stand in merging. A lingering tree's merger cannot receive a removal.
+// while it does. stands covers both kinds of run: for a planned run it is the pull request's
+// task's refusal (taskMergingAt), and for a run with no plan rows the issue's phase other than
+// merging. A lingering tree's merger cannot receive a removal.
 func leftMergingAt(issue record.Issue, stands string, lingers bool, pr *record.PullRequest, number int, head string) string {
 	switch {
 	case stands != "":
 		return stands
-	case pr != nil && pr.Task == "" && issue.Phase != phase.Merging:
-		return fmt.Sprintf("the issue stands in %s, not merging", issue.Phase)
 	case record.OutOfWorkflow(issue.Status):
 		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
 	case lingers:

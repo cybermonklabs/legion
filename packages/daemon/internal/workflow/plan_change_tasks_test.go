@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"context"
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -134,47 +131,6 @@ func TestAVersionThatAddsANeedOnAWaitingTaskIsTaken(t *testing.T) {
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 }
 
-// Adding a need on a task at its retro would remove that task's merge. The version is refused
-// while the retro starts or is held, and the refusal leaves the plan and its queued work intact.
-func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
-	t.Parallel()
-	blocks := []plan.Task{
-		keyed(t, "a", "", []string{"implementer:a"}),
-		keyed(t, "c", "", []string{"implementer:c"}, "a"),
-		keyed(t, "d", "", []string{"tester:d"}, "c"),
-	}
-	for _, tc := range []struct {
-		name string
-		held bool
-	}{{name: "c runs"}, {name: "c is held", held: true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Retro)
-			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: atRetro})
-			if tc.held {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().HoldTask(t.Context(), tx, root.Key, root.Generation, "c", "")
-				})
-			}
-			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
-			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
-			want := intake.PlanRefused([]plan.Refusal{intake.MergeOfStartedActChanged("c", "retro", tc.held)})
-			if !reflect.DeepEqual(result.Refusal, want) {
-				t.Fatalf("adding d, which needs c, = %+v, want %+v", result.Refusal, want)
-			}
-			if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
-				!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
-				t.Fatalf("the refused version left %+v (versions %v, %d outbox rows), want %+v (versions %v, %d outbox rows)",
-					after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
-			}
-		})
-	}
-}
-
 func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, state := range []record.TaskState{record.TaskRunning, record.TaskHeld} {
@@ -229,27 +185,5 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
 	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
 		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
-	}
-}
-
-func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Retro)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
-	result := applyFacts(t, pool, engine)("new-dependent", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "c", "Do c.", []string{"implementer:c"}),
-		keyed(t, "d", "", []string{"tester:d"}, "c")))
-	// d makes c a task that d needs, so c's work no longer merges by itself, and the version is
-	// refused for c's started retro alone (mergeChangeRefusals), as
-	// TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused shows for a plan of three tasks.
-	want := intake.PlanRefused([]plan.Refusal{intake.MergeOfStartedActChanged("c", "retro", false)})
-	if !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("the version returned %+v, want %+v", result.Refusal, want)
-	}
-	if _, ok := tasksOf(t, pool, engine, root.Key)["d"]; ok {
-		t.Fatal("refused plan added task d")
 	}
 }

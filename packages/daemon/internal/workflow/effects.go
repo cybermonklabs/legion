@@ -694,7 +694,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 // on that agent was a step of this task. It compares the latest start at each place the
 // agent works. Once another act starts on the agent, an earlier step gives no priority.
 func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScope, agent claim.Agent) (bool, error) {
-	if s.walk.Place.Kind != record.PlaceRetro || s.plan == nil {
+	if s.walk.Place.Kind != record.PlaceRetro {
 		return false, nil
 	}
 	runs, err := e.store.StepRuns(ctx, tx, []string{s.issue.Key})
@@ -711,9 +711,8 @@ func (e *Engine) retroFollowsItsStep(ctx context.Context, tx pgx.Tx, s *TaskScop
 		if !ok {
 			continue
 		}
-		w := Walk{Stored: true, Steps: steps}
 		place := record.TaskPlace{Kind: run.Place.Kind, Position: run.Place.Place}
-		if waitAgentOf(&w, place) == agent {
+		if placeAgent(steps, place) == agent {
 			newest, at = run.Place, run.StartedAt
 		}
 	}
@@ -877,7 +876,7 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // (withBaseMergeRun) and, for the reviewer, the round's sentences the queue adds (queuedRow). So a
 // held start keeps neither, and the return decorates it once.
 //
-// Where the start begins its worker's working copy is started's one rule, as for every start of a
+// Where the start begins its worker's working copy is one rule, startAtOf, as for every start of a
 // phase worker: the branch of a next change until the start there has run in the generation.
 //
 // s is the scope of the held task the retry releases. The phases rows are read once, for the
@@ -962,7 +961,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // measure would never reach the bound on the stop it most needs to see. It is set here, once,
 // rather than by each door, so no door can send an owed entry as news.
 //
-// Where the start begins its worker's working copy is started's one rule, which no door names:
+// Where the start begins its worker's working copy is one rule, startAtOf, which no door names:
 // the branch of a next change until the start there has run in the generation.
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow,
 	workers *stepWorkers, marks startMarks) error {
@@ -1185,7 +1184,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move, s.plan)
 }
 
-// startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
+// startAtOf is where a start of s's step begins its worker's working copy (startRequest): the
 // issue's branch, which the merge of the issue moved (nextChangeStartAt), for a start of an issue
 // on a next change whose start there has not run in its generation
 // (record.Issue.BranchStartedGeneration), and none otherwise. The branch is legion/<KEY>, the
@@ -1196,12 +1195,6 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // starts that branch from its needs' work (record.TaskBranch), in a working copy of its own, and
 // names none, so the start at the branch, the mark it raises and the head it fills
 // (record.Store.FillMergeHead) are the issue's working copy's alone.
-//
-// Each writer of the merge snapshot leaves out a merge into another issue's branch: rememberMerge,
-// which merged calls for the merge of a task that merges and closeMerged for the merge it takes;
-// record.Store.PutPullRequest, which saves the merge of the merged row a pull request of another
-// number replaces on its branch; and the clear of the issue's pull requests (record's
-// clearPullRequests), which saves the merge of one merged row it deletes (clearedMerge).
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
 	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
@@ -1217,8 +1210,8 @@ func startAtOf(s TaskScope) *record.StartAt {
 // and none for a run with none (the task pullRequestTask answers), which is what
 // Store.EnqueueStart matches a pending start by, and the generation its start serves
 // (record.Issue.GenerationOf), as every writer of a start reads it, and where its working copy
-// begins (startAtOf, started's rule), so the ready's resume, which goes through no door of
-// started, names the issue's branch on a next change as every other start does.
+// begins (startAtOf), so the ready's resume, which goes through no door of started, names the
+// issue's branch on a next change as every other start does.
 func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),

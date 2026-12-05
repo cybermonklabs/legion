@@ -16,23 +16,29 @@ import (
 
 // A later version changes whether task c merges in three ways: its own merges, a new need on it,
 // or the removal of the last task that needs it. Each row is one place c can stand, and each way is
-// taken or refused as follows: taken where c has not started or is stopped;
+// taken or refused as follows: taken where c has not started or is stopped, at a step, its retro or
+// its merge, where a change of its own merges ends its stop and starts it at its first step;
 // refused for its own merges once it runs or is done (RunningTaskChanged, TASK_DONE); refused for a
-// need while its retro or its merge has started or is held (MergeOfStartedActChanged); and refused
-// where c is done, its work did not merge, and no task would need it (DoneTaskWouldMerge). Whether
-// c's work merged is its pull request's fact, so c done at its merge with an open pull request, or
-// with none, did not merge. A refused version writes nothing.
+// need while c stands at its retro or its merge, which runs, waits for its agent, or is held
+// (MergeOfStartedActChanged); and refused where c is done, its work did not merge, and no task
+// would need it (DoneTaskWouldMerge). Whether c's work merged is its pull request's fact, so c done
+// at its merge with an open pull request, or with none, did not merge. A refused version writes
+// nothing.
 //
-// The faults it catches are a need taken on a task whose retro or merge started, and a merge read
-// from the task's place (its controls: mergeChangeRefusals taking a need at a started retro, under
-// which the retro rows fail; and WorkMerged read as done at the merge, under which the row of the
-// open pull request fails).
+// The faults it catches are a need taken on a task whose retro or merge started, a need refused on
+// a task stopped at its retro or merge, and a merge read from the task's place (its controls:
+// mergeChangeRefusals taking a need at a started retro, under which the retro rows fail;
+// mergeChangeRefusals refusing a stopped task at its retro or merge too, under which the stopped
+// rows at the retro and the merge fail; and WorkMerged read as done at the merge, under
+// which the row of the open pull request fails).
 func TestAVersionThatChangesWhetherATaskMergesFollowsItsState(t *testing.T) {
 	t.Parallel()
 	step := stepPlace(1)
 	var noPlace record.TaskPlace
 	const runningChange = "task c is running, so a later version can change only its text"
 	const unmerged = "task c is done and its work did not merge"
+	const atItsRetro = "task c stands at its retro, which runs, waits for its agent, or is held"
+	const atItsMerge = "task c stands at its merge, which runs, waits for its agent, or is held"
 	for _, at := range []struct {
 		name    string
 		state   record.TaskState
@@ -42,12 +48,14 @@ func TestAVersionThatChangesWhetherATaskMergesFollowsItsState(t *testing.T) {
 	}{
 		{"not started", record.TaskWaiting, noPlace, "", "", "", ""},
 		{"stopped", record.TaskStopped, step, "", "", "", ""},
+		{"stopped at retro", record.TaskStopped, atRetro, "", "", "", ""},
+		{"stopped at merge", record.TaskStopped, atMerge, "", "", "", ""},
 		{"step running", record.TaskRunning, step, "", runningChange, "", ""},
 		{"step held", record.TaskHeld, step, "", runningChange, "", ""},
-		{"retro started", record.TaskRunning, atRetro, "", runningChange, "task c stands at its retro, which has started", "task c stands at its retro, which has started"},
-		{"retro held", record.TaskHeld, atRetro, "", runningChange, "task c stands at its retro, which is held", "task c stands at its retro, which is held"},
-		{"merge started", record.TaskRunning, atMerge, "", runningChange, "task c stands at its merge, which has started", "task c stands at its merge, which has started"},
-		{"merge held", record.TaskHeld, atMerge, "", runningChange, "task c stands at its merge, which is held", "task c stands at its merge, which is held"},
+		{"retro started", record.TaskRunning, atRetro, "", runningChange, atItsRetro, atItsRetro},
+		{"retro held", record.TaskHeld, atRetro, "", runningChange, atItsRetro, atItsRetro},
+		{"merge started", record.TaskRunning, atMerge, "", runningChange, atItsMerge, atItsMerge},
+		{"merge held", record.TaskHeld, atMerge, "", runningChange, atItsMerge, atItsMerge},
 		{"done merged", record.TaskDone, atMerge, record.PullRequestMerged, "TASK_DONE", "", ""},
 		{"done unmerged at last step", record.TaskDone, step, "", "TASK_DONE", "", unmerged},
 		{"done at merge with open PR", record.TaskDone, atMerge, record.PullRequestOpen, "TASK_DONE", "", unmerged},
@@ -119,12 +127,12 @@ func TestAVersionThatChangesWhetherATaskMergesFollowsItsState(t *testing.T) {
 					if after.plan.Version.Version != 2 {
 						t.Fatalf("stored version = %d, want 2", after.plan.Version.Version)
 					}
-					want := at.state
+					want, place := at.state, at.place
 					if want == record.TaskStopped && change.name == "own merges" {
-						want = record.TaskRunning
+						want, place = record.TaskRunning, step
 					}
 					tasks := tasksIn(after.plan)
-					assertTask(t, tasks, "c", want, at.place)
+					assertTask(t, tasks, "c", want, place)
 					if merges := slices.Contains(after.plan.Merging(), "c"); merges != (change.name != "new need") {
 						t.Fatalf("task c merges under version 2: %t, after %s", merges, change.name)
 					}
