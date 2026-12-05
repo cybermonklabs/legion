@@ -1,25 +1,23 @@
-import { appendFileSync } from "node:fs";
-
-import type { InboxRowType } from "../web/src/features/inbox/list-row";
-import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, getInbox, requestApproval } from "./api";
-import { asSession, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
-import { type BrowserContext, expect, test } from "./test";
-import { asUser } from "./users";
+/**
+ * The server decides what each view lists: the asks, the decision blocks and the approval
+ * requests it indexes from the seeded writes, and the threads its Inbox read answers. It also
+ * decides the order in which its reads answer. A cold load paints as its reads answer, so a
+ * recording cannot answer a cold load's paints.
+ */
 
 /**
- * Cold loads of each Inbox view, each one recorded as the agent live view's cold-load probe
- * records a load. Each load records the page's elements and its reads. Every element of the page
- * that holds text of its own is marked for Element Timing as it is added, and each add, removal
- * and paint is kept with the element's tag, its parent's tag, its text length, a hash of its text,
- * the row it is drawn in and whether it is in the empty state. Each read the page sends under
- * `/api/` or `/auth/` is kept when it is sent and when it is answered, with the answer's status.
+ * Cold loads of each Inbox view. Each load records the page's elements and its reads. Every
+ * element of the page that holds text of its own is marked for Element Timing as it is added, and
+ * each add, removal and paint is kept with the element's tag, its parent's tag, its text length, a
+ * hash of its text, the row it is drawn in and whether it is in the empty state. Each read the
+ * page sends under `/api/` or `/auth/` is kept when it is sent and when it is answered, with the
+ * answer's status.
  *
  * A load fails on either of two rules. An element that has painted is removed while the page
  * draws another element of the same tag with the same text (`redrawsOf`). Or the page paints its
  * empty state and then a row (`emptyThenRow`). Every second load holds the Inbox's thread read
- * `HOLD_MS` before it lets it go. Nothing writes while the loads run, so no row's data changes
- * under them.
+ * `HOLD_MS` before it lets it go, and fails if no thread read reached the hold. Nothing writes
+ * while the loads run, so no row's data changes under them.
  *
  * It is the measurement of c-redraw-once, not a row of the browser lane: twenty loads of seven
  * views, eight seconds each, are about twenty minutes. So it runs only when
@@ -33,6 +31,15 @@ import { asUser } from "./users";
  * first row that paints, takes the row out and puts the clone in its place, and every load of
  * that run must fail.
  */
+import { appendFileSync } from "node:fs";
+
+import type { InboxRowType } from "../web/src/features/inbox/list-row";
+import { setLiveSessions } from "./agents";
+import { createAsk, createIssue, createProject, getInbox, requestApproval } from "./api";
+import { decisionBlock } from "./inbox-reading-pane";
+import { asSession, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { type BrowserContext, expect, test } from "./test";
+import { asUser } from "./users";
 
 const LOADS = Number(process.env.DISPATCH_E2E_COLD_LOADS ?? 0);
 const CLONE = process.env.DISPATCH_E2E_COLD_LOAD_CLONE === "1";
@@ -107,9 +114,9 @@ interface ElementTimingEntry {
 /** One redraw: the painted element that went, and the element of the same tag and text the page
  *  drew instead, or the same element put back (`moved`). */
 interface Redraw {
-  readonly old: Shown & { readonly rt: number };
+  readonly old: Paint;
   readonly removedAt: number;
-  readonly drawn: (Shown & { readonly rt: number }) | "moved";
+  readonly drawn: Paint | "moved";
 }
 
 /**
@@ -157,7 +164,7 @@ function recordColdLoad({ clone }: { clone: boolean }): void {
   const scan = (node: Node, kind: "add" | "remove"): void => {
     if (!(node instanceof Element)) return;
     for (const element of [node, ...node.querySelectorAll(`[elementtiming="${mark}"]`)]) {
-      if (element.getAttribute("elementtiming") !== mark) continue;
+      if (!element.matches(`[elementtiming="${mark}"]`)) continue;
       const shown =
         kind === "remove" ? (last.get(element) ?? describe(element)) : describe(element);
       last.set(element, shown);
@@ -166,13 +173,14 @@ function recordColdLoad({ clone }: { clone: boolean }): void {
       log.push({ at: Math.round(performance.now()), kind, ...shown });
     }
   };
+  const markOne = (element: Element): void => {
+    if (!element.hasAttribute("elementtiming") && holdsText(element)) {
+      element.setAttribute("elementtiming", mark);
+    }
+  };
   const markIn = (node: Node): void => {
     if (!(node instanceof Element)) return;
-    for (const element of [node, ...node.querySelectorAll("*")]) {
-      if (!element.hasAttribute("elementtiming") && holdsText(element)) {
-        element.setAttribute("elementtiming", mark);
-      }
-    }
+    for (const element of [node, ...node.querySelectorAll("*")]) markOne(element);
   };
   let cloned = false;
   /** The recorder's negative control: the first row that paints is taken out and a copy of it,
@@ -193,13 +201,7 @@ function recordColdLoad({ clone }: { clone: boolean }): void {
   new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       for (const node of mutation.removedNodes) scan(node, "remove");
-      if (
-        mutation.target instanceof Element &&
-        !mutation.target.hasAttribute("elementtiming") &&
-        holdsText(mutation.target)
-      ) {
-        mutation.target.setAttribute("elementtiming", mark);
-      }
+      if (mutation.target instanceof Element) markOne(mutation.target);
       for (const node of mutation.addedNodes) markIn(node);
       for (const node of mutation.addedNodes) scan(node, "add");
     }
@@ -252,16 +254,19 @@ function recordColdLoad({ clone }: { clone: boolean }): void {
   window.fetch = reading as typeof window.fetch;
 }
 
+/** The paints of one load whose element holds text: every paint record with a `len` above 0. */
+function paintsOf(records: readonly ColdLoadRecord[]): Paint[] {
+  return records.flatMap((record) => (record.kind === "paint" && record.len > 0 ? [record] : []));
+}
+
 /**
  * Each painted element of one load that was removed while the page drew an element of the same
  * tag with the same text: a later paint of another element, added after the first one painted, or
  * the same element put back after its removal.
  */
 function redrawsOf(records: readonly ColdLoadRecord[]): Redraw[] {
-  const paints = records.flatMap((record) =>
-    record.kind === "paint" && record.len > 0 ? [record] : []
-  );
-  const firstPaint = new Map<number, (typeof paints)[number]>();
+  const paints = paintsOf(records);
+  const firstPaint = new Map<number, Paint>();
   for (const paint of paints) if (!firstPaint.has(paint.n)) firstPaint.set(paint.n, paint);
   const adds = new Map<number, number[]>();
   for (const record of records) {
@@ -291,16 +296,18 @@ function redrawsOf(records: readonly ColdLoadRecord[]): Redraw[] {
 }
 
 /**
- * The first paint of the Inbox's empty state in one load when the page paints a row after it:
- * the page said that nothing needs the reader, and then listed something that does.
+ * The first paint of the Inbox's empty state in one load, and the first row the page paints after
+ * it, when it paints one: the page said that nothing needs the reader, and then listed something
+ * that does.
  */
-function emptyThenRow(records: readonly ColdLoadRecord[]): Paint | undefined {
-  const paints = records.flatMap((record) =>
-    record.kind === "paint" && record.len > 0 ? [record] : []
-  );
+function emptyThenRow(
+  records: readonly ColdLoadRecord[]
+): { empty: Paint; row: Paint } | undefined {
+  const paints = paintsOf(records);
   const empty = paints.find((paint) => paint.empty);
   if (empty === undefined) return undefined;
-  return paints.some((paint) => paint.row !== null && paint.rt > empty.rt) ? empty : undefined;
+  const row = paints.find((paint) => paint.row !== null && paint.rt > empty.rt);
+  return row === undefined ? undefined : { empty, row };
 }
 
 /** One word for each seeded row of a type, ten of them: the server refuses an issue whose title
@@ -328,15 +335,12 @@ async function seedEveryType(): Promise<void> {
     const issue = await createIssue({ project: "CORE", title: `${word} lease rule` });
     await createAsk(issue.key, { question: `Which ${word} lease rule holds?` }, asSession());
   }
-  const decisions = WORDS.flatMap((word) => [
-    `:::ask{#order-${word.toLowerCase()} urgency="med" multiple="false" state="open"}`,
-    `Which ${word} service moves first?`,
-    "",
-    "- Ledger first",
-    "- Mirror first",
-    ":::",
-    "",
-  ]);
+  const decisions = WORDS.flatMap((word) =>
+    decisionBlock(`order-${word.toLowerCase()}`, `Which ${word} service moves first?`, [
+      "Ledger first",
+      "Mirror first",
+    ])
+  );
   await createIssue({
     project: "CORE",
     spec: ["# Rollout order", "", ...decisions].join("\n"),
@@ -379,21 +383,26 @@ async function seedEveryType(): Promise<void> {
 }
 
 /** One cold load: a new context with the HTTP cache off, recorded for `RECORD_MS`. A held load
- *  (`hold`) holds each of the Inbox's thread reads `HOLD_MS` before it lets it go. */
+ *  (`hold`) holds each of the Inbox's thread reads `HOLD_MS` before it lets it go, and `held`
+ *  counts the thread reads it held. */
 async function coldLoad(
   context: BrowserContext,
   path: string,
   hold: boolean
-): Promise<{ landed: URL; records: ColdLoadRecord[] }> {
+): Promise<{ held: number; landed: URL; records: ColdLoadRecord[] }> {
   await context.addInitScript(recordColdLoad, { clone: CLONE });
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
   await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+  let held = 0;
   if (hold) {
     // The Inbox's own thread read (`inboxThreadsQuery`).
     await page.route(
       (url) => url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox",
       async (route) => {
+        held += 1;
+        // The hold is the measured condition: the thread read answers `HOLD_MS` late, after the
+        // asks read, as a slow server answers it.
         await page.waitForTimeout(HOLD_MS);
         await route.continue();
       }
@@ -401,19 +410,23 @@ async function coldLoad(
   }
   const started = Date.now();
   await page.goto(path, { waitUntil: "commit" });
+  // The recording window is the measurement: every add, removal, paint and read in the
+  // `RECORD_MS` after the navigation starts is kept.
   await page.waitForTimeout(Math.max(0, RECORD_MS - (Date.now() - started)));
   const records = await page.evaluate(() => window.__inboxColdLoad ?? []);
   // A thread read still held as the load ends is let go with its page.
   await page.unrouteAll({ behavior: "ignoreErrors" });
-  return { landed: new URL(page.url()), records };
+  return { held, landed: new URL(page.url()), records };
 }
+
+// A run that names no count skips the rows here, before any fixture of theirs runs.
+test.skip(LOADS < 1, "Set DISPATCH_E2E_COLD_LOADS to the number of cold loads of each view");
 
 for (const view of VIEWS) {
   // SLOW(>=2s): the seed of fifty rows, then twenty cold loads of eight seconds each.
   test(`a cold load of ${view.path} draws each painted element once`, async ({
     browser,
   }, testInfo) => {
-    test.skip(LOADS < 1, "Set DISPATCH_E2E_COLD_LOADS to the number of cold loads of each view");
     test.skip(testInfo.project.name !== "chromium", "Element Timing is Chromium's alone");
     test.setTimeout(120_000 + LOADS * (RECORD_MS + 5_000));
     await seedEveryType();
@@ -423,15 +436,21 @@ for (const view of VIEWS) {
       const context = await asUser(browser, "alice", { viewport: VIEWPORT });
       try {
         const hold = load % 2 === 0;
-        const { landed, records } = await coldLoad(context, view.path, hold);
+        const { held, landed, records } = await coldLoad(context, view.path, hold);
         const address = `${landed.pathname}${landed.search}`;
-        const painted = records.flatMap((record) =>
-          record.kind === "paint" && record.len > 0 && record.row !== null ? [record] : []
-        );
+        const painted = paintsOf(records).filter((paint) => paint.row !== null);
         const types = [...new Set(painted.map((record) => record.type))];
         const redraws = redrawsOf(records);
         const emptyFirst = emptyThenRow(records);
-        const line = { address, emptyThenRow: emptyFirst ?? null, hold, load, records, redraws };
+        const line = {
+          address,
+          emptyThenRow: emptyFirst?.empty ?? null,
+          held,
+          hold,
+          load,
+          records,
+          redraws,
+        };
         appendFileSync(file, `${JSON.stringify(line)}\n`);
         // The page applies the filter its address names, and paints a row of that type and of
         // no other. It writes the selected row into the address too (`?item=`), so only the path
@@ -439,6 +458,7 @@ for (const view of VIEWS) {
         if (landed.pathname !== "/" || landed.searchParams.get("type") !== (view.type ?? null)) {
           failures.push(`load ${load}: landed on ${address}`);
         }
+        if (hold && held === 0) failures.push(`load ${load}: held no thread read`);
         if (painted.length === 0) failures.push(`load ${load}: painted no row`);
         if (view.type !== undefined && types.some((type) => type !== view.type)) {
           failures.push(`load ${load}: painted rows of ${types.join(", ")}`);
@@ -447,9 +467,9 @@ for (const view of VIEWS) {
           failures.push(`load ${load}: ${redraws.length} redrawn, ${JSON.stringify(redraws[0])}`);
         }
         if (emptyFirst !== undefined) {
-          const row = painted.find((paint) => paint.rt > emptyFirst.rt);
+          const { empty, row } = emptyFirst;
           failures.push(
-            `load ${load}: painted the empty state at ${emptyFirst.rt} and then a row at ${row?.rt}`
+            `load ${load}: painted the empty state at ${empty.rt} and then a row at ${row.rt}`
           );
         }
       } finally {
