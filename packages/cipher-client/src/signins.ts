@@ -132,13 +132,14 @@ export interface SignInFlow {
  * {@link SIGNIN_DIR_VAR} where it names one, else `$XDG_STATE_HOME/agent-secrets/signins`, else
  * `$HOME/.local/state/agent-secrets/signins`.
  *
- * `XDG_STATE_HOME` is read before `HOME`. A Legion tmux pane inherits both from the operator, so
- * this directory is the operator's own there, and what keeps such a pane off those sign-ins is
- * the trade the runtime turns off on every pane ({@link PERSON_TRADE_VAR} = `off`:
- * `runtime.PersonTradeVariable`, `packages/daemon/internal/runtime/paneenv.go`, which
- * `packages/daemon/internal/runtime/tmux/spawn.go` sets on every pane). The
- * values are taken as they are set, untrimmed, so both clients name one directory for one
- * environment.
+ * `XDG_STATE_HOME` is read before `HOME`. A Legion tmux pane with no pane user inherits both from
+ * the operator, so this directory is the operator's own there, and what keeps such a pane off
+ * those sign-ins is the trade the runtime turns off on every pane ({@link PERSON_TRADE_VAR} =
+ * `off`: `runtime.PersonTradeVariable`, `packages/daemon/internal/runtime/paneenv.go`, which
+ * `packages/daemon/internal/runtime/tmux/spawn.go` sets on every pane). Under a pane user
+ * (`runtime.tmux.pane_user`), a pane's `HOME` is that user's and no `XDG_*` reaches it, and the
+ * trade is off there all the same. The values are taken as they are set, untrimmed, so both
+ * clients name one directory for one environment.
  */
 export function signInDirectory(env: Environment): string {
   const named = env[SIGNIN_DIR_VAR] ?? "";

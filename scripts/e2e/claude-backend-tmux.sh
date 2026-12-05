@@ -95,12 +95,13 @@
 # teardown stops each of them (stop_rig_services). A host with neither docker nor legion-testpg is
 # refused. Where claude is not on PATH, the run installs the Claude Code /opt/legion/claude-code
 # pins, with `npm ci` from that directory's lockfile into its own work directory, as an issue pod's
-# own Claude launch installs it, and runs that binary (resolve_claude_code). Where mise pins no gh,
-# jj, tmux or bun, as in such a pod, the daemon's PATH starts with the first of each on PATH that
-# is the program itself, past the pod's wrapper scripts (lib/rig.sh, real_bin_path). With
-# LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
-# installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
-# of .omp-pin (resolve_omp).
+# own Claude launch installs it, and runs that binary (resolve_claude_code). The daemon's PATH
+# starts with its launcher directory (lib/rig.sh, legion_path), and the real gh, jj, tmux and bun
+# stand right behind it (real_bin_path): each the one mise names, or, where mise pins no version of
+# it, as in such a pod, the first on PATH that is the program itself, past the pod's wrapper
+# scripts. With LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and
+# both plugin installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run
+# installs no build of .omp-pin (resolve_omp).
 # Run inside a Legion role's process, as in an issue pod (LEGION_ROLE is set), the script first drops
 # that role's own environment, which every process the run starts would inherit: its Oh My Pi
 # session and profile, among them the deployment's live session store and the role's own agent

@@ -90,12 +90,13 @@ const SessionExclusiveValue = "1"
 // PersonTradeVariable holds a process Legion starts off the person sign-in an operator made on
 // this machine: the TypeScript broker client reads it (PERSON_TRADE_VAR,
 // packages/cipher-client/src/signins.ts) and under PersonTradeOff trades this machine's own
-// identity even where a sign-in record is there to be found. A pane of the tmux runtime and the
-// controller `legion controller start` runs each keep the operator's HOME and XDG_STATE_HOME,
-// where that record lives, so without it each would act in Dispatch as the person who signed
-// in: the controller would write Dispatch and speak on Envoy in its operator's name. Both set
-// it, which is why the name and its value are here and not in either of them (tmux's panePairs,
-// cmd/legion's controllerEnvironment).
+// identity even where a sign-in record is there to be found. A pane of the tmux runtime with no
+// pane user, and the controller `legion controller start` runs, each keep the operator's HOME and
+// XDG_STATE_HOME, where that record lives, so without it each would act in Dispatch as the person
+// who signed in: the controller would write Dispatch and speak on Envoy in its operator's name.
+// Under a pane user a pane has that user's HOME and no XDG_* (tmux.PaneUserEnvironment), and the
+// runtime sets it there all the same. Both set it, which is why the name and its value are here
+// and not in either of them (tmux's panePairs, cmd/legion's controllerEnvironment).
 //
 // agent-secrets neither reads the variable nor strips it (its name lies outside the
 // AGENT_SECRETS_ prefix that the exec form drops from its child: sessionIdentityVars and

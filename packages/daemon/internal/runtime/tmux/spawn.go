@@ -337,8 +337,8 @@ func (r *Runtime) paneStateDir() string {
 // overlays of each arm this pane's unit was drawn into, in the order the project's file declares
 // the experiments, and nothing of Legion's own, which names no
 // settings overlay at all — empty where none of the three names one), PERSON_SIGNIN_TRADE=off,
-// which holds the pane off the person sign-in of the operator whose HOME it
-// inherits (runtime.PersonTradeVariable), PUBLIC_LEAK_CHECK where the daemon
+// which holds the pane off the person sign-in of the operator, whose HOME a pane with no pane
+// user inherits (runtime.PersonTradeVariable), PUBLIC_LEAK_CHECK where the daemon
 // resolved a shared public leak check on its own machine (LeakCheck) and nothing where it
 // resolved none, the deployment's manifest digest where it names one (LeakCheckManifestSHA256), the operator's
 // pane variables sorted, less the composed one (composed) and less PATH, then

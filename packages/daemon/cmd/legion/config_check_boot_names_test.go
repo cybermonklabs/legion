@@ -154,13 +154,16 @@ const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a cred
 var paneEnvTheOperatorMaySet = []string{runtime.SpendAttributesVariable, leakguard.CheckVar}
 
 // listedNameRows is one row per name of each finite list the boot refuses, in `provider_keys` and
-// in `pane_env` where the boot refuses it there: every variable the tmux runtime gives a pane a
-// value of its own (tmux.VariablesTheRuntimeSets and the gh names it empties,
-// tmux.EmptiedGHVariables — the runtime's own, the controller's, the composed one and the
-// git identity each launch sets among them), and every name runtime.PaneVariableRefusal refuses
-// by list: the names that place the session a resume reads, the Claude Code names, the one that
-// holds a resumed Oh My Pi to its session, the table of the issue's role identities, and each
-// launch secret's pointer. A name is given its rows once, by the first list that holds it.
+// in `pane_env` where the boot refuses it there: the names the tmux runtime gives a pane a value
+// of its own from its own sets (tmux.VariablesTheRuntimeSets: the runtime's own, the
+// controller's, the composed one, the git identity each launch sets, the shared leak check, the
+// Claude Code names and the one that holds a resumed Oh My Pi to its session), the gh names it
+// sets to the empty value (tmux.EmptiedGHVariables), and every name runtime.PaneVariableRefusal
+// refuses by list: the names that place the session a resume reads, the Claude Code names, the
+// one that holds a resumed Oh My Pi to its session, the table of the issue's role identities, and
+// each launch secret's pointer. None of these lists holds PATH, which a launch composes, or the
+// HOME, USER and LOGNAME the runtime sets under a pane user. A name is given its rows once, by the
+// first list that holds it.
 func listedNameRows() []bootNameRow {
 	pointers := make([]string, 0, len(runtime.LaunchSecrets))
 	for _, secret := range runtime.LaunchSecrets {
