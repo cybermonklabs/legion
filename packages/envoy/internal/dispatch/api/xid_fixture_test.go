@@ -82,11 +82,11 @@ type xidFixture struct {
 // milliseconds' it runs, and loads the spec's room as it settles, which the requests after it meet
 // resident; each caller of such a fixture waits for it before it measures (newBlockAskFixture's
 // awaitSettledDocuments, runXidSteps with settled). The clone's server has made no write, so once
-// its own boot's work has ended (awaitQuietDatabase), the fixture arms the spec's settlement on it
-// as that last write armed it on the seed's server (docs.Service.ScheduleSettlement), and the
-// measured request meets the spec as it would on the server that seeded it. Where twenty
-// milliseconds' settlements ran, the template holds the spec settled, so the one armed here
-// writes nothing.
+// its own boot's work has ended (awaitQuietDatabase), the fixture arms the settlement of the room
+// the spec is edited in (xidSeed.room) on it as that last write armed it on the seed's server
+// (docs.Service.ScheduleSettlement), and the measured request meets the spec as it would on the
+// server that seeded it. Where twenty milliseconds' settlements ran, the template holds the spec
+// settled, so the one armed here writes nothing.
 //
 // The log line says how long this test took to get its fixture - the clone (and the templates,
 // for the first test of a key), the server and that wait - and from which template; the test
@@ -115,7 +115,7 @@ func newXidFixture(t *testing.T, options testServerOptions, spec string) *xidFix
 	options.tracer = fixture.tracer
 	fixture.handler, fixture.database, fixture.deps = newTestServer(t, options)
 	awaitQuietDatabase(t, fixture.database, false)
-	fixture.deps.Docs.(*docs.Service).ScheduleSettlement(fixture.specID)
+	fixture.deps.Docs.(*docs.Service).ScheduleSettlement(seed.room)
 	t.Logf("xid fixture: spec of %d bytes, %d requirement cells, %d open anchored comments and %d open anchored asks, seeded in %s from template %q",
 		len(spec), len(fixture.quotes), len(fixture.comments), len(fixture.asks), time.Since(started).Round(time.Millisecond), key)
 	return fixture
@@ -136,11 +136,17 @@ func xidFixtureKey(spec string, seeding testServerOptions) string {
 }
 
 // xidSeed is what a template's seed wrote that the steps on a fixture address: the issue, its
-// spec, the anchored comments and asks on it, and spare cells none of them quotes.
+// spec, the room the spec is edited in, the anchored comments and asks on it, and spare cells none
+// of them quotes. The room is the issue's (documentRoomOf): an issue created while no live process
+// is registered, as on every server of this package, is born converted (fleetServesIssueRoom), so
+// each write of the spec arms the room's settlement (docs.Service's publishLiveWrite) and records
+// it as owed under the room's id (doc_settlements_pending). docs.Service's Evict and
+// ScheduleSettlement take the name of a room, not of a document, so the fixture hands them this
+// one: the spec's own id names no room, and Evict handed it stops nothing the writes armed.
 type xidSeed struct {
-	issueKey, specID string
-	comments, asks   []string
-	spare            []string
+	issueKey, specID, room string
+	comments, asks         []string
+	spare                  []string
 }
 
 // xidSeeds is the seed of each template newXidFixture clones, by the template's key
@@ -174,8 +180,8 @@ func xidSeedOf(t *testing.T, key string) xidSeed {
 // server that seeded the fixture for its own test. The server stops before seedXidTemplate returns,
 // so no session of its holds the template once Fill has returned (newStoppableTestServer). Its
 // document service's Shutdown settles each document it holds that owes a settlement, so the seed
-// first lets go of the spec's room (docs.Service.Evict), which stops the armed settlement, and
-// fails where the stop changed what the template owes.
+// first lets go of the room the spec is edited in (xidSeed.room, docs.Service.Evict), which stops
+// the armed settlement, and fails where the stop changed what the template owes.
 func seedXidTemplate(t *testing.T, key string, database *store.Store, seeding testServerOptions, spec string, quotes []string) {
 	t.Helper()
 	started := time.Now()
@@ -184,6 +190,7 @@ func seedXidTemplate(t *testing.T, key string, database *store.Store, seeding te
 	defer stop()
 	issue := createInteractionIssue(t, handler, xidProject, "Large spec under review", spec)
 	seed := xidSeed{issueKey: issue.Key, specID: issue.PrimaryArtifactID}
+	seed.room, _ = documentRoomOf(t, database.Pool, seed.specID)
 
 	anchors := xidAnchoredComments + xidAnchoredAsks
 	step := len(quotes) / (anchors + 4)
@@ -220,8 +227,8 @@ func seedXidTemplate(t *testing.T, key string, database *store.Store, seeding te
 	}
 	awaitQuietDatabase(t, database, seeding.settle < xidFixtureSettlesNothing)
 	owed := xidSettlementsOwed(t, database)
-	if err := deps.Docs.(*docs.Service).Evict(testwait.Context(t), seed.specID); err != nil {
-		t.Fatalf("XID RIG PROBLEM (not a finding about the code): let go of the seeded spec's room before the seed's server stops: %v", err)
+	if err := deps.Docs.(*docs.Service).Evict(testwait.Context(t), seed.room); err != nil {
+		t.Fatalf("XID RIG PROBLEM (not a finding about the code): let go of the room the seeded spec is edited in before the seed's server stops: %v", err)
 	}
 	stop()
 	if left := xidSettlementsOwed(t, database); left != owed {
