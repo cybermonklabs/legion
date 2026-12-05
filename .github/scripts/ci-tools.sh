@@ -594,31 +594,35 @@ ci_tools__tempfile() {
 #   * Any other 5xx (501, 505, ...), which curl does not repeat once it has the whole answer, is
 #     tried again here with waits of 5, 10, 20, 40 s while the same 120-s window lasts.
 #   * Any other status (4xx other than 408/429, or a 5xx/408/429 once the window is spent) removes
-#     what curl wrote and returns 22, curl's own status for an HTTP error, so every caller keeps
-#     its handling.
+#     what curl wrote, prints the line curl's `--fail` prints for that status, as in
+#     `curl: (22) The requested URL returned error: 404`, and returns 22, curl's own status for an
+#     HTTP error, so every caller keeps its handling.
 #   * Exit 23 (local write error) or any other non-zero exit of curl returns that status as it is.
 #
-# `--max-time` bounds one attempt, and `--retry-max-time 120` bounds when a new attempt may start:
-# an attempt already running when the 2 minutes are up still finishes under `--max-time`, and curl
-# starts no attempt after it. Self-contained so `export -f ci_tools_curl` needs no second helper.
+# `--max-time` bounds one attempt, and `--retry-max-time` bounds when curl may still decide on a
+# new attempt, not when that attempt ends: against a source that refused at once, curl 8.14.1
+# started its last attempt at about 127 s (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`),
+# and that attempt runs to its `--max-time`. Self-contained so `export -f ci_tools_curl` needs no
+# second helper.
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
-  local held=${_ci_tools_held:-} body_in=''
+  local held=${ci_tools__held:-} body_in=''
   if [ -n "$held" ]; then
     IFS= read -r -d '' body_in || true
   fi
-  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 left=120 wait before
+  local window=120 waits=(5 10 20 40) retry=0 elapsed=0 wait before
   local answer status code
   while :; do
     before=$SECONDS
     status=0
     if [ -n "$held" ]; then
-      answer=$(curl -q -sS --retry 7 --retry-all-errors --retry-max-time "$left" --max-time "$max_time" \
-        -w '%{http_code} %{redirect_url}' -o "$file" "$@" "$url" <<<"$body_in") || status=$?
+      answer=$(curl -q -sS --retry 7 --retry-all-errors --retry-max-time "$((window - elapsed))" \
+        --max-time "$max_time" -w '%{http_code} %{redirect_url}' -o "$file" "$@" "$url" <<<"$body_in") ||
+        status=$?
     else
-      answer=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$left" --max-time "$max_time" \
-        -w '%{http_code}' -o "$file" "$@" "$url") || status=$?
+      answer=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$((window - elapsed))" \
+        --max-time "$max_time" -w '%{http_code}' -o "$file" "$@" "$url") || status=$?
     fi
     elapsed=$((elapsed + SECONDS - before))
     if [ "$status" -ne 0 ]; then
@@ -637,29 +641,22 @@ ci_tools_curl() {
           printf '%s' "$answer"
           return 0
         fi
-        rm -f -- "$file"
-        return 22
         ;;
-      408 | 429 | 500 | 502 | 503 | 504)
-        rm -f -- "$file"
-        return 22
-        ;;
+      408 | 429 | 500 | 502 | 503 | 504) ;;
       5??)
-        rm -f -- "$file"
         wait=${waits[retry]:-${waits[-1]}}
         retry=$((retry + 1))
-        if [ $((elapsed + wait)) -ge "$window" ]; then
-          return 22
+        if [ $((elapsed + wait)) -lt "$window" ]; then
+          rm -f -- "$file"
+          sleep "$wait"
+          elapsed=$((elapsed + wait))
+          continue
         fi
-        sleep "$wait"
-        elapsed=$((elapsed + wait))
-        left=$((window - elapsed))
-        ;;
-      *)
-        rm -f -- "$file"
-        return 22
         ;;
     esac
+    rm -f -- "$file"
+    printf 'curl: (22) The requested URL returned error: %s\n' "$code" >&2
+    return 22
   done
 }
 
@@ -684,7 +681,7 @@ ci_tools_curl() {
 # way to read none: a .curlrc that names `location` or `location-trusted` would make this call
 # follow the redirect, and location-trusted would send it the credential.
 ci_tools__curl_held() {
-  local _ci_tools_held=1
+  local ci_tools__held=1
   ci_tools_curl "$@"
 }
 

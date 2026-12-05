@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Tests for CI setup fetch paths (R1):
+# Tests for CI setup fetch paths:
 #   - install-omp.sh (500 for 60 s with real curl, 404 one request, wrong digest one download)
 #   - install-pgdg-key.sh (500 for 60 s with real curl, 404 one request, wrong digest one request
 #     and sudo install never runs)
 #   - the three push steps' own `run:` text (`.github/workflows/image-candidate.yaml#listener`,
-#     `.github/workflows/release-envoy-listener.yaml#docker_push` and its `merge_window_push`)
-#     with captured skopeo stderr
-#   - the two index steps' own `run:` text (`.github/workflows/release-envoy-listener.yaml#image_index`
-#     and its `merge_window_index`) with captured buildx stderr
+#     `.github/workflows/release-envoy-listener.yaml#docker_push` and its `merge_window_push`),
+#     the two index steps' (`.github/workflows/release-envoy-listener.yaml#image_index` and its
+#     `merge_window_index`) and the record step of `.github/workflows/browser-image.yaml#build`,
+#     with captured skopeo, buildx and crane stderr: each read that follows the step's own write
+#     reads again on manifest unknown (2 reads after one, and six when it never ends, the last
+#     115 stand-in seconds after the first) and makes 1 read on a denial
 #   - pull-test-images.sh (an EOF pulled again, a 60-s outage outlasted, a fault that never ends
 #     stopped within 120 s, manifest unknown, a denial and a digest mismatch one pull) with
 #     captured Docker stderr, under a stand-in docker and clock
@@ -189,32 +191,42 @@ check "fails on digest mismatch" "$(is "$rc" 1)"
 check "makes exactly one request" "$(is "$(grep -c "$PGDG_REL_PATH" "$d/srv/log" || true)" 1)"
 check "runs no sudo install" "$(is "$(cat "$d/sudo.log")" '')"
 
-# Helpers for running workflow steps' own `run:` text under a stand-in clock + stand-in skopeo/docker.
-step_run_text() {
-  python3 - "$1" "$2" "$3" <<'PY'
-import sys, yaml
-wf_path, job_id, step_name = sys.argv[1:4]
-doc = yaml.safe_load(open(wf_path, encoding="utf-8"))
-for step in doc["jobs"][job_id]["steps"]:
-    if step.get("name") == step_name:
-        print(step["run"])
+# step_field <workflow> <job> <step id or name> <field>: that field of a step of the workflow, with
+# dispatch-browser, a calling job's id, for ${{ inputs.job }}.
+step_field() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+import yaml
+
+wf, job, which, field = sys.argv[1:5]
+for step in yaml.safe_load(open(wf, encoding="utf-8"))["jobs"][job]["steps"]:
+    if which in (step.get("id"), step.get("name")):
+        print(str(step.get(field, "")).replace("${{ inputs.job }}", "dispatch-browser"))
         sys.exit(0)
-sys.exit(f"step {step_name!r} not found in {wf_path}#{job_id}")
+sys.exit(f"no step {which!r} in {wf}#{job}")
 PY
 }
 
-candidate_run=$(step_run_text "$repo_root/.github/workflows/image-candidate.yaml" listener "Push the candidate")
-listener_push_run=$(step_run_text "$repo_root/.github/workflows/release-envoy-listener.yaml" docker_push "Push the archive by its digest")
-merge_push_run=$(step_run_text "$repo_root/.github/workflows/release-envoy-listener.yaml" merge_window_push "Push the archive by its digest")
-index_run=$(step_run_text "$repo_root/.github/workflows/release-envoy-listener.yaml" image_index "Create the image index")
-merge_index_run=$(step_run_text "$repo_root/.github/workflows/release-envoy-listener.yaml" merge_window_index "Create the image index")
+workflows="$repo_root/.github/workflows"
+candidate_run=$(step_field "$workflows/image-candidate.yaml" listener "Push the candidate" run)
+listener_push_run=$(step_field "$workflows/release-envoy-listener.yaml" docker_push "Push the archive by its digest" run)
+merge_push_run=$(step_field "$workflows/release-envoy-listener.yaml" merge_window_push "Push the archive by its digest" run)
+index_run=$(step_field "$workflows/release-envoy-listener.yaml" image_index "Create the image index" run)
+merge_index_run=$(step_field "$workflows/release-envoy-listener.yaml" merge_window_index "Create the image index" run)
+record_run=$(step_field "$workflows/browser-image.yaml" build record run)
 
-# Stand-in frozen clock + stand-in skopeo/docker for the workflow step tests.
+# Stand-in frozen clock + stand-in skopeo/docker/crane for the workflow step tests.
 manifest_body='{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
 printf '%s' "$manifest_body" > "$work/manifest.json"
 manifest_hex=$(sha256sum "$work/manifest.json" | awk '{print $1}')
 printf '{"schemaVersion":2,"other":true}' > "$work/manifest-wrong.json"
+printf '{"schemaVersion":2,"layers":[{"size":10},{"size":32}]}' > "$work/image-manifest.json"
 index_hex=$(printf 'a%.0s' $(seq 64))
+
+# pop_plan, written into each stand-in below: `pop <plan file>` prints the plan's first line and
+# drops it while another line follows, so the plan's last line answers every later call.
+# shellcheck disable=SC2016 # the stand-ins expand it, not this shell
+pop_plan='pop() { head -n 1 "$1"; if [ "$(wc -l < "$1")" -gt 1 ]; then tail -n +2 "$1" > "$1.next"; mv "$1.next" "$1"; fi; }'
 
 setup_step_harness() {
   local sdir=$1
@@ -225,6 +237,7 @@ setup_step_harness() {
   : > "$sdir/state/inspect.log"
   : > "$sdir/state/copy.log"
   : > "$sdir/state/create.log"
+  : > "$sdir/state/tag.log"
   : > "$sdir/state/pull.log"
   {
     printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\n' "$sdir/state"
@@ -246,7 +259,7 @@ fi
 SH
   } > "$sdir/bin/date"
   {
-    printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\n' "$sdir/state"
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\n%s\n' "$sdir/state" "$pop_plan"
     cat <<'SH'
 case ${1:-} in
   copy)
@@ -256,11 +269,7 @@ case ${1:-} in
   inspect)
     now=$(date +%s)
     printf '%s %s\n' "$now" "$*" >> "$state/inspect.log"
-    line=$(head -n 1 "$state/inspect.plan")
-    if [ "$(wc -l < "$state/inspect.plan")" -gt 1 ]; then
-      tail -n +2 "$state/inspect.plan" > "$state/inspect.plan.next"
-      mv "$state/inspect.plan.next" "$state/inspect.plan"
-    fi
+    line=$(pop "$state/inspect.plan")
     case $line in
       ok\ *) cat "${line#ok }" ;;
       err\ *) cat "${line#err }" >&2; exit 1 ;;
@@ -280,7 +289,7 @@ esac
 SH
   } > "$sdir/bin/skopeo"
   {
-    printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\nindex_hex=%q\n' "$sdir/state" "$index_hex"
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\nindex_hex=%q\n%s\n' "$sdir/state" "$index_hex" "$pop_plan"
     cat <<'SH'
 if [ "${1:-} ${2:-} ${3:-}" = "buildx imagetools create" ]; then
   printf '%s\n' "$*" >> "$state/create.log"
@@ -295,11 +304,7 @@ fi
 if [ "${1:-} ${2:-} ${3:-}" = "buildx imagetools inspect" ]; then
   now=$(date +%s)
   printf '%s %s\n' "$now" "$*" >> "$state/inspect.log"
-  line=$(head -n 1 "$state/inspect.plan")
-  if [ "$(wc -l < "$state/inspect.plan")" -gt 1 ]; then
-    tail -n +2 "$state/inspect.plan" > "$state/inspect.plan.next"
-    mv "$state/inspect.plan.next" "$state/inspect.plan"
-  fi
+  line=$(pop "$state/inspect.plan")
   case $line in
     ok) printf 'Name: %s\nDigest: sha256:%s\n' "${@: -1}" "$index_hex" ;;
     err\ *) cat "${line#err }" >&2; exit 1 ;;
@@ -309,11 +314,7 @@ fi
 if [ "${1:-}" = pull ]; then
   now=$(date +%s)
   printf '%s %s\n' "$now" "$*" >> "$state/pull.log"
-  line=$(head -n 1 "$state/pull.plan")
-  if [ "$(wc -l < "$state/pull.plan")" -gt 1 ]; then
-    tail -n +2 "$state/pull.plan" > "$state/pull.plan.next"
-    mv "$state/pull.plan.next" "$state/pull.plan"
-  fi
+  line=$(pop "$state/pull.plan")
   case $line in
     ok) printf 'Status: Downloaded newer image for %s\n' "$2" ;;
     err\ *) cat "${line#err }" >&2; exit 1 ;;
@@ -333,7 +334,24 @@ echo "unexpected docker call: $*" >&2
 exit 2
 SH
   } > "$sdir/bin/docker"
-  chmod +x "$sdir/bin/sleep" "$sdir/bin/date" "$sdir/bin/skopeo" "$sdir/bin/docker"
+  {
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\n%s\n' "$sdir/state" "$pop_plan"
+    cat <<'SH'
+case ${1:-} in
+  tag) printf '%s\n' "$*" >> "$state/tag.log" ;;
+  manifest)
+    printf '%s %s\n' "$(date +%s)" "$*" >> "$state/inspect.log"
+    line=$(pop "$state/inspect.plan")
+    case $line in
+      ok\ *) cat "${line#ok }" ;;
+      err\ *) cat "${line#err }" >&2; exit 1 ;;
+    esac
+    ;;
+  *) echo "unexpected crane call: $*" >&2; exit 2 ;;
+esac
+SH
+  } > "$sdir/bin/crane"
+  chmod +x "$sdir/bin/sleep" "$sdir/bin/date" "$sdir/bin/skopeo" "$sdir/bin/docker" "$sdir/bin/crane"
 }
 
 make_candidate_oci() {
@@ -343,126 +361,192 @@ make_candidate_oci() {
   tar -cf "$rt/oci/amd64/envoy.oci.tar" -C "$rt/oci-src" index.json
 }
 
-echo "case: the candidate's manifest read makes one read on manifest unknown"
-d="$work/cand-unknown"
-setup_step_harness "$d"
-make_candidate_oci "$d/rt"
-printf 'err %s\n' "$fixtures/skopeo-manifest-unknown.stderr" > "$d/state/inspect.plan"
-set +e
-out=$(PATH="$d/bin:$PATH" HEAD_SHA="$(printf '1%.0s' $(seq 40))" LEGS=1 \
-  IMAGE=ghcr.io/cybermonklabs/legion/envoy RUNNER_TEMP="$d/rt" GITHUB_STEP_SUMMARY="$d/summary" \
-  bash -euo pipefail -c "$candidate_run" 2>&1)
-rc=$?
-set -e
-check "fails on manifest unknown" "$(is "$rc" 1)"
-check "makes exactly one skopeo inspect read with no sleep" \
-  "$(is "$(wc -l < "$d/state/inspect.log" | tr -d ' ')|$(cat "$d/state/pauses")" '1|')"
-
-echo "case: a listener push's manifest read makes one read on a denial"
-for label in docker_push merge_window_push; do
-  d="$work/listener-denied-$label"
-  setup_step_harness "$d"
-  mkdir -p "$d/rt/digests"
-  : > "$d/rt/digests/$manifest_hex"
-  printf 'err %s\n' "$fixtures/skopeo-denied-creds.stderr" > "$d/state/inspect.plan"
-  step_text=$listener_push_run
-  [ "$label" = docker_push ] || step_text=$merge_push_run
+# run_push <dir> <candidate|docker_push|merge_window_push>: that push step's own text, under
+# <dir>'s harness, for an archive whose one manifest is manifest.json; sets out and rc.
+run_push() {
+  local sdir=$1 text
   set +e
-  out=$(PATH="$d/bin:$PATH" IMAGE=ghcr.io/cybermonklabs/legion/envoy \
-    ARCHIVE="$d/envoy.oci.tar" RUNNER_TEMP="$d/rt" \
-    bash -euo pipefail -c "$step_text" 2>&1)
+  if [ "$2" = candidate ]; then
+    make_candidate_oci "$sdir/rt"
+    out=$(PATH="$sdir/bin:$PATH" HEAD_SHA="$(printf '1%.0s' $(seq 40))" LEGS=1 \
+      IMAGE=ghcr.io/cybermonklabs/legion/envoy RUNNER_TEMP="$sdir/rt" GITHUB_STEP_SUMMARY="$sdir/summary" \
+      bash -euo pipefail -c "$candidate_run" 2>&1)
+  else
+    text=$listener_push_run
+    [ "$2" = docker_push ] || text=$merge_push_run
+    mkdir -p "$sdir/rt/digests"
+    : > "$sdir/rt/digests/$manifest_hex"
+    out=$(PATH="$sdir/bin:$PATH" IMAGE=ghcr.io/cybermonklabs/legion/envoy \
+      ARCHIVE="$sdir/envoy.oci.tar" RUNNER_TEMP="$sdir/rt" \
+      bash -euo pipefail -c "$text" 2>&1)
+  fi
   rc=$?
   set -e
-  check "$label fails on denial after one inspect read with no sleep" \
-    "$(is "$rc|$(wc -l < "$d/state/inspect.log" | tr -d ' ')|$(cat "$d/state/pauses")" '1|1|')"
+}
+# run_index <dir> <image_index|merge_window_index>: that index step's own text, under <dir>'s
+# harness, for two legs' digests; sets out and rc.
+run_index() {
+  local sdir=$1 text=$index_run
+  [ "$2" = image_index ] || text=$merge_index_run
+  mkdir -p "$sdir/rt/digests"
+  : > "$sdir/rt/digests/$(printf '1%.0s' $(seq 64))"
+  : > "$sdir/rt/digests/$(printf '2%.0s' $(seq 64))"
+  : > "$sdir/github-output"
+  set +e
+  out=$(PATH="$sdir/bin:$PATH" IMAGE=ghcr.io/cybermonklabs/legion/envoy \
+    SHA="$(printf '3%.0s' $(seq 40))" RUNNER_TEMP="$sdir/rt" GITHUB_OUTPUT="$sdir/github-output" \
+    bash -euo pipefail -c "$text" 2>&1)
+  rc=$?
+  set -e
+}
+# run_record <dir> <publish>: browser-image.yaml's record step, as the runner runs it (bash -e),
+# in a workspace that holds .github, under <dir>'s harness, with GH_RETRY_SECONDS=10 so that each
+# wait of gh-read.sh's ladder reaches the stand-in sleep, and no limit for gh-read.sh to read;
+# sets out and rc.
+run_record() {
+  local sdir=$1
+  mkdir -p "$sdir/workspace"
+  ln -sfn "$repo_root/.github" "$sdir/workspace/.github"
+  set +e
+  out=$(cd "$sdir/workspace" && env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES PATH="$sdir/bin:$PATH" \
+    GH_RETRY_SECONDS=10 REGISTRY=ghcr.io/cybermonklabs/legion/ci ROW_DIGEST="sha256:$(printf '4%.0s' $(seq 64))" \
+    BUILT_DIGEST="sha256:$(printf '5%.0s' $(seq 64))" PUBLISH="$2" GITHUB_OUTPUT="$sdir/github-output" \
+    GITHUB_STEP_SUMMARY="$sdir/summary" bash -e -c "$record_run" 2>&1)
+  rc=$?
+  set -e
+}
+# reads, read_span, waits <dir>: the case's manifest reads, the stand-in seconds from its first read
+# to its last, and the waits it slept, each with a space after it.
+reads() { wc -l < "$1/state/inspect.log" | tr -d ' '; }
+read_span() { awk 'NR == 1 { a = $1 } { b = $1 } END { print b - a }' "$1/state/inspect.log"; }
+waits() { tr '\n' ' ' < "$1/state/pauses"; }
+
+# The reads that follow a write of their own step: each push's manifest read after its copy, each
+# index step's inspect after its create, and the record step's manifest read after its tag.
+echo "case: each push's manifest read after its copy reads again on manifest unknown, and passes with 2 reads"
+for step in candidate docker_push merge_window_push; do
+  d="$work/push-unknown-once-$step"
+  setup_step_harness "$d"
+  printf 'err %s\nok %s\n' "$fixtures/skopeo-manifest-unknown.stderr" "$work/manifest.json" > "$d/state/inspect.plan"
+  run_push "$d" "$step"
+  check "$step: copies once and passes on its second read, 5 s after the first" \
+    "$(is "$rc|$(wc -l < "$d/state/copy.log" | tr -d ' ')|$(reads "$d")|$(waits "$d")" '0|1|2|5 ')"
+done
+
+echo "case: each push's manifest read answered manifest unknown to the end stops when its 120 s are spent"
+for step in candidate docker_push merge_window_push; do
+  d="$work/push-unknown-$step"
+  setup_step_harness "$d"
+  printf 'err %s\n' "$fixtures/skopeo-manifest-unknown.stderr" > "$d/state/inspect.plan"
+  run_push "$d" "$step"
+  check "$step: fails after its sixth read, 115 stand-in seconds after its first" \
+    "$(is "$rc|$(reads "$d")|$(read_span "$d")|$(waits "$d")" '1|6|115|5 10 20 40 40 ')"
+done
+
+echo "case: each push's manifest read answered a denial after its copy makes one read"
+for step in candidate docker_push merge_window_push; do
+  d="$work/push-denied-$step"
+  setup_step_harness "$d"
+  printf 'err %s\n' "$fixtures/skopeo-denied-creds.stderr" > "$d/state/inspect.plan"
+  run_push "$d" "$step"
+  check "$step: fails after one read with no wait" "$(is "$rc|$(reads "$d")|$(waits "$d")" '1|1|')"
 done
 
 echo "case: a manifest read that fails once with a 502 reads again and the digest check runs"
 d="$work/push-502-ok"
 setup_step_harness "$d"
-mkdir -p "$d/rt/digests"
-: > "$d/rt/digests/$manifest_hex"
 printf 'err %s\nok %s\n' "$fixtures/skopeo-502.stderr" "$work/manifest.json" > "$d/state/inspect.plan"
-set +e
-out=$(PATH="$d/bin:$PATH" IMAGE=ghcr.io/cybermonklabs/legion/envoy \
-  ARCHIVE="$d/envoy.oci.tar" RUNNER_TEMP="$d/rt" \
-  bash -euo pipefail -c "$listener_push_run" 2>&1)
-rc=$?
-set -e
+run_push "$d" docker_push
 check "recovers on second inspect read after 502 with matching digest" \
-  "$(is "$rc|$(wc -l < "$d/state/inspect.log" | tr -d ' ')|$(tr '\n' ' ' < "$d/state/pauses")" '0|2|5 ')"
+  "$(is "$rc|$(reads "$d")|$(waits "$d")" '0|2|5 ')"
 # And verify the sha256 digest check actually fails when the read-back bytes do not match.
 d="$work/push-502-mismatch"
 setup_step_harness "$d"
-mkdir -p "$d/rt/digests"
-: > "$d/rt/digests/$manifest_hex"
 printf 'err %s\nok %s\n' "$fixtures/skopeo-502.stderr" "$work/manifest-wrong.json" > "$d/state/inspect.plan"
-set +e
-out=$(PATH="$d/bin:$PATH" IMAGE=ghcr.io/cybermonklabs/legion/envoy \
-  ARCHIVE="$d/envoy.oci.tar" RUNNER_TEMP="$d/rt" \
-  bash -euo pipefail -c "$listener_push_run" 2>&1)
-rc=$?
-set -e
+run_push "$d" docker_push
 check "digest check fails when read-back manifest bytes differ from pinned digest" \
   "$(is "$rc|$(contains "$out" 'the registry holds sha256:')" '1|true')"
 
 echo "case: a manifest read outlasts a 60-s outage"
 d="$work/push-60s"
 setup_step_harness "$d"
-mkdir -p "$d/rt/digests"
-: > "$d/rt/digests/$manifest_hex"
 printf 'outage 60 %s %s\n' "$fixtures/skopeo-502.stderr" "$work/manifest.json" > "$d/state/inspect.plan"
-set +e
-out=$(PATH="$d/bin:$PATH" IMAGE=ghcr.io/cybermonklabs/legion/envoy \
-  ARCHIVE="$d/envoy.oci.tar" RUNNER_TEMP="$d/rt" \
-  bash -euo pipefail -c "$listener_push_run" 2>&1)
-rc=$?
-set -e
-span=$(awk 'NR == 1 { a = $1 } { b = $1 } END { print b - a }' "$d/state/inspect.log")
+run_push "$d" docker_push
 check "succeeds on fifth attempt at 75 stand-in seconds" \
-  "$(is "$rc|$(wc -l < "$d/state/inspect.log" | tr -d ' ')|$span|$(tr '\n' ' ' < "$d/state/pauses")" '0|5|75|5 10 20 40 ')"
+  "$(is "$rc|$(reads "$d")|$(read_span "$d")|$(waits "$d")" '0|5|75|5 10 20 40 ')"
 
-echo "case: an index step's inspect makes one read on manifest unknown"
-for label in image_index merge_window_index; do
-  d="$work/index-unknown-$label"
+echo "case: each index step's inspect after its create reads again on manifest unknown, and passes with 2 reads"
+for step in image_index merge_window_index; do
+  d="$work/index-unknown-once-$step"
   setup_step_harness "$d"
-  mkdir -p "$d/rt/digests"
-  : > "$d/rt/digests/$(printf '1%.0s' $(seq 64))"
-  : > "$d/rt/digests/$(printf '2%.0s' $(seq 64))"
-  : > "$d/github-output"
+  printf 'err %s\nok\n' "$fixtures/buildx-manifest-unknown.stderr" > "$d/state/inspect.plan"
+  run_index "$d" "$step"
+  check "$step: creates the index once and passes on its second read, 5 s after the first" \
+    "$(is "$rc|$(wc -l < "$d/state/create.log" | tr -d ' ')|$(reads "$d")|$(waits "$d")" '0|1|2|5 ')"
+done
+
+echo "case: each index step's inspect answered manifest unknown to the end stops when its 120 s are spent"
+for step in image_index merge_window_index; do
+  d="$work/index-unknown-$step"
+  setup_step_harness "$d"
   printf 'err %s\n' "$fixtures/buildx-manifest-unknown.stderr" > "$d/state/inspect.plan"
-  step_text=$index_run
-  [ "$label" = image_index ] || step_text=$merge_index_run
-  set +e
-  out=$(PATH="$d/bin:$PATH" IMAGE=ghcr.io/cybermonklabs/legion/envoy \
-    SHA="$(printf '3%.0s' $(seq 40))" RUNNER_TEMP="$d/rt" GITHUB_OUTPUT="$d/github-output" \
-    bash -euo pipefail -c "$step_text" 2>&1)
-  rc=$?
-  set -e
-  check "$label fails after one inspect read with no sleep" \
-    "$(is "$rc|$(wc -l < "$d/state/inspect.log" | tr -d ' ')|$(cat "$d/state/pauses")" '1|1|')"
+  run_index "$d" "$step"
+  check "$step: fails after its sixth read, 115 stand-in seconds after its first" \
+    "$(is "$rc|$(reads "$d")|$(read_span "$d")|$(waits "$d")" '1|6|115|5 10 20 40 40 ')"
+done
+
+echo "case: each index step's inspect answered a denial after its create makes one read"
+for step in image_index merge_window_index; do
+  d="$work/index-denied-$step"
+  setup_step_harness "$d"
+  printf 'err %s\n' "$fixtures/buildx-no-package.stderr" > "$d/state/inspect.plan"
+  run_index "$d" "$step"
+  check "$step: fails after one read with no wait" "$(is "$rc|$(reads "$d")|$(waits "$d")" '1|1|')"
 done
 
 echo "case: an index step's inspect reads again after a 502"
-for label in image_index merge_window_index; do
-  d="$work/index-502-$label"
+for step in image_index merge_window_index; do
+  d="$work/index-502-$step"
   setup_step_harness "$d"
-  mkdir -p "$d/rt/digests"
-  : > "$d/rt/digests/$(printf '1%.0s' $(seq 64))"
-  : > "$d/rt/digests/$(printf '2%.0s' $(seq 64))"
-  : > "$d/github-output"
   printf 'err %s\nok\n' "$fixtures/buildx-502-default.stderr" > "$d/state/inspect.plan"
-  step_text=$index_run
-  [ "$label" = image_index ] || step_text=$merge_index_run
-  set +e
-  out=$(PATH="$d/bin:$PATH" IMAGE=ghcr.io/cybermonklabs/legion/envoy \
-    SHA="$(printf '3%.0s' $(seq 40))" RUNNER_TEMP="$d/rt" GITHUB_OUTPUT="$d/github-output" \
-    bash -euo pipefail -c "$step_text" 2>&1)
-  rc=$?
-  set -e
-  check "$label succeeds on second inspect read after 502 without recreating index" \
-    "$(is "$rc|$(wc -l < "$d/state/inspect.log" | tr -d ' ')|$(wc -l < "$d/state/create.log" | tr -d ' ')" '0|2|1')"
+  run_index "$d" "$step"
+  check "$step succeeds on second inspect read after 502 without recreating index" \
+    "$(is "$rc|$(reads "$d")|$(wc -l < "$d/state/create.log" | tr -d ' ')" '0|2|1')"
 done
+
+echo "case: browser-image's record step reads the image it tagged again on manifest unknown, and passes with 2 reads"
+d="$work/record-unknown-once"
+setup_step_harness "$d"
+printf 'err %s\nok %s\n' "$fixtures/crane-manifest-unknown.stderr" "$work/image-manifest.json" > "$d/state/inspect.plan"
+run_record "$d" true
+check "tags once and passes on its second read, 5 s after the first" \
+  "$(is "$rc|$(wc -l < "$d/state/tag.log" | tr -d ' ')|$(reads "$d")|$(waits "$d")" '0|1|2|5 ')"
+check "and records the image's size from that read" "$(contains "$out" '^compressed size: 42 bytes in 2 layers$')"
+
+echo "case: browser-image's record step answered manifest unknown to the end stops when its 120 s are spent"
+d="$work/record-unknown"
+setup_step_harness "$d"
+printf 'err %s\n' "$fixtures/crane-manifest-unknown.stderr" > "$d/state/inspect.plan"
+run_record "$d" true
+check "fails after its sixth read, 115 stand-in seconds after its first" \
+  "$(is "$rc|$(reads "$d")|$(read_span "$d")|$(waits "$d")" '1|6|115|5 10 20 40 40 ')"
+
+echo "case: browser-image's record step answered a denial after its tag makes one read"
+d="$work/record-denied"
+setup_step_harness "$d"
+printf 'err %s\n' "$fixtures/crane-manifest-badlogin.stderr" > "$d/state/inspect.plan"
+run_record "$d" true
+check "fails after one read with no wait" "$(is "$rc|$(reads "$d")|$(waits "$d")" '1|1|')"
+
+echo "case: browser-image's record step, where this run pushed nothing, makes one read on manifest unknown"
+# A read before any write of the run: manifest unknown is the registry's answer, not a write it
+# has not shown yet.
+d="$work/record-no-write"
+setup_step_harness "$d"
+printf 'err %s\n' "$fixtures/crane-manifest-unknown.stderr" > "$d/state/inspect.plan"
+run_record "$d" false
+check "tags nothing and fails after one read with no wait" \
+  "$(is "$rc|$(wc -l < "$d/state/tag.log" | tr -d ' ')|$(reads "$d")|$(waits "$d")" '1|0|1|')"
 
 # pull-test-images.sh under the stand-in docker and clock above: each pull is logged at the
 # stand-in second it starts, and the lines of state/pull.plan answer the pulls in turn, the last
@@ -766,26 +850,11 @@ check "bun runs in the directory the wrapper was started in" \
 # case adds in that shape. The script finds the trace as on a runner, through a stand-in /proc whose
 # <pid>/exe links to bin/Runner.Worker (FIRST_TRY_CUT_PROC), or as in a container job, which sees
 # none of the runner's processes, through the runner's home alone (FIRST_TRY_CUT_RUNNER_HOME).
-browser_wf="$repo_root/.github/workflows/dispatch-browser.yaml"
-# step_field <job> <step id or name> <field>: that field of a step of dispatch-browser.yaml, with
-# dispatch-browser, a calling job's id, for ${{ inputs.job }}.
-step_field() {
-  python3 - "$browser_wf" "$1" "$2" "$3" <<'PY'
-import sys
-import yaml
-
-wf, job, which, field = sys.argv[1:5]
-for step in yaml.safe_load(open(wf, encoding="utf-8"))["jobs"][job]["steps"]:
-    if which in (step.get("id"), step.get("name")):
-        print(str(step.get(field, "")).replace("${{ inputs.job }}", "dispatch-browser"))
-        sys.exit(0)
-sys.exit(f"no step {which!r} in {wf}#{job}")
-PY
-}
-binaries_guard=$(step_field shard binaries-cut run)
-dashboard_guard=$(step_field shard dashboard-cut run)
-dashboard_second_if=$(step_field shard "Download the dashboard again, after a first attempt that did not complete" if)
-dashboard_second=$(step_field shard "Download the dashboard again, after a first attempt that did not complete" run)
+browser_wf="$workflows/dispatch-browser.yaml"
+binaries_guard=$(step_field "$browser_wf" shard binaries-cut run)
+dashboard_guard=$(step_field "$browser_wf" shard dashboard-cut run)
+dashboard_second_if=$(step_field "$browser_wf" shard "Download the dashboard again, after a first attempt that did not complete" if)
+dashboard_second=$(step_field "$browser_wf" shard "Download the dashboard again, after a first attempt that did not complete" run)
 binaries_line="The action 'Download the binaries, first read' has timed out after 2 minutes."
 dashboard_line="The action 'Download the dashboard, first read' has timed out after 2 minutes."
 
@@ -843,13 +912,15 @@ check "its own line, in the trace of the directory its Runner.Worker runs from, 
   "$(is "$rc|$(cat "$d/output")" '0|cut=true')"
 check "it names the trace that says so" \
   "$(contains "$out" "^The runner's trace $(trace_of "$d") says its 2-minute limit cut 'Download the dashboard, first read', so the second read runs\.$")"
-# A container job: no Runner.Worker among its processes, and the runner's home mounted, where an
-# older runner version's trace that holds no timeout line sits beside the newest, which holds it.
+# A container job: no Runner.Worker among its processes, and the runner's home mounted, where a
+# trace that holds no timeout line sits beside the newest, which holds it: older by its time,
+# under a version directory whose name sorts after the newest's, so a script that took the last
+# match of the glob rather than the newest file would read it.
 d="$work/cut-own-line-container"
 cut_runner "$d" "$dashboard_line"
-mkdir -p "$d/home/cached/2.330.0/_diag"
-printf '    "%s"\n' 'Job completed.' > "$d/home/cached/2.330.0/_diag/Worker_20261203-090000-utc.log"
-touch -d '2026-12-03 09:00:00' "$d/home/cached/2.330.0/_diag/Worker_20261203-090000-utc.log"
+mkdir -p "$d/home/cached/2.340.0/_diag"
+printf '    "%s"\n' 'Job completed.' > "$d/home/cached/2.340.0/_diag/Worker_20261203-090000-utc.log"
+touch -d '2026-12-03 09:00:00' "$d/home/cached/2.340.0/_diag/Worker_20261203-090000-utc.log"
 run_cut "$d" 'Download the dashboard, first read' 2 "$d/no-proc" "$d/home"
 check "its own line, in the newest trace under the runner's home in a container job, gives cut=true" \
   "$(is "$rc|$(cat "$d/output")" '0|cut=true')"

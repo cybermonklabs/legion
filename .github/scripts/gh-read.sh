@@ -22,10 +22,11 @@
 # caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
 # every line of the helper's own, still reach stderr, where the job log holds them.
 #
-# Two options are gh_read's own: --bound <seconds> runs the first run under `timeout -k 5
-# <seconds>` (a command that is a file on PATH; a shell function runs unbounded), and --verdict
-# <file> writes into <file>, after a failure that is not the helper's own 75, what gh_read's ladder
-# decides on: `<class> <kind>` (_gh_read_verdict).
+# Two options are gh_read's own: --bound <seconds> runs the command under `timeout -k 5`, the
+# first run for <seconds> and the run after a rate-limit wait for what is left of them (a
+# command that is a file on PATH; a shell function runs unbounded), and --verdict <file> writes
+# into <file>, after a failure that is not the helper's own 75, what gh_read's ladder decides on:
+# `<class> <kind>` (_gh_read_verdict).
 #
 # The two limits, told apart by the answer alone, its status and its headers, as GitHub's
 # documentation defines each (REST API, "Rate limits for the REST API", and GraphQL API, "Rate
@@ -161,11 +162,19 @@
 #   writes: the check-run post of post-check-run.sh, each PATCH of ci-ok-reconcile.sh, and the
 #     label post and delete of large-pr-lanes.sh.
 #
-# registry_read <command>...: gh_read for a container-registry read (crane, docker buildx
-# imagetools inspect): the same read ladder and deadline, with gh_read_registry_answer reading
-# the failed command's stderr. Its callers: browser-image.yaml's decide and record steps,
-# mirror-ci-images.sh's crane config and digest reads, and release-push.sh's registry-read
-# command (release-envoy-listener.yaml's Determine latest and release.yaml's worker_image_release).
+# registry_read [--after-write] <command>...: gh_read for a container-registry read (crane, docker
+# buildx imagetools inspect): the same read ladder and deadline, with gh_read_registry_answer
+# reading the failed command's stderr. A registry can answer `manifest unknown` or `not found`
+# for a manifest its own write acknowledged a moment before (skopeo does, as
+# .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
+# says), so a read that follows a write of the same step names --after-write, and reads again on
+# those answers within the window; a denial, an unauthorized answer or a digest that does not
+# match still stops it at once. A read before any write keeps them permanent. Its callers:
+# browser-image.yaml's decide step and its record step (after its `crane tag`, --after-write),
+# mirror-ci-images.sh's crane config and digest reads (the digest read after its `crane copy`,
+# --after-write), and release-push.sh's registry-read command (release-envoy-listener.yaml's
+# Determine latest, and release.yaml's worker_image_release tag step after its
+# `imagetools create`, --after-write).
 # GitHub refuses a call now and then (a 502), and ci-ok, the check main's ruleset requires, is
 # posted from what one call answered.
 
@@ -186,7 +195,8 @@ _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH
 # refused run.
 gh_wait_reset() {
   local into='' verdict='' bound='' dir status=0 kind reset=0 seconds until wake now pause limit deadline why failure=''
-  local -a first
+  local bound_end='' left
+  local -a first again
   while [ "$#" -ge 2 ]; do
     case $1 in
       --stderr) into=$2 ;;
@@ -201,6 +211,7 @@ gh_wait_reset() {
   first=("$@")
   if [ -n "$bound" ] && [ "$(type -t "$1")" = file ]; then
     first=(timeout -k 5 "$bound" "$@")
+    bound_end=$(($(date +%s) + bound))
   fi
   _gh_read_run "$dir" "${first[@]}" || status=$?
   kind=$(_gh_read_refusal "$status" "$dir")
@@ -248,7 +259,13 @@ gh_wait_reset() {
         sleep "$pause"
       fi
       status=0
-      _gh_read_run "$dir" "$@" || status=$?
+      # The bound's end, not its length again: the wait spent part of what the deadline left.
+      again=("$@")
+      if [ -n "$bound_end" ]; then
+        left=$((bound_end - $(date +%s)))
+        again=(timeout -k 5 "$((left > 0 ? left : 1))" "$@")
+      fi
+      _gh_read_run "$dir" "${again[@]}" || status=$?
       if [ -n "$(_gh_read_refusal "$status" "$dir")" ]; then
         if [ "$kind" = budget ] && [ "$reset" -gt 0 ]; then
           failure="the API budget is still spent after the wait for its reset at $(_gh_read_utc "$reset"); re-run the job once GitHub's rate_limit route shows it back"
@@ -322,22 +339,16 @@ gh_read() {
     elif ! read -r class kind < "$verdict"; then
       class='read' kind='network'
     fi
-    case $kind in
-      permanent) break ;;
-      rate) wait=$((attempt * 10)) ;;
-      *)
-        if [ "$class" = write ]; then
-          wait=$((attempt * 10))
-        else
-          wait=${GH_READ_WAITS[reads]:-${GH_READ_WAITS[-1]}}
-          reads=$((reads + 1))
-        fi
-        ;;
-    esac
+    [ "$kind" != permanent ] || break
     if [ "$kind" = rate ] || [ "$class" = write ]; then
+      wait=$((attempt * 10))
       [ "$attempt" -lt 3 ] || break
-    elif [ $(($(_gh_read_micros) - started + credit + wait * 1000000)) -ge $((GH_READ_WINDOW * 1000000)) ]; then
-      break
+    else
+      wait=${GH_READ_WAITS[reads]:-${GH_READ_WAITS[-1]}}
+      reads=$((reads + 1))
+      if [ $(($(_gh_read_micros) - started + credit + wait * 1000000)) -ge $((GH_READ_WINDOW * 1000000)) ]; then
+        break
+      fi
     fi
     if [ -n "$deadline" ] && [ $(($(date +%s) + (wait * scale + 9) / 10)) -ge "$deadline" ]; then
       break
@@ -351,10 +362,16 @@ gh_read() {
   [ "$status" -ne 75 ] || return 75
   return 1
 }
-# registry_read <command>...: gh_read for a container-registry read (crane, docker buildx
-# imagetools inspect), on the read ladder and deadline with gh_read_registry_answer.
+# registry_read [--after-write] <command>...: gh_read for a container-registry read (crane, docker
+# buildx imagetools inspect), on the read ladder and deadline with gh_read_registry_answer, which
+# reads `manifest unknown` and `not found` as a fault of the network after --after-write (the
+# header says why).
 registry_read() {
-  local _GH_READ_ANSWER=gh_read_registry_answer
+  local _GH_READ_REGISTRY=read
+  if [ "${1:-}" = --after-write ]; then
+    _GH_READ_REGISTRY=written
+    shift
+  fi
   gh_read "$@"
 }
 
@@ -370,34 +387,44 @@ gh_read_class() {
 # says of its remote's answer. `The requested URL returned error: <code>` is that code, permanent
 # for a 4xx but a 408 or a 429; `remote: Repository not found.` and `fatal: repository '…' not
 # found` are a 404, `fatal: '…' does not appear to be a git repository` a 404 of the remote,
-# `couldn't find remote ref` a 404 of the ref and `upload-pack: not our ref` one of a commit asked
-# for by its id; `Authentication failed for` is a 401, and so is `could not read Username for`,
-# which git prints when a 401 meets no credential it may offer (a job's token in an extraheader,
-# no terminal to ask). Any other failure, `Could not resolve host`, `Empty reply from server`, a
-# reset or a timeout's silence, is a fault of the network.
+# `couldn't find remote ref` a 404 of the ref, `fatal: Remote branch <b> not found in upstream
+# <remote>` one of the branch a `git clone --branch` asks for, and `upload-pack: not our ref` one
+# of a commit asked for by its id; `Authentication failed for` is a 401, and so is `could not
+# read Username for`, which git prints when a 401 meets no credential it may offer (a job's token
+# in an extraheader, no terminal to ask). Any other failure, `Could not resolve host`, `Empty
+# reply from server`, a reset or a timeout's silence, is a fault of the network.
 gh_read_git_answer() {
   local code
   code=$(sed -n 's/.*The requested URL returned error: \([0-9][0-9][0-9]\).*/\1/p' "$1" 2> /dev/null | tail -n 1)
   if [ -n "$code" ]; then
     if [ "$(_gh_read_code_kind "$code")" = permanent ]; then echo permanent; else echo network; fi
-  elif grep -q -E -e "^remote: Repository not found\.|^fatal: repository '.*' not found$|^fatal: '.*' does not appear to be a git repository$|couldn't find remote ref |upload-pack: not our ref |Authentication failed for |could not read (Username|Password) for " -- "$1" 2> /dev/null; then
+  elif grep -q -E -e "^remote: Repository not found\.|^fatal: repository '.*' not found$|^fatal: '.*' does not appear to be a git repository$|couldn't find remote ref |^fatal: Remote branch .* not found in upstream |upload-pack: not our ref |Authentication failed for |could not read (Username|Password) for " -- "$1" 2> /dev/null; then
     echo permanent
   else
     echo network
   fi
 }
-# gh_read_registry_answer <stderr file>: `permanent` or `network`, what a failed registry read's
-# stderr (crane, docker buildx imagetools inspect, skopeo) says of the registry's answer. Manifest,
-# name or blob unknown, not found, denied, unauthorized, a 400/401/403/404 status, or a digest that
-# does not match (captured from real tools in testdata/setup-fetch/) are permanent; a 5xx, a 408, a
-# 429, a connection reset, an EOF or a timeout is a fault of the network.
+# gh_read_registry_answer <stderr file> [read|written]: `permanent` or `network`, what a failed
+# registry read's stderr (crane, docker buildx imagetools inspect, skopeo) says of the registry's
+# answer. Name or blob unknown, denied, unauthorized, a 400/401/403 status, or a digest that does
+# not match (captured from real tools in testdata/setup-fetch/) are permanent; a 5xx, a 408, a
+# 429, a connection reset, an EOF or a timeout is a fault of the network. Manifest unknown, not
+# found and a 404 status are permanent for a read (`read`, the default) and a fault of the network
+# for a read after this run's own write (`written`, registry_read's --after-write). buildx prints
+# `<reference>: not found` for a login the registry refused as well
+# (testdata/setup-fetch/buildx-badlogin.stderr), so after a write that refusal is read again until
+# the window ends.
 gh_read_registry_answer() {
-  if grep -q -i -E \
-    -e 'MANIFEST_UNKNOWN|NAME_UNKNOWN|BLOB_UNKNOWN|manifest unknown|name unknown|blob unknown' \
-    -e ': not found("|$)|: denied("|$)|DENIED:|UNAUTHORIZED|unauthorized' \
-    -e 'invalid status code from registry 40[0134]|unexpected status (code |from [A-Z]+ request to .*: )40[0134]\b' \
-    -e 'does not match requested digest|verification failed for digest' \
-    -- "$1" 2> /dev/null; then
+  local -a permanent=(
+    -e 'NAME_UNKNOWN|BLOB_UNKNOWN|name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized'
+    -e 'invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b'
+    -e 'does not match requested digest|verification failed for digest'
+  )
+  if [ "${2:-read}" != written ]; then
+    permanent+=(-e 'MANIFEST_UNKNOWN|manifest unknown|: not found("|$)'
+      -e 'invalid status code from registry 404|unexpected status (code |from [A-Z]+ request to .*: )404\b')
+  fi
+  if grep -q -i -E "${permanent[@]}" -- "$1" 2> /dev/null; then
     echo permanent
   else
     echo network
@@ -407,12 +434,14 @@ gh_read_registry_answer() {
 # _gh_read_verdict <status> <dir> <command>...: `<class> <kind>` of a failed run, for gh_read's
 # ladder. The class is the command's own words' (_gh_read_named_class), else the class the
 # helper's gh wrote into the answer for the last gh the command ran by name, else `read`. The
-# kind: `network` for a run a timeout ended (124, or 137 for its KILL); else, from the status the
-# answer holds, or gh's stderr where the answer was unread (_gh_read_stderr_code), that status's
-# kind (_gh_read_code_kind); else, where no gh status was printed, what git's stderr says
-# (gh_read_git_answer), which reads any other failure as a fault of the network.
+# kind: `network` for a run a timeout ended (124, or 137 for its KILL); else, for a registry read
+# (registry_read, which sets _GH_READ_REGISTRY to `read` or `written`), what its stderr says
+# (gh_read_registry_answer); else, from the status the answer holds, or gh's stderr where the
+# answer was unread (_gh_read_stderr_code), that status's kind (_gh_read_code_kind); else, where
+# no gh status was printed, what git's stderr says (gh_read_git_answer), which reads any other
+# failure as a fault of the network.
 _gh_read_verdict() {
-  local status=$1 dir=$2 class code answer=${_GH_READ_ANSWER:-gh_read_git_answer}
+  local status=$1 dir=$2 class code
   shift 2
   if ! class=$(_gh_read_named_class "$@"); then
     class=$(sed -n 1p "$dir/answer")
@@ -422,8 +451,8 @@ _gh_read_verdict() {
     echo "$class network"
     return
   fi
-  if [ "$answer" = gh_read_registry_answer ]; then
-    echo "$class $(gh_read_registry_answer "$dir/err")"
+  if [ -n "${_GH_READ_REGISTRY:-}" ]; then
+    echo "$class $(gh_read_registry_answer "$dir/err" "$_GH_READ_REGISTRY")"
     return
   fi
   code=$(sed -n 2p "$dir/answer")
@@ -431,7 +460,7 @@ _gh_read_verdict() {
   if [ -n "$code" ]; then
     echo "$class $(_gh_read_code_kind "$code")"
   else
-    echo "$class $("$answer" "$dir/err")"
+    echo "$class $(gh_read_git_answer "$dir/err")"
   fi
 }
 

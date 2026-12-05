@@ -42,9 +42,10 @@
 #                      127905818541 of the run that read them (2026-11-06). So the test is the
 #                      field's shape: a prefix or an empty field is a post, and a UUID is a job's
 #                      own check run.
-#   GH_RETRY_SECONDS   optional: a refused post is retried twice on gh-read.sh's one ladder, this
-#                      many seconds and then twice as many apart (10 by default; the tests set 0),
-#                      then fails the step (gh-read.sh says how it waits out a spent API budget).
+#   GH_RETRY_SECONDS   optional: scales the waits of gh-read.sh's ladder for a write. A post that met
+#                      a 5xx, a timeout or a dropped connection is made twice more, 10 and then 20 s
+#                      apart at the default 10 (the tests set 0), then fails the step; a refusal by
+#                      a 4xx is one request (gh-read.sh says how it waits out a spent API budget).
 #
 # Run from anywhere: HEAD_SHA=... CHECK_NAME=... CONCLUSION=... TITLE=... SUMMARY_FILE=...
 #   DETAILS_URL=... EXTERNAL_ID=... .github/scripts/post-check-run.sh

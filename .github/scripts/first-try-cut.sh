@@ -16,6 +16,13 @@
 # (a timeout of another step, or of another limit, or no timeout at all) was an answer: it says
 # so and exits 1, which fails the job, and the second read does not run.
 #
+# In actions/runner v2.338.2 the string reaches the trace in the step's telemetry, a JSON the
+# runner logs when the step ends, whose error messages are the first three errors or warnings the
+# step raised, in order (src/Runner.Worker/ExecutionContext.cs, PublishStepTelemetry, which stops
+# at _maxIssueCountInTelemetry). A first step that raised three errors or warnings before its
+# limit cut it can leave the timeout out of the trace; this then finds no cut and exits 1: the
+# job fails, and the second read does not run.
+#
 # The trace is <runner directory>/_diag/Worker_*.log, which the runner keeps until the job ends,
 # the newest by modification time where more than one matches. The runner directory is that of
 # the running Runner.Worker process (/proc/<pid>/exe is <runner directory>/bin/Runner.Worker),

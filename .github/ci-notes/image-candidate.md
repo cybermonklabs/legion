@@ -73,7 +73,8 @@ its envoy archive.
 
 The run's head commit must be a full SHA, since it becomes the tag.
 The run must supply one archive per platform for each image whose leg pushes (both listener images, and the loadtest image when the run built it), and each archive's `index.json` must name one manifest with a SHA-256 digest.
-The job copies each archive by that digest, retries the copy up to twice, and reads the manifest back with up to two retries.
+The job copies each archive by that digest, retries the copy up to twice, and reads the manifest back.
+Skopeo can report `manifest unknown` immediately after a successful copy ([the main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) says so), so that read, which follows the job's own write, reads again on `manifest unknown`, a `not found` or a 404 as on a 5xx, a timeout or a dropped connection, after 5, 10, 20 and 40 s and then 40 s again, until 120 s have passed since its first read; a denial, an unauthorized answer or a refused credential stops the job at its first read.
 A failed manifest read does not cause a second copy.
 It refuses a digest that does not match the read-back bytes.
 The [main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) uses the same copy and digest check.

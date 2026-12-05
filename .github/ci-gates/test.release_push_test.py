@@ -7,6 +7,8 @@ GATE = harness("release_push_test", "Test release scripts", f"{SCRIPTS}/release-
                               "GitHub the fetches"),
     (f"{SCRIPTS}/gh-read-stand-in.py", "release-push.test.sh's git-fetch case starts it, and its git routes serve the repository "
                                        "that case fetches from"),
+    (f"{SCRIPTS}/setup-fetch-stand-in.py", "`.github/scripts/release-push.test.sh#le_serve` starts it to serve the scanner archive "
+                                           "the leak engine cases fetch"),
     (f"{SCRIPTS}/release-bump.sh", "`.github/scripts/release-push.sh#prev_version`: its `version` command runs it on the previous version, and the version cases read its refusals"),
     (NOTICES_LOOPS, "release-push.test.sh's go-release-notices.sh cases symlink it into a fixture and run it over an empty list, "
                     "and over legion targets with a stub go"),
@@ -20,5 +22,5 @@ GATE = harness("release_push_test", "Test release scripts", f"{SCRIPTS}/release-
     (".github/private-names.toml", "`.github/scripts/release-push.sh#leak_guard` finds it beside itself and runs gitleaks "
                                    "with it, and `.github/scripts/release-push.test.sh#leak_rules_into` copies it into each "
                                    "fixture checkout"),
-    (f"{SCRIPTS}/testdata/setup-fetch/**", "release-push.test.sh's registry-read case replays captured buildx stderr fixtures"),
+    (f"{SCRIPTS}/testdata/setup-fetch/**", "release-push.test.sh's registry-read and tag step cases replay captured buildx stderr fixtures"),
 ])

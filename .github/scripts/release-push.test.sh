@@ -2945,9 +2945,17 @@ echo "case: registry-read reads again after a 502 and makes one read on manifest
 rr_dir="$work/registry-read"
 mkdir -p "$rr_dir/bin" "$rr_dir/state"
 rr_fixtures="$script_dir/testdata/setup-fetch"
+# The stand-in docker: `buildx imagetools create` writes the tag and logs to `creates`, and every
+# other call logs to `calls` and is answered by the next line of `plan` (the last line answering
+# every later call): `ok <stdout>`, or `err <stderr fixture>`, exit 1. The stand-in sleep records
+# each wait in `slept` and returns at once.
 {
   printf '#!/usr/bin/env bash\nset -euo pipefail\nstate=%q\n' "$rr_dir/state"
   cat <<'SH'
+if [ "${1:-} ${2:-} ${3:-}" = "buildx imagetools create" ]; then
+  printf '%s\n' "$*" >> "$state/creates"
+  exit 0
+fi
 printf '%s\n' "$*" >> "$state/calls"
 line=$(head -n 1 "$state/plan")
 if [ "$(wc -l < "$state/plan")" -gt 1 ]; then
@@ -2960,7 +2968,11 @@ case $line in
 esac
 SH
 } > "$rr_dir/bin/docker"
-chmod +x "$rr_dir/bin/docker"
+cat > "$rr_dir/bin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> $(printf %q "$rr_dir/state/slept")
+SH
+chmod +x "$rr_dir/bin/docker" "$rr_dir/bin/sleep"
 : > "$rr_dir/state/calls"
 printf 'err %s\nok sha256:%s\n' "$rr_fixtures/buildx-502-default.stderr" "$(printf 'c%.0s' $(seq 64))" > "$rr_dir/state/plan"
 set +e
@@ -2981,58 +2993,52 @@ check "registry-read stops after one read on manifest unknown" \
   "$(is "$rc|$(wc -l < "$rr_dir/state/calls" | tr -d ' ')" "1|1")"
 
 echo
+echo "case: worker_image_release's tag step reads its new tag again on manifest unknown, and once on a denial"
+# release.yaml's "Tag the worker image with the legion version" writes the tag with `imagetools
+# create` and reads it back through registry-read --after-write. Its own run: text runs against the
+# stand-in docker above, with GH_RETRY_SECONDS=10 so each wait of the read's ladder reaches the
+# stand-in sleep, and no limit for gh-read.sh to read.
+tag_step=$(workflow_step_run worker_image_release "Tag the worker image with the legion version")
+tag_digest="sha256:$(printf 'd%.0s' $(seq 64))"
+# run_tag_step <plan line>...: the step against those answers; sets rc and out.
+run_tag_step() {
+  : > "$rr_dir/state/calls"
+  : > "$rr_dir/state/creates"
+  : > "$rr_dir/state/slept"
+  printf '%s\n' "$@" > "$rr_dir/state/plan"
+  set +e
+  out=$(env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES PATH="$rr_dir/bin:$PATH" GH_RETRY_SECONDS=10 \
+    GITHUB_WORKSPACE="$script_dir/../.." IMAGE=ghcr.io/example/repo/worker DIGEST="$tag_digest" VERSION=1.2.3 \
+    bash -e -o pipefail -c "$tag_step" 2>&1)
+  rc=$?
+  set -e
+}
+tag_reads() { echo "$(wc -l < "$rr_dir/state/creates" | tr -d ' ')|$(wc -l < "$rr_dir/state/calls" | tr -d ' ')|$(tr '\n' ' ' < "$rr_dir/state/slept")"; }
+run_tag_step "err $rr_fixtures/buildx-manifest-unknown.stderr" "ok $tag_digest"
+check "manifest unknown once: writes the tag once and passes with 2 reads, 5 s apart" \
+  "$(is "$rc|$(tag_reads)|$(contains "$out" "^ghcr.io/example/repo/worker:1.2.3 names $tag_digest$")" "0|1|2|5 |true")"
+run_tag_step "err $rr_fixtures/buildx-manifest-unknown.stderr"
+check "manifest unknown to the end: fails after 6 reads, when the ladder's 115 s of waits are spent" \
+  "$(is "$rc|$(tag_reads)" "1|1|6|5 10 20 40 40 ")"
+run_tag_step "err $rr_fixtures/buildx-no-package.stderr" "ok $tag_digest"
+check "a denial after the write: fails after 1 read with no wait" "$(is "$rc|$(tag_reads)" "1|1|1|")"
+
+echo
 echo "case: the leak engine fetch makes one request on a 404"
 le_dir="$work/leak-engine-http"
-mkdir -p "$le_dir/checkout/.github/scripts" "$le_dir/runner-404" "$le_dir/runner-500"
+mkdir -p "$le_dir/checkout/.github/scripts" "$le_dir/runner-404" "$le_dir/runner-500" "$le_dir/404" "$le_dir/500"
 leak_rules_into "$le_dir/checkout"
 cp "$script_dir/gh-read.sh" "$le_dir/checkout/.github/scripts/gh-read.sh"
-cat > "$le_dir/server.py" <<'PY'
-import http.server, os, sys, time
-
-mode, archive_path, port_file, log_path = sys.argv[1:5]
-payload = open(archive_path, "rb").read()
-started = [None]
-
-
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        with open(log_path, "a") as fh:
-            fh.write(f"{time.monotonic():.2f} {self.path}\n")
-        if mode == "404":
-            body = b"not found\n"
-            self.send_response(404)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if mode.startswith("500-for:"):
-            secs = float(mode.split(":", 1)[1])
-            now = time.monotonic()
-            if started[0] is None:
-                started[0] = now
-            if now - started[0] < secs:
-                body = b"server error\n"
-                self.send_response(500)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, *args):
-        pass
-
-
-httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-httpd.daemon_threads = True
-with open(port_file + ".tmp", "w") as fh:
-    fh.write(str(httpd.server_address[1]))
-os.rename(port_file + ".tmp", port_file)
-httpd.serve_forever()
-PY
+# le_serve <dir> <route>: the setup fetches' stand-in server (setup-fetch-stand-in.py) answering
+# the scanner archive's address with <route>, a route of its routes.json, and logging each request
+# to <dir>/log; sets le_pid and le_url.
+le_serve() {
+  printf '{"/gitleaks.tar.gz": %s}\n' "$2" > "$1/routes.json"
+  python3 "$script_dir/setup-fetch-stand-in.py" "$1" "$1/port" &
+  le_pid=$!
+  for _ in $(seq 50); do [ -s "$1/port" ] && break; sleep 0.05; done
+  le_url="http://127.0.0.1:$(<"$1/port")/gitleaks.tar.gz"
+}
 le_write_script() {
   local url=$1 dest=$2
   while IFS= read -r line; do
@@ -3044,26 +3050,22 @@ le_write_script() {
   done < "$release_push" > "$dest"
   chmod +x "$dest"
 }
-: > "$le_dir/404.log"
-python3 "$le_dir/server.py" 404 "$work/scanner.tar.gz" "$le_dir/404.port" "$le_dir/404.log" &
-le_pid=$!
-for _ in $(seq 50); do [ -s "$le_dir/404.port" ] && break; sleep 0.05; done
+le_serve "$le_dir/404" '{"mode": "status", "code": 404}'
 le_script="$le_dir/checkout/.github/scripts/release-push.sh"
-le_write_script "http://127.0.0.1:$(<"$le_dir/404.port")/gitleaks.tar.gz" "$le_script"
+le_write_script "$le_url" "$le_script"
 GITHUB_ACTIONS=true RUNNER_TEMP="$le_dir/runner-404" RELEASE_PUSH_LEAK_ENGINE='' release_push="$le_script" \
   section_run '## Changelog' "$entries"
 kill "$le_pid" 2>/dev/null || true
 wait "$le_pid" 2>/dev/null || true
 check "404 fails after exactly one request and edits nothing" \
-  "$(is "$rc|$(wc -l < "$le_dir/404.log" | tr -d ' ')|$edited" "1|1|")"
+  "$(is "$rc|$(wc -l < "$le_dir/404/log" | tr -d ' ')|$edited" "1|1|")"
+check "and says the status as curl's --fail does" \
+  "$(contains "$out" '^curl: (22) The requested URL returned error: 404$')"
 
 echo
 echo "case: the leak engine fetch outlasts 500 for 60 s"
-: > "$le_dir/500.log"
-python3 "$le_dir/server.py" 500-for:60 "$work/scanner.tar.gz" "$le_dir/500.port" "$le_dir/500.log" &
-le_pid=$!
-for _ in $(seq 50); do [ -s "$le_dir/500.port" ] && break; sleep 0.05; done
-le_write_script "http://127.0.0.1:$(<"$le_dir/500.port")/gitleaks.tar.gz" "$le_script"
+le_serve "$le_dir/500" "{\"mode\": \"500-for\", \"seconds\": 60, \"path\": \"$work/scanner.tar.gz\"}"
+le_write_script "$le_url" "$le_script"
 GITHUB_ACTIONS=true RUNNER_TEMP="$le_dir/runner-500" RELEASE_PUSH_LEAK_ENGINE='' release_push="$le_script" \
   section_run '## Changelog' "$entries"
 kill "$le_pid" 2>/dev/null || true
@@ -3071,6 +3073,6 @@ wait "$le_pid" 2>/dev/null || true
 check "real curl outlasts 500 for 60 s and verifies the scanner archive" \
   "$(is "$rc|$(one_edit)" "0|true")"
 check "sent multiple requests across the 60-s outage" \
-  "$([ "$(wc -l < "$le_dir/500.log" | tr -d ' ')" -ge 6 ] && echo true || echo false)"
+  "$([ "$(wc -l < "$le_dir/500/log" | tr -d ' ')" -ge 6 ] && echo true || echo false)"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, git-fetch, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, git-fetch, registry-read, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release's tag and name steps, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

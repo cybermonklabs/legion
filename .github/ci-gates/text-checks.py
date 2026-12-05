@@ -33,4 +33,5 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     (EDITED_MIGRATIONS_BASE, f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)} runs it for the commit TestRegistryMoves reads as origin/main"),
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)}: edited-migrations-base.sh fetches that commit through it"),
+    (GH_READ, f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)}: fetch-depth-if-shallow.sh fetches that commit through its gh_read"),
 )))

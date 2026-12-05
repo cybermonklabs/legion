@@ -4,8 +4,9 @@
 # package holds every row reads nothing outside that package, it refuses a library/golang row —
 # held or being copied — whose image carries another Go than the row's tag names, it reads which
 # repository a row names as .github/scripts/ci_images.py does, it copies nothing and reads no
-# registry for a row this repository builds rather than copies, and it fails naming the row
-# when a copy lands at another digest.
+# registry for a row this repository builds rather than copies, it fails naming the row when a
+# copy lands at another digest, and its read of a tag after its own copy reads again on manifest
+# unknown and stops at once on a denial.
 #
 # NO CASE REACHES THE NETWORK. Every case puts a stand-in `crane` first on PATH, which reads and
 # writes a stand-in registry under $CRANE_STATE: `tags` is one `<reference>\t<digest>` line per
@@ -463,5 +464,59 @@ check "copies the second row exactly once" \
   "$(is "$(cat "$root/state/copied")" "docker.io/oven/bun:1.3.14@$BUN")"
 check "accounted for 1 held and 1 copied" \
   "$(contains "$out" '^1 row(s) already in the package, 1 copied, 0 built by this repository$')"
+
+# run_mirror_slept <root>: run_mirror with GH_RETRY_SECONDS=10 and, first on PATH, a stand-in
+# sleep that records each wait of gh-read.sh's ladder in <root>/state/slept and returns at once,
+# and no limit for gh-read.sh to read.
+run_mirror_slept() {
+  local root=$1
+  mkdir -p "$root/sleepbin"
+  cat > "$root/sleepbin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> $(printf %q "$root/state/slept")
+SH
+  chmod +x "$root/sleepbin/sleep"
+  : > "$root/state/slept"
+  set +e
+  out=$(env -u JOB_TIMEOUT_MINUTES -u STEP_TIMEOUT_MINUTES PATH="$root/sleepbin:$work/bin:$PATH" \
+    CRANE_STATE="$root/state" GH_RETRY_SECONDS=10 "$root/.github/scripts/mirror-ci-images.sh" 2>&1)
+  status=$?
+  set -e
+}
+# reads_after_copy <root>: the crane digest reads of the bun row's tag that came after its copy,
+# the copy's own two references (its source and that tag) not counted.
+reads_after_copy() {
+  awk -v source="docker.io/oven/bun:1.3.14@$BUN" -v tag="$REGISTRY:bun-1.3.14-1b2c3d4e" '
+    after == 1 { after = 2; next }
+    after == 2 && $0 == tag { n++ }
+    $0 == source { after = 1 }
+    END { print n + 0 }' "$1/state/references"
+}
+unknown_fixture="$script_dir/testdata/setup-fetch/crane-digest-unknown.stderr"
+
+echo "case: the read after a copy answered manifest unknown once reads again, and gets the digest"
+# Row 1 (nats) is held and row 2 (bun) is not: the two probes answer as the stand-in registry
+# holds, and the read after bun's copy answers manifest unknown once, then the tag the copy wrote.
+root=$(fixture digest-unknown-after-copy)
+printf 'ok\nok\nerr:%s\n' "$unknown_fixture" > "$root/state/digest-plan"
+run_mirror_slept "$root"
+check "copies the row once and passes on its second read, 5 s after the first" \
+  "$(is "$status|$(cat "$root/state/copied")|$(reads_after_copy "$root")|$(tr '\n' ' ' < "$root/state/slept")" \
+    "0|docker.io/oven/bun:1.3.14@$BUN|2|5 ")"
+check "and names the digest it landed at" "$(contains "$out" "copied $REGISTRY:bun-1.3.14-1b2c3d4e $BUN")"
+
+echo "case: the read after a copy answered manifest unknown to the end stops when its window is spent"
+root=$(fixture digest-unknown-to-the-end)
+{ printf 'ok\nok\n'; for _ in 1 2 3 4 5 6 7; do printf 'err:%s\n' "$unknown_fixture"; done; } > "$root/state/digest-plan"
+run_mirror_slept "$root"
+check "fails after six reads, when the ladder's 115 s of waits are spent" \
+  "$(is "$status|$(reads_after_copy "$root")|$(tr '\n' ' ' < "$root/state/slept")" "1|6|5 10 20 40 40 ")"
+
+echo "case: the read after a copy answered a denial makes one read"
+root=$(fixture digest-denied-after-copy)
+printf 'ok\nok\nerr:%s\n' "$script_dir/testdata/setup-fetch/crane-manifest-no-package.stderr" > "$root/state/digest-plan"
+run_mirror_slept "$root"
+check "fails after one read with no wait" \
+  "$(is "$status|$(reads_after_copy "$root")|$(tr '\n' ' ' < "$root/state/slept")" "1|1|")"
 
 summary "mirror-ci-images.sh"

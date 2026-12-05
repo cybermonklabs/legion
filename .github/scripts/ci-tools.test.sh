@@ -1568,9 +1568,9 @@ for row in $real_rows; do
     "$(contains "$out" '^[0-9a-f]\{64\}$')"
 done
 
-# R1 curl rule cases: permanent 4xx stops after one request, digest mismatch after one download,
-# connection resets and non-curl-retried 5xx (501) are tried again, and real curl outlasts 500
-# for 60 s.
+# The cases of the curl rule written above ci_tools_curl: a permanent 4xx stops after one
+# request, saying so as curl's --fail does, a digest mismatch after one download, connection
+# resets and a 5xx curl does not repeat (501) are tried again, and real curl outlasts 500 for 60 s.
 request_count() { grep -cxF "$2" "$1" || true; }
 
 echo "case: a 404 makes one request and installs nothing"
@@ -1582,6 +1582,8 @@ check "fails" "$(is "$status" 1)"
 check "makes exactly one request to the 404 path" "$(is "$(request_count "$log" "/$ASSET_PATH")" 1)"
 check "installs nothing" "$(nothing_at "$dest")"
 check "and leaves no temporary file" "$(is "$(temporary_files)" "")"
+check "and says the status as curl's --fail does" \
+  "$(contains "$out" '^curl: (22) The requested URL returned error: 404$')"
 
 echo "case: a 403 makes one request"
 origin r1-403

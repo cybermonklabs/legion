@@ -53,8 +53,8 @@ This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the 
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one
 and cost about 64 s, so the old allowance was about twice what two thirds of them could
-cost. What one ladder costs, and how it is derived, is in the comment above ci_tools_curl
-of .github/scripts/ci-tools.sh.
+cost. What one ladder costs, and how it was measured, is at
+`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`.
 What the change did: job 129743677408 ran 1,994 s and job 129885098900 ran 284 s, and the
 one case that still drives the real ladder measured 63 s inside it.
 

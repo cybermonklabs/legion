@@ -119,7 +119,7 @@ jobs:
                 break
               fi
               cat "$RUNNER_TEMP/inspect.err" >&2
-              if grep -q -i -E 'manifest unknown|name unknown|blob unknown|: not found("|$)|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[0134]|unexpected status (code |from [A-Z]+ request to .*: )40[0134]\b' "$RUNNER_TEMP/inspect.err"; then
+              if grep -q -i -E 'name unknown|blob unknown|: denied("|$)|DENIED:|unauthorized|invalid status code from registry 40[013]|unexpected status (code |from [A-Z]+ request to .*: )40[013]\b' "$RUNNER_TEMP/inspect.err"; then
                 exit 1
               fi
               if [ $(($(date +%s) - started + wait)) -ge 120 ]; then

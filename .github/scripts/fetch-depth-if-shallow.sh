@@ -19,9 +19,10 @@
 # stops the script before any fetch, with git's status or 2.
 #
 # The fetch goes through gh-read.sh's gh_read, beside this script: a fault of the network is
-# fetched again within the step's limit, and a permanent answer (a commit or a repository the
-# remote does not serve) ends the script at once. A fetch that still fails exits 1, gh_read's
-# status, or 75 for its own refusal by name.
+# fetched again until gh_read's 2-minute window is spent, within the step's limit and any bound
+# a caller puts around this script (ci-filters-generate.sh's covers that window), and a
+# permanent answer (a commit or a repository the remote does not serve) ends the script at once.
+# A fetch that still fails exits 1, gh_read's status, or 75 for its own refusal by name.
 #
 # Run inside the repository: .github/scripts/fetch-depth-if-shallow.sh --depth=2 origin <sha>
 # .github/scripts/edited-migrations-base.sh, .github/scripts/ci-filters-generate.sh and
