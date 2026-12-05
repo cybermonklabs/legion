@@ -445,9 +445,8 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	}
 }
 
-// A failure no later read mends ends the episode at once: here a check-runs listing that does not
-// end within maxPages (ten thousand runs, a hundred full pages), which writes no answer, logs one
-// ERROR and deletes the request.
+// A check-runs listing that names another page after maxPages writes no answer,
+// logs one ERROR and deletes the verify request.
 func TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -455,8 +454,8 @@ func TestAVerifyListingThatDoesNotEndWithinMaxPagesIsGivenUpAtOnce(t *testing.T)
 	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	request := h.waitForRequest(0)
-	runs := make([]object, 0, maxPages*100)
-	for i := range maxPages * 100 {
+	runs := make([]object, 0, maxPages*100+1)
+	for i := range maxPages*100 + 1 {
 		runs = append(runs, checkRun(int64(1000+i), fmt.Sprintf("job-%d", i), "completed", "success", otherApp, "2026-11-22T00:05:00Z"))
 	}
 	h.github.setCheckRuns(gitHubRepository, headSHA, runs...)
@@ -841,7 +840,7 @@ func TestARequiredStatusThatLandsBeforeTheLastRunEndsIsInTheSettlement(t *testin
 			test := checkRun(2, "test", "completed", "success", otherApp, "2026-11-30T01:05:04Z")
 			h.github.setCheckRuns(gitHubRepository, headSHA, build, test)
 			h.github.setStatuses(gitHubRepository, headSHA,
-				object{"context": "ci", "state": "success", "created_at": "2026-11-30T01:05:00Z", "target_url": "https://example.invalid/ci", "description": "green"})
+				object{"id": 1, "context": "ci", "state": "success", "created_at": "2026-11-30T01:05:00Z", "target_url": "https://example.invalid/ci", "description": "green"})
 			h.post("check_run", webhookBody("check_run", build), "d1")
 			h.post("check_run", webhookBody("check_run", test), "d2")
 
