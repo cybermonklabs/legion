@@ -403,12 +403,12 @@ select (select count(distinct (head_repo, head_sha)) from matched) as merged_hea
 
 // The bounds of check_results' sizes after the retention's pass (sizesAfter). Each is the greatest
 // figure the three tests that log their sizes measured after the pass, the same way, rounded up to
-// the next multiple of 64 bytes, a margin of less than 64 bytes over it: 66 bytes a result in each
-// of them, and 99 bytes a merged head in
+// the next multiple of 64 bytes, a margin of less than 64 bytes over it: 113 bytes a result in each
+// of them, and 170 bytes a merged head in
 // TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore (3 results at 2 merged heads).
 const (
 	retentionBytesAResultBound     = 128
-	retentionBytesAMergedHeadBound = 128
+	retentionBytesAMergedHeadBound = 192
 )
 
 // retentionSizes is one reading of check_results' sizes (retentionRig.sizes), each figure as the

@@ -141,6 +141,7 @@ var eventWriters = map[string]eventWriter{
 	"message.deleted":                           {"api/message_corrections.go", `"message.deleted"`},
 	"message.delivery":                          {"api/message_delivery.go", `"message.delivery"`},
 	"message.edited":                            {"api/message_corrections.go", `"message.edited"`},
+	"message.withdrawn":                         {"api/agent_interrupts.go", `"message.withdrawn"`},
 	"priority.updated":                          {"api/priorities.go", `"priority.updated"`},
 	"project.access_changed":                    {"access/store.go", `"project.access_changed"`},
 	"project.controller_changed":                {"api/project_controller.go", `"project.controller_changed"`},
@@ -178,13 +179,19 @@ var retainedEventTypes = map[string]string{
 // 8,192 bytes: another major or page size can lay the same events out in other pages, and needs
 // the figures measured again.
 //
-// The allowance is the pages a batch starts and does not fill, counted from the catalog
-// (eventsAllowancePages) and divided by 1,000: two pages for each index, which starts empty, gains
-// its root page once it holds more than one page and ends on a leaf page the batch did not fill,
-// and one page each for the heap and the TOAST table. Each bound takes the allowance of the
-// table's 28 indexes, 27 of its own and its TOAST table's: (2 × 28 + 2) × 8,192 / 1,000 = 476
-// bytes an event, rounded up. So the margin over each measured figure is 476 bytes plus what the
-// rounding to 64 added.
+// The allowance is the pages a batch starts and does not fill, divided by 1,000: two pages for
+// each index counted, which starts empty, gains its root page once it holds more than one page and
+// ends on a leaf page the batch did not fill, and one page each for the heap and the TOAST table.
+// The table has 30 indexes, 29 of its own and its TOAST table's, which eventsAllowancePages counts
+// from the catalog. Two of them, partial indexes, hold the events of ten types and no other:
+// events_issue_ask_turns the four ask turns (ask.answered, ask.handed_back, ask.opened and
+// ask.resolved), and events_issue_status_marks an issue.* event whose payload names a status
+// (issue.claimed, issue.closed, issue.created, issue.pull_request_closed, issue.released and
+// issue.updated). Each of those ten types takes the allowance of all 30 indexes:
+// (2 × 30 + 2) × 8,192 / 1,000 = 508 bytes an event, rounded up. A batch of any other type adds no
+// entry to either of the two, so it starts no page there, and its bound takes the allowance of the
+// table's other 28 indexes: (2 × 28 + 2) × 8,192 / 1,000 = 476 bytes an event, rounded up. So the
+// margin over each measured figure is its type's allowance plus what the rounding to 64 added.
 var eventBytesBounds = map[string]int64{
 	"access_group.changed":                      924,
 	"architecture.sync_failed":                  3804,
@@ -197,14 +204,14 @@ var eventBytesBounds = map[string]int64{
 	"artifact.renamed":                          1756,
 	"artifact.version":                          3484,
 	"ask.anchor_refreshed":                      2652,
-	"ask.answered":                              2332,
+	"ask.answered":                              2428,
 	"ask.asked_of":                              2396,
 	"ask.edited":                                2652,
 	"ask.follower_added":                        1884,
 	"ask.follower_removed":                      1884,
-	"ask.handed_back":                           2396,
-	"ask.opened":                                4636,
-	"ask.resolved":                              2268,
+	"ask.handed_back":                           2428,
+	"ask.opened":                                4732,
+	"ask.resolved":                              2300,
 	"block.invalid":                             1180,
 	"block.repaired":                            1628,
 	"child.added":                               1244,
@@ -221,21 +228,22 @@ var eventBytesBounds = map[string]int64{
 	"decision.kept":                             1116,
 	"deploy.recorded":                           1180,
 	"handoff.recorded":                          1372,
-	"issue.claimed":                             2332,
-	"issue.closed":                              2524,
-	"issue.created":                             2524,
+	"issue.claimed":                             2364,
+	"issue.closed":                              2620,
+	"issue.created":                             2620,
 	"issue.deployed":                            1116,
 	"issue.pull_request_attribution_changed":    1244,
-	"issue.pull_request_closed":                 1308,
-	"issue.released":                            1884,
+	"issue.pull_request_closed":                 1404,
+	"issue.released":                            1916,
 	"issue.role_holders_changed":                1884,
-	"issue.updated":                             2524,
+	"issue.updated":                             2620,
 	"message.accepted":                          1116,
 	"message.answered":                          26524,
 	"message.created":                           15324,
 	"message.deleted":                           2396,
 	"message.delivery":                          1244,
 	"message.edited":                            15260,
+	"message.withdrawn":                         1372,
 	"priority.updated":                          924,
 	"project.access_changed":                    988,
 	"project.controller_changed":                1116,
@@ -260,17 +268,18 @@ var eventBytesBounds = map[string]int64{
 
 // eventBytesMeanBound is the most bytes a new event adds on average over the production-shaped
 // sequence. It is derived as a type's bound is: the mean the test measures over the sequence,
-// appended to the emptied table, rounded up to the next 64 bytes, which is 1,536, plus the same
-// pages over the sequence's 7,099 events:
-// (2 × 28 + 2) × 8,192 / 7,099 = 67 bytes an event, rounded up.
+// appended to the emptied table, rounded up to the next 64 bytes, which is 1,536, plus the pages
+// of all 30 indexes over the sequence's 7,099 events, since the sequence holds ask turns and issue
+// events that name a status, so both partial indexes gain entries over it (eventBytesBounds):
+// (2 × 30 + 2) × 8,192 / 7,099 = 72 bytes an event, rounded up. So the bound is 1,536 + 72.
 //
 // Unlike a batch's figure, the sequence's mean moves between runs, by about ten pages or 12 bytes
 // an event: the sequence mixes owners and payloads, and the server draws the ids of the fixture's
 // document, comments, asks and message at random, so the keys of the indexes over an owner's key
 // and over a payload's id (events_outbox_owner, events_comment_state and the like) sort in
 // another order in each run, and their pages split elsewhere. Every mean in that range rounds up
-// to 1,536, and the allowance is 58 pages.
-const eventBytesMeanBound = 1603
+// to 1,536, and the allowance is 62 pages.
+const eventBytesMeanBound = 1608
 
 // productionEventSample is production's 2% page sample of the events table by type: for each
 // type, how many of the 35,481 sampled events are of it (the column sampled).
@@ -881,6 +890,15 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 				Since: eventsFixtureTime, CommentID: 2513004417, CommentURL: "https://github.com/acme/widgets/pull/7#issuecomment-2513004417",
 			})}
 	},
+	"message.withdrawn": func(t *testing.T, f *eventsFixture) eventsPayload {
+		// recordWithdrawals' payload at its largest: a stop accepts a turn id of up to 200 characters.
+		source := "api/agent_interrupts.go, recordWithdrawals"
+		session := "01a20000-0000-7000-8000-000000000003"
+		return eventsPayload{source: source, owner: eventsOnIssue, actor: eventsPerson, payload: eventsPayloadOf(t, source, model.MessageWithdrawnEventPayload{
+			MessageID: f.world.message, Attempt: 1, SessionID: session, Target: "session:" + session,
+			TurnID: eventsFixtureText(eventsSeed(source), contracts.AgentStreamTurnIDChars),
+		})}
+	},
 	"priority.updated": func(t *testing.T, f *eventsFixture) eventsPayload {
 		source := "api/priorities.go, priorityEvent"
 		return eventsPayload{source: source, owner: eventsOnNone, actor: eventsPerson,
@@ -1190,11 +1208,12 @@ func eventsTableSize(t *testing.T, database *store.Store) int64 {
 	return eventsScalar[int64](t, database, "the events table's size", `select pg_total_relation_size('events')`)
 }
 
-// eventsAllowancePages is the page-rounding allowance over one measurement from an empty table, in
-// pages, and the indexes it counts from the catalog: the table's own and its TOAST table's. An
-// index that starts empty ends on a leaf page the events did not fill, and gains its root page
-// once it holds more than one page, so each index takes two pages; the heap and the TOAST table
-// each end on a page the events did not fill, so each takes one.
+// eventsAllowancePages is the page-rounding allowance of every index, in pages, over one
+// measurement from an empty table (eventBytesBounds says which types' bounds take it), and the
+// indexes it counts from the catalog: the table's own and its TOAST table's. An index that starts
+// empty ends on a leaf page the events did not fill, and gains its root page once it holds more
+// than one page, so each index takes two pages; the heap and the TOAST table each end on a page
+// the events did not fill, so each takes one.
 func eventsAllowancePages(t *testing.T, database *store.Store) (pages, indexes int64) {
 	t.Helper()
 	var tables int64
@@ -1376,7 +1395,7 @@ func TestTheBytesAnEventAddsStayWithinTheStatedBound(t *testing.T) {
 	}
 
 	pages, indexes := eventsAllowancePages(t, database)
-	t.Logf("events relations: the heap, its TOAST table and %d indexes (the table's own and its TOAST table's), a page-rounding allowance of %d pages, %d bytes, over a batch from an empty table",
+	t.Logf("events relations: the heap, its TOAST table and %d indexes (the table's own and its TOAST table's); the page-rounding allowance over all the indexes, which eventBytesBounds gives the ask turns and the issue events that name a status, is %d pages, %d bytes, over a batch from an empty table",
 		indexes, pages, pages*eventsPageBytes)
 	for _, eventType := range contracts.DispatchEventTypes {
 		_, retained := retainedEventTypes[eventType]
