@@ -201,22 +201,32 @@ func TestTheCacheAuthenticatesItsClearHeader(t *testing.T) {
 
 func TestTheCacheStreamsKnownAndUnknownLengthsAcrossItsBound(t *testing.T) {
 	t.Parallel()
+	const bound = 64 << 10
 	for _, known := range []bool{false, true} {
-		for _, size := range []int{63, 64, 65} {
+		for _, size := range []int{bound - 1, bound, bound + 1} {
 			t.Run(strconv.FormatBool(known)+"/"+strconv.Itoa(size), func(t *testing.T) {
 				t.Parallel()
 				cache := ghCacheBoundary(t)
-				cache.answerBound = 64
+				cache.answerBound = bound
 				request := ghCacheBoundaryRequest(t, "/bounded")
 				read := cache.request(request, func() { t.Error("a bound was counted as a cache error") })
-				body := strings.Repeat("x", size)
+				header := ghRelayOK().Headers
+				metadata, err := ghCacheEncodeAnswer(ghCacheAnswer{Status: http.StatusOK, Header: header})
+				if err != nil || metadata == nil || len(metadata)+4 > size {
+					t.Fatalf("cannot size the complete answer: metadata=%d error=%v", len(metadata), err)
+				}
+				body := strings.Repeat("x", size-len(metadata)-4)
 				length := int64(-1)
 				if known {
-					length = int64(size)
+					length = int64(len(body))
 				}
-				response, capture := read.response(&http.Response{StatusCode: http.StatusOK, Header: ghRelayOK().Headers,
+				response, capture := read.response(&http.Response{StatusCode: http.StatusOK, Header: header,
 					ContentLength: length, Body: io.NopCloser(strings.NewReader(body))})
 				defer response.Body.Close()
+				maxCapacity := bound + ghCacheHeaderSize + ghCacheTagSize
+				if capture != nil && cap(capture.data) > maxCapacity {
+					t.Fatalf("initial buffer capacity=%d exceeds bound=%d", cap(capture.data), maxCapacity)
+				}
 				var received bytes.Buffer
 				var writer io.Writer = &received
 				if capture != nil {
@@ -229,15 +239,179 @@ func TestTheCacheStreamsKnownAndUnknownLengthsAcrossItsBound(t *testing.T) {
 				if received.String() != body {
 					t.Fatal("crossing the bound truncated the caller's answer")
 				}
-				if size > 64 && capture != nil && capture.data != nil {
+				if size > bound && capture != nil && capture.data != nil {
 					t.Fatal("oversized stream retained its body buffer")
 				}
+				if capture != nil && cap(capture.data) > maxCapacity {
+					t.Fatalf("grown buffer capacity=%d exceeds bound=%d", cap(capture.data), maxCapacity)
+				}
+				info, err := os.Stat(filepath.Join(cache.dir, ghCacheKey(request)))
+				if size <= bound {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if want := int64(size + ghCacheHeaderSize + ghCacheTagSize); info.Size() != want {
+						t.Errorf("stored bytes=%d, want complete answer plus fixed envelope=%d", info.Size(), want)
+					}
+				} else if !os.IsNotExist(err) {
+					t.Errorf("oversized complete answer was stored: info=%v error=%v", info, err)
+				}
 				read = cache.request(ghCacheBoundaryRequest(t, "/bounded"), func() { t.Error("unexpected cache error") })
-				if (read.entry != nil) != (size <= 64) {
-					t.Errorf("stored=%t for %d body bytes with bound 64", read.entry != nil, size)
+				if (read.entry != nil) != (size <= bound) {
+					t.Errorf("stored=%t for %d complete-answer bytes with bound %d", read.entry != nil, size, bound)
 				}
 			})
 		}
+	}
+}
+
+func TestTheCacheIncludesHeadersAndEOFTrailersInItsAnswerBound(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"header", "trailer"} {
+		for _, body := range []string{"", ghRelayBody} {
+			for _, margin := range []int{-1, 0, 1} {
+				t.Run(field+"/"+strconv.Itoa(len(body))+"/"+strconv.Itoa(margin), func(t *testing.T) {
+					t.Parallel()
+					cache := ghCacheBoundary(t)
+					header := ghRelayOK().Headers
+					const value = "metadata learned from the upstream"
+					large := strings.Repeat(value, 8)
+					answer := ghCacheAnswer{Status: http.StatusOK, Header: header}
+					var trailer http.Header
+					if field == "header" {
+						header.Set("X-Large", large)
+					} else {
+						trailer = http.Header{"X-Large": nil}
+						answer.Trailer = http.Header{"X-Large": {large}}
+					}
+					metadata, err := ghCacheEncodeAnswer(answer)
+					if err != nil || metadata == nil {
+						t.Fatalf("cannot size response metadata: %v", err)
+					}
+					size := len(body) + len(metadata) + 4
+					cache.answerBound = int64(size + margin)
+					request := ghCacheBoundaryRequest(t, "/metadata-bound")
+					read := cache.request(request, func() { t.Error("a bound was counted as a cache error") })
+					response, capture := read.response(&http.Response{
+						StatusCode: http.StatusOK, Header: header, Trailer: trailer,
+						ContentLength: -1, Body: io.NopCloser(strings.NewReader(body)),
+					})
+					defer response.Body.Close()
+					var received bytes.Buffer
+					var writer io.Writer = &received
+					if capture != nil {
+						writer = io.MultiWriter(writer, capture)
+					}
+					if _, err := io.Copy(writer, response.Body); err != nil {
+						t.Fatal(err)
+					}
+					if field == "trailer" {
+						if capture == nil || capture.data == nil {
+							t.Fatal("body was not captured before the transport learned its trailer")
+						}
+						response.Trailer.Set("X-Large", large)
+					}
+					capture.store()
+					if received.String() != body || response.Header.Get("X-Large")+response.Trailer.Get("X-Large") != large {
+						t.Fatal("the cache bound changed the caller's body or metadata")
+					}
+					if margin < 0 && capture != nil && capture.data != nil {
+						t.Fatal("oversized metadata retained its body buffer")
+					}
+					info, err := os.Stat(filepath.Join(cache.dir, ghCacheKey(request)))
+					if margin >= 0 {
+						if err != nil {
+							t.Fatal(err)
+						}
+						if want := int64(size + ghCacheHeaderSize + ghCacheTagSize); info.Size() != want {
+							t.Errorf("stored bytes=%d, want complete answer plus fixed envelope=%d", info.Size(), want)
+						}
+					} else if !os.IsNotExist(err) {
+						t.Errorf("oversized metadata was stored: info=%v error=%v", info, err)
+					}
+					read = cache.request(ghCacheBoundaryRequest(t, "/metadata-bound"), func() { t.Error("unexpected cache error") })
+					if (read.entry != nil) != (margin >= 0) {
+						t.Fatalf("stored=%t for %d complete-answer bytes with bound %d", read.entry != nil, size, cache.answerBound)
+					}
+					if read.entry != nil && (string(read.entry.body) != body ||
+						read.entry.answer.Header.Get("X-Large")+read.entry.answer.Trailer.Get("X-Large") != large) {
+						t.Error("stored body or metadata changed")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTheCacheRejectsStoredAnswersOverItsCompleteBound(t *testing.T) {
+	t.Parallel()
+	cache := ghCacheBoundary(t)
+	path := ghCacheBoundaryStore(t, cache, "/load-bound", ghRelayBody)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.answerBound = info.Size() - ghCacheHeaderSize - ghCacheTagSize - 1
+	if int64(len(ghRelayBody)) >= cache.answerBound {
+		t.Fatal("fixture body alone exceeds the injected bound")
+	}
+	var cacheErrors int
+	request := ghCacheBoundaryRequest(t, "/load-bound")
+	read := cache.request(request, func() { cacheErrors++ })
+	if read == nil || read.entry != nil || request.Header.Get("If-None-Match") != "" || cacheErrors == 0 {
+		t.Errorf("oversized complete answer was not a counted miss: errors=%d validator=%q", cacheErrors, request.Header.Get("If-None-Match"))
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("oversized complete answer remains: %v", err)
+	}
+}
+
+func TestTheCacheKeepsItsMetadataGuardWithinTheAnswerBound(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"header", "trailer"} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			cache := ghCacheBoundary(t)
+			request := ghCacheBoundaryRequest(t, "/metadata-guard")
+			read := cache.request(request, func() { t.Error("a bound was counted as a cache error") })
+			large := strings.Repeat("x", ghCacheMetadataBound)
+			upstream := &http.Response{StatusCode: http.StatusOK, Header: ghRelayOK().Headers,
+				ContentLength: -1, Body: io.NopCloser(strings.NewReader(ghRelayBody))}
+			if field == "header" {
+				upstream.Header.Set("X-Large", large)
+			} else {
+				upstream.Trailer = http.Header{"X-Large": nil}
+			}
+			response, capture := read.response(upstream)
+			defer response.Body.Close()
+			if field == "header" && capture != nil {
+				t.Fatal("metadata above its own guard allocated a body buffer")
+			}
+			var stream io.Reader = response.Body
+			if capture != nil {
+				stream = io.TeeReader(stream, capture)
+			}
+			received, err := io.ReadAll(stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if field == "trailer" {
+				if capture == nil || capture.data == nil {
+					t.Fatal("body was not captured before the transport learned its trailer")
+				}
+				response.Trailer.Set("X-Large", large)
+			}
+			capture.store()
+			if string(received) != ghRelayBody || response.Header.Get("X-Large")+response.Trailer.Get("X-Large") != large {
+				t.Fatal("the metadata guard changed the caller's body or metadata")
+			}
+			if capture != nil && capture.data != nil {
+				t.Fatal("metadata above its own guard retained its body buffer")
+			}
+			if info, err := os.Stat(filepath.Join(cache.dir, ghCacheKey(request))); !os.IsNotExist(err) {
+				t.Errorf("metadata above its own guard was stored: info=%v error=%v", info, err)
+			}
+		})
 	}
 }
 

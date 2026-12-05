@@ -24,6 +24,7 @@ import (
 )
 
 const (
+	// Body, encoded response metadata and its length prefix, before sealing.
 	ghCacheAnswerBound   = 8 << 20
 	ghCacheTotalBound    = 256 << 20
 	ghCacheLifetime      = time.Hour
@@ -219,7 +220,7 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 		return nil
 	}
 	if info.Size() < ghCacheHeaderSize+ghCacheTagSize+4 ||
-		info.Size() > ghCacheHeaderSize+c.answerBound+ghCacheMetadataBound+4+ghCacheTagSize {
+		info.Size() > ghCacheHeaderSize+c.answerBound+ghCacheTagSize {
 		return bad(errGhCachePrivate)
 	}
 	data := make([]byte, int(info.Size()))
@@ -239,7 +240,7 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 	}
 	metadataSize := int(binary.BigEndian.Uint32(plain[len(plain)-4:]))
 	bodySize := len(plain) - 4 - metadataSize
-	if metadataSize > ghCacheMetadataBound || bodySize < 0 || int64(bodySize) > c.answerBound {
+	if metadataSize > ghCacheMetadataBound || bodySize < 0 || int64(len(plain)) > c.answerBound {
 		return bad(errGhCachePrivate)
 	}
 	var answer ghCacheAnswer
@@ -285,9 +286,13 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 	if metadata == nil {
 		return response, nil
 	}
+	bodyBound := r.cache.answerBound - int64(len(metadata)) - 4
+	if bodyBound < 0 || response.ContentLength > bodyBound {
+		return response, nil
+	}
 	capacity := response.ContentLength
 	if capacity < 0 {
-		capacity = min(32<<10, r.cache.answerBound)
+		capacity = min(32<<10, bodyBound)
 	}
 	return response, &ghCacheCapture{read: r, answer: answer, metadata: metadata,
 		data: make([]byte, ghCacheHeaderSize, ghCacheHeaderSize+int(capacity)+len(metadata)+4+ghCacheTagSize)}
@@ -295,7 +300,8 @@ func (r *ghCacheRead) response(response *http.Response) (*http.Response, *ghCach
 
 // ghCacheCapture receives bytes only as they stream to gh. The raw body is followed by binary
 // metadata and its uint32 length, then sealed in place: no base64 body or second full body copy.
-// Crossing the bound drops the buffer, not any part of the caller's response.
+// The answer bound includes the body, metadata and length prefix, but not the fixed seal envelope.
+// Crossing it drops the buffer, not any part of the caller's response.
 type ghCacheCapture struct {
 	read           *ghCacheRead
 	answer         ghCacheAnswer
@@ -304,7 +310,7 @@ type ghCacheCapture struct {
 
 func (s *ghCacheCapture) Write(data []byte) (int, error) {
 	if s.data != nil {
-		if int64(len(s.data)-ghCacheHeaderSize)+int64(len(data)) > s.read.cache.answerBound {
+		if int64(len(s.data)-ghCacheHeaderSize)+int64(len(data))+int64(len(s.metadata))+4 > s.read.cache.answerBound {
 			s.data = nil
 		} else {
 			s.grow(len(data))
@@ -319,7 +325,7 @@ func (s *ghCacheCapture) grow(extra int) {
 		return
 	}
 	capacity := min(max(2*cap(s.data), len(s.data)+extra),
-		ghCacheHeaderSize+int(s.read.cache.answerBound)+ghCacheMetadataBound+4+ghCacheTagSize)
+		ghCacheHeaderSize+int(s.read.cache.answerBound)+ghCacheTagSize)
 	data := make([]byte, len(s.data), capacity)
 	copy(data, s.data)
 	s.data = data
@@ -338,8 +344,13 @@ func (s *ghCacheCapture) store() {
 			return
 		}
 		if s.metadata == nil {
+			s.data = nil
 			return
 		}
+	}
+	if int64(len(s.data)-ghCacheHeaderSize)+int64(len(s.metadata))+4 > s.read.cache.answerBound {
+		s.data = nil
+		return
 	}
 	s.grow(len(s.metadata) + 4 + ghCacheTagSize)
 	s.data = append(s.data, s.metadata...)
