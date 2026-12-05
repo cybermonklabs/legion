@@ -97,10 +97,10 @@ func listsPointerTargets(arm string) bool {
 //
 // Main's statement reads the acting credential's kind and id at the top of $3, where main's
 // graphstore.ActingCredential bound the author the credential proved, {kind, id}, alone. This pull
-// request's ActingCredential, merged with cybermonklabs/legion#4193 at a862d46f16, binds the whole
-// credential, with that same author under "author". So the rewrite reads $3's "author" wherever
-// main's statement reads $3: the value main bound, and null for a credential that proves nobody, as
-// main's was. Main16d6d3e2BacklinkCountSQL, which the refs plan controls run, is left as it is.
+// request's ActingCredential binds the whole credential, with that same author under "author". So
+// the rewrite reads $3's "author" wherever main's statement reads $3: the value main bound, and
+// null for a credential that proves nobody, as main's was. Main16d6d3e2BacklinkCountSQL, which the
+// refs plan controls run, is left as it is.
 //
 // Main's arm over an issue's attached artifacts (mainAttachedArm) counts every artifact of the
 // issue. This pull request gives an issue two artifacts that are parts of it, its tree and its

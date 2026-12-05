@@ -1093,17 +1093,13 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 //
 // The rows a block holds are left out first, in a subquery of their own that `offset 0` keeps the
 // planner from merging into the arm, and only the rows left are tested for the store's statement
-// of them (store.ReferenceNotStated) and for the visibility predicate of their source: the planner
-// orders one filter's tests by their estimated cost, and it put the predicate's read of the
-// source's node first. On production that read ran for each of the 2,454 rows pointing at one
-// issue of 5,083 backlinks before heldByABlock dropped every one of them, a third of the time of
-// that issue's count. The store's test reads the source's document and its artifact_nodes row, and
-// beside heldByABlock in the subquery the planner put it first too: on the seed of
-// TestIssueBacklinkCountReadsInProportionToItsSources, whose 2,500 document mentions blocks hold,
-// the count read 24,993 buffers under its custom plan and 43,842 under its generic one, about five
-// for each held row, where main's statement of #6389, which holds no test of the store, read 12,468
-// and 28,789 to 31,283. Leaving a held row out first counts the same rows, since a row the count
-// keeps passes every test in any order.
+// of them (store.ReferenceNotStated) and for the visibility predicate of their source. The planner
+// orders the tests of one filter by their estimated cost. In one filter with heldByABlock, it can
+// put two reads first: the predicate's read of the source's node, and the store's read of the
+// source's document and its artifact_nodes row. Each of those reads would then run for every held
+// row before heldByABlock drops the row. TestIssueBacklinkCountReadsInProportionToItsSources
+// holds the count's buffer reads to a bound under each plan (issueCountBuffers). Leaving a held
+// row out first counts the same rows, since a row the count keeps passes every test in any order.
 func heldMentionsArm(target backlinkTarget, exclude string) string {
 	return target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r

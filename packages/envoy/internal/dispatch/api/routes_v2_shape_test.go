@@ -647,8 +647,8 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 // PUT /api/v2/credential-requests/{id}/state with {"state": "dismissed"}, and the two history
 // reads GET /api/v1/comments/{id}/history and GET /api/v1/messages/{id}/history, whose /api/v2
 // routes are GET /api/v2/comments/{id}/corrections and GET /api/v2/messages/{id}/corrections.
-// It also holds POST /api/v1/issues/{key}/nodes/{id}/settle, a route the issue-tree spec names
-// (#4180), which awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt).
+// It also holds POST /api/v1/issues/{key}/nodes/{id}/settle, a route the issue-tree spec names,
+// which awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt).
 var v1ActionWordPaths = []string{
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"GET /api/v1/comments/{id}/history",
@@ -696,7 +696,7 @@ var v1ActionWordPaths = []string{
 // decide (a v1 row declares none), refuse the action-word paths the route map lists, every list
 // that answers a bare array at a path the map keeps, and the 16 slug addresses: the route map's 15
 // and POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert, a route the issue-tree spec
-// names (#4180), which awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt). The
+// names, which awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt). The
 // action-word rule reads the path alone. The envelope rule reads a GET answering a list at a kept
 // path as a collection. The one-address rule reads a path naming {slug} as an item of the noun
 // before its last wildcard, keyed by that wildcard, or as a collection of its last noun, in the

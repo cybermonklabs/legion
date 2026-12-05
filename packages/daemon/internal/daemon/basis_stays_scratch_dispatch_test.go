@@ -261,15 +261,14 @@ func (r *personHandoverRig) stays(act, key string, want stepReads) {
 // sameVerdictLater is got, a spec row read after want, with its verdict's mark set back to want's
 // where got's verdict is want's own (the same version, answer and digest) marked again no earlier
 // than want's; any other row is got as it is. The rig's issues are born converted, so Dispatch
-// sends digest_owed (dispatch://INFRA-1253 R14), and in the daemon's hash mode every read of
-// Dispatch that owes no digest gives its verdict at the latest version, marked at the issue's
-// sequence the read found and the read's own time (intake.ReadApproval); the row takes a verdict of
-// the same version under a later mark (classify's verdictTaken, "Two verdicts of one version are
-// ordered by their marks", dispatch://INFRA-6065 R3). So each later read that finds the root's
-// approval as it stood, such as the gate seed's after the registration's, marks the same verdict
-// again. The mark only orders the facts of one version (verdictTaken, verdictAfterReviews); no
-// reader decides a standing or tells anything from it, so a step whose verdict was marked again
-// stays.
+// sends digest_owed, and in the daemon's hash mode every read of Dispatch that owes no digest
+// gives its verdict at the latest version, marked at the issue's sequence the read found and the
+// read's own time (intake.ReadApproval). The row takes a verdict of the same version under a later
+// mark: classify's verdictTaken orders two verdicts of one version by their marks. So each later
+// read that finds the root's approval as it stood, such as the gate seed's after the
+// registration's, marks the same verdict again. The mark only orders the facts of one version
+// (verdictTaken, verdictAfterReviews); no reader decides a standing or tells anything from it, so
+// a step whose verdict was marked again stays.
 func sameVerdictLater(got, want record.DesignGate) record.DesignGate {
 	if got.Verdict == nil || want.Verdict == nil {
 		return got
@@ -285,15 +284,15 @@ func sameVerdictLater(got, want record.DesignGate) record.DesignGate {
 
 // basisEnded is what k3 reads of run's root once act wrote version of P's primary document, a
 // version P's approval does not cover, in place of stays: the rig's issues are born converted, so
-// Dispatch's fill reports P's approval not current for a version whose spec record moved
-// (dispatch://INFRA-1253 R14), and in the daemon's hash mode that verdict ends the basis R's step
-// stood open on (dispatch://INFRA-6065 R5), as W10 of TestHashGateFollowsDispatchApprovalVerdict
-// (internal/workflow) reads it. It must find R's step closed on R's own document with no basis in
-// the state, the row and the catch-up; the row still resting on P, its basis moved once more than
-// at base; R where it stood; no catch-up but the proof's own; and the notices queued for R's
-// architect those of base and one basis-ended more, which names no actor, since the verdict is
-// Dispatch's and no person's, and names Dispatch's verdict on that version of P. It answers the
-// read, which every later read of the run is held to (stays).
+// Dispatch's fill reports P's approval not current for a version whose spec record moved, and in
+// the daemon's hash mode that verdict ends the basis R's step stood open on, as W10 of
+// TestHashGateFollowsDispatchApprovalVerdict (internal/workflow) reads it. It must find R's step
+// closed on R's own document with no basis in the state, the row and the catch-up; the row still
+// resting on P, its basis moved once more than at base; R where it stood; no catch-up but the
+// proof's own; and the notices queued for R's architect those of base and one basis-ended more,
+// which names no actor, since the verdict is Dispatch's and no person's, and names Dispatch's
+// verdict on that version of P. It answers the read, which every later read of the run is held
+// to (stays).
 func (r *personHandoverRig) basisEnded(act string, run basisRun, version int, base stepReads) stepReads {
 	t := r.t
 	t.Helper()
@@ -537,8 +536,8 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 		// R's own gate records the person's approval of v2 as any root's does: its architect
 		// registers v2, the person approves it, its architect hears that approval (hear) and the
 		// tree starts, and two later versions close the step again, its row keeping that approval
-		// as one of an older version. A paragraph's version would carry the approval (R14), and so
-		// would any version of a view's spec that leaves its memo (R23), so R opens with a memo and
+		// as one of an older version. A paragraph's version would carry the approval, and so
+		// would any version of a view's spec that leaves its memo, so R opens with a memo and
 		// the first of the two changes the memo's words.
 		second := r.editDocument(run.root.PrimaryArtifactID, insertParagraph("The first revision names the inputs."))
 		if status, refusal := r.gateCall(plainCall(run.grant(), run.root, second)); status != http.StatusOK {
@@ -598,14 +597,13 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 // k3 (dispatch://INFRA-3320, R3 and R2). A step that rests on an ancestor's approval behaves as an
 // approved step of the root's own document, and nothing done to the ancestor's document moves it
 // but Dispatch's verdict that the ancestor's approval no longer stands. The rig's issues are born
-// converted, so Dispatch judges P's approval by the digest of P's spec record (dispatch://INFRA-1253
-// R14), and the daemon, in hash mode, ends the basis on a verdict that the approval does not stand
-// (dispatch://INFRA-6065 R5). Each run opens R's step on P's approval as k1 does, reads R's step in
-// the state and in the daemon's row, R's phase, R's whole catch-up, the catch-ups and the other
-// notices queued for R's architect, and holds every read after each act to its first read (stays),
-// which must find the step open on P's approval at the version registered (firstReads), or, once
-// such a verdict ended the basis, to the read of that end (basisEnded); the person then approves P
-// again and the reads are held once more.
+// converted, so Dispatch judges P's approval by the digest of P's spec record, and the daemon, in
+// hash mode, ends the basis on a verdict that the approval does not stand. Each run opens R's step
+// on P's approval as k1 does, reads R's step in the state and in the daemon's row, R's phase, R's
+// whole catch-up, the catch-ups and the other notices queued for R's architect, and holds every
+// read after each act to its first read (stays), which must find the step open on P's approval at
+// the version registered (firstReads), or, once such a verdict ended the basis, to the read of
+// that end (basisEnded); the person then approves P again and the reads are held once more.
 //
 //  1. P is labelled and in progress, recorded by no tree. The registration's gate seed is held back
 //     (outboxHold) while the person writes a new version of P's primary document that P's approval
@@ -645,8 +643,8 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 	// 1. The held seed, P's new version and the changes request on it, the seed, the restart. P's
 	// new version adds a paragraph, which is no node the spec query takes: its record and digest are
 	// those of the version the person approved, so Dispatch's fill reports P's approval current for
-	// it with no review written (dispatch://INFRA-1253 R14), and in the daemon's hash mode a verdict
-	// that the approval stands leaves R's step where it stood (dispatch://INFRA-6065 R5).
+	// it with no review written, and in the daemon's hash mode a verdict that the approval stands
+	// leaves R's step where it stood.
 	one := r.openRun(held, []string{"Kestrel nest monitor", "Raptor habitat survey"}, stayingOptions{holdSeed: true})
 	base := r.firstReads(one)
 	newer := r.editAs(one.parent.PrimaryArtifactID, asPerson, insertParagraph("The survey adds the northern ridge."))
@@ -674,9 +672,8 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 
 	// 2. P's open approval request when the daemon starts again. Dispatch opens no request on a
 	// document whose approval stands, so P's newer version adds words to P3: Dispatch's fill
-	// reports P's approval not current for it (dispatch://INFRA-1253 R14), and in the daemon's hash
-	// mode that verdict ends R's basis (dispatch://INFRA-6065 R5, basisEnded). Every later read of
-	// the run is held to that end.
+	// reports P's approval not current for it, and in the daemon's hash mode that verdict ends R's
+	// basis (basisEnded). Every later read of the run is held to that end.
 	two := r.openRun(held, []string{"Lantern festival lighting", "Riverside carnival logistics"}, stayingOptions{})
 	base = r.firstReads(two)
 	requested := r.editDocument(two.parent.PrimaryArtifactID, amendRequirement("p3", "The carnival moves upstream."))
@@ -690,16 +687,16 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 		t.Fatalf("the approval request %s of %s is not open when the daemon starts again: %+v", ask, two.parent.Key, r.asks(two.parent.Key))
 	}
 	// The restart and the approval of the newer version leave the end as it stood: R's row names
-	// no basis, so no event of P's document reaches it (dispatch://INFRA-6065 R5).
+	// no basis, so no event of P's document reaches it.
 	r.stays("run 2, the daemon started again while P's approval request is open", two.root.Key, ended)
 	r.approve(two.parent.PrimaryArtifactID)
 	r.quiet(two.parent.Key)
 	r.stays("run 2, the person's approval of P's newer version", two.root.Key, ended)
 
 	// 3. P a live Legion root whose own gate names P's document. P's new version adds words to P3,
-	// so Dispatch's verdict that P's approval does not stand for it (dispatch://INFRA-1253 R14)
-	// closes P's own gate and, in the daemon's hash mode, ends R's basis on the same verdict
-	// (dispatch://INFRA-6065 R5, basisEnded). Every later read of the run is held to that end.
+	// so Dispatch's verdict that P's approval does not stand for it closes P's own gate and, in the
+	// daemon's hash mode, ends R's basis on the same verdict (basisEnded). Every later read of the
+	// run is held to that end.
 	three := r.openRun(held, []string{"Orchard irrigation timer", "Valley water allocation"}, stayingOptions{live: true})
 	base = r.firstReads(three)
 	closed := r.editDocument(three.parent.PrimaryArtifactID, amendRequirement("p3", "The allocation counts the wells."))
@@ -715,7 +712,7 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 		return len(r.notices(three.parent.Key, "design-changes-requested")) == 1
 	})
 	// P's changes request and approval move P's own gate alone: R's row names no basis, so no
-	// event of P's document reaches it (dispatch://INFRA-6065 R5).
+	// event of P's document reaches it.
 	r.stays(fmt.Sprintf("run 3, the person's changes request on version %d of P, told to P's architect", closed), three.root.Key, ended)
 	r.approve(three.parent.PrimaryArtifactID)
 	r.quiet(three.parent.Key)
@@ -1401,9 +1398,8 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// Each act that ends the wait, and the maker of the act the end names: the person, a session,
 	// or nobody where the daemon's read of Dispatch or its own move ended it (workflow's
 	// judgeBasisRead and endPendingBasis), or where Dispatch's digest did: a version of R's own
-	// document owes its digest on a converted issue (dispatch://INFRA-1253 R14), and in the
-	// daemon's hash mode the digest that settles it ends the wait (dispatch://INFRA-6065 R5), its
-	// actor Dispatch's fill and no person (workflow's applyArtifact).
+	// document owes its digest on a converted issue, and in the daemon's hash mode the digest that
+	// settles it ends the wait, its actor Dispatch's fill and no person (workflow's applyArtifact).
 	for _, tc := range []struct {
 		name  string
 		names []string
@@ -1427,9 +1423,9 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		{"P set done", []string{"Snowplow route planner", "Winter roads programme"}, "user:smoke", func(run pendingRun) {
 			r.setStatus(run.parent.Key, "done")
 		}},
-		// R's new version owes its digest, so the end waits for Dispatch's artifact.digest of it
-		// (dispatch://INFRA-1253 R14), which ends the wait in the daemon's hash mode and names no
-		// actor (dispatch://INFRA-6065 R5; W12c of TestHashGateFollowsDispatchApprovalVerdict).
+		// R's new version owes its digest, so the end waits for Dispatch's artifact.digest of it,
+		// which ends the wait in the daemon's hash mode and names no actor (W12c of
+		// TestHashGateFollowsDispatchApprovalVerdict).
 		{"a new version of R's own document", []string{"Streetlight dimmer schedule", "Municipal lighting retrofit"}, "", func(run pendingRun) {
 			r.editDocument(run.root.PrimaryArtifactID, insertParagraph("The dimmer skips holidays."))
 		}},
