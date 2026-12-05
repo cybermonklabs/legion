@@ -21,6 +21,7 @@ import (
 // The outbox's consumption of a hand-over re-admits the child from its own record, which no
 // Dispatch observation of this run brought, so the child keeps the priority that record holds.
 func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
@@ -56,6 +57,7 @@ func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
 // record refreshes it (refreshHeldSummary): the summary takes that event's priority, a newer event
 // with none takes none, and an event at or behind the held summary's own sequence changes nothing.
 func TestAHeldSummaryTakesANewerEventsPriorityAndKeepsItsOwnAgainstAnOlderOne(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		event intake.DispatchIssue
@@ -85,6 +87,7 @@ func TestAHeldSummaryTakesANewerEventsPriorityAndKeepsItsOwnAgainstAnOlderOne(t 
 // whose own priority is null, and a newer event's resolved priority replaces the held summary's,
 // a present null included (C1 of dispatch://INFRA-5636).
 func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
+	t.Parallel()
 	inherited := record.Resolved{Priority: record.P0, From: "OTHER-7", Known: true}
 	t.Run("a consumed hand-over", func(t *testing.T) {
 		pool := migratedPool(t)

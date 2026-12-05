@@ -247,6 +247,7 @@ func sameBasis(got *record.GateBasis, want record.GateBasis) bool {
 // carry writes no view fact, so the child's tasks name no ancestor's requirements: its merger is
 // resumed with no view sentence, though the old root's spec was a view.
 func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		ancestor func(context.Context, pgx.Tx, *record.Postgres) error
@@ -329,6 +330,7 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 // Dispatch shows, and accepted is retro there, or retro or merging in the daemon's record, which
 // says so alone where the mirror still shows the ancestor at work.
 func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *testing.T) {
+	t.Parallel()
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 	for _, tc := range []struct {
 		name     string
@@ -384,6 +386,7 @@ func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *test
 // it as the old root did. A wait that never opened the step leaves no rest, and a rest on an
 // accepted ancestor does not come with the step.
 func TestAHandOverCarriesAStepWithNoStandingBasisClosedWithTheRestTheOldRootHad(t *testing.T) {
+	t.Parallel()
 	ended := record.CloseBasis(carriedOnBasis())
 	ended.LatestVersion = 5
 	pending := carryBasis()

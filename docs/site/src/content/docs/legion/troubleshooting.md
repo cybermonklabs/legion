@@ -1927,13 +1927,15 @@ These arrive as messages on the Dispatch issue:
   until you change `review_round_cap` or the issue runs again as a new generation. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
-  decision that needs your authority.
+  decision that needs your authority. For an issue with a plan, the rounds are one task's, and the
+  line ends with that task: `… not counted. Task: a.`
 - **`Legion hook work-back fired at 5 moves back: testing to implementing. Prompted: implementer, tester, reviewer.`**
   A hook of your `legion.yaml` ([hooks](/legion/legion/running-legion/#legionyaml)) counted that
   move back and fired: the daemon wrote the hook's words to each role the line names, on that
   role's own topic, and posted this record of it. Nothing is held: the phase the move opened
   started its worker, and each role answers in its own turn. No hook writes to an architect: the
-  daemon's own wake to an architect is a notice.
+  daemon's own wake to an architect is a notice. For an issue with a plan, the moves back are one
+  task's, and the line ends with that task: `… Prompted: implementer, tester, reviewer. Task: a.`
 - **A red check.** Nothing moves for it. The daemon names every check GitHub reported, with the
   conclusion GitHub gave it, in one message each to the architect that owns the issue, the worker
   of the issue's current phase and the implementer, and judges none of them. Re-run a check that
@@ -2024,10 +2026,8 @@ These arrive as messages on the Dispatch issue:
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. And it enqueues nothing on a merge-queue base whose
-  `squash_merge_commit_message` still joins the branch's commit messages, since the enqueue can
-  carry no message of its own: it tells the architect, and only a person can change that
-  repository setting to `PR_BODY` or `BLANK`. A merge GitHub refuses is the merger's to decide
+  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
   for a change to the change's own logic, or tell the architect what only a person can change. A pull
@@ -2870,13 +2870,17 @@ tells nothing: that completion decides the issue.
   asked. The line names the class the failure was sorted into (`class`), the retry schedule that
   class takes (`schedule`), the wait before the next login (`retry_in`) and the cause (`error`).
   When a login got no HTTP answer, or a 408, a 429 or a 5xx answer from the broker or its front
-  door (the broker is down, out of reach, cannot reach its database, or will not take a login
-  yet), the daemon retries 2 s later, doubling to at most 10 s, so it logs in within about 10 s of
-  the broker serving again. After a 429 it waits at least as long as the answer's `Retry-After`
-  asks, at most 5 minutes. After any other failure it retries 30 s later, doubling to at most 5
-  minutes: a refusal the broker decided (any other 4xx), a token file it could not read, and a
-  fault on the daemon's own side — a TLS handshake that failed, or a host name that does not
-  resolve — which no wait of seconds fixes.
+  door (the broker is down, out of reach, cannot reach its database, cannot read the key set of
+  the cluster's token issuer, or will not take a login yet), the daemon retries 2 s later,
+  doubling to at most 10 s, so it logs in within about 10 s of the broker serving again. After a
+  429 it waits at least as long as the answer's `Retry-After` asks, at most 5 minutes, and after a
+  503 at least as long as its `Retry-After` asks, at most a minute: the broker answers
+  `503 ISSUER_UNAVAILABLE` with `Retry-After` while it cannot read that key set, and the daemon
+  sends nothing to the route that answered so (its login, a pod's enrollment, a session's
+  registration or a release) before the wait has passed. After any other failure it retries 30 s
+  later, doubling to at most 5 minutes: a refusal the broker decided (any other 4xx), a token file
+  it could not read, and a fault on the daemon's own side — a TLS handshake that failed, or a host
+  name that does not resolve — which no wait of seconds fixes.
 
   ```sh
   legion state --config legion.yaml --json | jq .agentSecretsLogin
@@ -2896,4 +2900,7 @@ tells nothing: that completion decides the issue.
   `403 POD_IDENTITY_MISMATCH: the projected token does not identify this pod`. The token is not
   this pod's: it names another pod UID, it is not signed by the cluster the broker trusts
   (`BROKER_K8S_OIDC_ISSUER`), or it is for another audience. An expired token is answered
-  `POD_TOKEN_EXPIRED` instead.
+  `POD_TOKEN_EXPIRED` instead, and a token the broker cannot check, because it cannot read that
+  cluster's key set, `503 ISSUER_UNAVAILABLE`: the daemon logs `enrollment failed; retrying on the
+  next observation`, keeps the pod's key and enrolls it again no sooner than the answer's
+  `Retry-After` allows.

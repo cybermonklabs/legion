@@ -134,6 +134,7 @@ func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree strin
 // tree does. It never takes a tree of its own; its own architect starts with its first phase, in
 // the tree it joined.
 func TestAQueuedRootReparentedUnderALiveTreeJoinsItAndTakesNoTreeOfItsOwn(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, child = "LEGION-168", "LEGION-214"
@@ -154,6 +155,7 @@ func TestAQueuedRootReparentedUnderALiveTreeJoinsItAndTakesNoTreeOfItsOwn(t *tes
 // root's parent is read by its key, and the root joins the tree the parent finished in as it
 // would under a running child.
 func TestAQueuedRootUnderAFinishedChildOfALiveTreeJoinsTheTree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, finished, child = "LEGION-168", "LEGION-169", "LEGION-214"
@@ -169,6 +171,7 @@ func TestAQueuedRootUnderAFinishedChildOfALiveTreeJoinsTheTree(t *testing.T) {
 // The boot read adopts the same queued root when the re-parent happened while the daemon was down:
 // the listing's parent reaches the record and the root joins the running tree before promotion.
 func TestBootReconcileAdoptsAQueuedRootUnderALiveTree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, child = "LEGION-168", "LEGION-214"
@@ -185,6 +188,7 @@ func TestBootReconcileAdoptsAQueuedRootUnderALiveTree(t *testing.T) {
 // A root that already ran as a tree of its own keeps queueing as its own root under a running
 // tree: its tree lifecycle says it ran, and it takes the slot that frees.
 func TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, child = "LEGION-168", "LEGION-214"
@@ -212,6 +216,7 @@ func TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree(t *testing.T) {
 // An orphan that carries a run handed over to it stays its own root when its old root comes back:
 // it keeps its tree and takes its slot, as the hand-over contract says.
 func TestACarriedOrphanUnderAReopenedOldRootStillGetsItsSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const old, child = "LEGION-100", "LEGION-214"
@@ -237,6 +242,7 @@ func TestACarriedOrphanUnderAReopenedOldRootStillGetsItsSlot(t *testing.T) {
 // Queued roots nested under each other join the running tree at the top: each takes one new
 // generation, and the architect above each is told it joined the tree.
 func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, middle, leaf = "LEGION-168", "LEGION-214", "LEGION-213"
@@ -272,6 +278,7 @@ func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
 // it is in no waiting line and takes no slot, with one standing free. The close of its last
 // blocker puts it in the line, where it takes that slot and starts.
 func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	const tree, root, blocker = "LEGION-168", "LEGION-214", "LEGION-400"
@@ -306,6 +313,7 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 // held on its blocker that its finished tree handed over without a run, and a child that closed in
 // its tree which a person set back to todo once the tree had finished, admitted as an orphan.
 func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T) {
+	t.Parallel()
 	const old, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
 	for _, tc := range []struct {
 		name  string
@@ -387,6 +395,7 @@ func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T)
 // A queued root the boot read holds for the Dispatch consumer to catch up is not adopted on the
 // record the stream may still correct; it is adopted once the consumer reaches the stream position.
 func TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, child = "LEGION-168", "LEGION-214"
@@ -416,6 +425,7 @@ func TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases(t *testing.T) {
 // slot while the tree runs: it takes no slot and no architect, even with a slot free. Once the
 // tree leaves the workflow, it waits as its own root again and takes the slot.
 func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, parent, child = "LEGION-168", "LEGION-169", "LEGION-214"
@@ -458,6 +468,7 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 // tree lingers, no live root is left on the chain, and the issue waits as its own root again and
 // takes the slot.
 func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, ancestor, parent, child = "LEGION-168", "LEGION-170", "LEGION-169", "LEGION-214"
@@ -504,6 +515,7 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 // root, which is not live: it takes no slot and no architect with one free. Once the live tree
 // lingers, no live root is left on its chain, and it waits as its own root and takes the slot.
 func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, parked, parent, child = "LEGION-168", "LEGION-180", "LEGION-169", "LEGION-214"
@@ -539,6 +551,7 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T
 // slot and no architect, even with a slot free. When the running tree's architect releases the held
 // root, the child joins that tree with it.
 func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const tree, parent, held, child = "LEGION-168", "LEGION-169", "LEGION-214", "LEGION-300"
@@ -581,6 +594,7 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 // own root under a running tree's unreleased child, since no release adopts it: it records no
 // ancestor to be held under, waits in the line and takes the free slot.
 func TestARootThatRanKeepsQueueingUnderAnUnreleasedChild(t *testing.T) {
+	t.Parallel()
 	const tree, parent, root = "LEGION-168", "LEGION-169", "LEGION-214"
 	for _, tc := range []struct {
 		name string
@@ -637,6 +651,7 @@ func TestARootThatRanKeepsQueueingUnderAnUnreleasedChild(t *testing.T) {
 // the line on its answer alone, even with a live root on the chain it once queued under, rather than
 // being held until its next observation reads that chain again.
 func TestAnAnsweredRootIsNotHeldByTheChainItQueuedUnder(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const root, ancestor = "LEGION-214", "LEGION-168"

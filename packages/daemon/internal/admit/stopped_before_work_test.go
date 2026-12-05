@@ -119,6 +119,7 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 // is stopped at its first step, and a later version that changes it starts it again there at once,
 // its pass raised, as a stopped task restarts.
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
+	t.Parallel()
 	const blocker = "LEGION-BLOCKER"
 	openGate := intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 1, ApprovedVersion: 1,
 		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}}
