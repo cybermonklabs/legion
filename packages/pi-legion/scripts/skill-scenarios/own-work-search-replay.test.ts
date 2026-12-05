@@ -17,7 +17,8 @@ import {
   review,
 } from "./own-work-search-fixtures";
 import { SearchIndex } from "./own-work-search-index";
-import { type Candidate, caseFor, Replay } from "./own-work-search-replay";
+import type { Check, Result } from "./own-work-search-model";
+import { type Candidate, caseFor, Replay, testerEvidence } from "./own-work-search-replay";
 import { pullSnapshot, Sources } from "./own-work-search-sources";
 import { rowLimit, SCRIPT_RUN } from "./test-limit";
 
@@ -288,3 +289,41 @@ it(
   replayMergeGateReads,
   rowLimit(standInRun)
 );
+
+// A carry copies the earlier pass's `negative_control`, so its words can say the control passed;
+// its `observed` says it is a carry, and such a result is no control that passed at this head.
+it("a result carried to the head names no control that passed there", () => {
+  const passed: Result = {
+    id: "control-passed",
+    session: reader,
+    commit_sha: head,
+    verdict: "fail",
+    created_at: at,
+    negative_control: "negative control unexpectedly passed",
+  };
+  const controlPasses = (result: Result) => {
+    const target: Check = {
+      block_id: "unit",
+      when: "before_merge",
+      run: "bun test unit.test.ts",
+      negative_control: "an empty input fails it",
+      results: [result],
+    };
+    return testerEvidence({ checks: [target], sessions: [author], target }, head)?.controlPasses;
+  };
+  expect(controlPasses(passed)).toEqual(["unit"]);
+  expect(
+    controlPasses({ ...passed, observed: "carried from abc123: the fix is docs only" })
+  ).toEqual([]);
+  expect(controlPasses({ ...passed, observed: "  Carried from abc123: docs only" })).toEqual([]);
+  expect(
+    controlPasses({
+      ...passed,
+      observed: "my commit 1234567 changes no file; carried from 89abcdef",
+    })
+  ).toEqual([]);
+  expect(
+    controlPasses({ ...passed, negative_control: "carried: negative control unexpectedly passed" })
+  ).toEqual([]);
+  expect(controlPasses({ ...passed, observed: "ran the unit tests again" })).toEqual(["unit"]);
+});

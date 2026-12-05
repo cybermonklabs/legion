@@ -18,7 +18,7 @@ The issue's own checks are the whole of its evidence, read at its own head. A re
 
 When the PR carries a `## Contract change census`, every entry a person invokes is a check: drive it through its real surface, meaning the client that builds the input, run through the new check, and record it like any other. An entry you could not drive is a finding.
 
-On a new head, read what changed since the head you last tested (`git diff <that head> <new head>`), and size your round to that change: run again each of your checks that has no earlier pass that counts, test again only what the change can affect, and confirm the rest by naming the head of its earlier pass. For a merge of the base, `git show --remerge-diff <merge>` shows its resolution, and `git diff --stat <merge>^1 <merge>` lists the files the base brought in. A check those files or the resolution can reach runs again, and a check the merge was made for has no pass to carry.
+On a new head, read what changed since the head you last tested (`git diff <that head> <new head>`), and size your round to that change: run again each of your checks that has no earlier pass that counts, test again only what the change can affect, and confirm the rest by naming the head of its earlier pass, with `--negative-control` carrying that pass's `negative_control` from `dispatch results --issue <issue> --json`. For a merge of the base, `git show --remerge-diff <merge>` shows its resolution, and `git diff --stat <merge>^1 <merge>` lists the files the base brought in. A check those files or the resolution can reach runs again, and a check the merge was made for has no pass to carry.
 
 A failure that requires implementation is a scheduling input for whoever owns the plan; do not silently redefine what a check asks for.
 

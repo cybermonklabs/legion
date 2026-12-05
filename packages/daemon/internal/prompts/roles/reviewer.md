@@ -38,7 +38,7 @@ Before you pass the head that holds your commit, have a subagent of your own rev
 
 A commit that can affect such a check changes behavior. When you are not sure that your commit changes no behavior, and for every change of behavior, request changes instead: the change goes back to the implementer, and you run no check on your own commit.
 
-At the head that holds your commit, record each `before_merge` check of your branch that no CI job runs as carried from the head you read, with `--role reviewer` and an `--observed` that names the earlier pass that counts there and your commit; read each check that a CI job runs from CI at that head. Where your task has no testing step, run each of those checks yourself at the head that holds your commit instead. Then review that head, and name it in your review and your handoff. Your handoff is a record on the Dispatch issue, never a commit.
+At the head that holds your commit, record each `before_merge` check of your branch that no CI job runs as carried from the head you read, with `--role reviewer` and an `--observed` that names the earlier pass that counts there and your commit, and with `--negative-control` carrying that pass's `negative_control` from `dispatch results --issue <issue> --json` (*What a result is* in `skill://legion-worker/references/results.md`); read each check that a CI job runs from CI at that head. Where your task has no testing step, run each of those checks yourself at the head that holds your commit instead. Then review that head, and name it in your review and your handoff. Your handoff is a record on the Dispatch issue, never a commit.
 
 ## Final review gate
 

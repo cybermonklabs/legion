@@ -99,6 +99,7 @@ export type Result = {
   verdict: string;
   created_at: string;
   retracted?: { created_at: string } | null;
+  observed?: string;
   negative_control?: string;
 };
 export type Check = {

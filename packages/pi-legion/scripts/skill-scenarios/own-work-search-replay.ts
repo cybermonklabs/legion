@@ -807,7 +807,10 @@ export function caseFor(
 }
 
 // This run needs the observation that the negative control unexpectedly passed, not merely a
-// failed check, an expected state, or a result carried to this head from a different head.
+// failed check, an expected state, or a result carried to this head from a different head. A
+// carry copies the earlier pass's `negative_control` and says it is a carry in `observed`, as the
+// role texts write it (`carried from <sha>: …`); older records said so in `negative_control`.
+const CARRIED = /^\s*carried from\b|\bcarried from `?[0-9a-f]{6,40}\b/i;
 function controlsThatPassed(checks: Check[], head: string) {
   return checks
     .filter(
@@ -821,7 +824,8 @@ function controlsThatPassed(checks: Check[], head: string) {
             /\b(?:negative control (?:unexpectedly )?passed|unexpected (?:negative )?control pass)\b/i.test(
               result.negative_control
             ) &&
-            !/\b(?:carried|expected to pass)\b/i.test(result.negative_control)
+            !/\b(?:carried|expected to pass)\b/i.test(result.negative_control) &&
+            !CARRIED.test(result.observed ?? "")
         )
     )
     .map((check) => check.block_id);
