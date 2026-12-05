@@ -654,12 +654,13 @@ function step(state: State, action: Action, view: Controls | undefined, run: Run
         const upper = read.kind === "gap" ? Number(read.cursor.newer.id.slice(1)) : host.count;
         let lower = read.kind === "gap" ? upper - 1 : upper;
         while (lower > 0 && !has(delivered, lower)) lower -= 1;
+        const pageProof = mount.proof;
         const closed =
           lower > 0 &&
           has(mount.delivered, upper) &&
           (lower === upper
             ? response.start < lower && lower <= response.end
-            : provesPath(lower, upper, (edge) => has(mount.proof, edge)));
+            : provesPath(lower, upper, (edge) => has(pageProof, edge)));
         checkGapPage(view, afterView, read.cursor.before, response.earlier, closed, run);
       } else if (delivered === mount.delivered && !provedEmpty) {
         if (!hasError(after)) run.fail(`${outcome} at ${target} showed no retry error`);
