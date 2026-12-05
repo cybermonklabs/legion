@@ -23,15 +23,92 @@
 #     main, `replaced <conclusion> <run id>` and `no-replacement <cause>` results already applied
 #     by `ended` are written directly into `NEEDS`.
 #
-# Later subcommands (`refuse`, `wait`, `verdict`, `hold`, `reconcile`) will live beside these.
+#   wait
+#     The wait step of the ci-ok-merge-group job: waits in place until every judged job of this
+#     merge-group run has ended by the rule above, and leaves what the verdict step reads in its
+#     state directory, $RUNNER_TEMP/ci-ok-merge-group, which is also the CI_OK_REPLACE_STATE of
+#     ci-ok-replace.sh: `needs` (one line, the NEEDS of ci-ok.sh), `refused` (the read, or the
+#     run's bound, that leaves the verdict unable to pass, where there is one), `deadline` (the
+#     run's bound, in epoch seconds), `classes` (ci-ok-classes.sh --outputs of ci.yaml),
+#     `declared.json`, `created_at`, `check_suite_id`, `t0`, `jobs.json` and `ended.json` (the
+#     last whole full read and the rule's answer on it), `changes-outputs.json` and
+#     `changes-outputs.run` (the outputs of the changes job NEEDS takes, and the run they came
+#     from), and `poll/` (the kept answer of each poll route). It exits 0 whatever it found, so
+#     the verdict step always runs and fails on `refused`, or on a NEEDS that is not green; it
+#     exits non-zero, writing no `needs`, only when an input below is missing or ci.yaml cannot
+#     be read.
+#
+#     1. The run's own read, once: actions/runs/$GITHUB_RUN_ID through gh_read, each attempt cut
+#        at 30 s, with no job or step limit and GH_READ_NO_BUDGET_WAIT=1, so it waits for no spent
+#        API budget; it gives created_at, from which the run's bound is created_at +
+#        CI_OK_WAIT_AGE_SECONDS (10,200 s, 170 minutes), and check_suite_id. Refused at every
+#        attempt, the wait has no bound to wait within and no fallback: it ends at once.
+#        GH_READ_DEADLINE is that bound for every later read (gh-read.sh's header), the reads of
+#        ci-ok-replace.sh among them, and the wait checks the time left (_gh_read_left) before
+#        each read: with none left it makes no read, and a read in flight at the bound is cut
+#        there.
+#     2. Its cadence, on a grid anchored at t0, the whole second the first full read starts in:
+#        a full read at t0 + 60k s and a poll at t0 + 30 + 60k s. It sleeps to the earlier of the
+#        next time on the grid and the run's bound, so the time a read takes moves no time of the
+#        grid. A full read still running when the next falls due delays that one: it starts at
+#        once when the running one ends, the log names how late, and the grid holds after it. A
+#        poll that fell due during a full read runs when that read ends, unless the next full
+#        read is due by then.
+#     3. A full read: every jobs page of the run (actions/runs/<id>/jobs?filter=latest, 30 a
+#        page) through gh_read, joined into one JSON array (`jobs.json`), then one call of
+#        replace_states over it, then the rule. A read that is not whole calls neither.
+#     4. A poll: one conditional request (gh_read_conditional, no retry, no wait) to each of
+#        commits/$HEAD_SHA/check-runs?status=queued and ?status=in_progress, each under `timeout`
+#        of the time left to the next full read or to the bound, whichever is less. A check run
+#        whose id is the id of a judged job the last full read found unfinished means a judged
+#        job is still unfinished: the wait sleeps to the next full read. So does a poll that was
+#        refused, cut, or not made. Otherwise, a check run of this run's suite named as a judged
+#        job the last full read did not list, a page of 100 check runs none of which counts (a
+#        later page could hold one, and no later page is read), or no counted check run at all,
+#        starts a full read at once. A check run of any other suite, of a job the verdict does not
+#        judge, or of a job already ended, is left out.
+#     5. `changes`' outputs: at the first full read that finds this run's `changes` ended
+#        `success`, it lists the run's `changes-outputs` artifacts one page at a time, following
+#        each page's Link header, stops at the first page that holds one created while `changes`
+#        ran (from its started_at to its completed_at), downloads that one by its id, and keeps
+#        its `changes-outputs.json`, which must be a JSON object of strings with every output
+#        ci-ok's SELECTED_BY names. No later read reads it again.
+#     Each read the verdict decides from (a page, the run, the artifact, a poll, a call of
+#     ci-ok-replace.sh) is timed: one ::warning:: for each full read, poll or run read names each
+#     of its reads that took more than 5 s or ran more than once (a retry, or a wait for a spent
+#     budget), with its time, and each jobs page past the fourth.
+#     It ends, writing `needs`:
+#       - when every judged job has ended, with NEEDS from the last full read and the kept
+#         outputs;
+#       - when ci-ok-replace.sh answers `no-replacement` for a job, at once on that read, the job
+#         failed with its cause, which an ::error:: names;
+#       - when a read the verdict decides from is refused at every attempt of gh_read (or the
+#         script exits non-zero): each job it could not judge is `unread`, an ::error:: names the
+#         read, and `refused` holds it;
+#       - when `changes` succeeded and its outputs are missing or not as above: `changes` is a
+#         failure, an ::error:: names the artifact, and `refused` holds it;
+#       - at the run's bound, or when a read is refused because it would run past it: each
+#         unfinished job keeps its live status, an ::error:: names the bound, and `refused` holds
+#         the bound and the read it cut or the jobs still unfinished.
+#     Its inputs: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, RUNNER_TEMP and GITHUB_EVENT_PATH,
+#     whose .merge_group gives BASE_SHA, BASE_REF, HEAD_SHA and HEAD_REF, which it exports for
+#     ci-ok-replace.sh. Its knobs, which only the tests set: CI_OK_WORKFLOW (the ci.yaml whose
+#     directory holds the files it calls; default .github/workflows/ci.yaml of this checkout),
+#     CI_OK_REPLACE_SCRIPT (default ci-ok-replace.sh beside this file), CI_OK_WAIT_AGE_SECONDS,
+#     CI_OK_WAIT_FULL_SECONDS (60) and CI_OK_WAIT_POLL_SECONDS (30), and gh-read.sh's
+#     GH_RETRY_SECONDS.
 #
 # Reads: <dir>/ci.yaml, called workflow files, ci-ok-judged.jq, ci-ok-ended.jq, and the
-# files passed on the command line. Needs jq (1.7) and mikefarah's yq v4.
+# files passed on the command line; `wait` also sources gh-read.sh and runs ci-ok-classes.sh and
+# ci-ok-replace.sh. Needs jq (1.7), mikefarah's yq v4, gh, curl and unzip.
 # Tested by `.github/scripts/ci-ok-merge-group.test.sh`.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# shellcheck source=.github/scripts/gh-read.sh
+source "$script_dir/gh-read.sh"
 
 usage() {
   cat >&2 <<'EOF'
@@ -39,6 +116,7 @@ usage:
   ci-ok-merge-group.sh judged <workflows dir>
   ci-ok-merge-group.sh ended <declared file> <jobs file> [<replace lines file>]
   ci-ok-merge-group.sh needs <ended file> [<changes outputs json file>]
+  ci-ok-merge-group.sh wait
 EOF
 }
 
@@ -48,6 +126,7 @@ cmd_judged() {
     exit 2
   fi
   local dir=$1 tmp f
+  local -a called=()
   if [ ! -f "$dir/ci.yaml" ]; then
     echo "ci-ok-merge-group.sh judged: missing $dir/ci.yaml" >&2
     exit 1
@@ -57,11 +136,8 @@ cmd_judged() {
   trap "rm -rf -- $(printf '%q' "$tmp")" RETURN
 
   yq -o=json '.' "$dir/ci.yaml" > "$tmp/ci.json"
-  : > "$tmp/files.ndjson"
   while IFS= read -r f; do
-    if [ -f "$dir/$f" ]; then
-      yq -o=json '.' "$dir/$f" | jq -c --arg f "$f" '{($f): .}' >> "$tmp/files.ndjson"
-    fi
+    [ ! -f "$dir/$f" ] || called+=("$dir/$f")
   done < <(jq -r '
     ((.env.CI_OK_EXEMPT // "[]") | if type == "string" then fromjson else . end) as $x
     | [(.jobs // {}) | to_entries[]
@@ -70,6 +146,9 @@ cmd_judged() {
        | select(type == "string" and startswith("./.github/workflows/"))
        | ltrimstr("./.github/workflows/")]
     | unique[]' "$tmp/ci.json")
+  # One yq over every called file, each as {"<its name>": <it>}: one process, not one a file.
+  : > "$tmp/files.ndjson"
+  [ "${#called[@]}" -eq 0 ] || yq ea -o=json -I0 '{(filename | sub(".*/"; "")): .}' "${called[@]}" > "$tmp/files.ndjson"
 
   jq -n --slurpfile ci "$tmp/ci.json" --slurpfile files "$tmp/files.ndjson" \
     '{ci: $ci[0], files: ($files | add // {})}' \
@@ -137,6 +216,470 @@ cmd_needs() {
     end' "$ended_file"
 }
 
+# ---- wait (the header's `wait`) ----
+
+# A read longer than this, in milliseconds, is named in the wait's ::warning::.
+SLOW_MS=5000
+# A command prefix that counts the runs of the command after it, one byte a run, in the file named
+# first: a read gh_read ran more than once was retried or waited for a spent budget.
+counted=(bash -c 'printf . >> "$0" && exec "$@"')
+
+# mg_now_ms: the clock in epoch milliseconds, read off `date +%s.%N` as _gh_read_left reads it.
+mg_now_ms() {
+  local now
+  now=$(date +%s.%N)
+  if ! [[ $now =~ ^([0-9]+)\.([0-9]{9})$ ]]; then
+    echo "ci-ok-merge-group.sh: date +%s.%N printed '$now', not a time" >&2
+    return 1
+  fi
+  echo $((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} / 1000000))
+}
+
+# mg_secs <ms>: milliseconds as seconds with three decimals, the form timeout and sleep take.
+mg_secs() { printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))"; }
+
+# mg_ms <seconds>: seconds with three decimals (as mg_secs and _gh_read_left print them) as
+# milliseconds.
+mg_ms() { echo $((10#${1%.*} * 1000 + 10#${1#*.})); }
+
+# mg_left: the time left to the run's bound, as _gh_read_left prints it; fails when none is left.
+mg_left() { _gh_read_left "$deadline"; }
+
+# mg_left_to <ms>: the time left to that time, as mg_secs prints it; fails when less than a
+# millisecond is left, so it never gives timeout the 0 that means no limit.
+mg_left_to() {
+  local left
+  left=$(($1 - $(mg_now_ms)))
+  [ "$left" -ge 1 ] || return 1
+  mg_secs "$left"
+}
+
+# mg_log <text>: one line of the wait's log, with the time as an offset from t0.
+mg_log() {
+  local now
+  now=$(mg_now_ms)
+  if [ -n "${t0_ms:-}" ]; then
+    echo "ci-ok-merge-group: [t0+$(mg_secs $((now - t0_ms))) s] $1"
+  else
+    echo "ci-ok-merge-group: [$(date -u -d "@$((now / 1000))" +%Y-%m-%dT%H:%M:%SZ)] $1"
+  fi
+}
+
+# mg_note <what> <ms> <runs> [past]: keeps a note of a read for the ::warning:: of the full read,
+# poll or run read it belongs to, when it took more than SLOW_MS, ran more than once, or is a page
+# past the fourth (`past`).
+mg_note() {
+  local note
+  note="$1 took $(mg_secs "$2") s"
+  [ "$3" -le 1 ] || note+=" in $3 runs, retried or after a wait for a spent API budget"
+  if [ "$2" -gt "$SLOW_MS" ] || [ "$3" -gt 1 ] || [ -n "${4:-}" ]; then
+    notes+=("$note")
+  fi
+}
+
+# mg_warn: the one ::warning:: of the read the notes belong to (notes_for: the run read, a full
+# read or a poll), naming each note kept for it, and nothing where none was kept.
+mg_warn() {
+  local joined
+  if [ "${#notes[@]}" -gt 0 ]; then
+    joined=$(printf '%s; ' "${notes[@]}")
+    echo "::warning::$notes_for: ${joined%; }"
+  fi
+  notes=()
+}
+
+# mg_read [--past] <what> <out> <command>...: one read the verdict decides from, through gh_read
+# under the run's bound, its stdout in <out>. It notes the read's time and runs (mg_note). Refused
+# at every attempt, the wait ends (wait_end_refused), the job a caller names in `reading_for` (a
+# local of its own) unread, or else each job still unfinished; cut at the bound, refused because a
+# wait or a pause would run past it, or not made because none was left, the wait ends on the bound
+# (wait_end_bound).
+mg_read() {
+  local past='' what out start status=0
+  if [ "$1" = --past ]; then
+    past=yes
+    shift
+  fi
+  what=$1 out=$2
+  shift 2
+  mg_left > /dev/null || wait_end_bound "$what was not made: no time was left"
+  : > "$tmp/runs"
+  start=$(mg_now_ms)
+  gh_read "${counted[@]}" "$tmp/runs" "$@" > "$out" 2> "$tmp/err" || status=$?
+  cat "$tmp/err" >&2
+  mg_note "$what" $(($(mg_now_ms) - start)) "$(wc -c < "$tmp/runs")" "$past"
+  if [ "$status" -ne 0 ]; then
+    if ! mg_left > /dev/null || grep -q -e GH_READ_DEADLINE -e "this run's limit" "$tmp/err"; then
+      wait_end_bound "$what was cut, or refused, at it"
+    fi
+    wait_end_refused "$what" "${reading_for:-}"
+  fi
+}
+
+# wait_inputs: the inputs of the header's `wait`, its state directory, the event's four fields,
+# ci-ok's classes and the declared set.
+wait_inputs() {
+  local input
+  for input in GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID RUNNER_TEMP GITHUB_EVENT_PATH; do
+    if [ -z "${!input:-}" ]; then
+      echo "::error::ci-ok-merge-group.sh wait needs $input in its environment; it writes no needs, so the verdict fails"
+      exit 1
+    fi
+  done
+  full_ms=$((${CI_OK_WAIT_FULL_SECONDS:-60} * 1000))
+  poll_ms=$((${CI_OK_WAIT_POLL_SECONDS:-30} * 1000))
+  age=${CI_OK_WAIT_AGE_SECONDS:-10200}
+  workflow=${CI_OK_WORKFLOW:-$script_dir/../workflows/ci.yaml}
+  replace_script=${CI_OK_REPLACE_SCRIPT:-$script_dir/ci-ok-replace.sh}
+  state=$RUNNER_TEMP/ci-ok-merge-group
+  mkdir -p "$state/poll"
+  rm -f "$state/needs" "$state/refused" "$state/ended.json" "$state/changes-outputs.json" "$state/changes-outputs.run"
+  tmp=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf -- $(printf '%q' "$tmp")" EXIT
+
+  BASE_SHA=$(read_event .merge_group.base_sha)
+  BASE_REF=$(read_event .merge_group.base_ref)
+  HEAD_SHA=$(read_event .merge_group.head_sha)
+  HEAD_REF=$(read_event .merge_group.head_ref)
+  for input in BASE_SHA BASE_REF HEAD_SHA HEAD_REF; do
+    if [ -z "${!input}" ]; then
+      echo "::error::ci-ok-merge-group.sh wait reads $input from .merge_group of $GITHUB_EVENT_PATH, which holds none; it writes no needs, so the verdict fails"
+      exit 1
+    fi
+  done
+  export BASE_SHA BASE_REF HEAD_SHA HEAD_REF
+
+  if ! "$script_dir/ci-ok-classes.sh" "$workflow" --outputs > "$state/classes" \
+    || ! (cmd_judged "$(dirname "$workflow")") > "$state/declared.json"; then
+    echo "::error::ci-ok-merge-group.sh wait cannot read ci-ok's classes or the jobs it judges off $workflow; it writes no needs, so the verdict fails"
+    exit 1
+  fi
+  selected_outputs=$(sed -n 's/^selected_by=//p' "$state/classes" | jq -c '[.[]] | unique')
+  notes=()
+  read_n=0
+}
+
+# read_event <jq path>: that field of the event, empty where it has none.
+read_event() { jq -r "$1 // empty" "$GITHUB_EVENT_PATH" 2> /dev/null || true; }
+
+# wait_run: the run's own read (the header's step 1), which sets the run's bound.
+wait_run() {
+  local start status=0 created
+  notes_for="the read of run $GITHUB_RUN_ID"
+  mg_log "reads run $GITHUB_RUN_ID"
+  : > "$tmp/runs"
+  start=$(mg_now_ms)
+  (unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES; GH_READ_NO_BUDGET_WAIT=1 gh_read "${counted[@]}" "$tmp/runs" timeout 30 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID") > "$tmp/run.json" || status=$?
+  mg_note "the read of run $GITHUB_RUN_ID" $(($(mg_now_ms) - start)) "$(wc -c < "$tmp/runs")"
+  if [ "$status" -ne 0 ] || ! created=$(jq -r '.created_at | fromdate' "$tmp/run.json" 2> /dev/null) \
+    || ! suite=$(jq -er '.check_suite_id | numbers' "$tmp/run.json" 2> /dev/null); then
+    deadline=''
+    wait_end_refused "actions/runs/$GITHUB_RUN_ID, the read of this run that gives its creation time, so the wait has no bound to wait within"
+  fi
+  mg_warn
+  deadline=$((created + age))
+  deadline_ms=$((deadline * 1000))
+  jq -r .created_at "$tmp/run.json" > "$state/created_at"
+  echo "$suite" > "$state/check_suite_id"
+  echo "$deadline" > "$state/deadline"
+  export GH_READ_DEADLINE="$deadline"
+  mg_log "run $GITHUB_RUN_ID was created at $(<"$state/created_at"), so the wait ends at the latest at $(_gh_read_utc "$deadline"), when it is $age s old"
+  t0_ms=$(($(mg_now_ms) / 1000 * 1000))
+  echo $((t0_ms / 1000)) > "$state/t0"
+}
+
+# replace_states <jobs file> <lines file>: the one adapter of ci-ok-replace.sh: one call of
+# `ci-ok-replace.sh verdict <jobs file>`, its stdout (one line a job whose state is not its own
+# listed conclusion, read by the rule) in <lines file>, its stderr (a class line a job) passed to
+# the log as it is. A status other than 0 means the script could not read and class every ended
+# job: the wait ends on it (wait_end_refused).
+replace_states() {
+  local left start status=0
+  left=$(mg_left) || wait_end_bound "the call of ci-ok-replace.sh verdict was not made: no time was left"
+  start=$(mg_now_ms)
+  CI_OK_REPLACE_STATE=$state MERGE_GROUP_WORK_UPLOAD='' \
+    timeout "$left" "$replace_script" verdict "$1" > "$2" || status=$?
+  mg_note "the call of ci-ok-replace.sh verdict" $(($(mg_now_ms) - start)) 1
+  if [ "$status" -ne 0 ]; then
+    mg_left > /dev/null || wait_end_bound "the call of ci-ok-replace.sh verdict was cut at it"
+    wait_end_refused "the call of ci-ok-replace.sh verdict, which exited $status"
+  fi
+}
+
+# full_read <why>: the header's step 3: the run's jobs, every page, the adapter's call and the rule,
+# its answer in ended.json.
+full_read() {
+  local page=1 past='' total
+  read_n=$((read_n + 1))
+  notes_for="full read $read_n"
+  mg_log "full read $read_n ($1) starts"
+  : > "$tmp/jobs.ndjson"
+  while :; do
+    [ "$page" -le 4 ] || past=--past
+    mg_read $past "jobs page $page of run $GITHUB_RUN_ID" "$tmp/page.json" \
+      gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=30&page=$page"
+    if ! jq -c '.jobs[]' "$tmp/page.json" >> "$tmp/jobs.ndjson" 2> /dev/null \
+      || ! total=$(jq -er '.total_count | numbers' "$tmp/page.json" 2> /dev/null); then
+      wait_end_refused "jobs page $page of run $GITHUB_RUN_ID, which GitHub answered with no jobs listing"
+    fi
+    [ "$(jq '.jobs | length' "$tmp/page.json")" -ge 30 ] && [ $((page * 30)) -lt "$total" ] || break
+    page=$((page + 1))
+  done
+  jq -s . "$tmp/jobs.ndjson" > "$state/jobs.json"
+  replace_states "$state/jobs.json" "$tmp/lines"
+  if ! (cmd_ended "$state/declared.json" "$state/jobs.json" "$tmp/lines") > "$tmp/ended.json"; then
+    wait_end_refused "the lines ci-ok-replace.sh verdict printed, which the rule could not read"
+  fi
+  mv "$tmp/ended.json" "$state/ended.json"
+  read_state=$(jq -r .state "$state/ended.json")
+  mg_log "full read $read_n ends: $(jq -r '[.jobs[] | select(.state != "ended") | "\(.id) \(.why // .state)"] | if length == 0 then "every judged job has ended" else "still open: " + join(", ") end' "$state/ended.json")"
+}
+
+# judge <why>: a full read and what the wait does on it: it ends on a `no-replacement` line, then
+# keeps `changes`' outputs (step 5), then ends once every judged job has ended.
+judge() {
+  full_read "$1"
+  if [ "$read_state" = failed ]; then
+    wait_end_failed
+  fi
+  changes_prefetch
+  mg_warn
+  if [ "$read_state" = ended ]; then
+    mg_log "every judged job has ended"
+    wait_end "$state/ended.json" ''
+  fi
+}
+
+# changes_prefetch: the header's step 5, for the changes job NEEDS takes, at the first full read
+# that finds it ended `success`.
+changes_prefetch() {
+  local changes name job
+  changes=$(jq -c '.jobs[] | select(.id == "changes")' "$state/ended.json")
+  [ -n "$changes" ] || return 0
+  [ "$(jq -r '.state + " " + (.result // "")' <<<"$changes")" = "ended success" ] || return 0
+  [ ! -f "$state/changes-outputs.json" ] || return 0
+  if [ -n "$(jq -r '.run_id // empty' <<<"$changes")" ]; then
+    wait_end_outputs "changes was replaced by run $(jq -r .run_id <<<"$changes"), whose changes-outputs artifact this wait does not read: it reads the outputs of this run's own changes alone"
+  fi
+  name=$(jq -r '.legs[0].name' <<<"$changes")
+  job=$(jq -c --arg name "$name" 'first(.[] | select(.name == $name))' "$state/jobs.json")
+  changes_outputs "$GITHUB_RUN_ID" "$(jq -r .started_at <<<"$job")" "$(jq -r .completed_at <<<"$job")"
+}
+
+# changes_outputs <run id> <started_at> <completed_at>: the `changes-outputs` artifact of that run
+# created in that interval, kept as changes-outputs.json (the header's step 5).
+changes_outputs() {
+  # reading_for: read by mg_read, which this calls, to name changes as the job its refusal leaves unread.
+  # shellcheck disable=SC2034
+  local run=$1 from=$2 to=$3 page=1 id='' next dir missing reading_for=changes
+  while :; do
+    mg_read "the changes-outputs artifact list of run $run, page $page" "$tmp/artifacts" \
+      gh api -i "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=changes-outputs&per_page=100&page=$page"
+    # gh api -i: the status line, the headers, a blank line and the body.
+    : > "$tmp/artifacts.headers"
+    : > "$tmp/artifacts.body"
+    awk 'NR == 1 { next } !body && /^\r?$/ { body = 1; next } { print > (body ? B : H) }' \
+      H="$tmp/artifacts.headers" B="$tmp/artifacts.body" "$tmp/artifacts"
+    if ! id=$(jq -r --arg from "$from" --arg to "$to" \
+      'first(.artifacts[] | select(.name == "changes-outputs" and .created_at >= $from and .created_at <= $to) | .id) // empty' \
+      "$tmp/artifacts.body" 2> /dev/null); then
+      wait_end_refused "the changes-outputs artifact list of run $run, page $page, which GitHub answered with no artifact list" changes
+    fi
+    [ -z "$id" ] || break
+    next=$(tr -d '\r' < "$tmp/artifacts.headers" | sed -n 's/^[Ll]ink: //p' | tr ',' '\n' \
+      | sed -n 's/.*[?&]page=\([0-9][0-9]*\)[^>]*>; rel="next".*/\1/p')
+    if [ -z "$next" ]; then
+      wait_end_outputs "no changes-outputs artifact of run $run was created while its changes job ran, from $from to $to"
+    fi
+    page=$next
+  done
+  dir=$tmp/changes-outputs-$run
+  mg_read "the changes-outputs artifact $id of run $run" /dev/null \
+    bash -c 'rm -rf "$1" && mkdir "$1" && gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$2/zip" > "$1/a.zip" && unzip -q "$1/a.zip" -d "$1"' \
+    _ "$dir" "$id"
+  if [ ! -f "$dir/changes-outputs.json" ]; then
+    wait_end_outputs "the changes-outputs artifact $id of run $run holds no changes-outputs.json"
+  fi
+  if ! jq -e 'type == "object" and all(.[]; type == "string")' "$dir/changes-outputs.json" > /dev/null 2>&1; then
+    wait_end_outputs "changes-outputs.json of the changes-outputs artifact $id of run $run is not a JSON object of strings"
+  fi
+  missing=$(jq -r --argjson keys "$selected_outputs" '. as $o | [$keys[] | select(. as $k | $o | has($k) | not)] | join(", ")' "$dir/changes-outputs.json")
+  if [ -n "$missing" ]; then
+    wait_end_outputs "changes-outputs.json of the changes-outputs artifact $id of run $run lacks the outputs $missing, which ci-ok's SELECTED_BY reads"
+  fi
+  cp "$dir/changes-outputs.json" "$state/changes-outputs.json"
+  echo "$run" > "$state/changes-outputs.run"
+  mg_log "kept the outputs of changes from the changes-outputs artifact $id of run $run"
+}
+
+# poll: the header's step 4. Sets `decision`: `unfinished: <why>` (sleep to the next full read) or
+# `full: <why>` (a full read at once).
+poll() {
+  local status route left_dl left_full bound start code refused=''
+  notes_for="the poll at t0+$(mg_secs $(($(mg_now_ms) - t0_ms))) s"
+  for status in queued in_progress; do
+    route="repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?status=$status&filter=all&per_page=100"
+    left_dl=$(mg_left) || wait_end_bound "the $status poll was not made: no time was left"
+    if ! left_full=$(mg_left_to "$due_full_ms"); then
+      notes+=("the $status poll was not made: the next full read is due")
+      refused=yes
+      break
+    fi
+    bound=$left_full
+    [ "$(mg_ms "$left_dl")" -ge "$(mg_ms "$left_full")" ] || bound=$left_dl
+    start=$(mg_now_ms)
+    code=0
+    timeout "$bound" bash -c 'source "$0" && gh_read_conditional "$1" "$2"' "$script_dir/gh-read.sh" "$state/poll" "$route" \
+      > "$tmp/poll-$status.json" || code=$?
+    if [ "$code" -ne 0 ]; then
+      mg_left > /dev/null || wait_end_bound "the $status poll was cut at it"
+      notes+=("the $status poll was refused or cut after $(mg_secs $(($(mg_now_ms) - start))) s (status $code)")
+      refused=yes
+    else
+      mg_note "the $status poll" $(($(mg_now_ms) - start)) 1
+    fi
+  done
+  if [ -n "$refused" ]; then
+    notes+=("so the poll reads as a judged job still unfinished, and the next full read comes at its time")
+    mg_warn
+    decision="unfinished: the poll was refused, cut or not made"
+    return 0
+  fi
+  mg_warn
+  if ! decision=$(jq -n -r --slurpfile q "$tmp/poll-queued.json" --slurpfile p "$tmp/poll-in_progress.json" \
+    --slurpfile e "$state/ended.json" --argjson suite "$suite" '
+    [$e[0].jobs[] | (.legs // [])[], ((.jobs // [])[] | .legs[]) | select(.state == "unfinished")] as $open
+    | [$open[] | select(.id != null and (.why == "upload" or .why == "replacing" | not)) | .id] as $ids
+    | [$open[] | select(.why == "not listed") | .name] as $unlisted
+    | [$q[0].check_runs[], $p[0].check_runs[]] as $runs
+    | [$runs[] | select(.id as $i | any($ids[]; . == $i))] as $counted
+    | [$runs[] | select(.check_suite.id == $suite and (.name as $n | any($unlisted[]; . == $n)))] as $named
+    | if ($counted | length) > 0 then
+        "unfinished: \($counted | map("\(.name) \(.status)") | unique | join(", "))"
+      elif ($named | length) > 0 then
+        "full: \($named | map(.name) | unique | join(", ")) of this run, not listed by the last full read"
+      elif any($q[0], $p[0]; (.check_runs | length) >= 100) then
+        "full: a page of 100 check runs holds no judged job still unfinished, and no later page is read"
+      else
+        "full: no judged job queued or in progress"
+      end' 2> "$tmp/err"); then
+    echo "::warning::the poll's answers could not be read ($(head -n 1 "$tmp/err")), so the poll reads as a judged job still unfinished"
+    decision="unfinished: the poll's answers could not be read"
+  fi
+}
+
+# sleep_until <ms>: sleeps to that time, or to the run's bound where that comes first, and ends the
+# wait on the bound once it is reached.
+sleep_until() {
+  local target=$1 now
+  [ "$target" -le "$deadline_ms" ] || target=$deadline_ms
+  now=$(mg_now_ms)
+  if [ "$target" -gt "$now" ]; then
+    sleep "$(mg_secs $((target - now)))"
+  fi
+  mg_left > /dev/null || wait_end_bound "the wait reached it with a judged job still unfinished"
+}
+
+# wait_loop: the cadence of the header's step 2, from the first full read on.
+wait_loop() {
+  local k=0 poll_k=-1 now late
+  judge "the first"
+  while :; do
+    due_full_ms=$((t0_ms + (k + 1) * full_ms))
+    if [ "$poll_k" -lt "$k" ]; then
+      poll_k=$k
+      sleep_until $((t0_ms + k * full_ms + poll_ms))
+      [ "$(mg_now_ms)" -lt "$due_full_ms" ] || continue
+      poll
+      mg_log "poll: ${decision}"
+      case $decision in
+        full:*) judge "started by the poll" ;;
+      esac
+      continue
+    fi
+    sleep_until "$due_full_ms"
+    now=$(mg_now_ms)
+    late=$((now - due_full_ms))
+    k=$(((now - t0_ms) / full_ms))
+    if [ "$late" -gt 0 ]; then
+      mg_log "the full read due at t0+$(mg_secs $((due_full_ms - t0_ms))) s starts $(mg_secs "$late") s late, when the read before it has ended"
+    fi
+    judge "due at t0+$(mg_secs $((due_full_ms - t0_ms))) s"
+  done
+}
+
+# last_ended: the file of the rule's answer on the last whole full read, or, before one, on no
+# listing, where every judged job is unfinished and not listed.
+last_ended() {
+  if [ ! -f "$state/ended.json" ]; then
+    echo '[]' > "$tmp/none.json"
+    (cmd_ended "$state/declared.json" "$tmp/none.json") > "$tmp/ended-none.json"
+    echo "$tmp/ended-none.json"
+  else
+    echo "$state/ended.json"
+  fi
+}
+
+# wait_end <ended file> <refused>: writes `needs` from that answer and the kept outputs, and
+# `refused` where it is given, and exits 0.
+wait_end() {
+  local outputs=()
+  mg_warn
+  [ ! -f "$state/changes-outputs.json" ] || outputs=("$state/changes-outputs.json")
+  if ! (cmd_needs "$1" "${outputs[@]}") > "$tmp/needs"; then
+    echo "::error::ci-ok-merge-group.sh wait could not build NEEDS; it writes none, so the verdict fails"
+    exit 1
+  fi
+  mv "$tmp/needs" "$state/needs"
+  [ -z "$2" ] || printf '%s\n' "$2" > "$state/refused"
+  exit 0
+}
+
+# wait_end_failed: ci-ok-replace.sh answered `no-replacement` on this read.
+wait_end_failed() {
+  jq -r '.failed[] | "::error::\(.name) is a failure of this group: \(.cause)"' "$state/ended.json"
+  wait_end "$state/ended.json" ''
+}
+
+# wait_end_refused <read> [<job id>]: a read refused at every attempt: the job named (by default
+# each job still unfinished) is `unread`.
+wait_end_refused() {
+  local ended
+  ended=$(last_ended)
+  echo "::error::this wait could not read $1, so this verdict cannot judge ${2:-the judged jobs still unfinished}, and it fails"
+  jq --arg job "${2:-}" '.jobs |= map(if ($job == "" and .state == "unfinished") or .id == $job then .state = "unfinished" | .live = "unread" else . end)' \
+    "$ended" > "$tmp/ended-refused.json"
+  wait_end "$tmp/ended-refused.json" "$1"
+}
+
+# wait_end_outputs <why>: `changes` succeeded and its outputs cannot be read: it is a failure.
+wait_end_outputs() {
+  echo "::error::$1, so changes, which succeeded, is a failure: this verdict cannot read which jobs it selected"
+  jq '.jobs |= map(if .id == "changes" then .state = "failed" | .result = "failure" else . end)' \
+    "$state/ended.json" > "$tmp/ended-outputs.json"
+  wait_end "$tmp/ended-outputs.json" "the changes-outputs artifact: $1"
+}
+
+# wait_end_bound <what>: the run's bound: each unfinished job keeps its live status.
+wait_end_bound() {
+  local ended bound
+  ended=$(last_ended)
+  bound="the run's 170-minute bound, $(_gh_read_utc "$deadline") ($age s after its creation at $(<"$state/created_at")): $1; still unfinished: $(jq -r '[.jobs[] | select(.state == "unfinished") | .id] | join(", ") | if . == "" then "none" else . end' "$ended")"
+  echo "::error::this verdict reached $bound, and it fails"
+  wait_end "$ended" "$bound"
+}
+
+cmd_wait() {
+  if [ $# -ne 0 ]; then
+    usage
+    exit 2
+  fi
+  wait_inputs
+  wait_run
+  wait_loop
+}
+
 if [ $# -lt 1 ]; then
   usage
   exit 2
@@ -147,6 +690,7 @@ case $subcmd in
   judged) cmd_judged "$@" ;;
   ended) cmd_ended "$@" ;;
   needs) cmd_needs "$@" ;;
+  wait) cmd_wait "$@" ;;
   *)
     echo "ci-ok-merge-group.sh: unknown subcommand: $subcmd" >&2
     usage
