@@ -256,6 +256,10 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
+#   SKILL_SCENARIOS_JUDGE_PULL_PAUSE  seconds between two pulls of the judge's image when the first
+#                             failed within its bound, a whole number of 0 or more (default 2): 0
+#                             asks again at once, and three attempts are the most either way
+#                             (judge_image_present, for judge-omp and judge-image)
 #   SKILL_SCENARIOS_MEMORY_MAX  the memory an agent's own systemd user scope may hold, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
 #   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
@@ -2200,8 +2204,11 @@ judge_keys() {
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} docker_late=''
+  local pull_pause=${SKILL_SCENARIOS_JUDGE_PULL_PAUSE:-2}
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-image: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+  [[ $pull_pause =~ ^(0|[1-9][0-9]*)$ ]] ||
+    fail "judge-image: SKILL_SCENARIOS_JUDGE_PULL_PAUSE is '$pull_pause', not a whole number of seconds"
   command -v docker >/dev/null || fail "judge-image: docker is not on PATH; each judge runs in a container"
   judge_image_present judge-image
 }
@@ -2209,8 +2216,9 @@ cmd_judge_image() {
 # judge_image_present NAME pulls judge_image unless Docker already holds it, quietly, each Docker
 # call within its caller's docker_timeout (judge_docker), and refuses as NAME. The registry answers
 # one request of a batch badly now and then (a token it refuses to mint, a manifest GET it drops)
-# and serves the next, so a failed pull is asked again, three times in all a couple of seconds
-# apart, before the rig refuses. Only the last attempt's own words are kept, and only for the
+# and serves the next, so a failed pull is asked again, three times in all, its caller's pull_pause
+# seconds apart (SKILL_SCENARIOS_JUDGE_PULL_PAUSE, default 2; at 0 the next attempt follows at
+# once), before the rig refuses. Only the last attempt's own words are kept, and only for the
 # refusal: an attempt the next one makes good says nothing. A pull the daemon does not answer within
 # its bound is not asked again: it refuses at once, naming the call, as an inspect the daemon does
 # not answer does, which is no missing image.
@@ -2232,7 +2240,7 @@ judge_image_present() {
     [ "$pull" != 0 ] || break
     [ "$pull" != 2 ] ||
       fail "$name: docker pull $judge_image did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
-    [ "$attempt" -eq 3 ] || sleep 2
+    [ "$attempt" -eq 3 ] || [ "$pull_pause" = 0 ] || sleep "$pull_pause"
   done
   [ "$pull" = 0 ] || fail "$name: docker could not pull $judge_image in 3 attempts: $pull_error"
 }
@@ -2292,6 +2300,7 @@ cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge docker_late=''
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local pull_pause=${SKILL_SCENARIOS_JUDGE_PULL_PAUSE:-2}
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
   [ -f "$dir/prompt.txt" ] || fail "judge-omp: $dir has no prompt.txt"
@@ -2302,6 +2311,8 @@ cmd_judge_omp() {
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+  [[ $pull_pause =~ ^(0|[1-9][0-9]*)$ ]] ||
+    fail "judge-omp: SKILL_SCENARIOS_JUDGE_PULL_PAUSE is '$pull_pause', not a whole number of seconds"
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
   command -v docker >/dev/null || fail "judge-omp: docker is not on PATH; each judge runs in a container"
   judge_profiles
