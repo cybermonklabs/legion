@@ -39,10 +39,8 @@ const SESSION = "0c3b6f6e-0000-4000-8000-0000000000aa"
 // Destructured: this package's typecheck forbids `process.env.X`.
 const { LEGION_E2E } = process.env
 
-/** A mod link no mod ever speaks on: no event, no session id move, every call refused. */
 function silentLink(): { readonly link: ModLink; readonly close: () => void } {
   const ending = Promise.withResolvers<void>()
-  // No event ever comes: the iterator's one answer is its end, once the link closes.
   const events: AsyncIterableIterator<ModEvent> = {
     next: async () => {
       await ending.promise

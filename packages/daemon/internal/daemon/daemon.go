@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -2141,7 +2142,7 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		return err
 	}
 	for _, clone := range clones {
-		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), clone.Clone)
+		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), clone.Clone)
 		if err != nil {
 			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
 		}
@@ -3592,7 +3593,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var tokens appauth.Source
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
-	var handoffCompleted func(string)
+	var handoffCompleted func(issue, task string)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
 	var prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)
 	var unread func(string) bool

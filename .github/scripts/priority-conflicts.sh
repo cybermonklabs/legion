@@ -208,7 +208,6 @@ if [ "$event_name" = pull_request ] && is_priority "$number"; then
   exit 0
 fi
 
-# The approved or queued priority pull requests, but the one this run's event names: `<number> <head>`.
 list=$(jq -r --argjson number "$number" \
   '.[] | select(.landing and .number != $number) | "\(.number) \(.head)"' <<<"$pulls") ||
   fail "jq could not read the priority pull requests GitHub listed, $unread"
@@ -277,7 +276,6 @@ fi
 # git adds to a path it moves aside under the refs the merges below name, once each.
 unaside() { sed -z -E 's/~(change|priority|landed)$//' | sort -z -u; }
 
-# names <file>: the NUL-separated paths of <file>, unaside, comma-separated on one line.
 names() {
   local paths=() joined
   mapfile -d '' -t paths < <(unaside < "$1")
@@ -322,8 +320,6 @@ merge() {
   : > "$out.entries" && : > "$out.paths" && : > "$out.marked" && : > "$out.raw" &&
     : > "$out.text" && : > "$out.binary" || return 2
   [ "$status" -eq 1 ] || return 0
-  # The conflicted file info, `<mode> <oid> <stage>\t<path>` each, up to the empty field that ends
-  # it; then the messages, `<count> <path>... <type> <text>` each.
   for ((i = 1; i < ${#fields[@]} && ${#fields[i]} > 0; i++)); do
     [[ ${fields[i]} =~ $entry_shape ]] || return 2
     printf '%s\037%s %s %s\0' "${BASH_REMATCH[4]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[1]}" \
@@ -347,7 +343,6 @@ merge() {
   return 1
 }
 
-# entries_of <entries file> <path>: the `<stage> <mode> <oid>` entries of <path>, a line each.
 entries_of() {
   local entry
   while IFS= read -r -d '' entry; do
@@ -355,8 +350,6 @@ entries_of() {
   done < "$1"
 }
 
-# listed <file> <path>: whether <path> is a record of the NUL-separated <file>; fails the check
-# when grep cannot read it.
 listed() {
   local found=0
   grep -qzxF -- "$2" "$1" || found=$?
@@ -439,13 +432,11 @@ judge() {
   local pull=$1 pull_head=$2 status landed attempt options=() stale
   verdict=clean
   : > "$work/caused"
-  # 1. The change merged with the priority pull request.
   status=0
   merge "$work/ours" change="$change_commit" priority="$pull_head" || status=$?
   [ "$status" -le 1 ] || fail "git could not merge $change with #$pull, $unread"
   [ "$status" -eq 1 ] || return 0
   verdict=conflict
-  # 2. The change's base merged with it.
   status=0
   merge "$work/before" change="$base" priority="$pull_head" || status=$?
   [ "$status" -le 1 ] || fail "git could not merge the base $base of $change with #$pull, $unread"
