@@ -3,7 +3,7 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, jest, setDefaultTimeout, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -1182,5 +1182,224 @@ test("a stopped slash message keeps the command route, submits the exact line on
     expect(keys).toEqual(["Enter"])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a stopped row-only /cost command replies from stdout and claims its echo", async () => {
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "command", output: {} }),
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/cost"),
+    pane: {
+      verify: async () => undefined,
+      key: async (_, ready) => await ready(),
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+    await waitFor(async () => mod.madeOf("composer.finish").length === 1, "the recovered command")
+    session.observe(commandEcho("usage", ""))
+    session.observe(commandOutput("Total cost:            $0.0993"))
+    await waitFor(async () => session.replies.length === 1, "the recovered command's stdout")
+
+    expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
+    expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
+    expect(mod.madeOf("command.run")).toEqual([{ command: "cost" }])
+    expect(mod.madeOf("session.message")).toEqual([])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a stopped command captures echo and stdout before composer.finish answers", async () => {
+  const finishing = Promise.withResolvers<ModCallResults["composer.finish"]>()
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => finishing.promise,
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => accepted("/cost"),
+    pane: {
+      verify: async () => undefined,
+      key: async (_, ready) => {
+        if (!(await ready())) return false
+        // Enter can write both rows before pane.key or composer.finish answers.
+        session.observe(commandEcho("usage", ""))
+        session.observe(commandOutput("Total cost:            $0.0993"))
+        return true
+      },
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+    await waitFor(async () => mod.madeOf("composer.finish").length === 1, "the pending finish")
+    expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
+    expect(session.replies).toEqual([])
+    finishing.resolve({ kind: "command", output: {} })
+    await waitFor(async () => session.replies.length === 1, "the early command stdout")
+
+    expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
+  } finally {
+    finishing.resolve({ kind: "command", output: {} })
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a recovered command prefers returned text, then context, then its claimed stdout", async () => {
+  for (const [output, expected] of [
+    [{ text: "returned text", context: ["returned context"] }, "returned text"],
+    [
+      { text: " \n", context: ["first context", "second context"] },
+      "first context\n\nsecond context",
+    ],
+    [{ text: "", context: [" "] }, "row stdout"],
+  ] as const) {
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": () => ({ kind: "command", output }),
+    })
+    const session = modSession({
+      link: mod.link,
+      warn: () => undefined,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, ready) => {
+          if (!(await ready())) return false
+          session.observe(commandEcho("usage", ""))
+          session.observe(commandOutput("row stdout"))
+          return true
+        },
+      },
+    })
+
+    expect(await session.runCommand("cost", "", "/cost")).toBe(expected)
+    expect(session.runsCommandRow("row-echo-usage")).toBe(true)
+  }
+})
+
+test("recovery arms the echo deadline only after pane verification, preparation and readiness", async () => {
+  jest.useFakeTimers()
+  try {
+    const terminalCommand = (name: string): void => {
+      jest.advanceTimersByTime(20)
+      session.observe(commandEcho(name, ""))
+      session.observe(commandOutput(`terminal ${name}`))
+      expect(session.runsCommandRow(`row-echo-${name}`)).toBe(false)
+    }
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => {
+        terminalCommand("prepare")
+        return {}
+      },
+      "composer.ready": () => {
+        terminalCommand("ready")
+        return { ready: true }
+      },
+      "composer.finish": () => ({ kind: "command", output: {} }),
+    })
+    const session = modSession({
+      link: mod.link,
+      warn: () => undefined,
+      commandEchoMs: 10,
+      commandOutputMs: 10,
+      pane: {
+        verify: async () => terminalCommand("verify"),
+        key: async (_, ready) => {
+          terminalCommand("inspect")
+          if (!(await ready())) return false
+          session.observe(commandEcho("usage", ""))
+          session.observe(commandOutput("recovered stdout"))
+          return true
+        },
+      },
+    })
+
+    expect(await session.runCommand("cost", "", "/cost")).toBe("recovered stdout")
+    expect(session.runsCommandRow("row-echo-usage")).toBe(true)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a failed guarded Enter cancels its collector before composer cleanup answers", async () => {
+  for (const echoed of [false, true]) {
+    const cleaning = Promise.withResolvers<void>()
+    const cleaned = Promise.withResolvers<ModCallResults["composer.finish"]>()
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": ({ sent }) => {
+        expect(sent).toBe(false)
+        cleaning.resolve()
+        return cleaned.promise
+      },
+    })
+    const session = modSession({
+      link: mod.link,
+      warn: () => undefined,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, ready) => {
+          expect(await ready()).toBe(true)
+          if (echoed) {
+            session.observe(commandEcho("usage", ""))
+            await Promise.resolve()
+          }
+          throw new Error("the pane's foreground changed")
+        },
+      },
+    })
+    const printed = session.runCommand("cost", "", "/cost")
+    const rejected = printed.catch((error: unknown) => error)
+    try {
+      await cleaning.promise
+      session.observe(commandEcho("config", ""))
+      session.observe(commandOutput("Config dialog dismissed"))
+      expect(session.runsCommandRow("row-echo-config")).toBe(false)
+    } finally {
+      cleaned.resolve({ kind: "refused", reason: "the guard failed" })
+      expect(await rejected).toEqual(new Error("the pane's foreground changed"))
+    }
+  }
+})
+
+test("a recovered command that fails at finish cannot claim a later terminal command", async () => {
+  for (const failure of ["refused", "wrong-kind", "throw", "unsent"] as const) {
+    const mod = fakeMod({
+      "command.run": () => ({ stopped: true }),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": () => {
+        if (failure === "throw") throw new Error("finish disconnected")
+        return failure === "wrong-kind"
+          ? { kind: "prompt", uuid: "not-a-command" }
+          : { kind: "refused", reason: "finish refused" }
+      },
+    })
+    const session = modSession({
+      link: mod.link,
+      warn: () => undefined,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, ready) => (await ready()) && failure !== "unsent",
+      },
+    })
+
+    await expect(session.runCommand("cost", "", "/cost")).rejects.toThrow()
+    session.observe(commandEcho("config", ""))
+    session.observe(commandOutput("Config dialog dismissed"))
+    expect(session.runsCommandRow("row-echo-config")).toBe(false)
   }
 })

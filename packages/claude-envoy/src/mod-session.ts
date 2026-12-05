@@ -16,8 +16,9 @@
 //     carry `origin.kind` `engine`, and the command a row names need not be the one asked for,
 //     since Claude Code runs `/cost` as `/usage` and `/model anthropic/haiku` as
 //     `/model haiku`. So a run claims the first echo row that arrives within `COMMAND_ECHO_MS`
-//     of its own answer, and the output row directly behind that echo (`runsCommandRow`,
-//     `runCommand`); every other command row is a person's.
+//     of its own answer, or of the guarded Enter for a recovered command, and the output row
+//     directly behind that echo (`runsCommandRow`, `runCommand`). Every other command row is a
+//     person's.
 //   - the live view draws a row by what it is, and asks here by the row's own id
 //     (`appendedRow`, `runsUnreadPrompt`). Both are answered from the stamp the mod puts on the
 //     row's own event (`ModEvent`'s `wrote`), which is in place before the view reads that
@@ -140,8 +141,8 @@ export interface ModSession extends ModStopSession {
    * echo drawn is a second message the person never wrote, beside Dispatch's stored copy of the
    * one they did send.
    *
-   * One echo row per run, claimed inside `COMMAND_ECHO_MS` of that run's own answer: `origin`
-   * separates nothing, since a run's rows and a person's terminal command both reach
+   * One echo row per run, claimed inside `COMMAND_ECHO_MS` of that run's own answer or its
+   * recovered command's guarded Enter: `origin` separates nothing, since both reach
    * `{"kind":"engine"}` (measured on live Claude Code 2.1.310, INFRA-1026). Every other row of
    * the `command` door is a person's own, and the live view draws it.
    */
@@ -251,19 +252,19 @@ export interface ModSessionOptions {
   readonly showMs?: number
 }
 
-/** One `$.command.run` whose rows are still to come, and the rows it claimed. A run's rows
- *  arrive after the call answers - 5 ms, 19 ms and 49 ms behind it for a `/model haiku`
- *  measured on live Claude Code 2.1.310 (INFRA-1026) - so a run claims the first echo row
- *  inside `COMMAND_ECHO_MS` of its own answer, and the output row directly behind that echo. */
+/** One command whose rows are still to come, and the rows it claimed. An ordinary run's rows
+ *  arrive after the call answers. A recovered command can write rows before composer.finish
+ *  answers, so its claim starts at the final readiness check before the guarded Enter.
+ *  Both claim the first echo inside `COMMAND_ECHO_MS` and the output directly behind it. */
 interface CommandRun {
-  /** Whether this run may claim an echo row now: true from the moment its own call answers
-   *  until it has claimed one or `COMMAND_ECHO_MS` has passed. */
+  /** Whether this run may claim its one echo within the submission's bounded window. */
   claiming: boolean
   /** The echo row this run claimed, which is the row the live view draws nothing of. */
   echo?: string
   claimed?: () => void
   output?: string
   arrived?: () => void
+  cancel?: () => void
 }
 
 /**
@@ -304,7 +305,10 @@ export function modSession(options: ModSessionOptions): ModSession {
     }
     return result
   }
-  const recover = async (recovery: ComposerRecovery): Promise<ComposerRecoveryResult> => {
+  const recover = async (
+    recovery: ComposerRecovery,
+    beforeSubmit?: () => () => void,
+  ): Promise<ComposerRecoveryResult> => {
     const pane = options.pane
     if (pane === undefined) throw new Error("this session has no verified tmux pane")
     await pane.verify()
@@ -313,6 +317,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     const signal = AbortSignal.timeout(COMPOSER_TIMEOUT_MS)
     const remaining = (): number => Math.max(1, deadline - Date.now())
     let sent = false
+    let cancelSubmission: (() => void) | undefined
     try {
       const prepared = await link.request(
         "composer.prepare",
@@ -324,7 +329,9 @@ export function modSession(options: ModSessionOptions): ModSession {
         "Enter",
         async () => {
           const result = await link.request("composer.ready", { token }, { timeoutMs: remaining() })
-          return result.ready
+          if (!result.ready || signal.aborted) return false
+          cancelSubmission = beforeSubmit?.()
+          return true
         },
         signal,
       )
@@ -334,6 +341,10 @@ export function modSession(options: ModSessionOptions): ModSession {
         { token, sent },
         { timeoutMs: remaining() + 300 },
       )
+    } catch (error) {
+      // Stop claiming before an unsuccessful submission waits for composer cleanup.
+      cancelSubmission?.()
+      throw error
     } finally {
       if (!sent) {
         await link
@@ -357,9 +368,9 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   /** One row of the `command` door, given to the run it belongs to or to no run at all.
    *
-   * A run claims one echo row: the first to arrive after its own call answered and inside
-   * `COMMAND_ECHO_MS` of that answer, oldest unclaimed run first. The output row directly
-   * behind that echo is what the run printed. An echo no run claimed is a command a person
+   * A run claims one echo row inside `COMMAND_ECHO_MS` of its answer, or of the guarded Enter
+   * for a recovered command, oldest unclaimed run first. The output row directly behind that
+   * echo is what the run printed. An echo no run claimed is a command a person
    * typed at their own terminal, and the output row behind it is theirs too: measured on live
    * Claude Code 2.1.310 (INFRA-1026), the two are told apart by that timing and by nothing
    * else - the person's `/config` echo and the `/usage` echo of a run this session made both
@@ -386,11 +397,23 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
 
   const endRun = (run: CommandRun): void => {
+    run.claiming = false
+    run.cancel?.()
+    delete run.cancel
+    delete run.claimed
+    delete run.arrived
+    if (behindEcho === run) behindEcho = undefined
     const at = commandRuns.indexOf(run)
     if (at !== -1) commandRuns.splice(at, 1)
   }
 
   const commandRowsOf = async (run: CommandRun): Promise<string> => {
+    let cancelled = false
+    let release: (() => void) | undefined
+    run.cancel = () => {
+      cancelled = true
+      release?.()
+    }
     try {
       const echoed = Promise.withResolvers<void>()
       const echoTimer = setTimeout(echoed.resolve, echoMs)
@@ -399,10 +422,11 @@ export function modSession(options: ModSessionOptions): ModSession {
         clearTimeout(echoTimer)
         echoed.resolve()
       }
+      release = run.claimed
       run.claiming = true
       await echoed.promise
       run.claiming = false
-      if (run.echo === undefined) return ""
+      if (cancelled || run.echo === undefined) return ""
       if (run.output === undefined) {
         const waited = Promise.withResolvers<void>()
         const timer = setTimeout(waited.resolve, outputMs)
@@ -411,6 +435,7 @@ export function modSession(options: ModSessionOptions): ModSession {
           clearTimeout(timer)
           waited.resolve()
         }
+        release = run.arrived
         await waited.promise
       }
       return run.output ?? ""
@@ -543,40 +568,41 @@ export function modSession(options: ModSessionOptions): ModSession {
     async runCommand(command, args, dispatchLine) {
       const run: CommandRun = { claiming: false }
       commandRuns.push(run)
-      let result: ModCallResults["command.run"]
+      let rows: Promise<string> | undefined
       try {
-        result = await link.request(
+        let result = await link.request(
           "command.run",
           { command, ...(args === "" ? {} : { args }) },
           { timeoutMs: COMMAND_TIMEOUT_MS },
         )
+        if (result.stopped === true) {
+          if (dispatchLine === undefined || options.pane === undefined)
+            throw new Error(HOST_STOPPED)
+          const recovered = await recover(
+            { kind: "command", text: dispatchLine, command, args },
+            () => {
+              // Pane verification, preparation and readiness must precede the echo deadline.
+              // Arm before Enter: its rows can precede the composer.finish answer.
+              rows ??= commandRowsOf(run)
+              return () => endRun(run)
+            },
+          )
+          if (recovered.kind === "refused") throw new Error(recovered.reason)
+          if (recovered.kind !== "command") {
+            throw new Error("Claude Code did not run the guarded command")
+          }
+          result = recovered.output
+        }
+        // Ordinary runs write their echo after command.run answers. Keep collecting even when
+        // the result carries output, since the live view must hide the claimed echo.
+        rows ??= commandRowsOf(run)
+        // Prefer the result's text, then its context, then the stdout behind the claimed echo.
+        return resultOutput(result) ?? (await rows)
       } catch (error) {
+        // A failed guard or finish must not claim the person's next terminal command.
         endRun(run)
         throw error
       }
-      if (result.stopped === true) {
-        endRun(run)
-        if (dispatchLine === undefined || options.pane === undefined) throw new Error(HOST_STOPPED)
-        const recovered = await recover({ kind: "command", text: dispatchLine, command, args })
-        if (recovered.kind === "refused") throw new Error(recovered.reason)
-        if (recovered.kind !== "command") {
-          throw new Error("Claude Code did not run the guarded command")
-        }
-        return resultOutput(recovered.output) ?? ""
-      }
-      // The run's own rows are still to come: measured on live Claude Code 2.1.310
-      // (INFRA-1026), a `/model haiku` answered at 08:14:06.839 and its caveat, echo and
-      // output rows followed at .844, .858 and .888. So the wait for them is started whatever
-      // the result carried - the echo this run claims is the row the live view must not draw,
-      // and the claim is what makes the output row behind it this run's rather than a
-      // person's typing.
-      const rows = commandRowsOf(run)
-      // What the command printed, in the order the measurements put it: the result's own
-      // text, then its `context` entries, which is where a terminal `/context` puts its table
-      // and the only place it puts it
-      // (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q7-int.jsonl:70-73`, a result with no
-      // `text` field at all), then the output row this run claimed.
-      return resultOutput(result) ?? (await rows)
     },
     async fork(prompt) {
       const result = await link.request("model.fork", { prompt }, { timeoutMs: FORK_TIMEOUT_MS })

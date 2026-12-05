@@ -696,6 +696,71 @@ test("a command typed at the terminal shows although its origin is the run's own
   ])
 })
 
+test("a recovered command hides its early or late echo without hiding terminal commands", async () => {
+  for (const early of [true, false]) {
+    const finishing = Promise.withResolvers<ModCallResults["composer.finish"]>()
+    const requested = Promise.withResolvers<void>()
+    const answers: Partial<{ [N in ModCallName]: ModCallResults[N] }> = {
+      "command.run": { stopped: true },
+      "composer.prepare": {},
+      "composer.ready": { ready: true },
+    }
+    const session = modSession({
+      link: {
+        connected: () => true,
+        request: <N extends ModCallName>(call: N): Promise<ModCallResults[N]> => {
+          if (call === "composer.finish") {
+            requested.resolve()
+            return finishing.promise as unknown as Promise<ModCallResults[N]>
+          }
+          const answer = answers[call]
+          return answer === undefined
+            ? Promise.reject(new Error(`no answer for ${call}`))
+            : Promise.resolve(answer)
+        },
+      },
+      warn: () => undefined,
+      pane: {
+        verify: async () => feed(commandEcho("help", "", "row-terminal-before")),
+        key: async (_, ready) => {
+          if (!(await ready())) return false
+          if (early) output()
+          return true
+        },
+      },
+    })
+    const live = harness({ runsCommandRow: (row) => session.runsCommandRow(row) })
+    const feed = (event: ModEvent): void => {
+      session.observe(event)
+      live.feed(event)
+    }
+    const output = (): void => {
+      feed(commandEcho("usage", "", "row-recovered-usage"))
+      feed(commandStdout("Total cost:            $0.0993", "row-recovered-stdout"))
+    }
+
+    const printed = session.runCommand("cost", "", "/cost")
+    try {
+      await requested.promise
+      finishing.resolve({ kind: "command", output: {} })
+      if (!early) {
+        await Promise.resolve()
+        output()
+      }
+      expect(await printed).toBe("Total cost:            $0.0993")
+      feed(commandEcho("config", "", "row-terminal-after"))
+
+      expect(session.runsCommandRow("row-recovered-usage")).toBe(true)
+      expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
+        ["user", "/help"],
+        ["user", "/config"],
+      ])
+    } finally {
+      finishing.resolve({ kind: "command", output: {} })
+    }
+  }
+})
+
 // A run whose `$.command.run` has not been answered has written no row of its own yet, so a row
 // that arrives while it waits belongs to whoever typed it. Measured on live Claude Code 2.1.310
 // (INFRA-1026): a Dispatch `/cost` asked at 08:09:56.390 opened a dialog at the terminal and
