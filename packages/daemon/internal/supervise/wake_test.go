@@ -2131,6 +2131,14 @@ func workingOverTheProcessItsRefusedRelaunchKept(t *testing.T) (*harness, runtim
 	t.Helper()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateWorking)
+	return h, refusedRelaunchKeepsTheProcess(t, h)
+}
+
+// refusedRelaunchKeepsTheProcess leaves h, a paced harness working for a turn, as
+// workingOverTheProcessItsRefusedRelaunchKept leaves its own, and answers the dead process it
+// keeps: the caller chooses the task that turn runs.
+func refusedRelaunchKeepsTheProcess(t *testing.T, h *harness) runtime.Locator {
+	t.Helper()
 	dead := h.locator()
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
@@ -2149,7 +2157,7 @@ func workingOverTheProcessItsRefusedRelaunchKept(t *testing.T) (*harness, runtim
 		t.Fatalf("the refused claim records %+v with ProcessGone %v, want the dead process it kept, %+v, reported gone",
 			got.Locator, got.ProcessGone, dead)
 	}
-	return h, dead
+	return dead
 }
 
 // The claim a refused relaunch leaves working over a dead process reads, in everything but one

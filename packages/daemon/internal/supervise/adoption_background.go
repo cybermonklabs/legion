@@ -47,9 +47,12 @@ const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon
 
 // adoptionHeld protects the shared working copy from other claims' sends and turns, from
 // background jobs, and from the receiving agent's turn. Check other claims before the slower
-// reads and again after them, so they do not widen the gap between the check and the send.
+// reads and again after them, so they do not widen the gap between the check and the send. A hold
+// behind another claim's turn or send, or behind a claim's background work, is timed, and told to
+// the issue's architect past issueHoldTold (heldForAdoption); the receiving agent's own turn is no
+// hold of the task behind anyone, since it records the claim working (recordAgentTurn).
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
-	if m.adoptionHeldByTurn(delivery.ID) {
+	if m.adoptionHeldByTurn(delivery) {
 		return true, nil
 	}
 	hold, err := m.issueBackgroundWork(ctx)
@@ -57,6 +60,7 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 		return false, err
 	}
 	if hold.Holder != "" {
+		m.heldForAdoption(delivery, hold.Holder, IssueHoldBackground)
 		return true, m.noteAdoptionBackgroundHold(ctx, delivery, hold)
 	}
 	m.adoptionBackgroundHold = adoptionBackgroundHold{}
@@ -70,15 +74,17 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 			return true, m.recordAgentTurn(ctx, line)
 		}
 	}
-	return m.adoptionHeldByTurn(delivery.ID), nil
+	return m.adoptionHeldByTurn(delivery), nil
 }
 
-// adoptionHeldByTurn names the other claim whose turn or send prevents adoption, if any.
-func (m *Machine) adoptionHeldByTurn(deliveryID string) bool {
+// adoptionHeldByTurn names the other claim whose turn or send prevents adoption, if any, and
+// times the hold it makes (heldForAdoption).
+func (m *Machine) adoptionHeldByTurn(delivery Delivery) bool {
 	other, inTurn := m.issueInTurn()
 	if inTurn {
 		m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
-			"delivery", deliveryID, "issue", m.claim.Issue, "inTurn", other)
+			"delivery", delivery.ID, "issue", m.claim.Issue, "inTurn", other)
+		m.heldForAdoption(delivery, other, IssueHoldTurn)
 	}
 	return inTurn
 }

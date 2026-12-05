@@ -460,7 +460,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // the compaction (compacting.inTurn) is a turn as any other.
 //
 // A record written here is new words, so a prompt that carried the sentence of the record it
-// replaces carried none of this one: the mark of such a prompt goes (Machine.carried), and only a
+// replaces carried none of this one: the mark of such a prompt goes (unmarkCarried), and only a
 // prompt sent from here on tells this record when its turn begins (confirmCarrying).
 //
 // Before anything else it takes back a telling the let-go cannot vouch for, that of a confirmation
@@ -564,7 +564,8 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		ended.Earlier = &held
 	}
 	ended.SentAgain = m.claim.EndedWork.SentAgain
-	m.claim.EndedWork, m.carried.ended = ended, false
+	m.claim.EndedWork = ended
+	m.unmarkCarried(sentences{ended: true})
 }
 
 // recordGoneEnd is recordEnd for the decisions that find the claim's process already gone and

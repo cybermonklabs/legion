@@ -10,29 +10,31 @@ import (
 )
 
 // ErrPromptRefused is Oh My Pi answering a prompt frame with `success: false`. Prompt wraps it
-// for a refusal and for nothing else, because the two failures are charged differently: an agent
-// that refuses prompts spends its prompt budget (a worker that refused every prompt would
-// otherwise be retried forever), while a prompt lost to the transport was never the agent's
-// answer and is sent again at no charge. A refusal also carries the words Oh My Pi gave
+// for a refusal and for nothing else, because the supervisor logs and handles the two failures
+// apart: a refusal is the agent's answer, which says it is live, while a prompt lost to the
+// transport was never the agent's answer. Neither is charged to the prompt budget, which only a
+// prompt acknowledged and never answered spends. A refusal also carries the words Oh My Pi gave
 // (RefusalReason), for the log, and the stream's refusal carries the outcome it minted from the
 // code beside them (RefusalOutcome, stream.RefusedError), since one of them — a turn already
-// running — is no refusal of the work. Which outcomes charge is supervise.Charges's alone.
+// running — is no refusal of the work.
 var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 
 // ErrAdoptRefused is the agent's shim answering AdoptWorkingCopy with `ok: false`: the working
-// copy could not be given the role's App identity — a jj wedged on a stale lock, a metaedit that
-// failed, the shim's own command timeout. AdoptWorkingCopy wraps it for a refusal and for nothing
-// else, and the supervisor charges it to the same prompt budget ErrPromptRefused is charged to,
-// as supervise.OutcomeAdoptionRefused.
-// The two are the far side's own answer about this workspace, so asking again in a minute changes
-// nothing by itself, and an unbounded retry of either is a silent stop: the task is never
-// delivered, nothing fails, and the claim waits for hours with no one told (INFRA-1480, where two
-// planning tasks were held 31 and 33 hours by a stale lock). Charged, the claim runs out of budget
-// and fails, which the workflow reports.
+// copy could not be given the role's App identity. Its causes include a jj wedged on a stale lock,
+// a metaedit that failed, the shim's own command timeout, a wait for the workspace lock or for
+// jj's working-copy lock that outlasted the adoption's budget, a wait for either lock that the
+// shim's end cut off, a lock the shim could not take, a freshness check that could not read the
+// working copy, an update of a stale working copy that failed, and a change that jj commands kept
+// overwriting through each of its runs. AdoptWorkingCopy wraps it for a refusal and for nothing
+// else, and the supervisor reads it as OutcomeAdoptionRefused. It is the far side's own answer
+// about this workspace, so it says the worker is live and costs the claim no prompt budget: a
+// relaunch would run the same jj on the same working copy. The task waits for the next send, and
+// each refusal is counted on the pending task, so a claim waiting on a wedged working copy shows
+// why on its record.
 //
-// What is not this, and is charged nothing because it is no answer about the workspace: no answer
-// within the request's reply deadline (ErrNoAnswer), a closed connection, a frame lost on the way
-// — the prompt never reached the far side — and a failure to mint the role's identity, which is
+// What is not this, because it is no answer about the workspace: no answer within the request's
+// reply deadline (ErrNoAnswer), a closed connection, a frame lost on the way — the prompt never
+// reached the far side — and a failure to mint the role's identity, which is
 // ErrIdentityUnavailable below.
 //
 // Every `ok: false` is this, the shim's own command timeout included, and the refusal's text is
@@ -41,15 +43,19 @@ var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
 var ErrAdoptRefused = errors.New("runtime: the shim refused to adopt the working copy")
 
 // ErrStartAtRefused is the agent's shim answering StartAtBranch with `ok: false`: the working copy
-// could not be started at the issue's branch — a bookmark in conflict, a branch whose commit origin
-// does not hold, a working copy that reaches work no bookmark and no tag holds, a fetch that
-// failed, a jj that ran out of its time — and a shim built before the start, whose Oh My Pi
+// could not be started at the issue's branch. Its causes include a bookmark in conflict, a branch
+// whose commit origin does not hold, a working copy that reaches work no bookmark and no tag
+// holds, a fetch that failed, a jj that ran out of its time, a wait for the workspace lock that
+// another adoption, workspace read or start at the branch of the workspace held past the start's
+// budget (StartAtBranchTimeout; shim's lockWorkspace), a wait for that lock that the shim's end
+// cut off, a lock the shim could not take, and a shim built before the start, whose Oh My Pi
 // refuses the frame as an unknown command. The shim's refusal leaves the working copy where it
 // was, though the start's fetch may have moved the branch's bookmark, and a refusal after the track
 // step leaves a new local bookmark tracked at origin's commit. StartAtBranch wraps it for a
 // refusal and for nothing else. supervise.Charges charges its outcome nothing
-// (OutcomeStartAtRefused): what resolves it is a person's or the owning architect's act on the
-// bookmark or on the working copy's work, which a charge that fails the claim would not wait for.
+// (OutcomeStartAtRefused): the lock's wait clears by itself once the lock's holder ends, and what
+// resolves each other cause is a person's or the owning architect's act on the bookmark or on the
+// working copy's work; a charge that fails the claim waits for neither.
 var ErrStartAtRefused = errors.New("runtime: the shim refused to start the working copy at the branch")
 
 // ErrIdentityUnavailable is the daemon failing to mint the role's GitHub App identity for the
@@ -141,11 +147,14 @@ type Conn interface {
 	Shutdown(ctx context.Context) error
 	// AdoptWorkingCopy makes the agent's side set the author of the working copy of the task
 	// whose branch is branch ("" for the issue's own), for a workspace the daemon cannot reach
-	// itself. The daemon sends the branch of the delivery's task (supervise.Delivery.Branch), and
-	// the shim adopts the issue's own working copy for "" and the issue's branch, makes or brings
-	// up to date the working copy of a task's own branch beside it and adopts there, and refuses a
-	// branch of another issue (internal/shim's adoptionDir, shimwire.AdoptWorkingCopy).
-	AdoptWorkingCopy(ctx context.Context, id GitIdentity, branch string, timeout time.Duration) error
+	// itself. It answers what the agent's side said of the adoption beside the error (Adoption): a
+	// refusal names the commits a stale working copy's update left its edits in, as an adoption
+	// that succeeded does. The daemon sends the branch of the delivery's task
+	// (supervise.Delivery.Branch), and the shim adopts the issue's own working copy for "" and the
+	// issue's branch, makes or brings up to date the working copy of a task's own branch beside it
+	// and adopts there, and refuses a branch of another issue (internal/shim's adoptionDir,
+	// shimwire.AdoptWorkingCopy).
+	AdoptWorkingCopy(ctx context.Context, id GitIdentity, branch string, timeout time.Duration) (Adoption, error)
 	// StartAtBranch makes the agent's side start the working copy of its workspace at the
 	// issue's branch, within timeout, and answers what it did (Runtime.StartAtBranch).
 	StartAtBranch(ctx context.Context, at StartAt, timeout time.Duration) (StartedAt, error)

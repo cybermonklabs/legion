@@ -240,6 +240,14 @@ type Claim struct {
 	// let-go replaces it — as the union of the two while it is still untold (joined). A claim
 	// whose let-gos ended nothing worth telling records none, but in the cases EndedWork lists.
 	EndedWork EndedWork
+	// LeftEdits is the commits in which a stale working copy's update, made by the adoption of one
+	// of this claim's tasks, left the edits that no jj command had recorded, for the agent to be
+	// told in the next prompt a turn takes (LeftEdits, leftEdits). It is the claim's rather than
+	// that task's, since the task can be dropped or replaced before any prompt of it reaches the
+	// agent, and it is persisted, since that prompt can be a relaunch and a daemon restart away. A
+	// later adoption that leaves more adds them while it is still untold (LeftEdits.with). A claim
+	// no adoption left edits for records none.
+	LeftEdits LeftEdits
 	// ServingGeneration is the issue generation of the last confirmed delivery this claim retired:
 	// the run it goes on working until another delivery of a run replaces it. It is the second of
 	// the three sources ServingRun reads (serving): the pending delivery whose turn is running,
@@ -1100,6 +1108,16 @@ type ClaimView struct {
 	WakeWaiting *WakeWaiting
 }
 
+// InTurn is whether the claim this view publishes is in a turn or has a prompt on its way to one,
+// which is what holds another claim's phase task back from adopting the working copy an issue's
+// roles share (internal/daemon's claimInTurn, Deps.IssueInTurn, sendPending's hold). The state is
+// StateWorking from a turn's start to its end, whichever event told the machine it ended, and the
+// send in flight covers the prompt before that start. Nothing else names the claim: a turn that
+// ended names nothing, whatever its outcome, and neither does a next prompt that waits on the
+// provider-error backoff or a relaunch that waits for the refresh gate. A refused loop of a run
+// Oh My Pi goes on from ends no turn, so the plugin's report of one leaves the claim working.
+func (v ClaimView) InTurn() bool { return v.State == StateWorking || v.SendInFlight }
+
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
 // when its tree closes.
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
@@ -1542,6 +1560,24 @@ type Deps struct {
 	// decision, once the claim write that records the run's count has landed or failed owed, and
 	// never for a write the store refused (tellOfProviderErrors), so it returns at once.
 	ProviderErrorRunReached func(c Claim, reason string)
+	// PromptAnswersReached is told of a pending task whose sends the far side has answered with a
+	// failure Limits.PromptFailures times since the task was queued or a turn last took it
+	// (answeredFailure), with the reason the issue's architect is given: the claim, the task and
+	// the last answer's text. The worker is not stopped for those answers, so this is the
+	// escalation that stands in for a retirement and a failed claim. nil tells nobody. It is
+	// called inside the machine's decision, so it returns at once.
+	PromptAnswersReached func(c Claim, reason string)
+	// IssueHoldReached is told of a phase task that sendPending has held back from its adoption
+	// for more than issueHoldTold, once per hold (heldForAdoption), with holder, the claim that
+	// holds it now, kind, what holds it, and how long the task has waited: another claim of its
+	// issue in a turn or with a send on its way to one (IssueHoldTurn, issueInTurn), or a claim of
+	// its issue, the held one included, whose session reports background work running or whose
+	// report after a turn is awaited (IssueHoldBackground, issueBackgroundWork). c is the held
+	// claim, whose pending delivery is the task. The hold itself is right, since the roles of an
+	// issue share one working copy; this is what tells the issue's architect a task waits that
+	// long, a turn or a job that runs for hours included. nil tells nobody. It is called inside the
+	// machine's decision, so it returns at once.
+	IssueHoldReached func(c Claim, holder claim.Token, kind IssueHoldKind, held time.Duration)
 	// ClaimWriteRefused is told of each claim write the rule refuses (SortClaimWriteFailure,
 	// refusedWrite), once for each refusal, with the claim as memory held it and the fields of
 	// RefusedWriteLine: the store, the server or the driver judged the row memory holds, which is
@@ -1886,6 +1922,21 @@ type Machine struct {
 	// of that round publishes nothing. It is memory only: a restart loses it, and the round is
 	// asked once more.
 	askDelivered string
+	// carriedEdits is the stale-adoption commits that leftEdits took into memory and that no claim
+	// write holding them has landed for yet, with the delivery the adoption was made for and when
+	// it answered, the zero value for none (carriedEdits). leftEdits sets it the moment memory
+	// takes the commits, before any write, and where a read of the row is owed (rereadWait), so no
+	// write that fails, owed or refused, in that decision or a later one, loses them. A refusal
+	// while it holds commits drops them from memory's claim at the rebuild, and settleRefusal
+	// names them on one Error line (refusedEditsLine); the rebuild keeps it, and reread
+	// re-records it on the rebuilt claim and writes the claim through the rule (persist), which
+	// the window after the read owes and writes at the window's end (TimerWindowEnd). It ends only
+	// once a claim write holding those commits lands (settleOwedWrite), in the same decision where
+	// the first write lands, or once a read finds them already recorded on the row (reread), so a
+	// second refusal carries them across the next rebuild too. It is memory only: a daemon restart
+	// before the row holds them loses them, and the daemon's log lines and the shim's log are what
+	// name the commits then.
+	carriedEdits carriedEdits
 	// awaitingRecord is what the decisions of this machine do outside it once the claim's next
 	// record is written (afterRecord): the acts letGo leaves to the record, the stop of a process a
 	// decision ended, the revocation of an enrollment stored detached, and the report of a forget a
@@ -2007,16 +2058,22 @@ type Machine struct {
 	// the behaviour it had before the set: a turn that starts is taken for the task by askFirst,
 	// and credits the delivery's own copy (Delivery.Carried).
 	outstanding awaitedPrompts
-	// answeredBusy is the id of the pending delivery whose acknowledged prompt the agent said,
-	// while the wait for its turn was armed, it could not take because it is in a turn of its
-	// own: a refusal the one rule of the refusal paths read as OutcomeAgentBusy
-	// (agentRefusalOutcome), which left the wait running (refusedElsewhere — the shim's replay of
-	// what Oh My Pi answered an earlier send of this same task). The wait's running out reads it
-	// (noTurn): the agent said it was in a turn, so the wait ended on that turn rather than on an
-	// agent that took the prompt and never turned. A delivery taken back clears it
-	// (takeBackPending), and so does the wait's end that sends a held prompt again under its id
-	// (noTurn), so it names no task after its wait. It is memory only, as the wait is.
-	answeredBusy string
+	// answeredFailures counts the sends of the pending task the far side answered with a failure
+	// (answeredFailure) since that task was queued, keyed by its QueuedAt (answeredTask), or since
+	// a turn took it (confirmCarrying). It is memory only: a daemon restart starts the count again.
+	answeredFailures int
+	answeredTask     time.Time
+	// waitAnswer is the agent's answer to the pending delivery's acknowledged prompt that came
+	// while the wait for that prompt's turn was armed and left the wait running: a refusal the
+	// shim replayed of what Oh My Pi answered an earlier send of this same task
+	// (refusedElsewhere), with its outcome as the one rule of the refusal paths read it
+	// (agentRefusalOutcome). The wait's running out reads it (noTurn): the agent answered, so the
+	// wait ended on that answer rather than on an agent that took the prompt and never turned or
+	// answered — on the turn the agent said it is in, for OutcomeAgentBusy, and on its refusal of
+	// the work for any other outcome, which is no silence and charges nothing. A delivery taken
+	// back clears it (takeBackPending), and so does the wait's end that sends a held prompt again
+	// under its id (noTurn), so it names no task after its wait. It is memory only, as the wait is.
+	waitAnswer keptAnswer
 	// resulted is the delivery id of the last prompt whose result promptResulted took, a turn
 	// that ran or one that ended in a provider error. A result of a prompt whose task still holds
 	// that id prevents sendPending from sending it again under the same id after the take-back's
@@ -2026,11 +2083,11 @@ type Machine struct {
 	resulted string
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error — the task that result completed, under whichever id the task held
-	// then. resulted names the prompt, which can be an earlier prompt of the task whose wait for its
-	// turn moved the task to a new id while it stayed outstanding (takeBackPending); ranTask names
-	// the task. It ends confirmationInDoubt only where that task's successful result leaves a
-	// different send unanswered, so the result did not already make sendUnanswered false. It is
-	// memory only.
+	// then, or the new id leftEdits moves the task to while that result still stands. resulted
+	// names the prompt, which can be an earlier prompt of the task whose wait for its turn moved
+	// the task to a new id while it stayed outstanding (takeBackPending); ranTask names the task.
+	// It ends confirmationInDoubt only where that task's successful result leaves a different send
+	// unanswered, so the result did not already make sendUnanswered false. It is memory only.
 	ranTask string
 	// carryPending is whether the next claim write must carry the pending delivery in the same
 	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
@@ -2117,17 +2174,6 @@ type Machine struct {
 	// a later end of that process could record. It is memory only: a daemon restarted inside such
 	// a park records the end without it, from what the claim still holds.
 	cutTurnOf string
-	// carried is which of the claim's two untold records a prompt this machine sent to the claim's
-	// current process carried the sentence of (sentences, Delivery.message): the session the claim
-	// abandoned, and what its last let-go ended, each marked only where the prompt's text carries
-	// that record's own sentence. It is what confirmCarrying reads to mark each record told, so a
-	// turn whose prompt went out before a record existed — the takeover of a process another
-	// runtime still runs, whose relaunch the pacing parks — tells nothing of it. It is set where
-	// the send goes out (startSend), and goes with the process (letGo) and, for the record of the
-	// let-go, with that record (recordEnd), since a newer record is words no earlier prompt
-	// carried. It is memory only: a daemon restarted inside the turn of such a prompt reads none
-	// (confirmCarrying).
-	carried sentences
 	// compacting is the compaction the claim is in (Machine.Compact), nil for none: the claim is
 	// working for as long as one runs, and this is what tells that working apart from a turn's —
 	// a turn that ends under a compaction leaves the claim where it is (turnEnded), and only
@@ -2317,6 +2363,16 @@ type Machine struct {
 	// session it does not hold, so its Error line is written once per delivery rather than at every
 	// sweep that asks again. Memory only.
 	unheldDelivery string
+	// staleHeldDelivery is the pending delivery sendPending last held back because this daemon
+	// refuses the claim's every `legion` call for a stale plugin (staleRefusesClaim), so its Info
+	// line is written once per delivery rather than at every sweep that asks again. Memory only: a
+	// restarted daemon writes the line once more for the delivery it finds held.
+	staleHeldDelivery string
+	// issueHold is the hold sendPending's adoption check (adoptionHeld) keeps on the pending phase
+	// task, behind another claim's turn or a claim's background work: when it began, and whether
+	// the issue's architect has been told of it (heldForAdoption). Memory only: a restarted daemon
+	// starts the hold's time again.
+	issueHold issueHold
 	// adoptionBackgroundHold prevents duplicate logs, notices and grace timers
 	// (armAdoptionRetry). It does not decide whether a task may adopt the working copy.
 	adoptionBackgroundHold adoptionBackgroundHold
@@ -2377,10 +2433,11 @@ type Machine struct {
 	launchWritten chan struct{}
 }
 
-// sending is the send in flight (startSend): its delivery id and generation, and whether an answer
-// has made its outcome moot (resulted). What its prompt carries of news of the approved design is
-// the pending delivery's own while the id is the pending one's (startSend says why), so the send
-// keeps no copy of it.
+// sending is the send in flight (startSend): its delivery id and generation, which of the claim's
+// three untold records its prompt carried the sentence of (carried, sentences), and whether an
+// answer has made its outcome moot (resulted). What its prompt carries of news of the approved
+// design is the pending delivery's own while the id is the pending one's (startSend says why), so
+// the send keeps no copy of it.
 //
 // The send's outcome reaches the machine from the send's own goroutine, and the turn its prompt
 // starts, that turn's end and the prompt's result reach it from the stream's queue. Oh My Pi
@@ -2393,13 +2450,22 @@ type Machine struct {
 type sending struct {
 	id         string
 	generation uint64
+	carried    sentences
 	resulted   bool
+}
+
+// sentences is the sentences s carried, or none where s is nil.
+func (s *sending) sentences() sentences {
+	if s == nil {
+		return sentences{}
+	}
+	return s.carried
 }
 
 // awaitedPrompt is one prompt of the pending task whose frame the daemon wrote and whose result Oh
 // My Pi has not yet reported (Machine.outstanding): its delivery id, the news of the approved
-// design it carried as the entry's first writer recorded it (awaitResult, keepHeldPrompt), and
-// which of the two states it is in.
+// design and which of the claim's three untold records it carried the sentence of as the entry's
+// first writer recorded them (awaitResult, keepHeldPrompt), and which of the two states it is in.
 //
 // An acknowledged entry (held false) is a prompt Oh My Pi admitted. It runs one admitted prompt at
 // a time, so the session's next turn is that prompt's: a turn that starts is the task's
@@ -2416,9 +2482,10 @@ type sending struct {
 // nothing yet says the turn was not another input's, so a let-go takes it back (sendUnproven), and
 // noTurn decides whether the held prompt stays when its turn does not arrive.
 type awaitedPrompt struct {
-	id   string
-	news []byte
-	held bool
+	id      string
+	news    []byte
+	carried sentences
+	held    bool
 }
 
 // awaitedPrompts is every prompt the pending task waits on a result for, oldest first
@@ -2436,6 +2503,14 @@ func (p awaitedPrompts) ids() []string {
 
 // LogValue logs the prompts by their ids: what each carried of news is the delivery's to show.
 func (p awaitedPrompts) LogValue() slog.Value { return slog.AnyValue(p.ids()) }
+
+// keptAnswer is an answer a wait for a prompt's turn keeps for its end (Machine.waitAnswer): the id
+// of the pending delivery it answered, its outcome, and the far side's words.
+type keptAnswer struct {
+	id      string
+	outcome runtime.Outcome
+	why     string
+}
 
 // armed is one scheduled timer: its arming's sequence and delivery, how to cancel it, and when it
 // fires (due), so a later arming can tell whether it would fire sooner. TimerPodStart's is no
@@ -2481,17 +2556,22 @@ func (m *Machine) build(c Claim) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
+	if m.send != nil {
+		m.send.carried = sentences{}
+	}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
-	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
+	m.outstanding, m.waitAnswer, m.resulted, m.ranTask, m.carryPending = nil, keptAnswer{}, "", "", false
+	m.answeredFailures, m.answeredTask = 0, time.Time{}
 	m.askFirst, m.unansweredAsks = false, 0
 	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
-	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
+	m.turnsDelivery, m.cutTurnOf = "", ""
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake, m.pluginRelaunch = nil, nil
-	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
+	m.heldNames, m.unheldDelivery, m.staleHeldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", "", ""
+	m.issueHold = issueHold{}
 	m.admitted.Store(nil)
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -5237,7 +5317,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if held := m.unjudgedRecord(); held != nil && !m.claim.DeathCharged {
 		held.retype(m.deps.Clock.Now(), ended, observation.Cause.Kind)
 		held.Died = true
-		m.carried.ended = false
+		m.unmarkCarried(sentences{ended: true})
 	}
 	m.sessionGone(ctx)
 	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
@@ -5978,7 +6058,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch = nil
 	m.busyTurn = false
-	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
+	m.turnsDelivery, m.cutTurnOf, m.claim.EndedWork.SentAgain = "", "", ""
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	after := afterRecord{forgetProcess: true}
@@ -6445,6 +6525,9 @@ func (m *Machine) disarmAll() {
 // forgetSend drops everything the machine knew about talking to the agent it had: a new process,
 // or none, has no memory of the old one's prompts.
 func (m *Machine) forgetSend() {
+	if m.send != nil {
+		m.send.carried = sentences{}
+	}
 	m.send, m.helloDuringSend, m.askFirst, m.heldSend = nil, false, false, ""
 }
 
@@ -7054,6 +7137,7 @@ func copyClaim(c Claim) Claim {
 	c.CapabilityHash = bytes.Clone(c.CapabilityHash)
 	c.TurnOutcomes = slices.Clone(c.TurnOutcomes)
 	c.EndedWork = c.EndedWork.clone()
+	c.LeftEdits.Commits = slices.Clone(c.LeftEdits.Commits)
 	c.SessionRun.Endings = slices.Clone(c.SessionRun.Endings)
 	return c
 }

@@ -4139,7 +4139,15 @@ func designReview(decision DecisionKind) bool {
 // the stalled process still running until the launch's turn, which the notice names. The notice
 // says what became of that stalled process as well, where the end let it go: that it was
 // stopped, or that the runtime did not confirm the stop and it may be running still
-// (internal/daemon's stallBackstopEnds, stallStopClause).
+// (internal/daemon's stallBackstopEnds, stallStopClause). It is also the notice of a worker whose
+// pending task keeps failing with an answer — the shim refusing the adoption, the agent refusing
+// the prompt or running no turn for it — which the daemon keeps and sends the task to again:
+// written when the task's answered failures since it was queued or a turn last took it reach the
+// prompt-failure limit (supervise's answeredFailure, internal/daemon's promptAnswersReached). And
+// it is the notice of a phase task held more than 10 minutes back from its adoption, behind
+// another claim of its issue in a turn or a claim of its issue with background work, naming the
+// held claim, its task, the claim that holds it and what holds it, written once per hold
+// (supervise's heldForAdoption, internal/daemon's issueHoldReached).
 //
 // `worker-silent` is the worker that stopped between turns rather than inside one: its process
 // is up, it holds no task, and its agent has not stepped for longer than the bound the
