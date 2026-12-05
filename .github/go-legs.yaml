@@ -473,6 +473,7 @@ packages/envoy:
       - internal/testnats/cmd/refillrig
       - internal/testnats/hooktest
       - internal/testpg
+      - internal/testpg/roundtrips
       - internal/tests3
       - internal/testsocks5
       - internal/tlsalert/tlsalerttest
