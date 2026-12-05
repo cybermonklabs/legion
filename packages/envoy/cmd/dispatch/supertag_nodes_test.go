@@ -220,7 +220,9 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 // version 13. releaseBeforePlanRole is the newest migration of the release before this one, which
 // holds 20261129151022_graph_supertags_decision_reading, the type migration that moved every block
 // type to 12, and meets planRoleTypeMigration as the first of its pending type migrations:
-// 20261201081635_graph_supertags_check_ci_repo, which moves every block type to 14, runs after it.
+// 20261201081635_graph_supertags_check_ci_repo, which moves every block type to 14, and
+// 20261205050631_graph_supertags_check_ci_repo_creatable, which moves every block type to 15, run
+// after it.
 const (
 	planRoleTypeMigration = 20261201075933
 	releaseBeforePlanRole = 20261130131134
@@ -241,8 +243,9 @@ const (
 // The control is a plan_role migration that puts plan_role at version 6 and moves no other block
 // type: run over the store of the release before, it leaves plan_role at 6 and the seven other
 // types at 12, below the file's version, and this test fails while no later type migration moves
-// the types again. 20261201081635_graph_supertags_check_ci_repo is such a later type migration: it
-// writes each block type's whole attributes at version 14, plan_role's among them.
+// the types again. 20261201081635_graph_supertags_check_ci_repo and
+// 20261205050631_graph_supertags_check_ci_repo_creatable are such later type migrations: they write
+// each block type's whole attributes at versions 14 and 15, plan_role's among them.
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -469,10 +472,15 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // hold the type migrations 20261129151022_graph_supertags_decision_reading,
 // 20261201075933_graph_supertags_plan_role and 20261201081635_graph_supertags_check_ci_repo follow
 // legion-envoy-v35.69.0 (the change entries pr5542-block-schema-12, plan-role-reader and
-// INFRA-7154-Added-20261201-081635 of packages/envoy say so). A deployment meets each
-// type migration numbered above one of these over a store where it is applied already, and the
-// census judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
+// INFRA-7154-Added-20261201-081635 of packages/envoy say so).
+// 20261202010918_pull_request_link_reads, first in legion-envoy-v35.108.0, opens with a `create
+// sequence` too, and the release that holds the type migration
+// 20261205050631_graph_supertags_check_ci_repo_creatable follows legion-envoy-v35.119.0, a release
+// that holds it (the change entry INFRA-7087-Added-20261205-050631 of packages/envoy says so). A
+// deployment meets each type migration numbered above one of these over a store where it is
+// applied already, and the census judges it there
+// (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each

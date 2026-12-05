@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+    The block schema is version 15 (above version 14), and `GET /api/v1/schema/blocks`
+    serves it. This release creates the `check` type's `ci_repo`, which version 14 reads and
+    version 15 creates: a write that adds `ci_repo` to a document that does not already hold it
+    is taken, where the release before refused it with
+    `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`.
+    It holds the two rules of `ci_repo` for every check block a write adds or changes: a write
+    that leaves a check holding `ci_repo` with no `ci_check`, or a `ci_repo` that is not one
+    `owner/repo`, is refused `400 INVALID_CI_CHECK` with `check <id> (ci_repo "<value>"): <rule>`
+    and stores nothing.
+    The raise of the version also moves the `decision` and `reading` blocks, every attribute of
+    `decision`, an ask's `shaped` and the `plan_role` block from being created from version 15 to
+    being created from version 16, since this change writes none of them, so this release creates
+    none of them either; it reads each of them as the release before does. Store migration
+    `20261205050631_graph_supertags_check_ci_repo_creatable` moves every block type from 14 to 15
+    and those elements' `creatable_since` from 15 to 16, and leaves the `check/ci_repo` attribute
+    node as it is; it runs after `20261201081635_graph_supertags_check_ci_repo`, which adds that
+    node and moves every block type to 14.
+
+    Apply `legion-envoy-v35.119.0`, the first release that holds migration
+    `20261201081635_graph_supertags_check_ci_repo` and so a release that reads `ci_repo`, before
+    this release, and `legion-envoy-v35.69.0`, the first release that holds migration
+    `20261129073743_pull_request_window_facts`, before that. A build of the release before must
+    read a `ci_repo` this release writes, and while `20261129073743_pull_request_window_facts` or
+    `20261202010918_pull_request_link_reads` is pending, the pre-deploy census refuses this
+    release's type migration `20261205050631_graph_supertags_check_ci_repo_creatable` where
+    `graph_nodes` or `graph_tuples` is above 1 GiB; `legion-envoy-v35.119.0` holds both.
+time: 2026-12-05T05:06:31Z
+custom:
+    Issue: INFRA-7087
