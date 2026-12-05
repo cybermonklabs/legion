@@ -580,12 +580,12 @@ check "uncountable matrix exits non-zero and names the job" \
 fi
 
 if case_; then
-echo "case: judged declares no leg name GitHub never lists: a name expression it cannot read, a nested call"
+echo "case: judged declares no leg name GitHub never lists: a name expression it cannot read (a job's or a caller's), a nested call"
 # The rule matches each declared leg name to GitHub's listing by its text, and a declared name GitHub
 # never lists keeps its job unfinished until the run's 170-minute bound. GitHub evaluates `github`,
-# `inputs` and `vars` in a job's `name:` (only a skipped job keeps the text), and lists a job of a
-# file that a called file calls as `<caller> / <inner caller> / <job>`. So judged refuses such a
-# job, naming it, or declares for it the names GitHub lists.
+# `inputs` and `vars` in a job's or a caller's `name:` (only a skipped job keeps the text), and lists
+# a job of a file that a called file calls as `<caller> / <inner caller> / <job>`. So judged refuses
+# such a job, naming it, or declares for it the names GitHub lists.
 # declares_listed <dir> <job id> <names GitHub lists, JSON> <a name GitHub never lists, JSON>
 declares_listed() {
   local dir=$1 id=$2 want=$3 never=$4 rc=0 out
@@ -672,6 +672,28 @@ jobs:
 YAML
 check "a called file's job that calls another file: refused naming inner, or declared as build / inner / unit and never as build / inner" \
   "$(declares_listed "$work/nested" inner '["build / inner / unit"]' '"build / inner"')"
+mkdir -p "$work/named-caller"
+cat > "$work/named-caller/ci.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    runs-on: ubuntu-24.04-arm
+  build:
+    name: build (${{ github.event_name }})
+    uses: ./.github/workflows/ci-job-build.yaml
+  ci-ok:
+    runs-on: ubuntu-24.04-arm
+YAML
+cat > "$work/named-caller/ci-job-build.yaml" <<'YAML'
+on:
+  workflow_call:
+jobs:
+  unit:
+    runs-on: ubuntu-24.04-arm
+YAML
+check "a caller named build (\${{ github.event_name }}): refused naming build, or its job declared as build (merge_group) / unit" \
+  "$(declares_listed "$work/named-caller" build '["build (merge_group) / unit"]' '"build (${{ github.event_name }}) / unit"')"
 fi
 
 if case_; then
