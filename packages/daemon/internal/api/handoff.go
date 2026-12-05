@@ -989,11 +989,11 @@ func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetr
 //
 // The report of a retro whose issue is still in the workflow, the retro beside the merge, is taken
 // with a commit and a handoff record or without them, and neither is recorded anywhere: a plugin
-// of the release before reads the implementer in merging as in its retro and attaches the `@-` its
-// workspace stands on, and reads the implementer held from merging as in implementing and attaches
-// the implement record's handoffId, handoffVersion and head (handoff-record.ts completedPhase). The
-// daemon and the plugins do not deploy together, so a refusal would end that retro at its bound
-// with no rating.
+// of the release before reads the implementer in merging, and after the merge in verifying, as in
+// its retro and attaches the `@-` its workspace stands on, and reads the implementer held from
+// merging as in implementing and attaches the implement record's handoffId, handoffVersion and
+// head (handoff-record.ts completedPhase). The daemon and the plugins do not deploy together, so a
+// refusal would end that retro at its bound with no rating.
 //
 // The rating is read before the commit and the handoff record because a plugin attaches those two
 // to a call that leaves out the rating (legion-phase-ops.ts completeHandoff takes its step path and
