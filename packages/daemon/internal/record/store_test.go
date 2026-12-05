@@ -1037,28 +1037,30 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 
 // ClaimSession is the session claims records for the token (the workflow reads it for the
 // reviewer's claim to tell the reviewer's own review-App session from another's by the Legion
-// footer each carries). An unknown token answers "" and no error.
+// footer each carries) and the agent whose session it is (claims.session_agent, which a step's
+// entry reads to tell another agent's session from its own). An unknown token answers "", "" and
+// no error.
 func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, $2, $3, $4, $5, 0, $6, '', $7, 0, 0, 0, 0)`,
-			"review-claim", "LEGION", "LEGION-208", "LEGION-208", string(claim.RoleReviewer), "ses-reviewer", string(supervise.StateWorking))
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, session_agent)
+			values ($1, $2, $3, $4, $5, 0, $6, '', $7, 0, 0, 0, 0, $8)`,
+			"review-claim", "LEGION", "LEGION-208", "LEGION-208", string(claim.RoleReviewer), "ses-reviewer", string(supervise.StateWorking), "key:b")
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.ClaimSession(ctx, tx, "review-claim")
+		got, agent, err := records.ClaimSession(ctx, tx, "review-claim")
 		must(t, err)
-		if got != "ses-reviewer" {
-			t.Fatalf("ClaimSession(review-claim) = %q, want ses-reviewer", got)
+		if got != "ses-reviewer" || agent != "key:b" {
+			t.Fatalf("ClaimSession(review-claim) = %q, %q, want ses-reviewer, key:b", got, agent)
 		}
-		got, err = records.ClaimSession(ctx, tx, "no-such-claim")
+		got, agent, err = records.ClaimSession(ctx, tx, "no-such-claim")
 		must(t, err)
-		if got != "" {
-			t.Fatalf("ClaimSession(no-such-claim) = %q, want \"\"", got)
+		if got != "" || agent != "" {
+			t.Fatalf("ClaimSession(no-such-claim) = %q, %q, want \"\", \"\"", got, agent)
 		}
 	})
 }
@@ -3020,6 +3022,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
 		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts", "hold_reason", "children_wait_start", "children_wait_task", "children_wait_reason", "step_wait", "step_wait_since", "start_reason", "step_wait_from", "start_report", "start_task", "start_moved_back"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
+		"plan_key_names":    {"issue", "name", "agent_key", "generation"},
 		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation"},
 		"design_gates":      {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves", "latest_digest_version", "approval_current", "latest_digest", "latest_digest_seq", "latest_digest_at", "approved_digest", "digest_owed", "told_open", "basis_root_version", "carried"},
 		"root_asks":         {"issue", "ask", "kind", "artifact", "open", "seq", "waiting_on", "waiting_on_seq", "closed_by", "closed_seq", "by_tree", "person_seq", "person_answer_seq", "declined", "declined_note", "declined_words"},
@@ -3274,6 +3277,135 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 			t.Fatal("the tester's run read its own undecodable row without an error")
 		}
 	})
+}
+
+// Two claims hold one role of an issue: the role's own and a keyed agent's on its step. A queued
+// supervise row that names no claim is the role's own claim's, and one that names the keyed claim
+// is that claim's alone.
+func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	own := RoleRunKey{Token: "legion-legion-legion-208-tester", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1}
+	keyed := RoleRunKey{Token: "legion-legion-legion-208-implementer", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1}
+	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing}
+	named := start
+	named.Claim = keyed.Token
+	named.Task = "the keyed agent's start"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, request := range []SuperviseRequest{start, named} {
+			row, err := NewOutboxRow("LEGION-208", request, time.Now())
+			must(t, err)
+			must(t, records.Enqueue(ctx, tx, row))
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{own, keyed})
+		must(t, err)
+		if queued := runs[own.Token].Queued; len(queued) != 1 || queued[0].Request != start {
+			t.Fatalf("the role's own claim %s queues %+v, want only the start that names no claim", own.Token, queued)
+		}
+		if queued := runs[keyed.Token].Queued; len(queued) != 1 || queued[0].Request != named {
+			t.Fatalf("the keyed claim %s queues %+v, want only the start that names it", keyed.Token, queued)
+		}
+	})
+}
+
+// Two claims hold the implementer's role of an issue holding a slot: the role's own and a keyed
+// agent's, both idle. The read of the slot holders' roles reads a queued start for the claim it
+// stands for (SuperviseRequest.ClaimOf), as RoleRuns reads a row: a start that names the keyed
+// claim is on that claim's way alone, one that names no claim is on the own claim's way alone,
+// and one that names a claim the record holds no row of yet is read on its own, as that claim's
+// issue, role and start, with neither claim beside it on its way. Each claim is read once, two
+// starts that name it on two roles included: a keyed agent's claim takes the role of each step
+// it runs.
+func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	const (
+		own        = claim.Token("legion-legion-legion-208-implementer")
+		keyed      = claim.Token("legion-legion-legion-208-implementer-2")
+		unrecorded = claim.Token("legion-legion-legion-208-implementer-3")
+	)
+	for _, tc := range []struct {
+		name  string
+		named claim.Token
+		// tester says a second start names the same claim on the tester's role.
+		tester bool
+	}{
+		{name: "a start that names the keyed claim", named: keyed},
+		{name: "a start that names no claim"},
+		{name: "a start that names a claim the record holds no row of", named: unrecorded},
+		{name: "two starts that name the keyed claim on two roles", named: keyed, tester: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, AdmittedAt: time.Now()}))
+			})
+			for _, token := range []claim.Token{own, keyed} {
+				must(t, st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+					Role: claim.RoleImplementer, Generation: issue.Generation, State: supervise.StateIdle}))
+			}
+			var queued time.Time
+			inTx(t, st, func(tx pgx.Tx) {
+				starts := []SuperviseRequest{{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+					Generation: issue.Generation, Phase: phase.Implementing, Claim: tc.named}}
+				if tc.tester {
+					starts = append(starts, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
+						Generation: issue.Generation, Phase: phase.Testing, Claim: tc.named})
+				}
+				for _, start := range starts {
+					row, err := NewOutboxRow(issue.Key, start, time.Now())
+					must(t, err)
+					must(t, records.Enqueue(ctx, tx, row))
+				}
+				must(t, tx.QueryRow(ctx, "select min(created_at) from outbox where kind = $1", string(OutboxKindSupervise)).Scan(&queued))
+			})
+			var read []HolderClaim
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				read, err = records.HolderClaims(ctx, tx, "legion")
+				must(t, err)
+			})
+			// stands is the claim the start stands for: the one it names, else the role's own.
+			stands := tc.named
+			if stands == "" {
+				stands = own
+			}
+			byToken := make(map[claim.Token]HolderClaim, len(read))
+			for _, held := range read {
+				if _, twice := byToken[held.Token]; twice {
+					t.Fatalf("HolderClaims read %q twice: %+v", held.Token, read)
+				}
+				byToken[held.Token] = held
+			}
+			for _, token := range []claim.Token{own, keyed} {
+				held, found := byToken[token]
+				switch {
+				case !found:
+					t.Errorf("HolderClaims read no row of the claim %s", token)
+				case token == stands && !held.StartQueuedAt.Equal(queued):
+					t.Errorf("the claim %s, which the start stands for, reads it queued at %v, want %v", token, held.StartQueuedAt, queued)
+				case token != stands && !held.StartQueuedAt.IsZero():
+					t.Errorf("the claim %s reads a start queued at %v, want none: the start stands for %s", token, held.StartQueuedAt, stands)
+				}
+			}
+			rows := 2
+			if stands == unrecorded {
+				rows = 3
+				if held := byToken[""]; held.Issue != issue.Key || held.Role != claim.RoleImplementer || !held.StartQueuedAt.Equal(queued) {
+					t.Errorf("the start of %s, a claim the record holds no row of, reads %+v, want %s's implementer start queued at %v",
+						stands, held, issue.Key, queued)
+				}
+			}
+			if len(read) != rows {
+				t.Errorf("HolderClaims read %d rows, want %d: %+v", len(read), rows, read)
+			}
+		})
+	}
 }
 
 // RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second

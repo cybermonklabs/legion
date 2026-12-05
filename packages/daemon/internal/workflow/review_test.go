@@ -994,8 +994,8 @@ func TestAReviewFromAnEarlierRoundDeliveredAgainRecordsNothing(t *testing.T) {
 	for i, fact := range []intake.Fact{
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2},
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2},
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2},
 		requestChanges,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-2", HandoffVersion: 2},
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "approved", CommitID: headOne, Author: testReviewApp, Body: reviewBody("round 2", headOne)},
@@ -1692,10 +1692,10 @@ const reviewClaim claim.Token = "legion-legion-legion-208-reviewer"
 // them. The implementer's row names the claim its completion carried. The reviewer's row holds the
 // entry the round's start raised, with its task, raised before any review of the round
 // (record.PhaseRow.Entry, EntryTask and EntryRaisedAt), as every round's row does: only a review
-// submitted after that entry moves the commit the reviewer read (workflow's review). It names no
-// claim yet: the reviewer submits its review before it completes, and only a completion writes a
-// row's claim (record.PhaseRow.Claim, which the engine's completion handler writes). The reviewer's
-// claim is recorded as the daemon records it, under the token the daemon names it by
+// submitted after that entry moves the commit the reviewer read (workflow's review). The engine's
+// entry writes record.PhaseRow.Claim at each worker's entry; this row names no claim (as a row
+// written before entries recorded a claim does), which reads as the reviewer role's own token.
+// The reviewer's claim is recorded as the daemon records it, under the token the daemon names it by
 // (reviewClaim) and with the session its agent registered, the session reviewBody's footer names.
 func seedRoundOneRows(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
@@ -1767,12 +1767,13 @@ func TestAReviewAppReviewFromAnotherSessionIsSetAside(t *testing.T) {
 // because the reviewer's claim records no session yet (workflow's RefusedWhileNoSession).
 const reviewWaitsLine = "workflow: a review of the review App waits: the reviewer's claim records no session, so the next read of the pull request's reviews judges it again"
 
-// In the reviewer's first round its row names no claim (seedRoundOneRows): the reviewer submits the
-// review of its first round before it completes, and only a completion writes a row's claim. The
-// reviewer's session is the one the claims record holds for the claim the daemon starts the
-// reviewer under, in that round as in every later one, so another review-App session's APPROVE or
-// REQUEST_CHANGES at the head - the controller's, here - decides nothing in round 1 either: it is
-// set aside as in a later round, the issue stays in reviewing and the round has no decision. The
+// The engine's entry writes record.PhaseRow.Claim at each worker's entry, and a row that names no
+// claim (seedRoundOneRows, as a row written before entries recorded a claim does) reads as the
+// reviewer role's own token. The reviewer's session is the one the claims record holds for the
+// claim the daemon starts the reviewer under, in round 1 as in every later round, so another
+// review-App session's APPROVE or REQUEST_CHANGES at the head - the controller's, here - decides
+// nothing in round 1 either: it is set aside as in a later round, the issue stays in reviewing and
+// the round has no decision. The
 // reviewer's own review decides, and records the commit it read. Until the reviewer's agent
 // registers, that claim records no session - the outbox makes the claim with none, and before the
 // outbox takes the start it has no row - and a review-App review then decides nothing, whoever
@@ -2221,9 +2222,9 @@ func TestANewRoundInheritsNoRefusal(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
 	}
-	apply("implementer", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim",
+	apply("implementer", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer),
 		Summary: "fixed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
-	apply("tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
+	apply("tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 2})
 	if got := reviewerDecision(t, pool); got != nil {
 		t.Fatalf("round 2's reviewer row holds %+v, want nothing: the round's entry cleared round 1's decision and its refusal", got)

@@ -622,12 +622,12 @@ func TestTheReadSetsAsideAReviewAppReviewFromAnotherSession(t *testing.T) {
 	}
 }
 
-// In the reviewer's first round its row names no claim: the reviewer submits the review of its
-// first round before it completes, and only a completion writes a row's claim. The read still
-// tells the reviewer's own review from another review-App session's by the session the claims
-// record holds for the claim the daemon starts the reviewer under (workflow.Engine.ReviewerSession),
-// so the controller's approval it lists is set aside and kept as refused, and the round stays
-// undecided, as in a later round.
+// The workflow's entry writes record.PhaseRow.Claim at each worker's entry, and a row that names
+// no claim (as a row written before entries recorded a claim does) reads as the reviewer role's
+// own token. The read tells the reviewer's own review from another review-App session's by the
+// session the claims record holds for the claim the daemon starts the reviewer under
+// (workflow.Engine.ReviewerSession), so the controller's approval it lists is set aside and kept as
+// refused, and the round stays undecided, as in a later round.
 func TestTheReadSetsAsideAnotherSessionsReviewInTheReviewersFirstRound(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

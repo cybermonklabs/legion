@@ -63,9 +63,10 @@ func backwardMoves(t *testing.T, pool *pgxpool.Pool) map[string]int {
 func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string) {
 	t.Helper()
 	standsIn(t, pool, phase.Testing, "testing")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: "test-claim", Summary: "the fix is not in", Verdict: "fail",
+		Role: claim.RoleTester, Claim: tester, Summary: "the fix is not in", Verdict: "fail",
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
@@ -142,12 +143,12 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 		t.Fatalf("the record holds %q conflicting, want %q: the merge request is asked of a confirmed conflict", held, head)
 	}
 	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim})
 	var reads []string
 	reading := engine.cfg
 	reading.ReadMergeState = func(key string) { reads = append(reads, key) }
 	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleReviewer, Claim: "review-claim", Summary: "technical review finished; the required ci cannot run on the conflicting head",
+		Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "technical review finished; the required ci cannot run on the conflicting head",
 		Commit: head, HandoffRecord: "review-" + round, HandoffVersion: 1})
 	if !slices.Equal(reads, []string{"LEGION-208"}) {
 		t.Fatalf("the technical review at %s asked for reads of %v, want one read of LEGION-208", head, reads)

@@ -30,7 +30,13 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
   Use attributes where the schema declares them for `plan_task`, or a `Skills:` line and a `Docs:` line in the task text where it does not.
   The implementer, tester and reviewer read what those fields name.
 
-- This release gives each role one agent for each issue, the session that role keeps after the issue leaves the workflow too.
+- A step may carry a key after its role, as in `steps="implementer:a tester reviewer"`: in this release it names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles (`PLAN_REFUSED`, with a reason that ends `This release of Legion does not carry it out yet.`).
+  A tester or reviewer step that reads the work of a task gets a key that no implementation step of its task holds: an agent passes no work it wrote.
+  A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
+  Any key but `owner` may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
+  A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role (`skill://legion-architect/references/plan-changes.md` says what that refuses).
+
+- This release stores each step's key and the name of its agent, but still runs each step in the agent of its role: one agent of each role for each issue, the session that role keeps after the issue leaves the workflow too.
   It cannot carry out your choice of a fresh or an earlier agent yet; write the choice all the same, because retro rates the plan's steps and the agent that worked each against it.
 
 ## The roles and their order

@@ -1,0 +1,103 @@
+package record
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+)
+
+// noPhaseRows is a PhaseReader of an issue that has no phases rows, whose every role's worker is
+// that role's own claim (WorkerClaim).
+type noPhaseRows struct{}
+
+func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]PhaseRow, error) {
+	return nil, nil
+}
+
+// A phase worker holds a member's phase, and only a phase worker does (PhaseHolder): admitted,
+// which phase.RoleFor answers the tree's architect for since #3711, has no phase holder, since a
+// member there has not started its work and its first phase's start carries its news; accepting,
+// which the owning architect holds, is named through NewsClaims.HolderOf and not here; a phase no
+// role works names none. A member in reviewing names its reviewer's claim, the worker of its role
+// where the issue's phases rows name no step's agent. Each member is read as the store reads an
+// issue whose run has no plan rows, with the one running step of the task default at its phase
+// (IssueStanding), which is how every member reaches PhaseHolder (NewsClaims.Member).
+func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		phase phase.Phase
+		role  claim.Role
+	}{
+		{phase.Admitted, ""},
+		{phase.Accepting, ""},
+		{phase.AwaitingPerson, ""},
+		{phase.Reviewing, claim.RoleReviewer},
+		{phase.Merging, claim.RoleMerger},
+	} {
+		member := IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
+		claims := &NewsClaims{project: "legion"}
+		holder, held, err := PhaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(phase.RoleFor(tc.phase)))
+		if err != nil {
+			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
+		}
+		if held != (tc.role != "") || held && holder.Role != tc.role {
+			t.Fatalf("the holder of a member in %s = %+v (held %t), want role %q", tc.phase, holder, held, tc.role)
+		}
+		if held {
+			if want, _ := claim.NewToken("legion", "LEGION-801", tc.role); holder.Token != want {
+				t.Fatalf("the holder of a member in %s is %s, want %s", tc.phase, holder.Token, want)
+			}
+		}
+	}
+}
+
+// phaseReadsByIssue is a Store that counts its reads of each issue's phases rows (Store.Phases), by
+// issue.
+type phaseReadsByIssue struct {
+	Store
+	reads map[string]int
+}
+
+func (s *phaseReadsByIssue) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error) {
+	s.reads[issue]++
+	return s.Store.Phases(ctx, tx, issue)
+}
+
+func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-801"
+	implementer, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+	must(t, err)
+	reviewer, err := claim.NewToken("legion", issue, claim.RoleReviewer)
+	must(t, err)
+	member := Issue{Key: issue, Project: "LEGION", Running: []RunningStep{
+		{Agent: "first", Role: claim.RoleTester},
+		{Agent: "second", Role: claim.RoleReviewer},
+	}}
+	phases := &phaseReadsByIssue{Store: phaseRowsStore{rows: []PhaseRow{
+		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", Entry: 2},
+		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", Entry: 3},
+	}}, reads: map[string]int{}}
+	claims := NewNewsClaims(member, nil)
+	for _, want := range []struct {
+		agent claim.Agent
+		token claim.Token
+	}{{"first", implementer}, {"second", reviewer}} {
+		holder, held, err := PhaseHolder(t.Context(), nil, claims, phases, member, want.agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held || holder.Token != want.token {
+			t.Fatalf("holder of %s = %+v (held %t), want claim %s", want.agent, holder, held, want.token)
+		}
+	}
+	if want := map[string]int{issue: 1}; !reflect.DeepEqual(phases.reads, want) {
+		t.Fatalf("the reads of each issue's phases rows = %v, want %v: once for both agents", phases.reads, want)
+	}
+}

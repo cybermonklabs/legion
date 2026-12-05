@@ -119,12 +119,12 @@ func decideIdleRows(t *testing.T, rows []idleRuleRow) {
 			if want := tc.want == IdleHoldNone; got.Release != want {
 				t.Fatalf("release = %v, want %v (hold %s)", got.Release, want, got.Hold)
 			}
-			if len(got.Roles) != len(tc.roles) {
-				t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
+			if len(got.Claims) != len(tc.roles) {
+				t.Fatalf("claims = %v, want roles %v", got.Claims, tc.roles)
 			}
 			for i, role := range tc.roles {
-				if got.Roles[i] != role {
-					t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
+				if got.Claims[i].Role != role {
+					t.Fatalf("claims = %v, want roles %v", got.Claims, tc.roles)
 				}
 			}
 		})
@@ -589,8 +589,8 @@ func TestIdleReleaseTakesAPodOnAnOlderImage(t *testing.T) {
 	if !got.Release || got.Hold != IdleHoldNone {
 		t.Fatalf("the idle pod on another image: release %t, hold %s; want it released", got.Release, got.Hold)
 	}
-	if len(got.Roles) != 1 || got.Roles[0] != claim.RoleImplementer {
-		t.Fatalf("roles = %v, want the live implementer the release suspends", got.Roles)
+	if len(got.Claims) != 1 || got.Claims[0].Role != claim.RoleImplementer {
+		t.Fatalf("claims = %v, want the live implementer's claim", got.Claims)
 	}
 }
 
@@ -619,8 +619,8 @@ func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
 				t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
 					tc.role, idleContract-1, got.Release, got.Hold)
 			}
-			if len(got.Roles) != 1 || got.Roles[0] != tc.role {
-				t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles, tc.role)
+			if len(got.Claims) != 1 || got.Claims[0].Role != tc.role {
+				t.Fatalf("claims = %v, want the live %s's claim", got.Claims, tc.role)
 			}
 		})
 	}
@@ -644,8 +644,8 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 	if name := got.Hold.String(); name != "image" {
 		t.Fatalf("the hold is recorded as %q, want %q", name, "image")
 	}
-	if len(got.Roles) != 0 {
-		t.Fatalf("roles = %v, want none: the pod is not released", got.Roles)
+	if len(got.Claims) != 0 {
+		t.Fatalf("claims = %v, want none: the pod is not released", got.Claims)
 	}
 }
 
@@ -791,7 +791,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 		if !decided.Release {
 			return store.IdleReleaseMark{}, nil
 		}
-		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Roles[0], Rows: []store.IdleReleaseRow{
+		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Claims[0].Role, Rows: []store.IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHER-8","role":"architect","generation":1}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1}`)},

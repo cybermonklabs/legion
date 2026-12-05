@@ -2,7 +2,9 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -136,6 +138,179 @@ func TestWorkerClaimRefusesARoleThatIsNoRole(t *testing.T) {
 	t.Parallel()
 	if got, err := WorkerClaim("legion", "INFRA-12", claim.Role("Operator"), nil); err == nil {
 		t.Fatalf("WorkerClaim(Operator) = %q, want the refusal of a role that is no role", got)
+	}
+}
+
+// A row whose producer holds the claim it is for carries it, and a row the release before wrote
+// carries none: each payload that names a claim decodes both, the claim it names kept and none
+// read as "", which its reader takes as its role's own token (ClaimOrOwn), and the claim an
+// encoded row names comes back from its decode. The notice is the controller's provider-errors
+// notice, the one kind that speaks for one claim of its role (NoticePerClaim), and the workspace
+// check is a role's, which a claim's shim reads.
+func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
+	t.Parallel()
+	const keyed claim.Token = "legion-legion-legion-208-implementer"
+	const reason = "6 turns in a row ended in a provider error"
+	const children = "these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
+	for _, tc := range []struct {
+		name      string
+		kind      OutboxKind
+		named     string
+		unnamed   string
+		claimOf   func(OutboxPayload) claim.Token
+		roundTrip OutboxPayload
+	}{
+		{
+			name:      "a supervise request",
+			kind:      OutboxKindSupervise,
+			named:     `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2,"claim":"` + string(keyed) + `"}`,
+			unnamed:   `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2}`,
+			claimOf:   func(p OutboxPayload) claim.Token { return p.(SuperviseRequest).Claim },
+			roundTrip: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
+		},
+		{
+			name:      "a release's workspace check",
+			kind:      OutboxKindIssueBundle,
+			named:     `{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"tester","claim":"` + string(keyed) + `"}`,
+			unnamed:   `{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"tester"}`,
+			claimOf:   func(p OutboxPayload) claim.Token { return p.(IssueWorkspaceCheck).Claim },
+			roundTrip: IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Role: claim.RoleTester, Claim: keyed},
+		},
+		{
+			name:      "an update round's ask",
+			kind:      OutboxKindUpdateAsk,
+			named:     `{"role":"tester","round":"r1","text":"Push.","claim":"` + string(keyed) + `"}`,
+			unnamed:   `{"role":"tester","round":"r1","text":"Push."}`,
+			claimOf:   func(p OutboxPayload) claim.Token { return p.(UpdateAsk).Claim },
+			roundTrip: UpdateAsk{Role: claim.RoleTester, Round: "r1", Text: "Push.", Claim: keyed},
+		},
+		{
+			name:      "the controller's provider-errors notice",
+			kind:      OutboxKindControllerNotice,
+			named:     `{"kind":"provider-errors","role":"tester","reason":"` + reason + `","claim":"` + string(keyed) + `"}`,
+			unnamed:   `{"kind":"provider-errors","role":"tester","reason":"` + reason + `"}`,
+			claimOf:   func(p OutboxPayload) claim.Token { return p.(ControllerNotice).Claim },
+			roundTrip: ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: keyed, Reason: reason},
+		},
+		{
+			name:      "a phase-ended message",
+			kind:      OutboxKindPhaseEnded,
+			named:     `{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + children + `","claim":"` + string(keyed) + `"}`,
+			unnamed:   `{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + children + `"}`,
+			claimOf:   func(p OutboxPayload) claim.Token { return p.(PhaseEnded).Claim },
+			roundTrip: PhaseEnded{Role: claim.RoleTester, Claim: keyed, From: phase.Testing, To: phase.AwaitingChildren, Reason: children},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			named, err := DecodeOutboxPayload(OutboxRow{ID: 1, Issue: "LEGION-208", Kind: tc.kind, Payload: json.RawMessage(tc.named)})
+			if err != nil {
+				t.Fatalf("decode a row that names its claim: %v", err)
+			}
+			if got := tc.claimOf(named); got != keyed {
+				t.Fatalf("the claim of a row that names one = %q, want %q", got, keyed)
+			}
+			unnamed, err := DecodeOutboxPayload(OutboxRow{ID: 2, Issue: "LEGION-208", Kind: tc.kind, Payload: json.RawMessage(tc.unnamed)})
+			if err != nil {
+				t.Fatalf("decode a row of the release before: %v", err)
+			}
+			if got := tc.claimOf(unnamed); got != "" {
+				t.Fatalf("the claim of a row of the release before = %q, want none", got)
+			}
+			row, err := NewOutboxRow("LEGION-208", tc.roundTrip, time.Now())
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			back, err := DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("decode what was encoded: %v", err)
+			}
+			if got := tc.claimOf(back); got != keyed {
+				t.Fatalf("the claim after a round trip = %q, want %q", got, keyed)
+			}
+		})
+	}
+}
+
+// A claim a row names is an agent's claim token on an issue; anything else is refused when the row
+// is written, rather than reaching no machine when it runs. Each payload is written first with a
+// claim token in the same place, so the refusal is of the claim and of nothing else in the row.
+func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
+	t.Parallel()
+	const keyed claim.Token = "legion-legion-legion-208-implementer"
+	for _, tc := range []struct {
+		name   string
+		naming func(claim.Token) OutboxPayload
+	}{
+		{"a supervise request", func(named claim.Token) OutboxPayload {
+			return SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
+		}},
+		{"a release's workspace check", func(named claim.Token) OutboxPayload {
+			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Role: claim.RoleTester, Claim: named}
+		}},
+		{"an update round's ask", func(named claim.Token) OutboxPayload {
+			return UpdateAsk{Role: claim.RoleTester, Round: "r1", Text: "Push.", Claim: named}
+		}},
+		{"a hook prompt", func(named claim.Token) OutboxPayload {
+			return HookPrompt{Hook: "back", Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.Implementing, Count: 1, Prompt: "Read it."}
+		}},
+		{"a merge-forward message", func(named claim.Token) OutboxPayload {
+			return MergeForwardMessage{Role: claim.RoleImplementer, Claim: named, Step: MergeForwardAsk, Head: "c0de", Base: "main",
+				Phase: phase.Testing, PullRequest: 42, Why: ConflictMergeNext}
+		}},
+		{"the controller's provider-errors notice", func(named claim.Token) OutboxPayload {
+			return ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
+		}},
+		{"a phase-ended message", func(named claim.Token) OutboxPayload {
+			return PhaseEnded{Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.AwaitingChildren,
+				Reason: "these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewOutboxRow("LEGION-208", tc.naming(keyed), time.Now()); err != nil {
+				t.Fatalf("%T naming the claim %q was refused, want it written: %v", tc.naming(keyed), keyed, err)
+			}
+			if _, err := NewOutboxRow("LEGION-208", tc.naming("tester"), time.Now()); err == nil {
+				t.Errorf("%T naming the claim %q was written, want it refused: it is no agent's claim token on an issue", tc.naming("tester"), "tester")
+			}
+		})
+	}
+}
+
+// Three rows speak for no one claim of a role, and refuse a claim though it is a claim token: an
+// architect's notice of any kind, provider-errors among them, since only the controller's copy of
+// that notice speaks for one claim of its role; a controller notice of any kind but
+// provider-errors, the one kind that stands per claim of a role (NoticePerClaim; the other kind
+// it answers for, tree-stalled, names a root and no role); and a workspace check the pod's
+// launcher reads, which no claim's shim reads. Each is written where it names no claim, so the
+// refusal is of the claim.
+func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
+	t.Parallel()
+	const keyed claim.Token = "legion-legion-legion-208-implementer"
+	for _, tc := range []struct {
+		name   string
+		naming func(claim.Token) OutboxPayload
+	}{
+		{"an architect's provider-errors notice", func(named claim.Token) OutboxPayload {
+			return Notice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
+		}},
+		{"a controller notice of a claim's refused writes", func(named claim.Token) OutboxPayload {
+			return ControllerNotice{Kind: ClaimWriteRefusedNotice, Role: claim.RoleTester, Claim: named, Reason: "the claim's writes are refused"}
+		}},
+		{"a controller notice of a stalled tree", func(named claim.Token) OutboxPayload {
+			return ControllerNotice{Kind: TreeStalledNotice, Claim: named, Reason: "LEGION-208's tree has stopped"}
+		}},
+		{"a workspace check the pod's launcher reads", func(named claim.Token) OutboxPayload {
+			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Launcher: true, Claim: named}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := NewOutboxRow("LEGION-208", tc.naming(""), time.Now()); err != nil {
+				t.Fatalf("%T naming no claim was refused, want it written: %v", tc.naming(""), err)
+			}
+			if _, err := NewOutboxRow("LEGION-208", tc.naming(keyed), time.Now()); err == nil {
+				t.Errorf("%T naming the claim %q was written, want it refused: the row speaks for no one claim of a role", tc.naming(keyed), keyed)
+			}
+		})
 	}
 }
 

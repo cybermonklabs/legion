@@ -1031,9 +1031,9 @@ func TestAWakeStartOfARoleTheDaemonTookOverFinishesWithoutActing(t *testing.T) {
 	}
 }
 
-// A `suspend` row takes one role of a released pod over and drops that role's backstop alone
-// (decision 17): another role's backstop is all that brings that role back. An issue's close
-// still drops every backstop of the issue, since the issue's work is over.
+// A suspend takes over one claim in a released pod and drops that claim's backstop alone
+// (store.CancelPodBackstops). Another claim may have no other wake. An issue's close still
+// drops every backstop of the issue, since its work is over.
 func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

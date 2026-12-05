@@ -30,8 +30,8 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	ctx := context.Background()
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "round-0", HandoffRecord: "implement-0", HandoffVersion: 1, LastHandoff: "implement-0"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1, LastHandoff: "review-1"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), HandoffCommit: "round-0", HandoffRecord: "implement-0", HandoffVersion: 1, LastHandoff: "implement-0"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffRecord: "review-1", HandoffVersion: 1, LastHandoff: "review-1"})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
@@ -54,7 +54,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	if _, err := pool.Exec(ctx, "delete from outbox"); err != nil {
 		t.Fatalf("clear outbox: %v", err)
 	}
-	apply("round-1-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "round-1", HandoffRecord: "implement-1", HandoffVersion: 2})
+	apply("round-1-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Commit: "round-1", HandoffRecord: "implement-1", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)
 	var task string
 	if err := pool.QueryRow(ctx, "select payload->>'task' from outbox where kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> ''").Scan(&task); err != nil {
@@ -102,12 +102,12 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 	}{
 		{
 			name: "role no longer owns the phase", current: phase.Testing,
-			fact: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "late", HandoffRecord: "implement-late", HandoffVersion: 3},
+			fact: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Commit: "late", HandoffRecord: "implement-late", HandoffVersion: 3},
 			code: "HANDOFF_NOT_CURRENT_PHASE",
 		},
 		{
 			name: "tester naming no handoff record", current: phase.Testing,
-			fact: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Verdict: "pass"},
+			fact: intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Verdict: "pass"},
 			code: "HANDOFF_RECORD_REQUIRED",
 		},
 	} {
@@ -275,21 +275,21 @@ func TestAHandoffMustBeNewSinceTheRolesPreviousPhase(t *testing.T) {
 		}
 		return result.Refusal
 	}
-	if refusal := complete("implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-record-0", HandoffVersion: 1}); refusal != nil {
+	if refusal := complete("implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Commit: "head", HandoffRecord: "implement-record-0", HandoffVersion: 1}); refusal != nil {
 		t.Fatalf("round 0 refused: %+v", *refusal)
 	}
 	assertPhase(t, pool, phase.Testing)
-	if refusal := complete("test-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Verdict: "fail", HandoffRecord: "test-record-0", HandoffVersion: 1}); refusal != nil {
+	if refusal := complete("test-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Verdict: "fail", HandoffRecord: "test-record-0", HandoffVersion: 1}); refusal != nil {
 		t.Fatalf("tester refused: %+v", *refusal)
 	}
 	assertPhase(t, pool, phase.Implementing)
 
-	refusal := complete("implement-1-stale", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head-2", HandoffRecord: "implement-record-0", HandoffVersion: 1})
+	refusal := complete("implement-1-stale", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Commit: "head-2", HandoffRecord: "implement-record-0", HandoffVersion: 1})
 	if refusal == nil || refusal.Status != 409 || refusal.Code != "HANDOFF_NOT_NEW" || !strings.Contains(refusal.Message, "handoff record implement-record-0") {
 		t.Fatalf("round 1 naming round 0's record = %+v, want 409 HANDOFF_NOT_NEW naming the record", refusal)
 	}
 	assertPhase(t, pool, phase.Implementing)
-	if refusal := complete("implement-1", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", HandoffRecord: "implement-record-1", HandoffVersion: 2}); refusal != nil {
+	if refusal := complete("implement-1", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Commit: "head", HandoffRecord: "implement-record-1", HandoffVersion: 2}); refusal != nil {
 		t.Fatalf("round 1 with its own record, at round 0's commit, refused: %+v", *refusal)
 	}
 	assertPhase(t, pool, phase.Testing)
@@ -310,10 +310,10 @@ func toSecondReviewRound(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	applyRefusingNothing(t, pool, engine,
 		pushedFromTo(headOne, headTwo, "legion-implementer[bot]"),
 		intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "renamed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "renamed", Commit: "round-2", HandoffRecord: "implement-2", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)
 	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 1})
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "tested", Verdict: "pass", HandoffRecord: "test-2", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Reviewing)
 	reviewer := phaseRowOf(t, pool, claim.RoleReviewer)
 	if reviewer.Completed() || reviewer.HandoffVersion != 0 || reviewer.LastHandoff != "review-1" {
@@ -379,14 +379,14 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
 		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffRecord: "implement-1", HandoffVersion: 1, LastHandoff: "implement-1"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), HandoffRecord: "implement-1", HandoffVersion: 1, LastHandoff: "implement-1"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "two scenarios fail", Verdict: "fail", HandoffRecord: "test-1", HandoffVersion: 1})
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester), Summary: "two scenarios fail", Verdict: "fail", HandoffRecord: "test-1", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Implementing)
 	applyRefusingNothing(t, pool, engine,
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "fixed", Commit: "head", HandoffRecord: "implement-2", HandoffVersion: 2})
+		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "fixed", Commit: "head", HandoffRecord: "implement-2", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)
 	if tester := phaseRowOf(t, pool, claim.RoleTester); tester.Completed() || tester.LastHandoff != "test-1" {
 		t.Fatalf("the re-run tester's row = %+v, want no handoff and its last run's record kept as the last named", tester)
@@ -403,7 +403,7 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestClosed, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "handoff-0", Failing: []string{}})
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	result, err := intake.ApplyFact(ctx, pool, "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, engine, admissionStub{})
+	result, err := intake.ApplyFact(ctx, pool, "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact handoff: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 	}
 	assertPhase(t, pool, phase.Implementing)
 
-	result, err := intake.ApplyFact(ctx, pool, "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, engine, admissionStub{})
+	result, err := intake.ApplyFact(ctx, pool, "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact handoff: %v", err)
 	}
@@ -448,4 +448,81 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 		t.Fatalf("handoff refused: %+v", *result.Refusal)
 	}
 	assertPhase(t, pool, phase.Testing)
+}
+
+// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, which the
+// tester's row names on its step, and the tester's own claim of an earlier version of the plan. A
+// completion from the tester's own claim is no report of the step: it is refused, unspent, and
+// moves nothing; the row still names key a's agent, unreported, so later starts and messages of
+// the step still reach it. Key a's agent's own completion is not refused for it.
+func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	const keyed, own = claim.Token("legion-legion-legion-208-implementer"), claim.Token("legion-legion-legion-208-tester")
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	report := func(token claim.Token) intake.HandoffComplete {
+		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass",
+			HandoffRecord: "test-1", HandoffVersion: 1}
+	}
+
+	result, err := intake.ApplyFact(ctx, pool, "api", "own", report(own), engine, admissionStub{})
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" || !result.Unspent {
+		t.Fatalf("the tester's own completion = %+v (unspent %t), %v; want HANDOFF_NOT_THE_STEPS_WORKER, unspent", result.Refusal, result.Unspent, err)
+	}
+	assertPhase(t, pool, phase.Testing)
+	if row := phaseRowOf(t, pool, claim.RoleTester); row.Claim != keyed || row.Completed() {
+		t.Fatalf("the tester's row = %+v, want it naming %s, unreported", row, keyed)
+	}
+
+	result, err = intake.ApplyFact(ctx, pool, "api", "keyed", report(keyed), engine, admissionStub{})
+	if err != nil || result.Refusal != nil && result.Refusal.Code == "HANDOFF_NOT_THE_STEPS_WORKER" {
+		t.Fatalf("key a's agent's completion = %+v, %v; want it not refused as another claim's", result.Refusal, err)
+	}
+}
+
+// testerCompletes seeds LEGION-208 in testing with the tester's row as row, and answers the
+// completion of the tester's report by token: the shape of a case of the step-worker fence.
+func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intake.Result {
+	t.Helper()
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedPhase(t, pool, row)
+	result, err := intake.ApplyFact(context.Background(), pool, "api", "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	if err != nil {
+		t.Fatalf("apply the tester's completion: %v", err)
+	}
+	return result
+}
+
+// A row that names no claim on a step — an issue whose rows the release before wrote, or a row
+// that runs no step of the plan — names no worker, so the completion is judged by its role, as
+// before the fence: the tester's own claim completes testing.
+func TestACompletionOnARowThatNamesNoClaimIsJudgedByItsRole(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]record.PhaseRow{
+		"a step row that names no claim": {Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 1},
+		"a row that runs no step":        {Issue: "LEGION-208", Role: claim.RoleTester, Claim: "legion-legion-legion-208-implementer"},
+	} {
+		if result := testerCompletes(t, row, "legion-legion-legion-208-tester"); result.Refusal != nil {
+			t.Fatalf("%s: the tester's completion = %+v, want it taken by its role", name, result.Refusal)
+		}
+	}
+}
+
+// The role's own claim, where the row names it on its step, works the step: its completion is
+// not refused.
+func TestTheRolesOwnClaimTheRowNamesCompletesItsStep(t *testing.T) {
+	t.Parallel()
+	const own = claim.Token("legion-legion-legion-208-tester")
+	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: own, StepTask: "a", StepPlace: 2, Entry: 1}
+	if result := testerCompletes(t, row, own); result.Refusal != nil {
+		t.Fatalf("the tester's own claim's completion of the step its row names it on = %+v, want it taken", result.Refusal)
+	}
 }

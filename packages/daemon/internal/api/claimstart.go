@@ -139,9 +139,11 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if heldOfRole {
 		working = held.From
 	}
-	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh})
+	// Each fact carries the retried claim's token whole, the role's own included, so the workflow
+	// can refuse a retry whose step another claim works now (workflow's stepMovedRefusal).
+	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token})
 	if heldOfRole || recorded.Phase == phase.Held {
-		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task}
+		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task, Claim: c.Token}
 	}
 	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)
 	if err != nil {

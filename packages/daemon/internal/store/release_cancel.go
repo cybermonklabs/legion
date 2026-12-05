@@ -56,7 +56,7 @@ type DroppedWake struct {
 // because the payload is record's to encode, as every row of a release is (IdleReleaseRow), and
 // because what of the dropped wake the resume's own task carries is the workflow's rule
 // (workflow.CancelledWakeTask).
-type ReleaseWokenRow func(role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error)
+type ReleaseWokenRow func(token claim.Token, role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error)
 
 // CancelIssueRelease ends a release that did not finish, in one transaction: the resume of each
 // claim this release suspended and still holds is queued, and the mark goes with it. The two are
@@ -364,7 +364,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 			roles = nil
 		}
 		for _, r := range roles {
-			row, err := woken(r.role, standing.generation, standing.retroMarks(r, dropped[r.role]))
+			row, err := woken(r.token, r.role, standing.generation, standing.retroMarks(r, dropped[r.role]))
 			if err != nil {
 				return err
 			}
@@ -512,7 +512,7 @@ func stopReleasedForPause(ctx context.Context, tx pgx.Tx, project, issue string,
 				return err
 			}
 			if gets {
-				rec.Backstop = &PodWakeBackstop{Project: project, Issue: issue, Role: r.role, ArmedAt: at, DueAt: at.Add(paused.Backstop)}
+				rec.Backstop = &PodWakeBackstop{Project: project, Issue: issue, Claim: r.token, Role: r.role, ArmedAt: at, DueAt: at.Add(paused.Backstop)}
 			}
 		}
 		if _, err := RecordPauseStopTx(ctx, tx, rec); err != nil {

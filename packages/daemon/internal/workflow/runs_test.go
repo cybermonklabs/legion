@@ -90,11 +90,12 @@ func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 	parentKey := "LEGION-208"
 	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parentKey,
 		Phase: phase.Planning, Generation: 2, Status: "in_progress", Rank: "V", LastDispatchSeq: 6})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "child-planner"})
+	planner := wakeTokenOf(t, "LEGION-209", claim.RolePlanner)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: planner})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	result, err := intake.ApplyFact(ctx, pool, "api", "stale-handoff", intake.HandoffComplete{
-		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "child-planner", Summary: "the plan of the run that was interrupted",
+		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: planner, Summary: "the plan of the run that was interrupted",
 		HandoffRecord: "plan-of-generation-1", HandoffVersion: 1, Generation: 1,
 	}, engine, admissionStub{})
 	if err != nil {
@@ -122,7 +123,7 @@ func TestACompletionFromAnInterruptedRunIsRefused(t *testing.T) {
 
 	// The run the child is actually on reports the same phase, and it moves.
 	if _, err := intake.ApplyFact(ctx, pool, "api", "live-handoff", intake.HandoffComplete{
-		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "child-planner", Summary: "the new run's plan",
+		Issue: "LEGION-209", Role: claim.RolePlanner, Claim: planner, Summary: "the new run's plan",
 		HandoffRecord: "plan-of-generation-2", HandoffVersion: 2, Generation: 2,
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the live completion: %v", err)

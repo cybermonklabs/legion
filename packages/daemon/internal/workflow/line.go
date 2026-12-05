@@ -159,6 +159,15 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.PlaceOn(w.Line, p)
 }
 
+// keyedAgent reports whether a keyed step of the stored plan runs in the named agent's claim:
+// a step whose agent is named for its role (record.PlanStep.RunsInAgentClaim), so its claim is
+// that role's own token.
+func (w Walk) keyedAgent(agent claim.Agent) bool {
+	return w.Stored && slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return step.AgentKey != "" && step.RunsInAgentClaim() && step.AgentName() == agent
+	})
+}
+
 // placeIn is where w's task stands while its issue stands in p: for a stored walk, w.Place where
 // the phase it derives for a running task (record.PhaseAt) is p, and no place otherwise; for a
 // walk with no plan rows, and for a stored task at no act whose issue already stands in a step

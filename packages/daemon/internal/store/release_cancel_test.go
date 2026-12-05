@@ -54,7 +54,7 @@ func TestACancelKeepsTheMarkUntilItsResumesAreQueued(t *testing.T) {
 	}
 
 	refused := errors.New("the resume could not be encoded")
-	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue, func(claim.Role, uint64, DroppedWake) (IdleReleaseRow, error) {
+	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue, func(claim.Token, claim.Role, uint64, DroppedWake) (IdleReleaseRow, error) {
 		return IdleReleaseRow{}, refused
 	}, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()}); !errors.Is(err, refused) {
 		t.Fatalf("a cancel whose resume could not be built = %v, want %v", err, refused)
@@ -642,9 +642,9 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 			}
 			told := map[claim.Role]DroppedWake{}
 			at := map[claim.Role]uint64{}
-			woken := func(role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error) {
+			woken := func(token claim.Token, role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error) {
 				told[role], at[role] = wake, generation
-				return resumeRow(role, generation, wake)
+				return resumeRow(token, role, generation, wake)
 			}
 
 			cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, woken, record.OutOfWorkflow, ReleaseCancelPause{At: time.Now()})

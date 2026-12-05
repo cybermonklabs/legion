@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -223,15 +224,18 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 }
 
 // The step that has waited longest for its agent is the one the agent goes to next: of the steps
-// of running tasks that wait for agent k, the one whose wait began first, and of two that began at
-// one moment the first in task id order. Tasks x and y each have a step of agent k, which waits
-// since t2 and t1: the first of AgentWaiters whose agent is k is y; once y waits no more, x; with
-// x and y both waiting since t2, x. A step of another agent (m, since t0) and a step that waited
-// for k before its task was stopped (v, since t0) are never k's answer, and with no step left
-// waiting for k the answer is "". The agent of a step is read as a running step's is, at the task's
-// place (stepOfRow): u stands
-// at its second step, the tester's, so its wait is the tester's and not the agent of its first
-// step. The store itself refuses a wait for the agent with no moment.
+// of running tasks that wait for the implementer, the one whose wait began first, and of two that
+// began at one moment the first in task id order. The agent of a step is read as a running step's
+// is, at the task's place (stepOfRow): by record.PlaceAgent, the name of the claim that runs it,
+// its role's own in this release, whatever name the plan gives the step's agent. So tasks v, x
+// and y, whose steps the plan gives the agent k on the implementer's role, wait for the
+// implementer. x and y wait since t2 and t1: the first of AgentWaiters whose agent is the
+// implementer is y; once y waits no more, x; with x and y both waiting since t2, x. A step of
+// another agent (m, the reviewer's, since t0) and a step that waited for the implementer before
+// its task was stopped (v, since t0) are never the implementer's answer, and with no step left
+// waiting for it the answer is "". u stands at its second step, the tester's, so its wait, since
+// t1, is the tester's and not the implementer's of its first step, which would come before y's in
+// task id order. The store itself refuses a wait for the agent with no moment.
 //
 // The fault it catches is a freed agent that goes to a step other than the one that waited longest
 // for it (its control: the read ordered by task id alone, which answers x).
@@ -246,11 +250,14 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 		var steps []PlanStep
 		for _, task := range []struct {
 			id    string
+			role  string
+			typ   plan.Type
 			agent claim.Agent
-		}{{"m", "m"}, {"v", "k"}, {"x", "k"}, {"y", "k"}} {
+		}{{"m", "reviewer", "review", "m"}, {"v", "implementer", "implementation", "k"}, {"x", "implementer", "implementation", "k"},
+			{"y", "implementer", "implementation", "k"}} {
 			tasks = append(tasks, PlanTask{Issue: planIssue, Generation: 1, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
 				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
-			steps = append(steps, PlanStep{Issue: planIssue, Generation: 1, Task: task.id, Position: 1, Role: "implementer", Type: "implementation",
+			steps = append(steps, PlanStep{Issue: planIssue, Generation: 1, Task: task.id, Position: 1, Role: task.role, Type: task.typ,
 				AgentKey: string(task.agent), Agent: task.agent})
 		}
 		tasks = append(tasks, PlanTask{Issue: planIssue, Generation: 1, Task: "u", PlanVersion: 1, BlockText: "Do u.",
@@ -282,24 +289,23 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		next(tx, "k", "")
+		next(tx, "implementer", "")
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "v", StepWaitAgent, &t0))
 		must(t, NewStore().StopTask(ctx, tx, planIssue, 1, "v", "the owner stopped it"))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "m", StepWaitAgent, &t0))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "x", StepWaitAgent, &t2))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitAgent, &t1))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "u", StepWaitAgent, &t1))
-		next(tx, "k", "y")
-		next(tx, "m", "m")
+		next(tx, "implementer", "y")
+		next(tx, "reviewer", "m")
 		next(tx, "tester", "u")
-		next(tx, "implementer", "")
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitNone, nil))
-		next(tx, "k", "x")
+		next(tx, "implementer", "x")
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitAgent, &t2))
-		next(tx, "k", "x")
+		next(tx, "implementer", "x")
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "x", StepWaitNone, nil))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitNone, nil))
-		next(tx, "k", "")
+		next(tx, "implementer", "")
 	})
 }
 
@@ -337,11 +343,13 @@ func TestACarriedPlanKeepsEachTasksHoldAndWait(t *testing.T) {
 }
 
 // A step that waits for its agent is no running step: nothing of it has started. Tasks x and y
-// stand at their first step, whose agent is k, and z at its second, the reviewer r's; y's step
-// waits for k, which runs x's. The issue's own read (Issue.Running) and the read of its running
-// steps alone (RunningSteps) hold x's step and z's and not y's, and the step of agent k
-// (StepOfAgent) is x's. Once y's wait ends, its step is among the running steps again, in task id
-// order.
+// stand at their first step, whose agent the plan names k, and z at its second, whose agent it
+// names r. A running step's agent is the name of the claim that runs it (PlaceAgent), its role's
+// own in this release: the implementer's for x's and y's steps, the reviewer's for z's. y's step
+// waits for the implementer, which runs x's. The issue's own read (Issue.Running) and the read of
+// its running steps alone (RunningSteps) hold x's step and z's and not y's, and the step of the
+// implementer (StepOfAgent) is x's. Once y's wait ends, its step is among the running steps again,
+// in task id order.
 //
 // The fault it catches is a read of the running steps that keeps a step that waits, which would
 // give the agent two steps (its control: pods.RunningColumn without its condition on the wait,
@@ -377,9 +385,9 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	stepOf := func(task string, position int, role claim.Role, p phase.Phase, agent claim.Agent) RunningStep {
 		return RunningStep{Task: task, Place: TaskPlace{Kind: PlaceStep, Position: position}, Role: role, Phase: p, Agent: agent}
 	}
-	x := stepOf("x", 1, claim.RoleImplementer, phase.Implementing, "k")
-	y := stepOf("y", 1, claim.RoleImplementer, phase.Implementing, "k")
-	z := stepOf("z", 2, claim.RoleReviewer, phase.Reviewing, "r")
+	x := stepOf("x", 1, claim.RoleImplementer, phase.Implementing, "implementer")
+	y := stepOf("y", 1, claim.RoleImplementer, phase.Implementing, "implementer")
+	z := stepOf("z", 2, claim.RoleReviewer, phase.Reviewing, "reviewer")
 	reads := func(want []RunningStep) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
@@ -393,8 +401,8 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 			if !reflect.DeepEqual(alone, want) {
 				t.Fatalf("RunningSteps of %s = %+v, want %+v", issue.Key, alone, want)
 			}
-			if got, ok := read.StepOfAgent("k"); !ok || got != x {
-				t.Fatalf("StepOfAgent(k) of %s = %+v (%t), want x's step %+v", issue.Key, got, ok, x)
+			if got, ok := read.StepOfAgent("implementer"); !ok || got != x {
+				t.Fatalf("StepOfAgent(implementer) of %s = %+v (%t), want x's step %+v", issue.Key, got, ok, x)
 			}
 		})
 	}

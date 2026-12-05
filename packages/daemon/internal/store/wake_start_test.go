@@ -142,9 +142,9 @@ func TestACancelKeepsAnEntryStartAndACheckLookQueuedBesideAWake(t *testing.T) {
 	st := migratedStore(t)
 	wakesBesideWork(t, st, true, true)
 	told := map[claim.Role]string{}
-	woken := func(role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error) {
+	woken := func(token claim.Token, role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error) {
 		told[role] = wake.Kind + "|" + wake.Detail + "|" + wake.Task
-		return resumeRow(role, generation, wake)
+		return resumeRow(token, role, generation, wake)
 	}
 
 	cancelled, err := st.CancelIssueRelease(context.Background(), "legion", rootIssue, woken, record.OutOfWorkflow,
@@ -496,7 +496,7 @@ func TestACancelKeepsThePausesOwedLaunchOfARoleAnOperatorTookOver(t *testing.T) 
 	pause, _ := pauseLegion(t, st, time.Now().UTC())
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakePause, time.Now().UTC(), pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakePause, time.Now().UTC(), pause.ID); err != nil || !taken {
 			t.Fatalf("take the pause's owed launch of the implementer = %t, %v; want it taken", taken, err)
 		}
 		return nil
@@ -685,9 +685,9 @@ func TestAStartAnEarlierDaemonQueuedWithNoDetailKeepsItsTask(t *testing.T) {
 		earlierDaemonsWakes(t, st)
 		logged := captureLog(t, st.Pool())
 		told := map[claim.Role]DroppedWake{}
-		woken := func(role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error) {
+		woken := func(token claim.Token, role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error) {
 			told[role] = wake
-			return resumeRow(role, generation, wake)
+			return resumeRow(token, role, generation, wake)
 		}
 		if _, err := st.CancelIssueRelease(context.Background(), "legion", rootIssue, woken, record.OutOfWorkflow,
 			ReleaseCancelPause{At: time.Now().UTC()}); err != nil {
@@ -826,9 +826,9 @@ func TestARetellRendersAWakesStartFromTheKindItsTaskWasRenderedWith(t *testing.T
 		st := migratedStore(t)
 		task := wakeOfAnotherKindUnderTheMark(t, st)
 		told := map[claim.Role]DroppedWake{}
-		woken := func(role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error) {
+		woken := func(token claim.Token, role claim.Role, generation uint64, wake DroppedWake) (IdleReleaseRow, error) {
 			told[role] = wake
-			return resumeRow(role, generation, wake)
+			return resumeRow(token, role, generation, wake)
 		}
 		if _, err := st.CancelIssueRelease(context.Background(), "legion", rootIssue, woken, record.OutOfWorkflow,
 			ReleaseCancelPause{At: time.Now().UTC()}); err != nil {

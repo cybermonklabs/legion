@@ -294,12 +294,12 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, pauseStopRefused(err)
 		}
 		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			_, gets, err := getsBackstop(ctx, p.records, tx, *issue, c)
+			_, verdict, err := getsBackstop(ctx, p.records, tx, *issue, c)
 			if err != nil {
 				return made, err
 			}
-			if gets {
-				rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
+			if verdict == backstopArmed {
+				rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Claim: c.Token, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
 			}
 		}
 	}
@@ -325,11 +325,17 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	if !owed {
 		return made, nil
 	}
-	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Role, pods.WakePause, at, held.ID)
+	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Token, c.Role, pods.WakePause, at, held.ID)
 	if err != nil || !taken {
 		return made, err
 	}
-	row, err := record.NewOutboxRow(c.Issue, workflow.PauseWakeRow(*issue, c.Role, held.ID), at)
+	// The launch is owed to the claim the stop stopped, which the start names where it is not the
+	// role's own token: a start naming none would reach that token (record.SuperviseRequest.ClaimOf).
+	wake := workflow.PauseWakeRow(*issue, c.Role, held.ID)
+	if wake.Claim, err = record.SuperviseClaimNamed(p.token, c.Issue, c.Role, c.Token); err != nil {
+		return made, &supervise.RowRefusedError{Rule: supervise.RulePauseStop, Err: err}
+	}
+	row, err := record.NewOutboxRow(c.Issue, wake, at)
 	if err != nil {
 		// A row the outbox refuses to build is the stop's own records refused in Go, which the
 		// same stop meets again: the claim write it ends reads it as refused (supervise's rule).
@@ -691,8 +697,10 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 //     transaction;
 //   - failed or retired, or no machine at all: the stop row ends `failed`.
 //
-// The claim is the row's claim (record.SuperviseRequest.ClaimOf), on the claim's issue
-// (SuperviseRequest.ClaimIssue). Each line the executor writes names the claim's issue.
+// The claim is the row's claim (record.SuperviseRequest.ClaimOf): the claim it names, else its
+// role's own token, on the claim's issue (SuperviseRequest.ClaimIssue), which on a row keyed by the
+// project is the issue its payload names (pause.StopKey). Each line the executor writes names the
+// claim's issue.
 func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.trees == nil {
 		return errors.New("pause stop executor has no store")

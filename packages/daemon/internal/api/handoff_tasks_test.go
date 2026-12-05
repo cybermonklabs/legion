@@ -100,7 +100,9 @@ func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
 
 // A completion of no task of its issue's plan completes no phase of it, and is refused
 // HANDOFF_NOT_CURRENT_PHASE before any fact, so nothing is recorded: the tester of LEGION-224 runs
-// no step of either task of its plan, a at tester-2's step and b at implementer-3's, no phases row
+// no step of either task of its plan, a at implementer-2's step and b at implementer-3's. A running
+// step's agent is the name of the claim that runs it (record.PlaceAgent), its role's own in this
+// release, so both steps are the implementer's and neither is the tester's claim's. No phases row
 // names its claim, and neither task merges, since no task needs the other, so no task of the plan
 // is the completion's (completingTask). The issue stands in testing, the tester's own phase, so the
 // refusal says that the tester's agent runs no step of any task, not that it runs no testing.
@@ -130,7 +132,7 @@ func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
 		}
 		return records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)

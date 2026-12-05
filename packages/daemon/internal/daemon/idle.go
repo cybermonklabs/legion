@@ -266,10 +266,10 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 		if decision.Close {
 			return w.closedLeftPod(ctx, issue, decision, holding)
 		}
-		roles := len(decision.Roles)
+		claims := len(decision.Claims)
 		store.OnCommit(ctx, func() {
 			w.log.Info("idle release: releasing an issue's pod, which has had no turn in progress and no turn due for the idle period",
-				"issue", issue, "idle", w.idlePeriod.String(), "roles", roles)
+				"issue", issue, "idle", w.idlePeriod.String(), "roles", claims)
 			w.wakeOutbox(issue, record.OutboxKindSupervise)
 		})
 		return nil
@@ -647,14 +647,14 @@ func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decis
 			return err
 		}
 	}
-	roles := len(decision.Roles)
+	claims := len(decision.Claims)
 	store.OnCommit(ctx, func() {
-		if roles > 0 {
+		if claims > 0 {
 			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on, before its close stops a live role",
-				"issue", issue, "idle", w.idlePeriod.String(), "roles", roles)
+				"issue", issue, "idle", w.idlePeriod.String(), "roles", claims)
 		} else {
 			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on through the pod's launcher, before its close deletes the disk; no role process runs there",
-				"issue", issue, "idle", w.idlePeriod.String(), "roles", roles)
+				"issue", issue, "idle", w.idlePeriod.String(), "roles", claims)
 		}
 		w.wakeOutbox(issue, record.OutboxKindIssueSuspend)
 	})
@@ -923,33 +923,35 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 //     workspace every role shares holds work that no branch or tag on origin holds. It runs first
 //     because only a shim can read it and a shim dies with its role's process, which act 2
 //     stops. It stops nothing itself, so a release it declines leaves the pod as it was;
-//  2. the role stops: one `release` supervise row per live role, each stopping that role's
-//     process and keeping its session. The first of them is the release's boundary — the stop of
-//     the first role process of the pod — which is what R4's cancel is read against, so a
-//     delivery queued while the check ran is still below it and cancels the whole release, save a
-//     start that waits for its pod, which the next pod serves;
+//  2. the claim stops: one `release` supervise row per live claim, stopping its process and
+//     keeping its session. The stop of the pod's first claim process is the release's boundary
+//     for the cancel rule (R4). A delivery queued while the check ran is still below that boundary
+//     and cancels the whole release, save a start that waits for its pod, which the next pod
+//     serves;
 //  3. the teardown (record.IssueRelease): it deletes the pod, its disk and its Sandbox, and
 //     records the release. A Sandbox that owns the issue's kept volume stays, Suspended, with
 //     that volume: its pod and its Secrets go (runtime.IssueReleaser).
 //
-// The role the check reads through, which the mark names, is the role told when the check
-// declines (declineRelease): the worker of one of the issue's steps that take work where it is
-// live (openRoleIn), since that is a role whose work the issue stands at, and otherwise the
-// first live role. Every role of the issue shares the one workspace, so any of them reads the
-// same answer.
+// The claim the check reads through, whose role the mark names, is the claim told when the check
+// declines (declineRelease): checkClaim's, which the check names where it is not its role's own
+// token (record.IssueWorkspaceCheck.Claim). Every claim of the issue shares the one workspace, so
+// any of them reads the same answer.
 func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
-	told := decision.Roles[0]
-	if open := openRoleIn(view, decision.Roles); open != "" {
-		told = open
-	}
-	mark := store.IdleReleaseMark{Generation: view.Generation, Role: told}
-	rows := markRows{issue: view.Issue, act: "release", now: now, rows: make([]store.IdleReleaseRow, 0, len(decision.Roles)+2)}
-	if err := rows.add(record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, Role: mark.Role}, false); err != nil {
+	check, err := checkOf(view, decision.Claims)
+	if err != nil {
 		return store.IdleReleaseMark{}, err
 	}
-	for i, role := range decision.Roles {
-		if err := rows.add(record.SuperviseRequest{Op: "release", Tree: view.Tree, Role: role,
+	mark := store.IdleReleaseMark{Generation: view.Generation, Role: check.Role}
+	rows := markRows{issue: view.Issue, act: "release", now: now, rows: make([]store.IdleReleaseRow, 0, len(decision.Claims)+2)}
+	if err := rows.add(check, false); err != nil {
+		return store.IdleReleaseMark{}, err
+	}
+	for i, c := range decision.Claims {
+		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, c.Role, c.Token)
+		if err != nil {
+			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's release stops: %w", view.Issue, err)
+		}
+		if err := rows.add(record.SuperviseRequest{Op: "release", Tree: view.Tree, Role: c.Role, Claim: named,
 			Generation: view.Generation, Reason: "the issue's pod has been idle for the release period"}, i == 0); err != nil {
 			return store.IdleReleaseMark{}, err
 		}
@@ -962,15 +964,38 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 	return mark, nil
 }
 
-// openRoleIn is the role of the first of the steps that take work of view's issue whose role is
-// among roles, in task id order, and "" where none is (workflow.IdleOpenSteps).
-func openRoleIn(view pods.IdleView, roles []claim.Role) claim.Role {
+// checkClaim is the claim a workspace check reads through and tells of unpushed work: the live
+// claim that works the first of the steps that take work of view's issue, in task id order
+// (workflow.IdleOpenSteps, record.WorkerClaim over view.Phases). If no step's worker is live,
+// it answers the first claim in live. Two live claims may hold one role, but only the claim
+// the phase row gives the step does its work. The returned role is the claim's own
+// (record.IssueClaim.Role).
+func checkClaim(view pods.IdleView, live []record.IssueClaim) record.IssueClaim {
 	for _, step := range workflow.IdleOpenSteps(view) {
-		if slices.Contains(roles, step.Role) {
-			return step.Role
+		row := view.Phases[step.Role]
+		worker, err := record.WorkerClaim(view.Project, view.Issue, step.Role,
+			[]record.PhaseRow{{Issue: view.Issue, Role: step.Role, Claim: row.Claim, StepTask: row.StepTask}})
+		if err != nil {
+			continue
+		}
+		if i := slices.IndexFunc(live, func(c record.IssueClaim) bool { return c.Token == worker }); i >= 0 {
+			return live[i]
 		}
 	}
-	return ""
+	return live[0]
+}
+
+// checkOf is the workspace check a role's shim reads for view (record.IssueWorkspaceCheck): read
+// through checkClaim's claim, which it names where that is not its role's own token
+// (record.SuperviseClaimNamed).
+func checkOf(view pods.IdleView, live []record.IssueClaim) (record.IssueWorkspaceCheck, error) {
+	told := checkClaim(view, live)
+	named, err := record.SuperviseClaimNamed(view.Project, view.Issue, told.Role, told.Token)
+	if err != nil {
+		return record.IssueWorkspaceCheck{}, fmt.Errorf("name the claim %s's workspace check reads through: %w", view.Issue, err)
+	}
+	return record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
+		TreeGeneration: view.Root.Generation, Role: told.Role, Claim: named}, nil
 }
 
 // markRows is the outbox rows of one release's or close's mark as the store writes them
@@ -998,19 +1023,23 @@ func (m *markRows) add(payload record.OutboxPayload, boundary bool) error {
 // which queues the stops and the suspension only where its read finds nothing that origin does not
 // hold (checkLeftPodWorkspace), since those delete the disk. A close that is Read runs no role to
 // read through, so its pod's launcher reads the pod (launcherCheck, with Close: R6 of
-// #5285); any other close names its live roles, and is read through the open
-// phase's worker where it is live, else the first live role (CloseRoles). The rows carry no
-// release and the store writes them with no mark (store.IdleReleaseMark.Close).
+// #5285); any other close names its live roles, and is read through checkClaim's claim (the open
+// step's worker where that claim is live, else the first live claim), which it names
+// where that is not its role's own token (checkOf), with those roles as its CloseRoles. The rows
+// carry no release and the store writes them with no mark (store.IdleReleaseMark.Close).
 func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
 	var check record.IssueWorkspaceCheck
 	if decision.Read {
 		check = launcherCheck(view)
 		check.Close = true
 	} else {
-		check = record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
-			TreeGeneration: view.Root.Generation, Role: decision.Roles[0], CloseRoles: decision.Roles}
-		if open := openRoleIn(view, decision.Roles); open != "" {
-			check.Role = open
+		var err error
+		if check, err = checkOf(view, decision.Claims); err != nil {
+			return store.IdleReleaseMark{}, err
+		}
+		check.CloseRoles = make([]claim.Role, 0, len(decision.Claims))
+		for _, c := range decision.Claims {
+			check.CloseRoles = append(check.CloseRoles, c.Role)
 		}
 	}
 	check.TurnStart = view.NewestTurnStart()
@@ -1050,7 +1079,7 @@ func leftPodStopsAfterCheck(now, turnStart time.Time, pod string) func(pods.Idle
 }
 
 // leftPodStopRows is the close itself, the rows that issue's departure wrote (the workflow's leave):
-// one `suspend` supervise row per live role, at the issue's generation, which suspends the claim
+// one `suspend` supervise row per live claim, at the issue's generation, which suspends the claim
 // for the daemon with its session kept, and then the issue's Sandbox suspension
 // (record.IssueSuspend), which deletes the Sandbox, the pod and the disk once every role has
 // stopped (store.IssueSuspension). Every close reaches it only through its workspace check
@@ -1066,8 +1095,12 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 	rows := markRows{issue: view.Issue, act: "close", now: now}
 	fence := &turnStart
 	reason := fmt.Sprintf("%s left the workflow, and its pod has been idle for the release period", view.Issue)
-	for _, role := range decision.Roles {
-		if err := rows.add(record.SuperviseRequest{Op: "suspend", Tree: view.Tree, Role: role,
+	for _, c := range decision.Claims {
+		named, err := record.SuperviseClaimNamed(view.Project, view.Issue, c.Role, c.Token)
+		if err != nil {
+			return store.IdleReleaseMark{}, fmt.Errorf("name the claim %s's pod close stops: %w", view.Issue, err)
+		}
+		if err := rows.add(record.SuperviseRequest{Op: "suspend", Tree: view.Tree, Role: c.Role, Claim: named,
 			Generation: view.Generation, Reason: reason, TurnStart: fence}, false); err != nil {
 			return store.IdleReleaseMark{}, err
 		}

@@ -147,14 +147,23 @@ func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 }
 
 // fiveTasks is a plan of issue at generation with five tasks, each with the steps `implementer
-// reviewer` and its own agents: a running at step 1, the implementer's step, whose agent is
-// implementer; b running at step 2, the reviewer's step, whose agent is r; c stopped at step 1; d
+// reviewer` but c, whose steps are `tester reviewer`, and each with its own agents: a running at
+// step 1, the implementer's step, whose agent is implementer; b running at step 2, the reviewer's
+// step, whose agent is r; c stopped at step 1, the tester's step, a role neither running step
+// works, so a read that took c's step for a running one names an agent no running step names; d
 // waiting at no act; and e done at its merge.
 func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []PlanStep) {
 	v := PlanVersion{Issue: issue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
-	agents := map[string][2]claim.Agent{
-		"a": {"implementer", "reviewer"}, "b": {"implementer-2", "r"}, "c": {"implementer-3", "reviewer-3"},
-		"d": {"implementer-4", "reviewer-4"}, "e": {"implementer-5", "reviewer-5"},
+	perTask := map[string]struct {
+		first     string
+		firstType plan.Type
+		agents    [2]claim.Agent
+	}{
+		"a": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer", "reviewer"}},
+		"b": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer-2", "r"}},
+		"c": {"tester", plan.TypeTesting, [2]claim.Agent{"tester-3", "reviewer-3"}},
+		"d": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer-4", "reviewer-4"}},
+		"e": {"implementer", plan.TypeImplementation, [2]claim.Agent{"implementer-5", "reviewer-5"}},
 	}
 	standing := map[string]struct {
 		state TaskState
@@ -171,9 +180,10 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 	for _, task := range []string{"a", "b", "c", "d", "e"} {
 		tasks = append(tasks, PlanTask{Issue: issue, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
 			State: standing[task].state, Place: standing[task].place})
+		own := perTask[task]
 		steps = append(steps,
-			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: agents[task][0]},
-			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: agents[task][1]})
+			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 1, Role: own.first, Type: own.firstType, Agent: own.agents[0]},
+			PlanStep{Issue: issue, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: own.agents[1]})
 	}
 	return v, tasks, steps
 }
@@ -183,10 +193,12 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
 // LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing reads the same
 // two steps, which its hold holds, as it holds each step the issue runs. RunningAt(implementing)
-// holds a alone, StepOfAgent("r") is b, and the agent of the stopped task c runs no step. An issue
-// with no plan rows holds one step of the task default, at the place of its phase on today's line,
-// with the role of that phase, and none while it stands at admitted, where its task stands at no
-// act.
+// holds a alone. Each step names the agent of the claim it runs on (PlaceAgent), its role's own in
+// this release, and not the name the plan gives its agent: StepOfAgent("reviewer") is b, and "r",
+// the plan's name of b's agent, names no running step. StepOfAgent("tester") is none: the stopped
+// task c stands at the tester's step, and a stopped task's step is no running step. An issue with
+// no plan rows holds one step of the task default, at the place of its phase on today's line, with
+// the role of that phase, and none while it stands at admitted, where its task stands at no act.
 //
 // The fault it catches is a reader that sees one running step of several (its control: the read
 // that keeps the first running step alone).
@@ -213,7 +225,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 
 	step1, step2 := TaskPlace{Kind: PlaceStep, Position: 1}, TaskPlace{Kind: PlaceStep, Position: 2}
 	a := RunningStep{Task: "a", Place: step1, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer"}
-	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "r"}
+	b := RunningStep{Task: "b", Place: step2, Role: claim.RoleReviewer, Phase: phase.Reviewing, Agent: "reviewer"}
 	want := map[string][]RunningStep{
 		planned.Key:  {a, b},
 		held.Key:     {a, b},
@@ -270,11 +282,14 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		if got := read.RunningAt(phase.Implementing); !reflect.DeepEqual(got, []RunningStep{a}) {
 			t.Errorf("RunningAt(implementing) of %s = %+v, want a alone: %+v", planned.Key, got, a)
 		}
-		if got, ok := read.StepOfAgent("r"); !ok || got != b {
-			t.Errorf("StepOfAgent(r) of %s = %+v (%t), want b's step %+v", planned.Key, got, ok, b)
+		if got, ok := read.StepOfAgent("reviewer"); !ok || got != b {
+			t.Errorf("StepOfAgent(reviewer) of %s = %+v (%t), want b's step %+v", planned.Key, got, ok, b)
 		}
-		if got, ok := read.StepOfAgent("implementer-3"); ok {
-			t.Errorf("StepOfAgent(implementer-3) of %s = %+v, want none: its task c is stopped, and a stopped task's step is no running step", planned.Key, got)
+		if got, ok := read.StepOfAgent("r"); ok {
+			t.Errorf("StepOfAgent(r) of %s = %+v, want none: r is the plan's name of b's agent, and b runs on the reviewer's claim", planned.Key, got)
+		}
+		if got, ok := read.StepOfAgent("tester"); ok {
+			t.Errorf("StepOfAgent(tester) of %s = %+v, want none: task c is stopped at the tester's step, and a stopped task's step is no running step", planned.Key, got)
 		}
 		if got, ok := read.StepOfAgent(""); ok {
 			t.Errorf("StepOfAgent(\"\") of %s = %+v, want none: no agent is named \"\"", planned.Key, got)

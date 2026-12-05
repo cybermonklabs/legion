@@ -379,7 +379,9 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 // of the implementer, a fact that names no claim and so reaches the first running step of its role,
 // holds m and leaves a waiting.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
-// m's: m is done, and a is not.
+// m's: m is done, and a is not. k's steps are the implementer's, and a running step's agent is the
+// name of the claim that runs it (record.PlaceAgent), its role's own in this release: so the step
+// k runs is the implementer's step, and k's completion comes from the implementer's own claim.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
@@ -390,8 +392,8 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Run("its reads, the boot's resume and a failed claim of the implementer", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		issue := issueOf(t, pool, engine, root.Key)
-		if step, ok := issue.StepOfAgent("k"); !ok || step.Task != "m" || len(issue.Running) != 1 {
-			t.Fatalf("the running steps of %s = %+v, want m's alone, of agent k: a's step waits", root.Key, issue.Running)
+		if step, ok := issue.StepOfAgent("implementer"); !ok || step.Task != "m" || len(issue.Running) != 1 {
+			t.Fatalf("the running steps of %s = %+v, want m's alone, of the implementer's claim that k's steps run on: a's step waits", root.Key, issue.Running)
 		}
 
 		project, err := claim.ProjectToken("LEGION")
@@ -426,7 +428,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Run("k's completion moves m", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		completed := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
-			Claim: agentClaim(t, root.Key, "k"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
+			Claim: agentClaim(t, root.Key, "implementer"), Summary: "done", Commit: "head", HandoffRecord: "k-m", HandoffVersion: 1}
 
 		mustTake(t, "k's completion", applyFacts(t, pool, engine)("k-implemented", completed))
 

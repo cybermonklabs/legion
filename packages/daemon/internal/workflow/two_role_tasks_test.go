@@ -361,14 +361,16 @@ func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
 
 // A later version adds, changes and removes tasks by the state of each, whatever the roles of
 // their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
-// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the
-// task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
-// and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
+// (`tester:g`, needing a), k (`tester:g`, needing a) and z (`implementer:a`, needing g and k, the
+// task that merges), version 2 adds f (`implementer:a`, needing g, which z now needs in place of g
+// and k), changes g's steps to `tester:g reviewer:ar` and removes k, none of which has started:
 // Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
 // changes the steps of the running a and is refused with the one reason that names a, and a keeps
 // the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
 // done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
-// of k ever starts.
+// of k ever starts. Each role's steps name one key, whose agent holds its role's name: a key's
+// name is that key's alone, and this release runs one agent of each role for an issue, so a
+// version whose new key would take a role's name another key holds is refused (AgentUnnamed).
 //
 // The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
 // every change of a running task, under which version 3 is taken and the assertion of the refusal
@@ -381,13 +383,13 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "g", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
+		planTask{id: "k", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
+		planTask{id: "z", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:f"}, "g")
-	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:gr"}, "a")
-	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f")
+	fBlock := keyed(t, "f", "", []string{"implementer:a"}, "g")
+	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:ar"}, "a")
+	zBlock := keyed(t, "z", "", []string{"implementer:a"}, "f")
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
 
@@ -399,12 +401,12 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	if _, ok := tasks["k"]; ok {
 		t.Fatalf("the plan of %s holds k after version 2 removed it", root.Key)
 	}
-	if got := stepWords(t, pool, engine, root.Key, "g"); !slices.Equal(got, []string{"tester:g", "reviewer:gr"}) {
-		t.Fatalf("task g's steps after version 2 = %v, want tester:g reviewer:gr", got)
+	if got := stepWords(t, pool, engine, root.Key, "g"); !slices.Equal(got, []string{"tester:g", "reviewer:ar"}) {
+		t.Fatalf("task g's steps after version 2 = %v, want tester:g reviewer:ar", got)
 	}
 
 	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
+		keyed(t, "a", "", []string{"implementer:a", "tester:g"}), fBlock, gChanged, zBlock))
 
 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
@@ -606,13 +608,16 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 // each of them for its own task (awaitChildren, ReturnFromChildren). Of childrenTasks, b's tester
 // passes, which moves b on to its reviewer's step, whose start the child holds, and then a's
 // implementation moves a on to its own, whose start the child holds too, while LEGION-208 already
-// waits. While the child is open no reviewer is started. Once the child is done, the return starts
-// the reviewer of each task, each once, at reviewing. Neither task holds a start after it, and
-// LEGION-208 stands in reviewing, where both tasks stand, with no wait.
+// waits. While the child is open no reviewer is started. Once the child is done, the return sends
+// each task's held start, at reviewing: a's starts the reviewer, and b's waits for its agent, since
+// both reviewer steps run on the reviewer's one claim (record.PlaceAgent names a running step's
+// agent by that claim, whatever name the plan gives it, reviewer-2 for b's), which a's step holds;
+// so nothing of b's step is started. Neither task holds a held start after it, and LEGION-208
+// stands in reviewing, where both tasks stand, with no wait.
 //
 // The fault it catches is the issue's one wait holding the start of one task (its control:
 // waitsByTask false for every plan, under which a's hold writes its start over b's and the return
-// starts a's reviewer alone).
+// starts a's reviewer alone, with no wait of b's step).
 func TestEachTaskOfTwoRolesGetsTheStartItsChildrenHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -632,12 +637,12 @@ func TestEachTaskOfTwoRolesGetsTheStartItsChildrenHeld(t *testing.T) {
 
 	returnsFromChildren(t, pool, engine, root.Key)
 
-	for _, id := range []string{"a", "b"} {
-		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, id); len(starts) != 1 || starts[0].Phase != phase.Reviewing {
-			t.Fatalf("the reviewer's starts of task %s after the return = %+v, want one of reviewing: each held start sent once", id, starts)
-		}
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "a"); len(starts) != 1 || starts[0].Phase != phase.Reviewing {
+		t.Fatalf("the reviewer's starts of task a after the return = %+v, want one of reviewing: each held start sent once", starts)
 	}
+	assertNothingStarted(t, pool, root.Key, "b", stepPlace(2))
 	tasks := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "b", stepPlace(2), record.StepWaitAgent)
 	for _, id := range []string{"a", "b"} {
 		assertRuns(t, tasks, id, stepPlace(2))
 		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {

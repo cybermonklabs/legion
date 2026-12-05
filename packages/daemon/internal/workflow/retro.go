@@ -71,6 +71,34 @@ func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 	return phase.RoleFor(phase.Retro)
 }
 
+// retroAgent chooses the claim the close spares and the retro's row records (retroHoldsRole).
+// It keeps the claim already recorded on the current run's step, which the role's row now names
+// (record.PhaseRowOf, record.RowWorkerClaim): the retro stands at no step of the task, so the row
+// is read as it stands rather than at the place the walk stands. Otherwise it reads the last
+// implementation step on the walk of the run that owes the retro, the walk of its task that merges
+// (mergingScope), whose line holds the retro.
+func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, role claim.Role) (claim.Token, error) {
+	if stood.Generation == issue.Generation {
+		rows, err := e.store.Phases(ctx, tx, issue.Key)
+		if err != nil {
+			return "", err
+		}
+		row := record.PhaseRowOf(rows, role)
+		project, err := claim.ProjectToken(issue.Project)
+		if err != nil {
+			return "", err
+		}
+		if token, named, err := record.RowWorkerClaim(project, issue.Key, role, row); named {
+			return token, err
+		}
+	}
+	rs, err := e.mergingScope(ctx, tx, stood)
+	if err != nil {
+		return "", err
+	}
+	return stepToken(stood, rs.walk, record.TaskPlace{Kind: record.PlaceRetro}, role)
+}
+
 // retroCloseKind is what a close owes the retro of the issue's newest run (retroAtClose).
 type retroCloseKind int
 
@@ -129,27 +157,26 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || newest == nil {
 		return retroClosePlan{}, err
 	}
+	if newest.RetroHad() && (newest.Generation != issue.Generation || issue.Phase != phase.Retro) {
+		return retroClosePlan{}, nil
+	}
 	role := e.retroAgentRole(issue)
-	// The retro's agent is the claim of the worker on its role's step (record.WorkerClaim), the
-	// claim the close spares and the retro's row records, as retroHoldsRole reads it.
-	agent, err := e.workerClaim(ctx, tx, issue, role)
+	stood := retroStood(issue, newest.Generation)
+	agent, err := e.retroAgent(ctx, tx, issue, stood, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
 	plan := retroClosePlan{run: newest.Generation, role: role, agent: agent}
-	switch {
-	case !newest.RetroHad():
+	if !newest.RetroHad() {
 		plan.kind = retroCloseOwed
 		return plan, nil
-	case newest.Generation != issue.Generation || issue.Phase != phase.Retro:
-		return retroClosePlan{}, nil
 	}
-	plan.retroStart = *newest.RetroStartedAt
-	rs, err := e.mergingScope(ctx, tx, issue)
+	rs, err := e.mergingScope(ctx, tx, stood)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
 	w := rs.walk
+	plan.retroStart = *newest.RetroStartedAt
 	if step, ok := retroStep(w, issue); ok {
 		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {
@@ -242,8 +269,12 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation,
-		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
+	agent, err := claimNamed(issue, plan.role, plan.agent)
+	if err != nil {
+		return fmt.Errorf("the retro's agent %s of %s: %w", plan.agent, issue.Key, err)
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: agent,
+		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
@@ -354,19 +385,19 @@ func spareClaim(spared []claim.Token, agent claim.Token) []claim.Token {
 }
 
 // retroHoldsRole says whether the claim a row of role on issue reaches, the claim of the worker on
-// role's step (Engine.workerClaim), is the agent of the issue's open retro after a close: the close
-// or end of another work of the same role, a production check under `production_check:
-// implementer`, then stops nothing of it, since the retro's end does (finishRetroAfterClose).
+// role's step (stepWorker), is the agent of the issue's open retro after a close. When both
+// name the same claim, the end of another work of the role stops no claim (finishRetroAfterClose).
+// A step with no worker holds no retro.
 func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
 		return false, err
 	}
-	worker, err := e.workerClaim(ctx, tx, issue, role)
+	worker, err := e.stepWorker(ctx, tx, issue, role, nil)
 	if err != nil {
 		return false, err
 	}
-	return worker == open.Agent, nil
+	return worker != "" && worker == open.Agent, nil
 }
 
 // retroReported takes the report of a retro after a close (intake.RetroReport, which the
@@ -539,8 +570,9 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 // by its report or its bound, root being the tree's root. The retro's agent is done with the
 // issue, so its claim is closed (retired, its session kept), by a row naming its role, unless it
 // is the claim of the worker on the step of the role of the issue's open production check
-// (Engine.workerClaim), the claim the check's close stops (closeCheck). The pod goes with an
-// IssueSuspend, unless the check is still open: its close writes the suspension.
+// (stepWorker), the claim the check's close stops (closeCheck). A check with no worker spares
+// no claim. The pod goes with an IssueSuspend, unless the check is still open: its close
+// writes the suspension.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root record.Issue, ended record.RunRetro) error {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
@@ -549,11 +581,11 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	checking := check != nil && check.Open()
 	checks := false
 	if checking {
-		worker, err := e.workerClaim(ctx, tx, issue, check.Role)
+		worker, err := e.stepWorker(ctx, tx, issue, check.Role, nil)
 		if err != nil {
 			return err
 		}
-		checks = worker == ended.Agent
+		checks = worker != "" && worker == ended.Agent
 	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
 	if slot, ok := ended.Agent.Slot(); ok && !checks {
