@@ -6,7 +6,7 @@ import { PinIcon } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import {
   pageFailedText,
-  pageHeaderControl,
+  pageHeaderAct,
   pagePaneBg,
   pagePaperBg,
   pageRowBorder,
@@ -148,13 +148,13 @@ export function IssueHeader({
   // (`max-md:sr-only`, as the Inbox's own controls shrink): drawn, "Pin" and "Close issue" took
   // more room than the row has at 390 px, so the two fell onto a row of their own under the
   // tree (step 9's review, fix 7; the design's Part 5, 21.2 rule 9). Each keeps the 44 px press
-  // square `ds-control` draws around it under a finger (`pageHeaderControl`).
+  // square `ds-control` draws around it under a finger (`pageHeaderAct`).
   const controls = (
     <>
       <button
         aria-label={state.pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue}
         aria-pressed={state.pinned}
-        className={pageHeaderControl}
+        className={pageHeaderAct}
         data-issue-action="pin"
         disabled={writes.pin.isPending}
         onClick={() =>
@@ -172,7 +172,7 @@ export function IssueHeader({
       </button>
       {isClosed ? null : (
         <button
-          className={pageHeaderControl}
+          className={pageHeaderAct}
           data-issue-action="close"
           disabled={updateIssue.isPending}
           onClick={() => writes.requestStatus("done")}
@@ -237,7 +237,7 @@ export function IssueHeader({
             {STATE_LINES.closed}
             {/* Reopen is the one act on a closed issue (the design's 11.1 row 8). */}
             <button
-              className={pageHeaderControl}
+              className={pageHeaderAct}
               data-issue-action="reopen"
               disabled={updateIssue.isPending}
               onClick={() => writes.requestStatus("backlog")}

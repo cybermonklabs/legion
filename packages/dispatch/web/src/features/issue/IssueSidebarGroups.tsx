@@ -203,9 +203,11 @@ function closedStoppedNote(
 
 /** The issue's documents and files: the count, as the control that opens them, and the list it
  *  opens (the design's 11.2, Code; step 9's review, fix 29). The control's words are the count,
- *  and its name is the row's label with that count after it, so a voice reader says what it
- *  reads and a screen reader hears which count it is (WCAG 2.5.3). Every document is one press
- *  from it, with no cap and no "+N": the list the press opens draws them all. */
+ *  the bare number in the quiet colour after the row's label, with no brackets (the design's
+ *  22.4 fault 19; the triage's item 57: "(697)"), and its name is the row's label with that
+ *  count after it, so a voice reader says what it reads and a screen reader hears which count
+ *  it is (WCAG 2.5.3). Every document is one press from it, with no cap and no "+N": the list
+ *  the press opens draws them all. */
 function FilesAndDocuments({
   documents,
   issueKey,
@@ -220,13 +222,13 @@ function FilesAndDocuments({
       <button
         aria-controls={panelId}
         aria-expanded={open}
-        aria-label={`${PROPERTY_LABELS.files} (${documents.length})`}
-        className={dsGhostControlStart}
+        aria-label={`${PROPERTY_LABELS.files} ${documents.length}`}
+        className={`${dsGhostControlStart} ${textMutedOnSurface}`}
         data-sidebar-files-count=""
         onClick={() => setOpen((shown) => !shown)}
         type="button"
       >
-        {`(${documents.length})`}
+        {documents.length}
       </button>
       {open ? (
         <span className="flex min-w-0 flex-col items-start gap-1" id={panelId}>

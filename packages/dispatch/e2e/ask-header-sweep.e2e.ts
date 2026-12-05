@@ -566,11 +566,16 @@ test("the margin card's byline from its width at a 1280 px window up, for an age
         .toHaveText(relativeTimeLabel(new Date(createdAt), now, "long") ?? "", {
           useInnerText: true,
         });
+      // The margin draws the card's body under 32rem, the one width at which this byline's
+      // layout switches (`AskBody`'s `@max-[32rem]/ask-body`). `main` also held it at 20rem or
+      // wider, where its header stood the kind beside who asked rather than over them
+      // (`CardAskHeader`'s `@max-[20rem]/ask-body`); the byline draws no kind and switches at
+      // no 20rem, and the card's body is 16 px in from its frame as its head is (`AskCard`'s
+      // `px-4`; the design's Part 5, 21.2 rule 1), so at the margin's default 384 px it is
+      // 317 px. The sweep reads it from there up, and the margin card's own row reads it from
+      // 216 px.
       const own = await hostWidth(byline, CARD_BYLINE);
       expect(own, `${what}: the margin card's body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
-      expect(own, `${what}: the margin card's body is 20rem or wider`).toBeGreaterThanOrEqual(
-        ASK_BODY_STACKED
-      );
       return Math.floor(own);
     };
 

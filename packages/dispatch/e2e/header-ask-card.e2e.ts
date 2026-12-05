@@ -3425,7 +3425,36 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
           for (const inside of part.querySelectorAll("*")) elements.add(inside);
         }
 
+        // A field draws its value and its placeholder in its own size, which no text node of
+        // the page holds, so the check below never read one: the answer box and the version
+        // select stood at 16 px below 1280 px under a mouse (the triage's item 62). It is read
+        // by its own size. Under a finger below 80 rem a field keeps the 16 px floor
+        // `styles.css` gives it, the guard that keeps a phone's browser from zooming into it
+        // as it takes the focus, and that size is the field's own there.
+        const zoomFloor = matchMedia("(width < 80rem) and (any-pointer: coarse)").matches;
+        // An input that draws a mark or a button rather than words a reader types.
+        const unworded = [
+          "button",
+          "checkbox",
+          "color",
+          "file",
+          "hidden",
+          "image",
+          "radio",
+          "range",
+          "reset",
+          "submit",
+        ];
         for (const element of elements) {
+          if (element.matches("input, select, textarea")) {
+            if (element instanceof HTMLInputElement && unworded.includes(element.type)) continue;
+            if (!drawn(element)) continue;
+            const { fontSize } = getComputedStyle(element);
+            if (!sizes.includes(fontSize) && !(zoomFloor && fontSize === "16px")) {
+              report(`${nameOf(element)}: font-size ${fontSize}`);
+            }
+            continue;
+          }
           const text = [...element.childNodes].some(
             (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim() !== ""
           );

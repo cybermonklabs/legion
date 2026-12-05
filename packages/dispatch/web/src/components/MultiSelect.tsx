@@ -251,7 +251,11 @@ interface SharedProps {
   readonly triggerDescribedBy?: string;
   /** Classes for the element that holds the trigger's text, beside the chevron: where a trigger
    *  stands in a `<select>`'s place and has to take its box, the text's line is the place to
-   *  say so (`features/settings/classes.ts`, `settingsListText`). */
+   *  say so (`features/settings/classes.ts`, `settingsListText`). A single pick with no chevron
+   *  holds its host's children in that element alone, which is a block by default: a host whose
+   *  children are a look of their own laid out in a row passes its layout here, so the words in
+   *  them stand where the trigger centres them rather than on that block's own line
+   *  (`design-controls.tsx`'s `dsGhostTriggerFace`). */
   readonly triggerTextClassName?: string;
   /** The `title` of the element that holds the trigger's text, beside the chevron, in place of
    *  a single pick's picked row text: for a host whose children mean more than that row says, as
@@ -1184,7 +1188,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       <ChevronIcon expanded={open} />
     </span>
   ) : single ? (
-    <span id={shownId}>{triggerText}</span>
+    <span className={triggerTextClassName === "" ? undefined : triggerTextClassName} id={shownId}>
+      {triggerText}
+    </span>
   ) : (
     triggerText
   );

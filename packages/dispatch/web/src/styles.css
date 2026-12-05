@@ -416,8 +416,13 @@ html:has([data-issue-page]) {
 
 /* Compact layouts reserve vertical space for the fixed review sheet. Keep controls touch-sized
    through tablet widths so the sheet remains directly operable. Below `xl`, as
-   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit. */
-@media (width < 80rem) {
+   `COMPACT_VIEWPORT_QUERY` (`features/shell/useDialog.ts`) is, and in its unit, and only under a
+   finger: a field under 16 px is one a phone's browser zooms into as it takes the focus, and the
+   floor is that guard. Under a mouse the field keeps its own classes' size, the design's 14 px
+   for everything a reader types into (the design's Part 5, 21.2 rule 4; the triage's item 62:
+   the answer box and the version select read 16 px at 390 px), as this file's other touch rules
+   hold to `any-pointer: coarse`. */
+@media (width < 80rem) and (any-pointer: coarse) {
   input,
   select,
   textarea {

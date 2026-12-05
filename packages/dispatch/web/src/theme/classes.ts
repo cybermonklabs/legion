@@ -756,10 +756,11 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-/** The header's small ghost control (the prototype's `.hbtn`): Pin, Close issue, the overflow
- *  menu, Keys and the phone's `☰`. It is the design language's one control height at each
- *  width (Part 3, 15.1): 28 px from 768 px up and 36 px below it, with the 44 px press square
- *  `ds-control` draws around it under a finger, which takes no room in the layout.
+/** The header's small ghost control (the prototype's `.hbtn`): the overflow menu, Keys and the
+ *  phone's `☰`, and with 14 px words the header's acts (`pageHeaderAct`). It is the design
+ *  language's one control height at each width (Part 3, 15.1): 28 px from 768 px up and 36 px
+ *  below it, with the 44 px press square `ds-control` draws around it under a finger, which
+ *  takes no room in the layout.
  *
  *  It draws no rule: the design's one outlined style is the secondary beside a primary, and a
  *  header of outlined acts read as a row of equal, competing buttons (the design's Part 5,
@@ -767,7 +768,13 @@ export const pageWaitingBg = "bg-page-waiting";
  *  it stands on, and darkens under the pointer as every ghost control does. The one place that
  *  still draws the rule is Request changes with Approve beside it, which adds it there
  *  (`doc/ApprovalChip.tsx`). */
-export const pageHeaderControl = `ds-control inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-2 rounded-[7px] px-2 text-xs leading-5 font-medium max-md:h-9 max-md:min-w-9 bg-page-paper text-page-muted hover:bg-page-mark ${focusVisibleRing}`;
+const pageHeaderBox = `ds-control inline-flex h-7 min-w-7 shrink-0 items-center justify-center gap-2 rounded-[7px] px-2 leading-5 font-medium max-md:h-9 max-md:min-w-9 bg-page-paper text-page-muted hover:bg-page-mark ${focusVisibleRing}`;
+export const pageHeaderControl = `${pageHeaderBox} text-xs`;
+/** The same control for the header's own acts that say their words - Pin, Close issue, and
+ *  Reopen into Backlog on a closed issue - in the design language's 14 px for everything a
+ *  reader presses (the design's Part 5, 21.2 rule 4; the triage's item 66, which read "Reopen
+ *  into Backlog" and "Pin" at 12 px). */
+export const pageHeaderAct = `${pageHeaderBox} text-sm`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =

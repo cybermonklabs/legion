@@ -135,10 +135,14 @@ export function AskThreadDisclosure({
     )
   ) : (
     <>
+      {/* 12 px under the thread it follows, and none where it stands first: the card's own
+          16 px above the thread is the room there, and the two together stood "Write a reply"
+          36 to 44 px under Referenced by (the design's Part 5, 21.2 rule 2; the triage's item
+          64). */}
       <button
         aria-controls={composerId}
         aria-expanded={composerOpen}
-        className={`ds-control mt-3 inline-flex h-7 items-center text-sm font-medium max-md:h-9 ${linkText} ${linkHoverText}`}
+        className={`ds-control mt-3 inline-flex h-7 items-center text-sm font-medium first:mt-0 max-md:h-9 ${linkText} ${linkHoverText}`}
         onClick={() => setComposerOpen((open) => !open)}
         type="button"
       >
