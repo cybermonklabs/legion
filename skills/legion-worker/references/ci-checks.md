@@ -26,7 +26,7 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 - `absent`: no run of that name is at the head.
 
-- `no_head`: Dispatch holds no pull request head of the issue.
+- `no_head`: Dispatch holds no pull request head of the issue, or, for a check carrying `ci_repo`, none in that repository, which the line's sentence names.
 
 - `not_derived_at`: `--at` names a commit that is no head Dispatch reads the run at; the line's sentence names those heads.
   Read the results again with `--at` at one of them, or with no `--at`.

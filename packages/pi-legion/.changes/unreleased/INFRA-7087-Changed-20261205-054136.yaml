@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    The `legion-architect` design-gate reference names a check's `ci_repo`: on an issue with pull
+    requests in more than one repository, the architect writes beside `ci_check` the `owner/repo`
+    whose CI runs the job, since without it Dispatch reads the check at the heads of every
+    repository and the check reads `absent` where a repository has no job of that name, so its
+    pass never stands. `ci_repo` goes only beside `ci_check`. The `legion-worker` CI-checks
+    reference says a check carrying `ci_repo` reads `no_head` where the issue has no pull request
+    in that repository.
+time: 2026-12-05T05:41:36Z
+custom:
+    Issue: INFRA-7087
