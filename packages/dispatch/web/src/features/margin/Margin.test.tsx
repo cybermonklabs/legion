@@ -6,10 +6,11 @@ import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { RegisterRouteDocument } from "../../__tests__/draft-matrix-fixture";
+import { RegisterRouteDocument, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
@@ -21,7 +22,6 @@ import { issueAsk } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { SendStoppedError } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -570,7 +570,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -645,7 +645,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
   // The refusal reads the Inbox again, and the request is still open in it.
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([approval]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(specFormRefusal());
+  const answerAsk = answerAskAnswers().mockRejectedValue(specFormRefusal());
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>
@@ -713,7 +713,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const refetched = Promise.withResolvers<IssueAskRow[]>();
   const getAsk = answerAskThreads(anchoredAsk);
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
@@ -783,7 +783,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
   queryClient.setQueryData(["asks", issue.key], [anchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue(answeredAsk);
+  const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: anchoredAsk,
     answers: [],
@@ -1979,7 +1979,7 @@ test("a stopped compose that gives way to a newer one is offered saying it may h
     realClock();
   }
   const view = renderMarginWithBridge(fake.bridge, undefined, queryClient);
-  const stoppedNote = new SendStoppedError().message;
+  const stoppedNote = STOPPED_NOTES.comment;
   const movedWords = new SendMovedError({ owner, replyTo: null }).message;
 
   try {

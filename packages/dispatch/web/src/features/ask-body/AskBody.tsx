@@ -1,8 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type { Ask } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -42,7 +40,10 @@ import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { LateStatus } from "../writes/LateStatus";
+import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
@@ -105,7 +106,6 @@ export interface AskBodyProps {
   /** A session asker's name as a control of the caller's: the card's toggle of its copy
    *  handles. Without it the name is the agent alone. */
   askerControl?: (name: ReactNode) => ReactNode;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   /** Whether an approval ask's label also links its document and version
    *  (`AskCardProps.documentLink`). */
   documentLink: boolean;
@@ -184,7 +184,6 @@ export function AskBody({
   artifactSlug,
   ask,
   askerControl,
-  decline,
   documentLink,
   form,
   frame,
@@ -270,7 +269,7 @@ export function AskBody({
   // the form (`useAnswerFormFocus`).
   const [formRef, trackForm] = useAnswerFormFocus({
     formRefusal,
-    pending: mutation.isPending,
+    pending: mutation.isPending || mutation.keptPending,
     takeFormRefusalFocus,
   });
   // The change form takes the press's focus once, after its controls enter the page.
@@ -315,9 +314,13 @@ export function AskBody({
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
     : ON_PAGE.filled;
   const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
+  /** Whether this body's answer is out (`isPending` or `keptPending`). */
+  const answering = mutation.isPending || mutation.keptPending;
+  /** Whether this body's question back is out, the same way. */
+  const askingBack = clarification.isPending || clarification.keptPending;
   /** What Answer says while it is busy: this body's own send, or an upload the draft is waiting
    *  on, which keeps the label while the picture lands. */
-  const answerBusy = mutation.isPending
+  const answerBusy = answering
     ? changing
       ? ASK_FORM_WORDS.saving
       : ASK_FORM_WORDS.answering
@@ -352,11 +355,11 @@ export function AskBody({
           type="button"
           {...marks?.pageChrome}
         >
-          {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
+          {askingBack ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
         </button>
         <RefusableButton
           busy={
-            mutation.isPending
+            answering
               ? ASK_FORM_WORDS.answering
               : uploading
                 ? ASK_FORM_WORDS.answer_anyway
@@ -406,11 +409,7 @@ export function AskBody({
         ) : (
           <RefusableButton
             busy={
-              clarification.isPending
-                ? ASK_FORM_WORDS.sending
-                : uploading
-                  ? ASK_FORM_WORDS.ask_back
-                  : undefined
+              askingBack ? ASK_FORM_WORDS.sending : uploading ? ASK_FORM_WORDS.ask_back : undefined
             }
             held={refusing}
             look="secondary"
@@ -489,6 +488,24 @@ export function AskBody({
     />
   );
 
+  // A question back a reload ended without Dispatch's verdict, which the form takes up from
+  // Pending changes while it is drawn for its ask (`clarification.kept`): not sent, or not
+  // confirmed, with Retry under its own key and Discard. It is a comment on the ask, which the ask
+  // takes whether or not it has closed since, so the record below the form offers the same.
+  const keptClarification =
+    clarification.kept === undefined ? null : (
+      <KeptWriteNotice
+        alert={clarification.kept.alert}
+        message={keptNote(
+          clarification.kept,
+          ASK_FORM_WORDS.stopped.clarification,
+          ASK_FORM_WORDS.stopped.clarification_done
+        )}
+        onDiscard={clarification.kept.discard}
+        onRetry={clarification.kept.retry}
+      />
+    );
+
   if (completed !== null) {
     return (
       <>
@@ -514,7 +531,7 @@ export function AskBody({
             why={ASK_CARD_WORDS.unsent_answer}
           />
         )}
-        {answerFailure === null ? null : (
+        {answerFailure !== null ? (
           <QueryError
             message={
               // This branch offers no Retry: the question has closed, so an answer the reader
@@ -525,12 +542,28 @@ export function AskBody({
                     ASK_FORM_WORDS.stopped.answer_done,
                     {
                       anew: ASK_FORM_WORDS.stopped.closed,
+                      stopped: mutation.error,
                     }
                   )
                 : answerFailure.message
             }
           />
+        ) : mutation.kept === undefined ? null : (
+          <KeptWriteNotice
+            alert={mutation.kept.alert}
+            className="mt-3"
+            message={stoppedWriteNote(
+              ASK_FORM_WORDS.stopped.answer,
+              ASK_FORM_WORDS.stopped.answer_done,
+              {
+                anew: ASK_FORM_WORDS.stopped.closed,
+                stopped: mutation.kept.refusal,
+              }
+            )}
+            onDiscard={mutation.kept.discard}
+          />
         )}
+        {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
       </>
     );
   }
@@ -700,18 +733,41 @@ export function AskBody({
           </fieldset>
         )}
         {answerArea}
-        {answerFailure === null ? null : (
+        {mutation.late === undefined ? null : (
+          <LateStatus
+            live={mutation.late.live}
+            marks={marks?.pageChrome}
+            onStop={mutation.stop}
+            stopping={mutation.late.stopping}
+            text={ASK_FORM_WORDS.stopped.answer_late}
+            tone={tooltips ? textSecondaryOnSurface : ON_PAGE.muted}
+          />
+        )}
+        {answerFailure !== null ? (
           <QueryError
             message={answerFailure.message}
             onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
-            retrying={mutation.isPending}
+            retrying={answering}
+          />
+        ) : mutation.kept === undefined ? null : (
+          <KeptWriteNotice
+            alert={mutation.kept.alert}
+            message={keptNote(
+              mutation.kept,
+              ASK_FORM_WORDS.stopped.answer,
+              ASK_FORM_WORDS.stopped.answer_done
+            )}
+            onDiscard={mutation.kept.discard}
+            onRetry={mutation.kept.retry}
           />
         )}
-        {clarification.error === null ? null : (
+        {clarification.error === null ? (
+          keptClarification
+        ) : (
           <QueryError
             message={clarificationFailure(clarification)}
             onRetry={() => submitGuard.retryLast(clarification)}
-            retrying={clarification.isPending}
+            retrying={askingBack}
           />
         )}
       </form>
@@ -720,7 +776,6 @@ export function AskBody({
       {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
         <DeclineControl
           ask={displayedAsk}
-          decline={decline}
           marks={marks}
           onDeclined={onAnswered}
           palette={palette}

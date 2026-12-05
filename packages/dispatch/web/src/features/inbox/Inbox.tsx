@@ -101,6 +101,7 @@ import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -3501,17 +3502,28 @@ function InboxBody({
   );
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back
   // where they were, and the page says so here, because the control that sent it was on a row
-  // this write had already taken off the page - and that the row they were reading left their
-  // Inbox. A sibling of the header rather than part of it, so the reading view below 1280 px,
-  // which hides the header with the list, still shows both where the reader is: a Dismiss
-  // pressed in the view's head is refused there. The selection bar stands over the list on its
-  // own (`selectionBar`), so `h` with rows marked reaches its Snooze from the view as well.
+  // this write had already taken off the page - a dismiss of this view a reload ended without
+  // Dispatch's verdict, said here for the same reason, with Retry and Discard, and that the row
+  // they were reading left their Inbox. A sibling of the header rather than part of it, so the
+  // reading view below 1280 px, which hides the header with the list, still shows both where the
+  // reader is: a Dismiss pressed in the view's head is refused there. The selection bar stands
+  // over the list on its own (`selectionBar`), so `h` with rows marked reaches its Snooze from
+  // the view as well.
   const notices = (
     <>
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
           {dismissWrite.refusal}
         </p>
+      )}
+      {dismissWrite.kept === undefined ? null : (
+        <KeptWriteNotice
+          alert={dismissWrite.kept.alert}
+          data-inbox-dismiss-kept=""
+          message={dismissWrite.kept.note}
+          onDiscard={dismissWrite.kept.discard}
+          onRetry={dismissWrite.kept.retry}
+        />
       )}
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
           line as it appears; empty, it takes no room. */}

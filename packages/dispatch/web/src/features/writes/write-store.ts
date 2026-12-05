@@ -38,6 +38,7 @@ import {
   type WriteStorage,
   writeStorage,
 } from "./write-storage";
+import { DEFAULT_MADE } from "./write-words";
 
 /** Where a write stands: waiting its turn behind an earlier write to its target (`queued`), out
  *  within its deadline (`sending`), out past it (`late`, `stopping` once the reader pressed Stop
@@ -55,7 +56,8 @@ export type WriteState =
 
 /** A write apart from where it stands: its key, its kind and its kind's record (`detail`), the
  *  login of the person who pressed it (stamped at the press, never again), whether it goes under
- *  its key, what it is called and where it shows, and the target its line is ordered on. */
+ *  its key, what it is called, what it does once it lands and where it shows, and the target its
+ *  line is ordered on. */
 export interface WriteBase<D = unknown> {
   readonly id: number;
   readonly key: string;
@@ -74,7 +76,17 @@ export interface WriteBase<D = unknown> {
    *  request; kept with it (`KeptWrite.keyed`), so a reload reads it back. */
   readonly keyed: boolean;
   readonly label: string;
+  /** What the write does once it lands, in the reader's words (`saved`, `made`, `recorded`,
+   *  `posted`, `delivered`): its spec's (`WriteSpec.made`), else `saved`. What a surface and the
+   *  shell's rows say it may have been once it ends without Dispatch's verdict
+   *  (`notConfirmedRowNote`), and what they say its Retry makes at most once (`retryNote`). Kept
+   *  with it (`KeptWrite.made`), so a reload reads it back. */
+  readonly made: string;
   readonly presentation: Presentation;
+  /** The surface subject the write belongs to (`WriteSpec.subject`), when its press named one:
+   *  what a surface drawn after a reload or remount reads to take its own kept write up again
+   *  (`useKeyedWrite`). Kept with the write (`KeptWrite.subject`). */
+  readonly subject: string | undefined;
   readonly target: string | undefined;
   /** The issue the write changes, where it names one: its press's (`WriteSpec.issue`), or the
    *  issue of a request under `/api/v1/issues/{key}`, known from the press for a write made from
@@ -95,6 +107,11 @@ export interface WriteBase<D = unknown> {
   /** Whether an attempt of it has ended without Dispatch's verdict - a connection that failed, an
    *  attempt gone silent, a 5xx - so it is being tried again, not still on its first try. */
   readonly retried: boolean;
+  /** Whether a reload took it up (`Writes.resume`) rather than a press of this page making it. A
+   *  surface drawn for its subject reads it to tell a landing of the kept write from another
+   *  surface's own press of the same subject (`useKeyedWrite`, `onKeptSuccess`). Never kept: what
+   *  a reload takes up is resumed by that reload. */
+  readonly resumed: boolean;
   /** Whether its person's sign-out in another tab of this browser is out, which holds it - no
    *  attempt of it starts - until that tab says how it ended or stops saying it is out
    *  (`Writes.holdFor`). */
@@ -115,7 +132,8 @@ export function isLive(write: Write): boolean {
 /** `write` apart from where it stands, for a new state to be put on. */
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
-  const { pressedAt, pressedKey, retried, sent, signingOutElsewhere, target, uploaded } = write;
+  const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
+  const { subject, target, uploaded } = write;
   return {
     detail,
     id,
@@ -126,12 +144,15 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     kind,
     label,
     login,
+    made,
     presentation,
     pressedAt,
     pressedKey,
+    resumed,
     retried,
     sent,
     signingOutElsewhere,
+    subject,
     target,
     uploaded,
   };
@@ -307,11 +328,17 @@ interface WriteSpecBase<D, K> {
   readonly kind: WriteKind<D, K>;
   readonly detail: D;
   readonly label: string;
+  /** What the write does once it lands, in the reader's words (`Write.made`); left out, `saved`. */
+  readonly made?: string;
   readonly presentation: Presentation;
   /** `true` drops the refusal because its surface shows it. A function can decide for each
    *  refusal, or return `"claim"` to keep it for reload but leave it to the press's surface
    *  until it settles or unclaims it. A Retry from the shell has no press to claim this way. */
   readonly inline?: InlineRefusal;
+  /** The surface subject this write belongs to (`WriteBase.subject`), such as `answer:<ask id>`,
+   *  kept across a reload so the surface drawn for that subject takes it up again
+   *  (`useKeyedWrite`). */
+  readonly subject?: string;
   /** Writes to one target go out in press order: a later one waits while an earlier one is still
    *  being tried. A write of a kind that is made again from its request (no `resume`) is made
    *  from its `request` alone when it names a target. */
@@ -643,13 +670,16 @@ export class Writes {
         kind: spec.kind.name,
         label: spec.label,
         login,
+        made: spec.made ?? DEFAULT_MADE,
         presentation: spec.presentation,
         pressedAt: Date.now(),
         pressedKey: key,
+        resumed: false,
         retried: false,
         sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "queued",
+        subject: spec.subject,
         target: spec.target,
         uploaded: undefined,
       },
@@ -805,7 +835,9 @@ export class Writes {
    *  the fact: a page drawn after the refusal arrived, which keeps the reader's text beside what
    *  the write was of, as one drawn then would have (`WriteKind.claims`). The write stays, kept as
    *  any refusal is, until the reader settles it there (`settle`) or the surface goes
-   *  (`unclaim`). Says whether it took it: a conflict no surface holds. */
+   *  (`unclaim`). Says whether it took it: a conflict no surface holds. A write that ended without
+   *  Dispatch's verdict (`SendStoppedError`) is never taken: the line shows it beside the surface
+   *  that shows it too, so no surface leaves it hidden in both places (`useKeyedWrite`). */
   claim(id: number): boolean {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.write.claimed) return false;
@@ -859,14 +891,17 @@ export class Writes {
         kind: spec.kind.name,
         label: spec.label,
         login,
+        made: DEFAULT_MADE,
         presentation: "indicator",
         pressedAt: Date.now(),
         pressedKey: key,
         refusal,
+        resumed: false,
         retried: false,
         sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "refused",
+        subject: undefined,
         target: spec.target,
         uploaded: undefined,
       },
@@ -1085,12 +1120,13 @@ export class Writes {
    * unmade. One still out and pressed within `KEPT_SEND_RESUME_MS` is made again under its key, as
    * the request it last was, past its deadline already if it was then, and Dispatch answers the
    * repeat with what the first did; one the reader was stopping is asked once more and lands or
-   * ends stopped. One pressed longer ago is not made again on its own: it shows refused
-   * (`SendInterruptedError`), for a Retry under its key or Discard. A refusal shows again; a
-   * conflict a surface takes to settle with the reader (`WriteKind.claims`) comes back as that
-   * surface's, claimed, and an unsent claim a refused write carries too goes
-   * (`#supersedeUnsent`). A quiet write is let go rather than shown. The app calls this once
-   * signed in.
+   * ends stopped. One pressed longer ago is not made again on its own: it shows refused, for a
+   * Retry under its key or Discard - not sent (`SendInterruptedError`) where nothing went out
+   * under its key, and one the reader stopped (`SendStoppedError`) where a request of it went
+   * out, since that one may have landed (`refusalFrom`). A refusal shows again; a conflict a
+   * surface takes to settle with the reader (`WriteKind.claims`) comes back as that surface's,
+   * claimed, and an unsent claim a refused write carries too goes (`#supersedeUnsent`). A quiet
+   * write is let go rather than shown. The app calls this once signed in.
    */
   resume(login: string): void {
     if (this.#resumed) return;
@@ -1164,13 +1200,16 @@ export class Writes {
         kind: kept.kind,
         label: kept.label,
         login: kept.login,
+        made: kept.made,
         presentation: kind.recoverInIndicator?.(detail) === true ? "indicator" : kept.presentation,
         pressedAt: kept.pressedAt,
         pressedKey: kept.key,
+        resumed: true,
         retried: false,
         sent: kept.sent,
         signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),
         status: "queued",
+        subject: kept.subject,
         target: kept.target ?? undefined,
         uploaded: undefined,
       },
@@ -1636,11 +1675,13 @@ export class Writes {
       kind: write.kind,
       label: write.label,
       login: write.login,
+      made: write.made,
       presentation: write.presentation,
       pressedAt: write.pressedAt,
       request: entry.request === null ? null : keptRequest(entry.request),
       sent: write.sent,
       state,
+      ...(write.subject === undefined ? {} : { subject: write.subject }),
       target: write.target ?? null,
     });
   }

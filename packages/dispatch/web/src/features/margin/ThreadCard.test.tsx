@@ -1,17 +1,24 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import {
+  endAsAReload,
+  newQueryClient,
+  STOPPED_NOTES,
+  signedInAsReader,
+} from "../../__tests__/draft-matrix-fixture";
+import { jump, realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { answerThreadReads } from "../../__tests__/send-answers";
-import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
+import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
@@ -19,7 +26,7 @@ import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
-import { SendStoppedError } from "../writes/keyed-write";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "./useMarginItems";
@@ -432,9 +439,10 @@ const replyKey = marginReplySendKey(root.id);
 /** What a refusal Dispatch gave says in the reply composer. */
 const refusedText = "Couldn't send — the server is down";
 
-/** What a send the reader stopped says in its composer at its own address: Dispatch has not
- *  confirmed it, and its Retry asks again under its own key. */
-const stoppedText = new SendStoppedError().message;
+/** What a send the reader stopped says in its composer at its own address, in a comment's words:
+ *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
+ *  key. */
+const stoppedText = STOPPED_NOTES.comment;
 
 /** The thread's reply, as a stopped send answers it (`stopReplySend`). */
 const rootReply = { actor: root.author, excerpt: "", id: root.id, parentKind: "comment" } as const;
@@ -442,7 +450,7 @@ const rootReply = { actor: root.author, excerpt: "", id: root.id, parentKind: "c
 // Cancel reply is the reader's own move, and a margin thread has no other composer to take the
 // reply to: the reply is kept under its own send name, the card says so until the reader goes on
 // with it, and the card's Reply puts it back in the field - its text, a refusal's note, and a
-// stopped send's note that it may have been delivered. Nothing is sent until the reader presses:
+// stopped send's note that it may have been posted. Nothing is sent until the reader presses:
 // a refusal's Retry then goes under a key of its own, and a stopped send's under the key it went
 // out under, at the address it went to.
 for (const kept of ["typed", "refused", "stopped"] as const) {
@@ -1113,6 +1121,54 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
     }
   });
 }
+
+// A reply a reload interrupted before any request of it went out never reached Dispatch: the spy
+// on `api.createComment` never tells the page a request went out (`WriteBounds.sent`) and never
+// answers. Pressed longer ago than a page makes it again on its own, the page the reload loads
+// holds it refused, not sent; under a root deleted since, the card draws it saying it was not
+// sent, never that it may have been posted, with Discard my draft. Nothing is sent.
+test("a margin reply a reload interrupted before it went out, under a root deleted since, says it was not sent", async () => {
+  const createComment = spyOn(api, "createComment").mockImplementation(
+    () => new Promise<Comment>(() => {})
+  );
+  const body = "Reply a reload interrupted, then the root's delete";
+  jest.useFakeTimers();
+  let view: RenderResult | undefined;
+  try {
+    const before = signedInAsReader(newQueryClient());
+    act(() => {
+      heldSends(before).send(replyKey, sentRequest(body, rootReply));
+    });
+    await jump(KEPT_SEND_RESUME_MS + 1);
+    endAsAReload(() => {});
+    const after = signedInAsReader(newQueryClient());
+    const sent = createComment.mock.calls.length;
+    view = renderCard(
+      thread({ root: { comment: deletedRoot, kind: "comment" } }),
+      { replyMutationKey: replyKey },
+      after
+    );
+    const card = screen.getByTestId(`margin-comment-${root.id}`);
+
+    expect({
+      lines: statusLines(card),
+      sent: createComment.mock.calls.length - sent,
+    }).toEqual({
+      lines: [
+        "The comment by alice that your reply answered was deleted, so it takes no reply. " +
+          `Your reply is kept here:${body}` +
+          "Not sent: this page was closed before your reply went out.",
+      ],
+      sent: 0,
+    });
+    expect(card).not.toHaveTextContent(/may have been posted/);
+    expect(within(card).getByRole("button", { name: "Discard my draft" })).toBeTruthy();
+  } finally {
+    view?.unmount();
+    realClock();
+    createComment.mockRestore();
+  }
+});
 
 /** The line a kept edit over a comment deleted since is announced by, which says it is the
  *  reader's own. */

@@ -31,9 +31,15 @@ import {
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerAskDeclines,
+  answerAskHandOns,
   answerAskSnoozes,
+  answerAskUnsnoozes,
   answerInboxDismisses,
   answerInboxReads,
+  answerIssueComments,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -47,6 +53,7 @@ import type {
   Artifact,
   ArtifactReview,
   AskRead,
+  AskSnooze,
   Comment,
   CredentialPendingRow,
   DispatchEvent,
@@ -1326,7 +1333,7 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
   }));
   // The server records the clarification: the turn is the agent's, and the inbox says so on
   // the next refetch.
-  const createComment = spyOn(api, "createComment").mockImplementation(async (issueKey, input) => {
+  const createComment = answerIssueComments().mockImplementation(async (issueKey, input) => {
     const reply: Comment = {
       anchor: null,
       ask_id: input.ask_id ?? null,
@@ -1679,7 +1686,7 @@ test("the reader's own answer leaves the Inbox at once, even though their focus 
     route_status_reason: null,
     replies: [],
   }));
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     inboxRows = [askA];
     return {
       ...askB,
@@ -2037,7 +2044,7 @@ test("after the reader's own answer fails, an answer from elsewhere still holds 
     route_status_reason: null,
     replies: [],
   }));
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new Error("offline"));
+  const answerAsk = answerAskAnswers().mockRejectedValue(new Error("offline"));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -2990,7 +2997,7 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
   const firstHandOn = Promise.withResolvers<InboxRow>();
   let attempts = 0;
   const handedBack = { ...mine, asked_of: null, waiting_on_person: "bob" };
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(async () => {
+  const handAskTo = answerAskHandOns().mockImplementation(async () => {
     attempts += 1;
     return attempts === 1 ? firstHandOn.promise : handedBack;
   });
@@ -2998,7 +3005,9 @@ test("a refused hand-on keeps its row in the reader's own list, with the reason 
   try {
     await screen.findByText("Hand this on?");
     await handOnTo(user, rowOf("ask-mine"), "bob");
-    await waitFor(() => expect(handAskTo).toHaveBeenCalledWith("ask-mine", "bob", keyedAttempt));
+    await waitFor(() =>
+      expect(handAskTo).toHaveBeenCalledWith("ask-mine", { asked_of: "bob" }, keyedAttempt)
+    );
     // Handed on optimistically, the row waits on somebody else - and stays.
     await waitFor(() => expect(screen.getByText("Handing on…")).toBeTruthy());
     expect(rowIds()).toEqual(["ask-mine"]);
@@ -3319,7 +3328,7 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
     return { snoozed_until: until };
   });
-  const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockImplementation(async (id) => {
+  const unsnoozeAsk = answerAskUnsnoozes().mockImplementation(async (id) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: null } : row));
   });
   const getAsk = mockAskReads([askA, askB]);
@@ -3361,7 +3370,7 @@ test("Snooze folds a row into Later until the reader un-snoozes it", async () =>
       within(later as HTMLElement).getByRole("button", { name: "Un-snooze CORE-2: Which format?" })
     );
     await waitFor(() => expect(headings()).toEqual(["Waiting on you (2)"]));
-    expect(unsnoozeAsk).toHaveBeenCalledWith("ask-b", keyedAttempt);
+    expect(unsnoozeAsk).toHaveBeenCalledWith("ask-b", undefined, keyedAttempt);
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
     expect(screen.getByRole("button", { name: /Blocked on you: 2 items/ })).toBeTruthy();
   } finally {
@@ -3596,9 +3605,17 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
     view.rerender(drawn("ask-a"));
-    snoozeAsk.mockImplementation(async (_id, { snoozed_until }) => ({ snoozed_until }));
+    // Dispatch answers the Retry once the clock moves on, so what its landing does to the
+    // Inbox's writes runs inside that move (`tick`), not inside the click that made the attempt,
+    // which user-event lets run outside `act`.
+    snoozeAsk.mockImplementation((_id, { snoozed_until }) => {
+      const { promise, resolve } = Promise.withResolvers<AskSnooze>();
+      setTimeout(() => resolve({ snoozed_until }), 100);
+      return promise;
+    });
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(1_000);
+    expect(screen.getByRole("status").textContent).toBe("");
 
     expect(snoozeAsk).toHaveBeenCalledTimes(stopped + 1);
     const again = snoozeAsk.mock.calls.at(-1);
@@ -3780,7 +3797,7 @@ test("an Un-snooze press keeps its button held in Later through the commit after
   let served: InboxRow[] = [askA, askB, askC];
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const landing = Promise.withResolvers<void>();
-  const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockImplementation(async (id) => {
+  const unsnoozeAsk = answerAskUnsnoozes().mockImplementation(async (id) => {
     await landing.promise;
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: null } : row));
   });
@@ -4298,7 +4315,7 @@ test("a row's Snooze that lands while the reads are held names its row until a r
   ];
   const inbox = heldReadsAndSnoozes(rows);
   const getAsk = mockAskReads(rows);
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     inbox.serve((served) => served.filter((row) => row.id !== "ask-b"));
     return {
       ...answered,
@@ -4690,7 +4707,7 @@ test("an answer that lands and takes its row away from above the focused row let
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads(rows);
   const landing = Promise.withResolvers<void>();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     await landing.promise;
     served = rows.filter((row) => row.id !== "ask-c");
     return {
@@ -4774,7 +4791,7 @@ test("a reply that lands and lets its row go from above the focused row lets the
   const getIssue = mockIssueReads();
   const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threads([thread]));
   const landing = Promise.withResolvers<Comment>();
-  const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
+  const createComment = answerIssueComments().mockReturnValue(landing.promise);
   // One row above the window, the Reply row; the focused row stands 100 px down it.
   const laidOut = layRowsDown(LAID_ROW_PX);
   const moves = watchMoves();
@@ -5295,7 +5312,7 @@ test("a press on the Snooze of a row the bar's Snooze is saving writes nothing, 
     served = served.map((each) => (each.id === id ? { ...each, snoozed_until: until } : each));
     return { snoozed_until: until };
   });
-  const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockResolvedValue(undefined);
+  const unsnoozeAsk = answerAskUnsnoozes().mockResolvedValue(undefined);
   const getAsk = mockAskReads(rows);
   const marked = [
     ["ask-a", "CORE-1: Which approach?"],
@@ -5787,7 +5804,7 @@ test("a snooze or an un-snooze out says so in the control's status, which says n
   const snoozed = Promise.withResolvers<{ snoozed_until: string }>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => snoozed.promise);
   const unsnoozed = Promise.withResolvers<void>();
-  const unsnoozeAsk = spyOn(api, "unsnoozeAsk").mockImplementation(() => unsnoozed.promise);
+  const unsnoozeAsk = answerAskUnsnoozes().mockImplementation(() => unsnoozed.promise);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -6804,7 +6821,7 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = [second];
     return {
       ...first,
@@ -6852,7 +6869,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => refusal.promise);
+  const answerAsk = answerAskAnswers().mockImplementation(() => refusal.promise);
   const { unmount } = renderInbox();
 
   try {
@@ -8382,7 +8399,7 @@ test("an answer given from the column drops the record: Escape lands on the ques
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = rows.filter((row) => row.id !== "ask-b");
     return {
       ...second,
@@ -9127,7 +9144,7 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     rows.map((row) => ({ ...row, last_reply: null }))
   );
   const handOn = Promise.withResolvers<InboxRow>();
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
+  const handAskTo = answerAskHandOns().mockImplementation(() => handOn.promise);
   const { unmount } = renderInbox("/?item=ask-mine", { runtime: fake.runtime });
 
   try {
@@ -9149,7 +9166,9 @@ test("a refused hand-on from the column's decision block keeps the row, with the
     const card = await within(pane).findByTestId("ask-ask-mine");
 
     await handOnTo(user, card, "bob");
-    await waitFor(() => expect(handAskTo).toHaveBeenCalledWith("ask-mine", "bob", keyedAttempt));
+    await waitFor(() =>
+      expect(handAskTo).toHaveBeenCalledWith("ask-mine", { asked_of: "bob" }, keyedAttempt)
+    );
     // Handed on optimistically, the row waits on somebody else - and the column keeps the card
     // the reader pressed, which is the only surface the server's answer can reach.
     await waitFor(() => expect(within(card).getByText("Handing on…")).toBeTruthy());
@@ -9220,7 +9239,7 @@ test("a refused hand-on from a Reply-thread card leaves the reader's own list as
     total: 1,
   });
   const handOn = Promise.withResolvers<InboxRow>();
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => handOn.promise);
+  const handAskTo = answerAskHandOns().mockImplementation(() => handOn.promise);
   const { unmount } = renderInbox("/", { pane: false });
   try {
     const row = await waitFor(() => {
@@ -9234,7 +9253,7 @@ test("a refused hand-on from a Reply-thread card leaves the reader's own list as
     // Handed back to the assignee of its own issue, from the thread card.
     await handOnTo(user, row, "carol");
     await waitFor(() =>
-      expect(handAskTo).toHaveBeenCalledWith("ask-theirs", "carol", keyedAttempt)
+      expect(handAskTo).toHaveBeenCalledWith("ask-theirs", { asked_of: "carol" }, keyedAttempt)
     );
     await waitFor(() => expect(within(row).getByText("Handing on…")).toBeTruthy());
     expect(rowIds()).toEqual(["reply:ask-theirs"]);
@@ -9891,7 +9910,7 @@ test("a hand-on from the column's card keeps its row while it is out after the s
   const people = mockPeople();
   const refusal = Promise.withResolvers<InboxRow>();
   const landing = Promise.withResolvers<InboxRow>();
-  const handAskTo = spyOn(api, "handAskTo")
+  const handAskTo = answerAskHandOns()
     .mockImplementationOnce(() => refusal.promise)
     .mockImplementationOnce(() => landing.promise);
   const { unmount } = renderInbox();
@@ -9942,9 +9961,9 @@ test("a hand-on from the column's card keeps its row while it is out after the s
       await landing.promise;
     });
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
-    expect(handAskTo.mock.calls.map(([askId, askedOf]) => [askId, askedOf])).toEqual([
-      ["ask-a", "bob"],
-      ["ask-a", "bob"],
+    expect(handAskTo.mock.calls.map(([askId, body]) => [askId, body])).toEqual([
+      ["ask-a", { asked_of: "bob" }],
+      ["ask-a", { asked_of: "bob" }],
     ]);
   } finally {
     unmount();
@@ -9974,7 +9993,7 @@ test("an answer from the column's card keeps its row while it is out after the s
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
   const landing = Promise.withResolvers<void>();
-  const answerAsk = spyOn(api, "answerAsk")
+  const answerAsk = answerAskAnswers()
     .mockImplementationOnce(() => refusal.promise)
     .mockImplementationOnce(async () => {
       await landing.promise;
@@ -10058,7 +10077,7 @@ test("a decline from the column's card keeps its row while it is out after the s
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
-  const declineAsk = spyOn(api, "declineAsk")
+  const declineAsk = answerAskDeclines()
     .mockImplementationOnce(() => refusal.promise)
     .mockImplementationOnce(async () => {
       served = [second];
@@ -10277,7 +10296,7 @@ test("Request changes from the column's chip marks its row as leaving until remo
   });
   const reads = mockReviewColumnReads();
   const landing = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(landing.promise);
+  const createArtifactReview = answerArtifactReviews().mockReturnValue(landing.promise);
   const anchor = catchListAnchor();
   const laidOut = layListColumnDown();
   const moves = watchMoves();
@@ -10345,7 +10364,7 @@ test("when Dispatch refuses Request changes from the column's chip, the row and 
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([...REVIEWED_ROWS]);
   const reads = mockReviewColumnReads();
   const refusal = Promise.withResolvers<never>();
-  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(refusal.promise);
+  const createArtifactReview = answerArtifactReviews().mockReturnValue(refusal.promise);
   const anchor = catchListAnchor();
   const laidOut = layListColumnDown();
   const moves = watchMoves();
@@ -10537,7 +10556,7 @@ test("a question back from the column's card keeps its row while it is out after
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<Comment>();
   const landing = Promise.withResolvers<Comment>();
-  const createComment = spyOn(api, "createComment")
+  const createComment = answerIssueComments()
     .mockImplementationOnce(() => refusal.promise)
     .mockImplementationOnce(() => landing.promise);
   const { queryClient, unmount } = renderInbox();
@@ -10646,7 +10665,7 @@ test("a reply from a thread's column keeps Reply focused while it sends, keeps i
   const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threads([thread]));
   const refusal = Promise.withResolvers<Comment>();
   const landing = Promise.withResolvers<Comment>();
-  const createComment = spyOn(api, "createComment")
+  const createComment = answerIssueComments()
     .mockImplementationOnce(() => refusal.promise)
     .mockImplementationOnce(() => landing.promise);
   const { queryClient, unmount } = renderInbox();

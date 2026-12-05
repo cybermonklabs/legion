@@ -1,15 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import { api } from "../../api/client";
+import { api, createCommentRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Decision, IssueDecisions } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
-  type ChangeAnchor,
+  type ChangeInput,
   changeCommentInput,
+  changeInputOf,
+  changeSubject,
   keptDecisions,
   readChangeAnchor,
 } from "./change-anchor";
@@ -32,7 +34,10 @@ import { DECISION_ACT_WORDS } from "./decision-card-words";
  * (`changeCommentInput`), as `DecisionActions.tsx` writes it: the send reads the document's text
  * once, and counts which of the quote's places is the decision's own over its reading
  * (`readChangeAnchor`). With no reading - the read failed - the anchor names no place.
- * `undefined` for a decision whose heading is all it holds, which has no words to anchor on.
+ * `undefined` for a decision whose heading is all it holds, which has no words to anchor on. It
+ * is made from its request alone, so the store keeps it from the press, and it is the
+ * decision's (`change:<decision address>`): a card drawn for the decision after a reload takes
+ * up a Change the reload ended without Dispatch's verdict (`CardChangeAct.kept`).
  */
 export function useDecisionWrites({
   decision,
@@ -71,17 +76,26 @@ export function useDecisionWrites({
     },
   });
   const send = useKeyedWrite({
+    // Taken up only while the card draws the decision's controls (`DecisionCard`'s `acts`), so
+    // a kept Change the card would not show stays in Pending changes.
+    drawnFor:
+      decision.waiting_review && !decision.replaced && quote !== undefined
+        ? changeSubject(decision.ref)
+        : undefined,
     inline: true,
     // A write's label holds no markup: the reading list's `decision-heading-words`. It names the
     // write as today's Decisions tab named it on `main`: "Change to <heading>".
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
-    method: "POST",
-    write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
-      api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
+    made: DECISION_ACT_WORDS.stopped.change_done,
+    request: (input: ChangeInput) =>
+      createCommentRequest(issueKey, changeCommentInput(documentId, input)),
+    subject: () => changeSubject(decision.ref),
+    target: () => undefined,
   });
   // Whether the send is reading the decisions document's text, which it does before the comment
   // goes out: Send change is off while it does, as it is while the comment is out.
   const [reading, setReading] = useState(false);
+  const { kept } = send;
   return {
     change:
       quote === undefined
@@ -97,7 +111,10 @@ export function useDecisionWrites({
               );
             },
             error: send.error,
-            pending: reading || send.isPending,
+            // The words a kept Change carried, read back from the request it was kept as.
+            kept:
+              kept === undefined ? undefined : { ...kept, body: changeInputOf(kept.body)?.body },
+            pending: reading || send.isPending || send.keptPending,
             quote,
           },
     keep: { error: keep.error, keep: () => keep.mutate(documentId), pending: keep.isPending },

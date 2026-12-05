@@ -364,11 +364,14 @@ A resend replaces every earlier Dispatch refusal for that recipient at the desti
 **Discard** drops all the stopped or refused one-recipient sends from the open dialog.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.
-If the server refuses the message, **Send** comes back with the error. Once the server answers,
-the dialog shows where the message went, for each recipient: sent, stored for later, failed with
-its error, or left out with its reason. It updates as each delivery settles. **Done** closes the
-dialog and puts the focus back where you were: the **New message** control, or the row you were
-on.
+If the server refuses the message, **Send** comes back with the error. If you select **Stop
+trying** for a broadcast or for a comment to several recipients, the dialog says that Dispatch has
+not confirmed it and that it may have been delivered (a broadcast) or posted (a comment), never
+that it was not sent. **Send** with the same text then tries it again under its key, as **Retry**
+does elsewhere. Once the server answers, the dialog shows where the message went, for each
+recipient: sent, stored for later, failed with its error, or left out with its reason. It updates
+as each delivery settles. **Done** closes the dialog and puts the focus back where you were: the
+**New message** control, or the row you were on.
 
 When you close the dialog without discarding, any stopped or refused one-recipient issue comments
 appear in **Pending changes**. After a reload, it also shows stopped or refused broadcasts.

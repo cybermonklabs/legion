@@ -1130,12 +1130,11 @@ test("a merge with a stopped move and one whose key ran out says each move's own
   );
   expect((await screen.findByRole("alert")).textContent).toContain(
     "The source epic CORE-1 remains open. 0 of 2 changes saved. Dispatch has not confirmed the " +
-      "change to CORE-3: it may have been saved. Retry asks again under the same key, so it is " +
-      "saved at most once if you retry within 24 hours of the first try. After that Dispatch no " +
-      "longer knows the key: a Retry is a new write and may be saved twice. Dispatch has not " +
-      "confirmed the change to CORE-4: it may have been saved. Its key is 24 hours old or more, " +
-      "so Dispatch no longer holds it: a Retry is a new write, which can be saved a second time " +
-      "if the first one was. Retry each failed change in Pending changes."
+      "change to CORE-3: it may have been saved. Retry sends it again. If you retry within 24 " +
+      "hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new " +
+      "write, and it can be saved twice. Dispatch has not confirmed the change to CORE-4: it may " +
+      "have been saved. The first try is 24 hours old or more, so a Retry is a new write. It can " +
+      "be saved a second time if the first try was. Retry each failed change in Pending changes."
   );
 });
 

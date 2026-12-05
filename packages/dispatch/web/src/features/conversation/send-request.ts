@@ -3,6 +3,7 @@ import {
   type ArtifactOwner,
   api,
   type WriteBounds,
+  type WriteMethod,
 } from "../../api/client";
 import type {
   AnchorInput,
@@ -22,7 +23,7 @@ import {
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
-import { KEY_HOURS } from "../writes/write-words";
+import { SAME_ADDRESS_SEND_WORDS, type SEND_KIND_WORDS } from "../writes/write-words";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import type { ComposerWords } from "./composer-words";
@@ -155,6 +156,25 @@ export interface SentRequest {
  *  draft as it went (`HeldSends.carry`). */
 export function heldSeeds(request: SentRequest | undefined): readonly SeededMention[] {
   return request?.seeds ?? [];
+}
+
+/** What `request` is in the reader's words (`SEND_KIND_WORDS`): a message where it goes to a
+ *  session or answers a message, and a comment otherwise - a suggestion, a question and an edit
+ *  of a comment among them. Its composer says in that kind's words what became of a send that
+ *  ended without Dispatch's verdict, and its write names by it what it does once it lands
+ *  (`HeldSends.send`, `WriteSpec.made`). */
+export function sendKind(request: SentRequest): keyof typeof SEND_KIND_WORDS {
+  return request.edit === undefined &&
+    (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
+    ? "message"
+    : "comment";
+}
+
+/** The method of the request `request` makes (`sendAttempt`): a comment's edit is its `PATCH`,
+ *  and every other send a `POST`. Its write is made under that method (`HeldSends.send`), and its
+ *  composer says by it what a Retry of it does (`stoppedWriteNote`). */
+export function sendMethod(request: SentRequest): WriteMethod {
+  return request.edit === undefined ? "POST" : "PATCH";
 }
 
 function parseDelivery(body: string): { body: string; delivery: DeliveryCapability } {
@@ -320,22 +340,18 @@ export function movedSendNote(stopped: CarriedAddress): string {
   });
 }
 
-/** What an earlier unconfirmed Compose send says when the editor is still at its address. */
+/** What an earlier unconfirmed Compose send says when the editor is still at its address, in the
+ *  words of `SAME_ADDRESS_SEND_WORDS`: what sending its text again does, by whether Dispatch
+ *  still keeps its key, and where the send is found once the dialog closes. */
 export function sameAddressSendNote(
   { owner, sendKey }: Pick<SentRequest, "owner" | "sendKey">,
   refusal: Error
 ): string {
-  const recovery = owner.kind === "session" ? "the recipient's session" : "Pending changes";
-  const expired = refusal instanceof SendExpiredError || keyExpired(sendKey, Date.now());
-  const resend = expired
-    ? `Its key has already expired (${KEY_HOURS} hours old or more). ` +
-      "Sending this text again makes a new message."
-    : `Send this exact text here within ${KEY_HOURS} hours of the first attempt ` +
-      "to reuse the original key. After that, sending it again makes a new message.";
-  return (
-    `${resend} If the first message arrived, the same text can be delivered twice. ` +
-    `If you close this dialog without discarding, find this send in ${recovery}.`
-  );
+  const { expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
+  const place = owner.kind === "session" ? recovery.session : recovery.elsewhere;
+  const resend =
+    refusal instanceof SendExpiredError || keyExpired(sendKey, Date.now()) ? expired : underKey;
+  return `${resend} ${twice} ${recovery.before}${place}.`;
 }
 
 /** A send the reader stopped whose draft they have since moved to another address, which says so

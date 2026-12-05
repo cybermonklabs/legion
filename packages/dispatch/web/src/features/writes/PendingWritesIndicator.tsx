@@ -21,23 +21,31 @@ import {
 } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
-import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import {
+  notConfirmedRowNote,
+  notSentRowNote,
+  type RowWrite,
+  SendInterruptedError,
+  SendStoppedError,
+} from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { DISCARD_LABEL } from "./write-words";
 
-/** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
- *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
- *  Retry does is `retryNote`'s, by whether the write goes under its key (`keyed`, `Write.keyed`):
- *  a `PUT` or a `DELETE` sends none, so no Retry of one asks under a key. */
-function refusalReason(keyed: boolean, refusal: Error): string {
-  if (!(refusal instanceof SendStoppedError)) {
-    return apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
-  }
-  const retry = retryNote(keyed, refusal, "saved");
-  return refusal instanceof SendInterruptedError
-    ? `this page was closed before Dispatch confirmed it. ${retry}`
-    : `Dispatch has not confirmed it. ${retry}`;
+/** What the row of `write`, which `refusal` ended, says, in the reader's words, but for a
+ *  conflict, which says it in its own (`conflictWords`). One that ended without Dispatch's verdict
+ *  after a request of it went out, or may have - stopped, interrupted by a reload after its
+ *  request went out, or its key run out - may have landed: it says Dispatch has not confirmed it
+ *  and that it may have been made (`notConfirmedRowNote`). One a reload interrupted before any
+ *  request of it went out says it was not saved because the page closed first
+ *  (`notSentRowNote`). Each ends with what its Retry does, by whether the write goes under its key
+ *  (`keyed`, `Write.keyed`): a `PUT` or a `DELETE` sends none, so no Retry of one asks under a
+ *  key. Dispatch's refusal, or an error, says it was not saved and why. */
+function refusedLine(write: RowWrite, refusal: Error): string {
+  if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
+  if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
+  return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
 }
 
 /** The reader's own text a write a conflict refused carried, drawn as they wrote it, with a way
@@ -237,10 +245,15 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * still going up, `Uploading… N%`, which is never "still trying" until an attempt of it has
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
- *  Dispatch refuses its body the same way every time. Conflicts and writes whose composer did
- *  not survive a reload offer the reader's own text to copy (`writeDraft`). A refusal a surface
- *  claims stays with that surface and is shown here again when it hands it back (`Writes.unclaim`).
- * A write still within its deadline is only counted.
+ * Dispatch refuses its body the same way every time. A conflict's line, and the line of a write
+ * whose composer did not survive a reload, draw the reader's own text the write carried as
+ * written, to copy, beside Discard (`writeDraft`). The line of a write Dispatch refused, or that
+ * failed otherwise, is an `alert`. The line of one that ended without Dispatch's verdict
+ * (`SendStoppedError`: stopped, interrupted, or its key spent) is none: the stop is the reader's
+ * own act, and the surface drawn for that write, which shows it too and acts on the same write,
+ * says so in the one alert (`useKeyedWrite`). A refusal a surface claims stays with that surface
+ * and is shown here again when it hands the refusal back (`Writes.unclaim`). A write still within
+ * its deadline is only counted, since there is nothing to do about it yet.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
@@ -291,11 +304,13 @@ export function PendingWritesIndicator(): ReactNode {
               >
                 {row.status === "refused" ? (
                   <>
-                    <span className={`min-w-0 flex-1 ${dangerText}`}>
-                      {conflict ?? "Not saved"}: {row.label}
+                    <span
+                      className={`min-w-0 flex-1 ${dangerText}`}
+                      role={row.refusal instanceof SendStoppedError ? undefined : "alert"}
+                    >
                       {conflict === undefined
-                        ? ` — ${refusalReason(row.keyed, row.refusal)}`
-                        : null}
+                        ? refusedLine(row, row.refusal)
+                        : `${conflict}: ${row.label}`}
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
                     {conflict === undefined ? (
@@ -312,7 +327,7 @@ export function PendingWritesIndicator(): ReactNode {
                       onClick={() => writes.discard(row.id)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   </>
                 ) : heldForSignOut(row) ? (
@@ -326,7 +341,7 @@ export function PendingWritesIndicator(): ReactNode {
                         onClick={() => writes.discard(row.id)}
                         type="button"
                       >
-                        Discard
+                        {DISCARD_LABEL}
                       </button>
                     ) : null}
                   </>
@@ -340,7 +355,7 @@ export function PendingWritesIndicator(): ReactNode {
                       onClick={() => writes.discard(row.id)}
                       type="button"
                     >
-                      Discard
+                      {DISCARD_LABEL}
                     </button>
                   </>
                 ) : (

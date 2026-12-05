@@ -10,7 +10,13 @@ import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { askWaitingOnPerson } from "../inbox/list-row";
-import { type AskHandOnWrite, AskHandOnWritesContext, useAskHandOn } from "../inbox/useAskHandOn";
+import {
+  type AskHandOnWrite,
+  type AskHandOnWrites,
+  AskHandOnWritesContext,
+  useAskHandOn,
+  useInboxAskHandOn,
+} from "../inbox/useAskHandOn";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
@@ -21,6 +27,7 @@ import {
   badgeSelectWrapper,
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
@@ -53,7 +60,9 @@ const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
  *
  * Under it, where somebody has already handed the ask on, who did it and when
  * (`asked_of_by`, `asked_of_at`). A refusal shows the server's reason with Retry where the
- * reader pressed it, as `AssignToMe` does.
+ * reader pressed it, as `AssignToMe` does; a hand-on of this ask a reload ended without
+ * Dispatch's verdict shows there too while the control is drawn, beside its row in Pending
+ * changes (`AskHandOnWrite.kept`), with Retry and Discard.
  *
  * Inside an Inbox the write is not the card's: the Inbox holds every card's hand-on, by ask
  * (`useAskHandOnWrites`), reached through the context it provides (`AskHandOnWritesContext`)
@@ -89,7 +98,7 @@ export function AskHandOn({
   return writes === undefined ? (
     <OwnAskHandOn ask={ask} assignee={assignee} marks={marks} />
   ) : (
-    <HandOnControl ask={ask} assignee={assignee} marks={marks} write={writes.of(ask)} />
+    <InboxAskHandOn ask={ask} assignee={assignee} marks={marks} writes={writes} />
   );
 }
 
@@ -104,6 +113,29 @@ function OwnAskHandOn({
   marks: TextMarks | undefined;
 }): ReactNode {
   return <HandOnControl ask={ask} assignee={assignee} marks={marks} write={useAskHandOn(ask)} />;
+}
+
+/** The hand-on of a card drawn inside an Inbox, as the Inbox's write of the ask
+ *  (`useInboxAskHandOn`). */
+function InboxAskHandOn({
+  ask,
+  assignee,
+  marks,
+  writes,
+}: {
+  ask: Ask;
+  assignee: string | null;
+  marks: TextMarks | undefined;
+  writes: AskHandOnWrites;
+}): ReactNode {
+  return (
+    <HandOnControl
+      ask={ask}
+      assignee={assignee}
+      marks={marks}
+      write={useInboxAskHandOn(writes, ask)}
+    />
+  );
 }
 
 /** The badge, the list it opens and the refusal under them, drawn from `write`: the Inbox's
@@ -240,6 +272,16 @@ function HandOnControl({
           />
         </span>
       ) : null}
+      {/* The body's own words, as the form's kept answer draws them (`AskBody`). */}
+      {write.kept === undefined ? null : (
+        <KeptWriteNotice
+          alert={write.kept.alert}
+          className="basis-full"
+          message={write.kept.note}
+          onDiscard={write.kept.discard}
+          onRetry={write.kept.retry}
+        />
+      )}
     </div>
   );
 }

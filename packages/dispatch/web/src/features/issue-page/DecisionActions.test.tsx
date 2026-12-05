@@ -1,12 +1,18 @@
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { realClock } from "../../__tests__/fake-clock";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { answerIssueComments } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, ArtifactText, Decision, IssueDecisions } from "../../api/types";
+import type { Artifact, ArtifactText, Comment, Decision, IssueDecisions } from "../../api/types";
 import {
   pageFailedText,
   pageHairBorder,
@@ -25,6 +31,7 @@ import {
 } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
@@ -192,7 +199,7 @@ test("Keep keeps the focus while its Keep is out, held rather than disabled, and
 // no second read of the document and no second comment.
 test("Send change keeps the focus while its change is out, held rather than disabled, and a second press sends nothing", async () => {
   // Dispatch never answers the send.
-  const createComment = spyOn(api, "createComment").mockImplementation(
+  const createComment = answerIssueComments().mockImplementation(
     () => new Promise<never>(() => {})
   );
   const user = userEvent.setup();
@@ -278,7 +285,7 @@ test("a Change being written comes back with its words when the body opens again
 // again while the first comment is out, so the change is not written twice.
 test("a Change sent and left before Dispatch answers comes back closed", async () => {
   // Dispatch never answers the send.
-  const createComment = spyOn(api, "createComment").mockImplementation(
+  const createComment = answerIssueComments().mockImplementation(
     () => new Promise<never>(() => {})
   );
   const user = userEvent.setup();
@@ -308,7 +315,7 @@ test("a Change sent and left before Dispatch answers comes back closed", async (
 // A Change that Dispatch refuses keeps its words: the refusal gives them back to the draft, so a
 // body that closes after it opens again with the Change and the words the reader wrote.
 test("a Change that Dispatch refuses keeps its words when the body closes and opens again", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
   );
   const user = userEvent.setup();
@@ -336,7 +343,7 @@ test("a Change that Dispatch refuses keeps its words when the body closes and op
 test("a refused send shows the plain words and keeps the draft", async () => {
   const refusal =
     "anchor quote matches 2 places; pass a zero-based occurrence to choose one of them";
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     new ApiError(409, { code: "QUOTE_AMBIGUOUS", error: refusal })
   );
   const user = userEvent.setup();
@@ -395,7 +402,7 @@ function wears(element: Element, ...classes: readonly string[]): boolean {
 // the ones `theme/classes.ts` names; on today's page they keep `main`'s: the quote's rule and
 // words, the field's name, a refusal, and Send and Cancel.
 test("the Change form draws the page's colours inside NoTooltips and main's outside it", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
   );
   try {
@@ -536,9 +543,7 @@ function ambiguousQuote(quote: string, places: number): ApiError {
 // which the form says in the page's words with the draft kept, rather than land it on a place
 // counted without the document.
 test("a Change whose document read fails names no place, and its refusal keeps the draft", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
-    ambiguousQuote("Draw it once.", 2)
-  );
+  const createComment = answerIssueComments().mockRejectedValue(ambiguousQuote("Draw it once.", 2));
   const user = userEvent.setup();
   const { text, unmount } = renderActions(
     { ...read, decisions: [ABOVE, OWN] },
@@ -618,7 +623,7 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
   const answer = { ...read, decisions: [cited] };
   // What the page's batched read publishes for the quote's row: the issue `CORE-7`, named.
   const names = publishedNames(new Map([["dispatch://CORE-7", "Draw the rows"]]));
-  const createComment = spyOn(api, "createComment").mockImplementation(
+  const createComment = answerIssueComments().mockImplementation(
     () => new Promise<never>(() => {})
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -653,11 +658,10 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
   }
 });
 
-// A Change's write names its issue at the press, as Keep does. The `api.createComment` mock
-// hides the request's path from the write store, so only the press's `issue` names the write.
+// A Change's write names its issue at the press, as Keep does.
 test("a Change's write names its issue on the write store", async () => {
   const out = Promise.withResolvers<unknown>();
-  const createComment = spyOn(api, "createComment").mockReturnValue(out.promise as never);
+  const createComment = answerIssueComments().mockReturnValue(out.promise as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["decisions", KEY], read);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
@@ -685,5 +689,342 @@ test("a Change's write names its issue on the write store", async () => {
     decisions.mockRestore();
     documentText.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+/** The decision's controls beside the shell's Pending changes, as the issue page draws them
+ *  over `client`, the decisions read in its cache. */
+function changePage(client: QueryClient): ReactNode {
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** Opens the decision's Change, writes `text` in it and presses Send change. */
+async function sendChange(text: string): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+  await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), text);
+  await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+}
+
+/** The comment a Change of the decision posts, anchored to its words in the decisions
+ *  document. */
+const CHANGE_INPUT = {
+  anchor: { artifact: document_.id, quote: "One tree, five presets" },
+  body: "Keep one preset.",
+};
+
+// A Change a reload interrupted before any request of it went out reached nothing: the
+// decision's controls after the reload say so in the page's one sentence, as the one alert,
+// beside one Pending changes row of the same write with no alert of its own, and its Retry sends
+// it under its own key, which takes both away once it lands.
+test("nothing went out: a Change a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
+  const posted = answerIssueComments();
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const beforeWrites = writesOf(before);
+    // Another tab's sign-out holds alice's writes: the Change keeps its request and sends nothing.
+    beforeWrites.holdFor("alice");
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange("Keep one preset.");
+      await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+      expect(posted).not.toHaveBeenCalled();
+      key = beforeWrites.rows()[0]?.key ?? "";
+      kept = keptWriteOf(key);
+      expect(kept.carried).toBeNull();
+      expect(kept.subject).toBe(`change:${REFERENCE}`);
+    } finally {
+      first.unmount();
+      beforeWrites.clear();
+    }
+
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const note = await screen.findByText(
+        "Not sent: this page was closed before your change went out."
+      );
+      const line = note.parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(within(line).getByRole("button", { name: "Discard" })).toBeDefined();
+      const corner = screen.getByTestId("pending-writes");
+      expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(corner).getByText(
+          /^Not saved: Change One tree, five presets — this page was closed before it went out\./
+        )
+      ).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[0]).toBe(KEY);
+      expect(posted.mock.calls[0]?.[1]).toEqual(CHANGE_INPUT);
+      expect(posted.mock.calls[0]?.[2].key).toBe(key);
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() =>
+        expect(
+          screen.queryByText("Not sent: this page was closed before your change went out.")
+        ).toBeNull()
+      );
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+// A Change a reload interrupted after its request went out may have been posted: the decision's
+// controls say Dispatch has not confirmed it in the page's one sentence, as the one alert, beside
+// one Pending changes row of the same write with no alert of its own, and Send posts it again as
+// a new comment, under a key of its own, since a Change's Retry is a new comment; the kept write
+// goes as it does, from both places.
+test("unknown outcome: a Change a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and Send posts it as a new comment", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange("Keep one preset.");
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+      expect(kept.carried).toBe("POST");
+      expect(kept.subject).toBe(`change:${REFERENCE}`);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const note = await screen.findByText(
+        "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
+      );
+      const line = note.parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
+      const corner = screen.getByTestId("pending-writes");
+      expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(corner).getByText(
+          /^Not confirmed: Change One tree, five presets — it may have been posted\./
+        )
+      ).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await userEvent
+        .setup()
+        .click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual(CHANGE_INPUT);
+      expect(posted.mock.calls[1]?.[2].key).not.toBe(key);
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() =>
+        expect(
+          screen.queryByText(
+            "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
+          )
+        ).toBeNull()
+      );
+      expect(screen.queryByTestId("pending-writes")).toBeNull();
+      expect(writes.rows()).toEqual([]);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+/** Dispatch out of reach: every attempt of a Change is answered 503, so it is tried again under
+ *  its key until the reader stops it. */
+const unreachable = () => new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+
+// The decision's Change is one write, so a Change the reader stopped from its open form is said
+// once, by the form, with its one Send: no second write of the decision takes it up as a kept
+// Change beside it.
+test("a Change stopped while its form is open is said once, by the form, with one Send", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const posted = answerIssueComments().mockRejectedValue(unreachable());
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  const client = signedInClient();
+  client.setQueryData(["decisions", KEY], read);
+  const view = render(changePage(client));
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+    await waitFor(() => expect(posted).toHaveBeenCalled());
+    await stopTheLateWrite(client);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(ANSWER_LINES.change_not_confirmed);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: CONTROL_LABELS.send_change })).toHaveLength(1);
+    expect(screen.getByLabelText(CONTROL_LABELS.your_change)).toHaveValue("Keep one preset.");
+  } finally {
+    view.unmount();
+    writesOf(client).clear();
+    decisions.mockRestore();
+    documentText.mockRestore();
+    realClock();
+  }
+});
+
+// A kept Change's Send is a press of the decision's one write too: stopped while the form is
+// open, it is said once, by the form, beside the form's one Send, and no line under the controls
+// says it again with a Send of its own.
+test("a kept Change's Send stopped while the form is open is said once, by the form, with one Send", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    // Page 1: the Change goes out, and Dispatch never answers it.
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange("Keep one preset.");
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    // Page 2, after the reload: the form open beside the kept Change's line, whose Send goes out
+    // and is stopped.
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const line = (
+        await screen.findByText(
+          "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment."
+        )
+      ).parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+      posted.mockRejectedValue(unreachable());
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual(CHANGE_INPUT);
+      await stopTheLateWrite(client);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(ANSWER_LINES.change_not_confirmed);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: CONTROL_LABELS.send_change })).toHaveLength(1);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+    realClock();
+  }
+});
+
+// A kept Change the controls made again (its Retry) is the decision's Change out: the form's
+// Send holds while it is (`aria-disabled`, never `disabled`, as for its own send), so the reader
+// cannot post a second Change beside it, and is pressable again once it lands.
+test("a kept Change's Retry holds the form's Send while it is out", async () => {
+  const posted = answerIssueComments();
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    // Page 1: another tab's sign-out holds alice's writes, so the Change sends nothing.
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const beforeWrites = writesOf(before);
+    beforeWrites.holdFor("alice");
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange("Keep one preset.");
+      await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+      key = beforeWrites.rows()[0]?.key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      beforeWrites.clear();
+    }
+
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const line = (
+        await screen.findByText("Not sent: this page was closed before your change went out.")
+      ).parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+      const send = screen.getByRole("button", { name: CONTROL_LABELS.send_change });
+      expect(send).toBeEnabled();
+
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[2].key).toBe(key);
+      await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
+      expect(send).toBeEnabled();
+      await user.click(send);
+      expect(posted).toHaveBeenCalledTimes(1);
+
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+      expect(send).toBeEnabled();
+      expect(posted).toHaveBeenCalledTimes(1);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
   }
 });

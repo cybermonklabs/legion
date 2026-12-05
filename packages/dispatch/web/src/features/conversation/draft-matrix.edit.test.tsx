@@ -108,7 +108,7 @@ import {
   REFUSAL,
   REFUSED_NOTE,
   RegisterDocument,
-  STOPPED_NOTE,
+  STOPPED_NOTES,
   signedInAsReader,
   stubLists,
   tab,
@@ -374,7 +374,7 @@ const editField = (place: HTMLElement) =>
  *  comment already. */
 async function writeEdit(page: Page, place: HTMLElement, held: Held): Promise<void> {
   if (held === "stopped") {
-    await within(place).findByText(STOPPED_NOTE);
+    await within(place).findByText(STOPPED_NOTES.comment);
     return;
   }
   // The comment's own Edit comes first, above any reply's.

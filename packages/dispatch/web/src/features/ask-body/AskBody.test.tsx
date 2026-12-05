@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
+import { answerAskHandOns } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
@@ -19,8 +20,8 @@ import { type AskTextRenderer, markdownText } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
 // caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
-// thread here (`readThread: false`), and every write of the form refused, so a case that sends one
-// fails by it.
+// thread here (`readThread: false`). A write of the form goes out through the client to a route no
+// row answers, so a case that sends one fails by the network report (`__tests__/network.ts`).
 
 // Every row mounts the form's label of the question (`useQuestionLabel`), which reads the question
 // through the Markdown engine, a module loaded on first use (`markdown-engine.ts`), and the rows
@@ -30,7 +31,7 @@ import { type AskTextRenderer, markdownText } from "./ask-text";
 // begin, and each row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
 
-/** A write or a read the body has no business making: it fails, so a case that makes one fails. */
+/** A read the body has no business making: it fails, so a case that makes one fails. */
 const refuse = (): Promise<never> => Promise.reject(new Error("the ask body sent a request"));
 
 /** The asker: a person, whose name every surface draws as it is, from no read. */
@@ -76,9 +77,7 @@ function Body({
   urgencyWord?: boolean;
 }): ReactNode {
   const form = useAskAnswerForm({
-    answer: refuse,
     ask,
-    createReply: refuse,
     getAskThread: refuse,
     readThread: false,
   });
@@ -86,7 +85,6 @@ function Body({
     <AskBody
       agentNames={agentNames}
       ask={ask}
-      decline={refuse}
       documentLink
       form={form}
       frame={frame}
@@ -361,7 +359,7 @@ test("the hand-on list heads its people with Nobody, picked where the ask names 
     { login: "alice" },
     { login: "bob" },
   ]);
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(refuse);
+  const handAskTo = answerAskHandOns().mockImplementation(refuse);
   const view = draw(<Body ask={openAsk()} />);
   // The list is portalled to the body, outside the card's own container.
   const page = within(document.body);

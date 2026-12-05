@@ -357,11 +357,13 @@ sign-out fails you stay signed in with every change, told **The sign-out did not
 If that tab closes before it can say how the sign-out ended, the others ask Dispatch who is
 signed in: signed out, your changes go there too, as the sign-out said they would; still signed
 in, they go out again within seconds.
-One interrupted more
-than five minutes ago is not sent on its own: the corner lists it as **Not saved: …** with
-**Retry** and **Discard**. A Retry of a stopped or interrupted change asks again under its first
-name, so it is saved at most once if you retry within 24 hours of the first try; after that
-Dispatch no longer knows the name, and the change may be made twice. The corner says so.
+One interrupted more than five minutes ago is not sent on its own. If its request went out, the
+corner lists it as it lists a change you stopped, **Not confirmed: … — it may have been saved.**
+(or posted, delivered or made, by what the change does); if nothing of it went out, as **Not saved:
+… — this page was closed before it went out.** Either comes with **Retry** and **Discard**. A
+Retry of a stopped or interrupted change asks again under its first name, so it is saved at most
+once if you retry within 24 hours of the first try; after that Dispatch no longer knows the name,
+and the change may be made twice. The corner says so.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is

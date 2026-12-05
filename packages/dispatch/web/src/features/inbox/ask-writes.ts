@@ -1,11 +1,17 @@
 import { type Context, useCallback, useContext, useMemo, useState } from "react";
 
 import type { Ask } from "../../api/types";
-import { type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
+import {
+  type KeyedWriteOptions,
+  type SubjectWriteOptions,
+  type SubjectWrites,
+  useKeyedWrite,
+  useSubjectWrites,
+} from "../writes/useKeyedWrite";
 
 /** What every press a card makes of an ask carries - a hand-on, an answer, a decline, a reply, a
- *  question back: the ask it is of. `retry()` runs the newest render's `write` and callbacks with
- *  the press's own values (`useKeyedWrite`), and a host may draw one card for one ask after
+ *  question back: the ask it is of. `retry()` runs the newest render's `request` and callbacks
+ *  with the press's own values (`useKeyedWrite`), and a host may draw one card for one ask after
  *  another, so the ask a write is sent to, what it changes in the Inbox's read and the ask the
  *  Inbox holds are the press's, whichever ask the card shows. */
 export interface AskPress {
@@ -46,6 +52,10 @@ export interface AskWrites<P> {
    *  the write lands (`heldRow`). A refused or stopped write is not out, so the next read of the
    *  Inbox places its row. */
   readonly out: ReadonlySet<string>;
+  /** Whether the write pressed under `key` is a press of these writes: every surface drawn for
+   *  its ask shows it through the press's state here, as the Inbox's own, and never as a write
+   *  of the ask's subject it did not press (`useInboxSubject`). */
+  readonly owns: (key: string) => boolean;
   /** Makes `press`. It is out from this call on, in the commit of the reader's own press, so the
    *  Inbox holds the row before the press's optimistic change reaches the cache. */
   readonly press: (press: P) => void;
@@ -103,7 +113,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
       if (keepsLanded?.(askId) !== true) return without(current, askId);
       return new Map(current).set(askId, { at: entry.at, press, state: "landed" });
     });
-  const { again, mutate, stopped } = useKeyedWrite<TData, P, TContext>({
+  const { again, mutate, owns, stopped } = useKeyedWrite<TData, P, TContext>({
     ...options,
     onError: (error, press, result, context) => {
       options.onError?.(error, press, result, context);
@@ -142,6 +152,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
       live,
       newest,
       out,
+      owns,
       press: (press: P) => {
         holdOut(press);
         mutate(press);
@@ -155,7 +166,30 @@ export function useAskWrites<TData, P, TContext = unknown>(
         if (kept === undefined || !again(kept)) mutate(press);
       },
     };
-  }, [again, askIdOf, forgetLanded, mutate, newest, stopped]);
+  }, [again, askIdOf, forgetLanded, mutate, newest, owns, stopped]);
+}
+
+/** What a surface drawn under an Inbox for one ask reads of its subject's writes (`drawnFor`,
+ *  `useSubjectWrites`) beside the Inbox's writes of its kind (`writes`): every press of those,
+ *  whichever surface made it, is the surface's own, which it shows through the press's state in
+ *  the Inbox and never as a write of the subject it did not press. More than one surface of one
+ *  ask can be drawn at once - the reading column's card and an ask block of the document open in
+ *  it - so the late state of the Inbox's press is live (`LateWrite.live`) only where
+ *  `pressedHere`: on the surface whose own press, or own Retry, that press is. Every other surface
+ *  drawn for the ask shows that late state too, but not as its own to announce. */
+export function useInboxSubject<TData>(
+  writes: { readonly owns: (key: string) => boolean },
+  options: SubjectWriteOptions<TData>,
+  pressedHere: boolean
+): SubjectWrites {
+  return useSubjectWrites<TData>({
+    ...options,
+    own: {
+      lateName: pressedHere ? "pressed-here" : "",
+      lateOf: () => pressedHere,
+      owns: writes.owns,
+    },
+  });
 }
 
 /** The writes of one kind of the Inbox around the caller, which provides every kind of its ask
