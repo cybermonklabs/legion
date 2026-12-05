@@ -44,6 +44,11 @@
 # `UNKNOWN: <why>`, start no run, and exit 3.
 # Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
 # decision of the control or head cell, and whether the head Job of the world may start.
+# SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude or gpt, on a --cases Job alone, runs that family's 12 runs
+# and not the other's, so a cell's two halves run as two Jobs on one store key, where their runs
+# never collide: the rig numbers a case's runs by its family's slots (rig.sh batch_case_cell).
+# Each half's own `forward-cell` lines count only the runs its pod holds, its own 12 and those of
+# the other half that the key held when it restored, and read UNKNOWN short of 24.
 # --path-check (SKILL_SCENARIOS_MODEL=standin-report, label head) builds the label with
 # `label-texts.sh build --compile` and prints, for each run, the path check's one line
 # (`score.ts path-check`); --path-control intercept gives each run's pane the intercepting proxy
@@ -151,6 +156,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -z "$count" ] || [[ $count =~ ^[1-9][0-9]*$ ]] || refuse "--count '$count' is not a whole number above 0"
+# SKILL_SCENARIOS_CASE_FAMILY_ONLY selects one family's half of a --cases Job (the header).
+family_only=${SKILL_SCENARIOS_CASE_FAMILY_ONLY:-}
+case $family_only in
+'') ;;
+claude | gpt)
+  [ -n "$cases_dir" ] ||
+    refuse "SKILL_SCENARIOS_CASE_FAMILY_ONLY is '$family_only': it selects claude or gpt, a half of a forward Job of --cases, and this Job takes no --cases; unset it"
+  ;;
+*) refuse "SKILL_SCENARIOS_CASE_FAMILY_ONLY is '$family_only': it is claude or gpt, or unset for both families" ;;
+esac
 
 # The pod's own services and Oh My Pi, as the rig's inputs.
 pod_services() {
@@ -339,7 +354,7 @@ forward_label_tree() {
 
 forward_job() {
   local label=$group worlds=() world tree dir family bundle
-  local -a batch_env=()
+  local -a batch_env=() families=()
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
     refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
@@ -360,7 +375,9 @@ forward_job() {
       bundle_count=$((bundle_count + 1))
     done
     [ "$bundle_count" = 12 ] || refuse "--cases needs exactly 12 bundles; found $bundle_count"
-    count=24
+    families=(claude gpt)
+    [ -z "$family_only" ] || families=("$family_only")
+    count=$((bundle_count * ${#families[@]}))
   fi
   [ -n "$cases_dir$path_check" ] || refuse "a forward Job needs --world and --cases (or --path-check)"
   if [ -n "$path_check" ]; then
@@ -395,7 +412,7 @@ forward_job() {
   fi
   bash "$rig" profile "$label" "$tree"
   if [ -n "$cases_dir" ]; then
-    for family in claude gpt; do
+    for family in "${families[@]}"; do
       (
         case $family in
         claude) SKILL_SCENARIOS_MODEL_ID=$forward_model ;;

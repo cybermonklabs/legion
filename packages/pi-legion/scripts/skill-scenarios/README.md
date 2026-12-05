@@ -95,7 +95,7 @@ bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
   forward-only head --world retro-defect --cases /path/to/downloaded-bundles
 ```
 
-The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`. It fetches the two recorded commits from public GitHub without credentials and seeds a scratch Dispatch from the captured reads. The selected label's daemon writes the task; the captured task only checks the declared phase and role. A launch with a rig error does not count toward the 24 runs. The Job keeps its evidence and retries that slot, up to three attempts in all. Keep the run records under the same access restrictions as the bundles.
+The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`; with `SKILL_SCENARIOS_CASE_FAMILY_ONLY=claude` or `gpt` it runs that family alone, so a cell's two halves can run as two Jobs on one store key (`scored-job.sh`'s header). It fetches the two recorded commits from public GitHub without credentials and seeds a scratch Dispatch from the captured reads. The selected label's daemon writes the task; the captured task only checks the declared phase and role. A launch with a rig error does not count toward the 24 runs. The Job keeps its evidence and retries that slot, up to three attempts in all. Keep the run records under the same access restrictions as the bundles.
 
 Supply the task's recorded step list. The daemon walks that list to the case's moment; a retro
 does not need an owner-acceptance step.

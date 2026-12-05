@@ -7898,6 +7898,7 @@ function plantedJob(
       calls: read("rig-calls"),
       env: read("rig-env"),
       cellsCounts: read("cells-counts"),
+      families: read("rig-family"),
     };
   };
   return { repo, work, run };
@@ -8725,10 +8726,10 @@ function labelRun(
   };
 }
 
-/** The forward branch of scored-job.sh with a planted rig.sh beside it, which records each call and
- * the forward variables batch-scored is handed, plants one scored run of each world it batches,
- * and answers forward-cell with a planted line. The planted bun answers `install` and
- * `score.ts path-check`. */
+/** The forward branch of scored-job.sh with a planted rig.sh beside it, which records each call,
+ * the forward variables batch-scored is handed and, in rig-family, the case family and the model
+ * of each batch, plants one scored run of each world it batches, and answers forward-cell with a
+ * planted line. The planted bun answers `install` and `score.ts path-check`. */
 function plantedForwardJob() {
   const { run } = plantedJob(
     String.raw`#!/usr/bin/env bash
@@ -8738,6 +8739,7 @@ case $1 in
 batch-scored)
   printf 'world=%s check=%s control=%s model=%s\n' "$SKILL_SCENARIOS_FORWARD_WORLD" "$SKILL_SCENARIOS_PATH_CHECK" \
     "$SKILL_SCENARIOS_PATH_CONTROL" "$SKILL_SCENARIOS_MODEL" >>"$work/rig-env"
+  printf 'family=%s provider_model=%s\n' "$SKILL_SCENARIOS_CASE_FAMILY" "$LEGION_E2E_MODEL_PROVIDER_MODEL" >>"$work/rig-family"
   mkdir -p "$work/maps/runs/$2-$SKILL_SCENARIOS_FORWARD_WORLD-$4-1"
   outcome=scored
   [ -z "$PLANT_RIG_ERROR" ] || outcome=rig-error
@@ -9176,6 +9178,53 @@ describe("a world with daemon: label", () => {
     );
     expect({ code: refused.code, calls: refused.calls }).toEqual({ code: 2, calls: "" });
     expect(refused.stderr).toContain("set SKILL_SCENARIOS_MODEL=standin-report");
+  });
+
+  // Catches: a half of a case Job that batches both families anyway, or its family on the other
+  // family's model, so that two halves on one store key would launch each other's runs; and a Job
+  // with no selector that drops a family. Its control: the same Job unset, which batches both.
+  test("scored-job.sh --cases with SKILL_SCENARIOS_CASE_FAMILY_ONLY=gpt batches the gpt family alone on gpt-6.2-sol, and unset batches claude's, then gpt's", () => {
+    const gateway = { SKILL_SCENARIOS_GATEWAY_URL: "http://gateway.example.invalid:4000/" };
+    const argv = ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases()];
+    const half = plantedForwardJob().run(argv, {
+      ...gateway,
+      SKILL_SCENARIOS_CASE_FAMILY_ONLY: "gpt",
+    });
+    expect({ code: half.code, stderr: half.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(half.calls.match(/^batch-scored .*$/gm)).toEqual(["batch-scored forward-only 12 head"]);
+    expect(half.families).toBe("family=gpt provider_model=gpt-6.2-sol\n");
+    expect(half.stdout).toContain(", worlds retro-defect, 12 scored runs each, ");
+    const whole = plantedForwardJob().run(argv, gateway);
+    expect({ code: whole.code, stderr: whole.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(whole.calls.match(/^batch-scored .*$/gm)).toEqual([
+      "batch-scored forward-only 12 head",
+      "batch-scored forward-only 12 head",
+    ]);
+    expect(whole.families).toBe(
+      "family=claude provider_model=claude-opus-5-5\nfamily=gpt provider_model=gpt-6.2-sol\n"
+    );
+    expect(whole.stdout).toContain(", worlds retro-defect, 24 scored runs each, ");
+  });
+
+  // Catches: a selector the Job takes as neither family, or a half of a Job that has none, either
+  // of which would start the Job's services and launch runs no half of a cell counts.
+  test("scored-job.sh refuses a SKILL_SCENARIOS_CASE_FAMILY_ONLY other than claude or gpt, and one on a Job without --cases, before it starts anything", () => {
+    const other = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases()],
+      { SKILL_SCENARIOS_MODEL: "standin", SKILL_SCENARIOS_CASE_FAMILY_ONLY: "both" }
+    );
+    expect({ code: other.code, calls: other.calls }).toEqual({ code: 2, calls: "" });
+    expect(other.stderr).toContain(
+      "SKILL_SCENARIOS_CASE_FAMILY_ONLY is 'both': it is claude or gpt, or unset for both families"
+    );
+    const unhalved = plantedForwardJob().run(
+      ["forward-only", "head", "--world", "retro-defect", "--count", "1", "--path-check"],
+      { SKILL_SCENARIOS_MODEL: "standin-report", SKILL_SCENARIOS_CASE_FAMILY_ONLY: "gpt" }
+    );
+    expect({ code: unhalved.code, calls: unhalved.calls }).toEqual({ code: 2, calls: "" });
+    expect(unhalved.stderr).toContain(
+      "SKILL_SCENARIOS_CASE_FAMILY_ONLY is 'gpt': it selects claude or gpt, a half of a forward Job of --cases, and this Job takes no --cases"
+    );
   });
 
   // Catches: a scripted model whose report names another issue or head than the run's, or whose
