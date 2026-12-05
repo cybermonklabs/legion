@@ -33,7 +33,7 @@ import { expect, type Locator, type Page, type WebSocketRoute } from "./test";
 
 export const ACME = LEGION_PROJECT;
 
-/** The board's thirteen columns at this head, in the order the route sends them (`legion.Columns`
+/** The board's fourteen columns at this head, in the order the route sends them (`legion.Columns`
  *  in legion/board_rules.go), with their labels (`legionBoardColumnLabels` in
  *  api/legion_board.go): every row of the views that reads the board's columns, or the phases
  *  of Time per phase, reads them from here. k2 holds the route to this list. */
@@ -48,6 +48,7 @@ export const BOARD_COLUMNS: readonly (readonly [string, string])[] = [
   ["accepting", "Accepting"],
   ["retro", "Retro"],
   ["merging", "Merging"],
+  ["verifying", "Verifying"],
   ["awaiting_children", "Waiting on children"],
   ["awaiting_person", "Waiting on a person"],
   ["held", "Held"],

@@ -108,7 +108,7 @@ test("Legion tree's picks are root, child and none, and two of them select their
   ]);
 });
 
-test("Legion phase's picks are the board's column ids in its order, Deployment step between Reviewing and Accepting, Retro between Accepting and Merging, and None last", () => {
+test("Legion phase's picks are the board's column ids in its order, Deployment step between Reviewing and Accepting, Retro between Accepting and Merging, Verifying between Merging and Waiting on children, and None last", () => {
   expect(legionPhasePicks(LEGION_PHASES)).toEqual([
     "queue",
     "design",
@@ -120,6 +120,7 @@ test("Legion phase's picks are the board's column ids in its order, Deployment s
     "accepting",
     "retro",
     "merging",
+    "verifying",
     "awaiting_children",
     "awaiting_person",
     "held",

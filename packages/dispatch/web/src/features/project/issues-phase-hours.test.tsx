@@ -8,8 +8,10 @@ import { PhaseHoursCell, type PhaseHoursMode, PhaseHoursModeControl } from "./is
 
 /** The Design's colour for each phase, in the board's order with Other last: one in both
  *  schemes, but Waiting on a person's. Retro's `#666666` is from the spec's correction
- *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7), and Deployment step's and
- *  Waiting on children's are the green and the wine of Paul Tol's muted palette. */
+ *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7), and Deployment step's,
+ *  Waiting on children's and Verifying's are the green, the wine and the olive of Paul Tol's
+ *  muted palette, Verifying's from the architect's decision
+ *  (dispatch://INFRA-3221/comment/1139ea3d-10f2-4f5e-95f3-4e16046c91fc). */
 const DESIGN_COLOURS: Readonly<Record<string, string>> = {
   design: "bg-[#E69F00]",
   planning: "bg-[#56B4E9]",
@@ -20,6 +22,7 @@ const DESIGN_COLOURS: Readonly<Record<string, string>> = {
   accepting: "bg-[#D55E00]",
   retro: "bg-[#666666]",
   merging: "bg-[#CC79A7]",
+  verifying: "bg-[#999933]",
   awaiting_children: "bg-[#882255]",
   awaiting_person: "bg-[#000000] dark:bg-[#FFFFFF]",
   held: "bg-[#999999]",
@@ -30,10 +33,11 @@ const DESIGN_COLOURS: Readonly<Record<string, string>> = {
 const EVERY_PART: Record<string, number> = {
   other: 1,
   held: 1,
-  awaiting_children: 4,
+  awaiting_children: 2,
   reviewing: 3,
   retro: 1,
   design: 2,
+  verifying: 2,
   awaiting_person: 3,
   implementing: 8,
   step: 3,
@@ -192,6 +196,37 @@ test("a row with Deployment step and Waiting on children hours draws their segme
         .find((line) => line.dataset.phaseHoursLine === phase)
         ?.querySelector("[data-phase-swatch]")
     ).toHaveClass(fill);
+});
+
+// The architect's decision (dispatch://INFRA-3221/comment/1139ea3d-10f2-4f5e-95f3-4e16046c91fc):
+// the hours a merged issue waits in Verifying for its checks are Verifying's, not Other's, as
+// `metrics/breakdown_test.go` holds them under `verifying`.
+test("a row with Verifying hours draws its own olive segment and tooltip line between Merging and Waiting on children", async () => {
+  const user = userEvent.setup();
+  cell({ awaiting_children: 1, verifying: 3, other: 0.5, merging: 0.5 });
+  expect(segments()).toEqual([
+    { className: "bg-[#CC79A7]", phase: "merging" },
+    { className: "bg-[#999933]", phase: "verifying" },
+    { className: "bg-[#882255]", phase: "awaiting_children" },
+    { className: "bg-[#D9D9D9]", phase: "other" },
+  ]);
+  await user.hover(screen.getByRole("button", { name: "Time per phase, 5.0 h" }));
+  const lines = [
+    ...screen.getByRole("tooltip").querySelectorAll<HTMLElement>("[data-phase-hours-line]"),
+  ];
+  expect(
+    lines.map((line) => [
+      line.dataset.phaseHoursLine,
+      ...[...line.children].slice(1).map((part) => part.textContent),
+    ])
+  ).toEqual([
+    ["merging", "Merging", "0.5 h", "10%"],
+    ["verifying", "Verifying", "3.0 h", "60%"],
+    ["awaiting_children", "Waiting on children", "1.0 h", "20%"],
+    ["other", "Other", "0.5 h", "10%"],
+  ]);
+  const verifying = lines.find((line) => line.dataset.phaseHoursLine === "verifying");
+  expect(verifying?.querySelector("[data-phase-swatch]")).toHaveClass("bg-[#999933]");
 });
 
 test("the cell is a Tab stop whose tooltip has one line per phase with hours: its swatch, name, hours and share", async () => {

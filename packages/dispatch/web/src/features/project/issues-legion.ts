@@ -29,14 +29,14 @@ export function sinceMs(since: string | null | undefined): number | undefined {
  * `packages/envoy/internal/dispatch/legion/board_rules.go`, titled by `legionBoardColumnLabels`
  * in `packages/envoy/internal/dispatch/api/legion_board.go`): every column of the route, each by
  * its id and its title, with Deployment step between Reviewing and Accepting, Retro between
- * Accepting and Merging, and Waiting on children between Merging and Waiting on a person. An
- * issue is in a phase only while the daemon holds a card for it, and its Dispatch status is a
- * column of its own. Once the board answers, the page takes the phases from the route's own
- * columns (`legionPhasesOf`), so a column a newer server adds is a phase too; until then, and in
- * a project with no daemon, it draws these. Time per phase draws the ones from Design to Held
- * (`WORK_PHASES`). Each id is one of the generated column ids (`LegionBoardColumn["id"]`), and
- * `issues-legion.test.ts` holds this list to that whole set: a column that the route adds and
- * this list lacks fails that test.
+ * Accepting and Merging, Verifying between Merging and Waiting on children, and Waiting on
+ * children between Verifying and Waiting on a person. An issue is in a phase only while the
+ * daemon holds a card for it, and its Dispatch status is a column of its own. Once the board
+ * answers, the page takes the phases from the route's own columns (`legionPhasesOf`), so a
+ * column a newer server adds is a phase too; until then, and in a project with no daemon, it
+ * draws these. Time per phase draws the ones from Design to Held (`WORK_PHASES`). Each id is one
+ * of the generated column ids (`LegionBoardColumn["id"]`), and `issues-legion.test.ts` holds
+ * this list to that whole set: a column that the route adds and this list lacks fails that test.
  */
 export const LEGION_PHASES = [
   { id: "queue", title: "Queue" },
@@ -49,6 +49,7 @@ export const LEGION_PHASES = [
   { id: "accepting", title: "Accepting" },
   { id: "retro", title: "Retro" },
   { id: "merging", title: "Merging" },
+  { id: "verifying", title: "Verifying" },
   { id: "awaiting_children", title: "Waiting on children" },
   { id: "awaiting_person", title: "Waiting on a person" },
   { id: "held", title: "Held" },

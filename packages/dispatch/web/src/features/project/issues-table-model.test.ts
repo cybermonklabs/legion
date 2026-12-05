@@ -676,6 +676,7 @@ test("each card column picks what the rows' cards hold, in the board's words and
     "Accepting",
     "Retro",
     "Merging",
+    "Verifying",
     "Waiting on children",
     "Waiting on a person",
     "Held",
@@ -769,8 +770,8 @@ test("the facts columns pick counted zeros, Root or Child, and only the phases w
   const hours = columnFilterSpec("phase_hours");
   expect(hours?.kind === "picks" ? hours.always : "no picks").toBeUndefined();
   expect(hours?.kind === "picks" ? hours.order : []).not.toContain("none");
-  // Every phase from Design to Held has a pick, Deployment step and Waiting on children among
-  // them, then Other.
+  // Every phase from Design to Held has a pick, Deployment step, Verifying and Waiting on
+  // children among them, then Other.
   expect(hours?.kind === "picks" ? hours.order : []).toEqual([
     "design",
     "planning",
@@ -781,6 +782,7 @@ test("the facts columns pick counted zeros, Root or Child, and only the phases w
     "accepting",
     "retro",
     "merging",
+    "verifying",
     "awaiting_children",
     "awaiting_person",
     "held",

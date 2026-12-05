@@ -311,7 +311,7 @@ function boardFacts(workHours: number): LegionBoardFacts {
   };
 }
 
-/** The board route's answer: its thirteen columns with `cards` in them, and the facts its map
+/** The board route's answer: its fourteen columns with `cards` in them, and the facts its map
  *  holds. */
 function legionBoard(
   cards: Partial<Record<LegionPhase, LegionBoardCard[]>>,

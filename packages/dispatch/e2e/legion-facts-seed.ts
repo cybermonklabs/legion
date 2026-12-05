@@ -1,10 +1,11 @@
 // The per-issue Legion facts' e2e fixture (dispatch://INFRA-2915), written straight into
 // Postgres beside `legion-seed.ts`: a board of 24 cards in one project, where every use a held
 // slot is put to and every reason a card waits is reached by some card, and eleven of the
-// board's thirteen columns hold a card: Deployment step (`step`) and Waiting on children
-// (`awaiting_children`) hold none, since no card is in either phase. ACME's board
-// (`seedLegionFixture`) draws five cards, which states each rule at most once; a row that reads
-// the facts or the waiting rules over a whole board needs one that holds every state at once.
+// board's fourteen columns hold a card: Deployment step (`step`), Verifying (`verifying`) and
+// Waiting on children (`awaiting_children`) hold none, since no card is in any of them. ACME's
+// board (`seedLegionFixture`) draws five cards, which states each rule at most once; a row that
+// reads the facts or the waiting rules over a whole board needs one that holds every state at
+// once.
 //
 // It writes no `issue_facts` row. The facts consumer writes those, and a fixture that wrote them
 // would hide the consumer never running. An issue gets its row once it has a role event or a

@@ -63,7 +63,7 @@ const STATUS_WORDS: readonly (readonly [string, string])[] = [
 const STATUS_ORDER = STATUS_WORDS.map(([status]) => status);
 const statusWord = (status: string) => STATUS_WORDS.find(([id]) => id === status)?.[1] ?? status;
 
-/** The labels of the board's thirteen columns at this head, in the order the route sends them
+/** The labels of the board's fourteen columns at this head, in the order the route sends them
  *  (`BOARD_COLUMNS`). */
 const LEGION_COLUMNS = BOARD_COLUMNS.map(([, label]) => label);
 
@@ -676,7 +676,7 @@ test("the Board of a view draws the table's rows in the view's sort, its status 
       ])
     );
 
-    // By Legion phase: each of the board's thirteen columns in its order under its label, the
+    // By Legion phase: each of the board's fourteen columns in its order under its label, the
     // route's own, empty ones too, and the None rail with the count of Open's rows with no card;
     // no Show Icebox and no Done rail.
     const cards = cardsOf(board);

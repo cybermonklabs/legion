@@ -120,7 +120,7 @@ const servedColumns = (key: string): Record<string, unknown> => ({
   priority: 1,
 });
 
-test("the Legion phases are the board's columns, in its order, by their titles, with Deployment step between Reviewing and Accepting and Retro between Accepting and Merging", () => {
+test("the Legion phases are the board's columns, in its order, by their titles, with Deployment step between Reviewing and Accepting, Retro between Accepting and Merging and Verifying between Merging and Waiting on children", () => {
   expect(LEGION_PHASES.map(({ id, title }) => [id, title])).toEqual([
     ["queue", "Queue"],
     ["design", "Design"],
@@ -132,12 +132,14 @@ test("the Legion phases are the board's columns, in its order, by their titles, 
     ["accepting", "Accepting"],
     ["retro", "Retro"],
     ["merging", "Merging"],
+    ["verifying", "Verifying"],
     ["awaiting_children", "Waiting on children"],
     ["awaiting_person", "Waiting on a person"],
     ["held", "Held"],
   ]);
   expect(workPhaseTitle("retro")).toBe("Retro");
   expect(workPhaseTitle("step")).toBe("Deployment step");
+  expect(workPhaseTitle("verifying")).toBe("Verifying");
   expect(workPhaseTitle("awaiting_children")).toBe("Waiting on children");
   expect(workPhaseTitle("awaiting_person")).toBe("Waiting on a person");
   // A phase a newer daemon names, which this build does not know, shows as the daemon wrote it.
@@ -155,12 +157,14 @@ test("Time per phase's phases are every Legion phase from Design to Held, then O
     "accepting",
     "retro",
     "merging",
+    "verifying",
     "awaiting_children",
     "awaiting_person",
     "held",
     "other",
   ]);
   expect(workPhaseOf("step")).toBe("step");
+  expect(workPhaseOf("verifying")).toBe("verifying");
   expect(workPhaseOf("awaiting_children")).toBe("awaiting_children");
   // Queue never has hours, and a phase a newer server adds has no colour: both are Other's.
   expect(workPhaseOf("queue")).toBe("other");

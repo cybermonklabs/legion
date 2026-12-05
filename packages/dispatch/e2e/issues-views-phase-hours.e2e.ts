@@ -9,12 +9,12 @@
 // WIDGETS is seeded with `seedLegionFactsFixture`, with two issues more, so 26 open issues carry
 // Legion work: each has a role event and phase observations in three phases at least, and the
 // facts consumer's row (`waitForIssueFacts`, up to 75 s, the one wait of this row). Issue P walks
-// the phase of every column of the board route from Design to Held, `step` (Deployment step) and
-// `awaiting_children` (Waiting on children) among them, and holds an ask open on the way, so its
-// facts carry one part for each of those twelve columns; the row adds a thirteenth, Other, to
-// every board frame P is in with `page.routeWebSocket`, since phase observations of
-// `breakdownParts` leave no hour to Other (metrics/breakdown.go). Each expected value is read
-// from the board route.
+// the phase of every column of the board route from Design to Held, `step` (Deployment step),
+// `verifying` (Verifying) and `awaiting_children` (Waiting on children) among them, and holds an
+// ask open on the way, so its facts carry one part for each of those thirteen columns; the row
+// adds a fourteenth, Other, to every board frame P is in with `page.routeWebSocket`, since phase
+// observations of `breakdownParts` leave no hour to Other (metrics/breakdown.go). Each expected
+// value is read from the board route.
 import type { LegionBoardResponse as Board } from "../web/src/api/types";
 import { getLegionBoard } from "./api";
 import {
@@ -57,7 +57,8 @@ const P_KEYS = BOARD_COLUMNS.map(([id]) => id).filter((id) => id !== "queue");
 
 /** Each phase's fill, in the light scheme and in the dark one, as the Design's table lists them,
  *  Retro's from the architect's correction
- *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7). */
+ *  (dispatch://INFRA-3221/comment/57ac6e4d-c2d8-4e1d-a082-f26b0dc34ae7) and Verifying's from the
+ *  architect's decision (dispatch://INFRA-3221/comment/1139ea3d-10f2-4f5e-95f3-4e16046c91fc). */
 const FILLS: Readonly<Record<string, readonly [string, string]>> = {
   design: ["#E69F00", "#E69F00"],
   planning: ["#56B4E9", "#56B4E9"],
@@ -68,6 +69,7 @@ const FILLS: Readonly<Record<string, readonly [string, string]>> = {
   accepting: ["#D55E00", "#D55E00"],
   retro: ["#666666", "#666666"],
   merging: ["#CC79A7", "#CC79A7"],
+  verifying: ["#999933", "#999933"],
   awaiting_children: ["#882255", "#882255"],
   awaiting_person: ["#000000", "#FFFFFF"],
   held: ["#999999", "#999999"],
@@ -135,7 +137,7 @@ async function writeEvent(
 
 /** WIDGETS with 26 open issues of Legion work: the fixture's 24 cards, each given two older phase
  *  observations and a role event, P with a phase observation in the phase of each column of the
- *  board route from Design to Held but Waiting on a person, eleven phases in all, and an ask a
+ *  board route from Design to Held but Waiting on a person, twelve phases in all, and an ask a
  *  Legion session of it held open for half an hour of its Implementing, and SECOND with three
  *  phases. Answers every key. */
 async function seedPhases(daemonUrl: string): Promise<string[]> {
@@ -164,10 +166,10 @@ async function seedPhases(daemonUrl: string): Promise<string[]> {
     observe(key, older ?? "design", "10 hours");
     observe(key, newer ?? "planning", "6 hours");
   }
-  // P: from its first worker event 25 hours ago, two hours in each phase and the last four in
-  // Held, the ask taking half an hour out of Implementing. Each is the phase `legion.Columns`
-  // (legion/board_rules.go) puts in its column, which `breakdownParts` (metrics/breakdown.go)
-  // counts under that column's key: `step` in Deployment step, `awaiting_children` in Waiting on
+  // P: from its first worker event 25 hours ago, two hours in each phase, the ask taking half an
+  // hour out of Implementing. Each is the phase `legion.Columns` (legion/board_rules.go) puts in
+  // its column, which `breakdownParts` (metrics/breakdown.go) counts under that column's key:
+  // `step` in Deployment step, `verifying` in Verifying, `awaiting_children` in Waiting on
   // children, and `design`, the timeline's name for `admitted` with a slot, in Design. P is no
   // root with children, so its Waiting on children hours are no root's wait on a working child,
   // which `issueParts` leaves out.
