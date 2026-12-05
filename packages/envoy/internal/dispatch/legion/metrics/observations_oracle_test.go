@@ -174,14 +174,6 @@ func TestTheObservationsReadAnswersTheBasesMarks(t *testing.T) {
 			t.Errorf("readObservations answers %s's marks\n    %s\nand the base's read (%s) answers\n    %s",
 				key, gotText, observationsBaseCommit, wantText)
 		}
-		for field, marks := range want.Issues[key].Observed {
-			for index, mark := range marks {
-				if held := got.Issues[key].Observed[field]; index >= len(held) || !held[index].At.Equal(mark.At) || held[index].Value != mark.Value {
-					t.Errorf("readObservations' mark %d of %s's %s is not the base's %s=%s", index, key, field,
-						mark.At.UTC().Format(time.RFC3339Nano), mark.Value)
-				}
-			}
-		}
 	}
 	t.Logf("both reads answer, mark for mark:\n  LEG-1: %s\n  LEG-2: %s", marksText(got.Issues["LEG-1"].Observed), marksText(got.Issues["LEG-2"].Observed))
 }

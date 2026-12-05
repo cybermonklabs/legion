@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -155,22 +157,17 @@ func (m *farmMeasurement) catchUp(t *testing.T) {
 
 func (m *farmMeasurement) observe(t *testing.T, issue, field string, value []byte) {
 	t.Helper()
-	tx, err := m.run.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	if _, err := tx.Exec(t.Context(), `select pg_advisory_xact_lock($1)`, legion.ObservationsLockKey); err != nil {
-		t.Fatal(err)
-	}
 	var id int64
-	if err := tx.QueryRow(t.Context(), `
+	batch := &pgx.Batch{}
+	legion.QueueLockObservations(batch)
+	batch.Queue(`
 		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5) returning id`, m.run.fixture.Project, issue, field, string(value), m.run.at).Scan(&id); err != nil {
+		values ($1, $2, $3, $4::jsonb, $5) returning id`, m.run.fixture.Project, issue, field, string(value), m.run.at).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&id) })
+	if err := pgx.BeginFunc(t.Context(), m.run.database.Pool, func(tx pgx.Tx) error {
+		return tx.SendBatch(t.Context(), batch).Close()
+	}); err != nil {
 		t.Fatalf("append the %s observation: %v", field, err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
 	}
 	m.appended = append(m.appended, id)
 }
@@ -283,12 +280,6 @@ func (m *farmMeasurement) logPassLines(t *testing.T, name, written string, wantE
 	}
 }
 
-func sentFarmRead(page tracedPage, read boundedRead) []timedStatement {
-	return slices.DeleteFunc(slices.Clone(page.statements), func(statement timedStatement) bool {
-		return !read.sends(page, compactSQL(statement.SQL), statement.Args)
-	})
-}
-
 // logFarmPlan keeps the entire JSON plan beside its outline, top-node buffers,
 // answer size, per-relation row reads and independently counted bound.
 func logFarmPlan(t *testing.T, label string, plan json.RawMessage, bound rowsBound) {
@@ -305,14 +296,7 @@ func logFarmPlan(t *testing.T, label string, plan json.RawMessage, bound rowsBou
 
 func farmOverreads(t *testing.T, plans []json.RawMessage, bound rowsBound) bool {
 	t.Helper()
-	read, slack := map[string]float64{}, map[string]float64{}
-	for _, plan := range plans {
-		rows, rounding := rowsRead(t, plan)
-		for table, count := range rows {
-			read[table] += count
-			slack[table] += rounding[table]
-		}
-	}
+	read, slack := planReads(t, plans)
 	for _, table := range growingTables {
 		if read[table] > bound[table].rows+slack[table] {
 			return true
@@ -373,8 +357,8 @@ func logFarmReads(t *testing.T, page tracedPage, elapsed time.Duration) {
 // the running checkout's setup.
 func (m *farmMeasurement) filedFarmPlans(t *testing.T, page tracedPage) {
 	t.Helper()
-	read := boundedReads(m.run.database.Pool)[4]
-	sent := sentFarmRead(page, read)
+	read := readNamed(t, boundedReads(m.run.database.Pool), "readFiledIssues")
+	sent := sentRead(page, read)
 	if len(sent) == 0 {
 		t.Error("the admission pass sent no readFiledIssues")
 		return

@@ -190,7 +190,8 @@ func treeIssue(fixture legiontest.Fixture, tree, place int) string {
 
 // mainPass is mainPassFile: the commit it was recorded at, every issue_facts and issue_filings row
 // after each pass (TestAPassWritesMainsFactsAndFilings), and the sorted statements of the narrow
-// pass but main's four (TestAPassKeepsMainsOtherStatements), each normalized (normalizedSQL).
+// pass but the four reads dispatch://INFRA-7766 rewrote (TestAPassKeepsMainsOtherStatements), each
+// normalized (normalizedSQL). A new recording leaves out all eight of mainStatementFiles.
 type mainPass struct {
 	Commit     string       `json:"commit"`
 	Passes     []passTables `json:"passes"`

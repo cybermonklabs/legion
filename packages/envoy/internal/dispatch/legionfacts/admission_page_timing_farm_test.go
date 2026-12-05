@@ -49,8 +49,11 @@ func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 		// Each count uses that read's own traced arguments, never the stored open-row
 		// list or a guessed expansion of it. Both workflow counts are actual nodes.
 		counts := map[string]float64{}
-		for _, read := range reads[:3] {
-			sent := sentFarmRead(page, read)
+		for _, read := range reads {
+			if !slices.Contains([]string{"observations", "plans", "runs"}, read.name) {
+				continue
+			}
+			sent := sentRead(page, read)
 			if len(sent) == 0 {
 				failures = append(failures, fmt.Sprintf("%s: sent no %s read from which to count the page", name, read.name))
 				continue

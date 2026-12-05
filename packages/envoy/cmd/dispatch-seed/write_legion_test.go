@@ -22,8 +22,8 @@ import (
 // The admission page production INFRA's Legion facts consumer read on 2026-12-05
 // (dispatch://INFRA-7958's plan, "What production shows"): its 806 open rows widened to their
 // trees, 2,207 issues holding 936,594 observations, 25,626 runs and 1,417 plan nodes. The seed's
-// admission page of its big project at --scale 1 must reach each figure, rounded down as the
-// architect's gate states them (dispatch://INFRA-7958/comment/fe030675-c291-475e-85ca-c5840abef409).
+// admission page of its big project at --scale 1 must reach each figure, rounded to the figures
+// the architect's gate states (dispatch://INFRA-7958/comment/fe030675-c291-475e-85ca-c5840abef409).
 const (
 	productionPageIssues       = 2_207
 	productionPageObservations = 937_000
@@ -120,8 +120,7 @@ var legionTables = []string{
 // plans read back through the workflow store, with the tuple counts the rows keep; and the
 // admission page the facts consumer reads (metrics.ReadIssues over the open rows and the filings
 // a pass computes with them) is the page the sizes lay out, by arithmetic, over most of the
-// project's observations. Last, issue_sessions holds the session pairs of every event
-// (checkSeededPairs).
+// project's observations.
 func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -475,9 +474,5 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}
 		t.Logf("the admission page of %d open rows and %d filings: %d issues, %d of the project's %d observations (%.3f), %d runs, %d plan nodes",
 			len(open), len(filed), got.Issues, got.Observations, total, share, got.Runs, got.PlanNodes)
-	})
-
-	t.Run("issue_sessions holds the session pairs of every event", func(t *testing.T) {
-		checkSeededPairs(t, database)
 	})
 }

@@ -76,8 +76,8 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	if len(events.sessions) == 0 || len(events.retitled) == 0 {
 		t.Error("the newest 1000 events did not exercise a retitled session")
 	}
-	sessionRead := boundedReads(pool)[3]
-	sessionStatements := sentFarmRead(events, sessionRead)
+	reads := boundedReads(pool)
+	sessionStatements := sentRead(events, readNamed(t, reads, "sessionIssues"))
 	if len(sessionStatements) == 0 {
 		t.Error("the traced newest events page sent no sessionIssues")
 	}
@@ -93,8 +93,8 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 		t.Errorf("the actual sessionIssues arguments exercised no worked arm: worked=%v error=%v", worked, err)
 	}
 
-	reads := boundedReads(pool)
-	if small, large := sentFarmRead(narrow, reads[0]), sentFarmRead(admission, reads[0]); len(small) > 0 && len(large) > 0 {
+	observations := readNamed(t, reads, "observations")
+	if small, large := sentRead(narrow, observations), sentRead(admission, observations); len(small) > 0 && len(large) > 0 {
 		if a, b := len(scopeKeys(t, "narrow observations", small[0])), len(scopeKeys(t, "admission observations", large[0])); a >= b {
 			t.Errorf("the narrow tree scope has %d issues, not fewer than the admission scope's %d", a, b)
 		}
@@ -106,7 +106,7 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 				t.Logf("%s has no events and sends no sessionIssues", page.name)
 				continue
 			}
-			sent := sentFarmRead(page, read)
+			sent := sentRead(page, read)
 			if len(sent) == 0 {
 				t.Errorf("%s: %s sent no statement (%s)", read.name, page.name, read.finds)
 				continue
@@ -155,7 +155,7 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 			t.Errorf("base %s did not demonstrate overread under its original index setup", read)
 		}
 	}
-	t.Logf("observations seed negative control demonstrated=%t; plan v14 also permits the mandatory control on production; a seed control miss does not relax any head bound", controls["observations"])
+	t.Logf("observations seed negative control demonstrated=%t; the observations control is required on production, not on the seed; a seed control miss does not relax any head bound", controls["observations"])
 }
 
 // appendFarmRetitle adds a valid worker title on the same issue a seeded session

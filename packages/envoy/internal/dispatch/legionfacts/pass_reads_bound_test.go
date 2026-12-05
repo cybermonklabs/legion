@@ -384,6 +384,24 @@ func boundedReads(pool *store.Pool) []boundedRead {
 	}}
 }
 
+// readNamed is the read of reads named name, and fails the test where reads holds none.
+func readNamed(t *testing.T, reads []boundedRead, name string) boundedRead {
+	t.Helper()
+	at := slices.IndexFunc(reads, func(read boundedRead) bool { return read.name == name })
+	if at < 0 {
+		t.Fatalf("the bounded reads hold no read named %s", name)
+	}
+	return reads[at]
+}
+
+// sentRead is the statements of read among those page sent (boundedRead.sends), in the order the
+// page sent them.
+func sentRead(page tracedPage, read boundedRead) []timedStatement {
+	return slices.DeleteFunc(slices.Clone(page.statements), func(statement timedStatement) bool {
+		return !read.sends(page, compactSQL(statement.SQL), statement.Args)
+	})
+}
+
 // nodeCounts is what the nodes of kind nodeKind of the issues keys hold: their part_of tuples into
 // those issues, the nodes, the nodes' `tasks` and `version` value tuples, and every tuple of the
 // nodes, value tuples and relations alike, as workflowstore's issueTuplesOf counts them.
@@ -426,6 +444,21 @@ func rowsRead(t testing.TB, plan json.RawMessage) (read, slack map[string]float6
 	return read, slack
 }
 
+// planReads is the rows plans read of each table and their slack (rowsRead), each summed over
+// every plan.
+func planReads(t testing.TB, plans []json.RawMessage) (total, slack map[string]float64) {
+	t.Helper()
+	total, slack = map[string]float64{}, map[string]float64{}
+	for _, plan := range plans {
+		read, rounding := rowsRead(t, plan)
+		for table, rows := range read {
+			total[table] += rows
+			slack[table] += rounding[table]
+		}
+	}
+	return total, slack
+}
+
 // requireWithinBound holds the plans of one read's statements on one page, under one plan, to R1:
 // no scan of a growing table that no index condition keys (explaintest.ScansWithoutIndexCondOf),
 // and the rows read of each growing table, over every statement of the read, at most its row of
@@ -433,7 +466,6 @@ func rowsRead(t testing.TB, plan json.RawMessage) (read, slack map[string]float6
 // explaintest.RequireControlFails can hold the same check to failing a control.
 func requireWithinBound(t testing.TB, read, where string, plans []json.RawMessage, bound rowsBound) map[string]float64 {
 	t.Helper()
-	total, slack := map[string]float64{}, map[string]float64{}
 	outlines := ""
 	for _, plan := range plans {
 		outlines += "\n" + explaintest.Outline(t, plan)
@@ -442,12 +474,8 @@ func requireWithinBound(t testing.TB, read, where string, plans []json.RawMessag
 				t.Errorf("%s, %s: reads %s with no index condition (%s):%s", read, where, table, strings.Join(unkeyed, "; "), "\n"+explaintest.Outline(t, plan))
 			}
 		}
-		counts, rounding := rowsRead(t, plan)
-		for table, rows := range counts {
-			total[table] += rows
-			slack[table] += rounding[table]
-		}
 	}
+	total, slack := planReads(t, plans)
 	for _, table := range growingTables {
 		allowed, named := bound[table]
 		if !named {
@@ -623,7 +651,7 @@ func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 	admission := tracePage(t, run, admissionPage)
 
 	reads := boundedReads(database.Pool)
-	requireTenToOne(t, database.Pool, fixture.Project, admission, reads[0])
+	requireTenToOne(t, database.Pool, fixture.Project, admission, readNamed(t, reads, "observations"))
 
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -820,10 +848,8 @@ func pageSessions(t *testing.T, pool *store.Pool, before int64) (sessions, retit
 func requireTenToOne(t *testing.T, pool *store.Pool, project string, admission tracedPage, observations boundedRead) {
 	t.Helper()
 	var keys []string
-	for _, statement := range admission.statements {
-		if observations.sends(admission, compactSQL(statement.SQL), statement.Args) {
-			keys = scopeKeys(t, observations.name, statement)
-		}
+	for _, statement := range sentRead(admission, observations) {
+		keys = scopeKeys(t, observations.name, statement)
 	}
 	if len(keys) == 0 {
 		t.Fatalf("%s sent no observations read, whose keys are the scope the fixture is weighed against", admissionPage)
@@ -867,12 +893,7 @@ func requireTenToOne(t *testing.T, pool *store.Pool, project string, admission t
 // naming the read.
 func checkRead(t *testing.T, explain *explainer, pool *store.Pool, connection explaintest.Session, page tracedPage, read boundedRead) {
 	t.Helper()
-	var sent []timedStatement
-	for _, statement := range page.statements {
-		if read.sends(page, compactSQL(statement.SQL), statement.Args) {
-			sent = append(sent, statement)
-		}
-	}
+	sent := sentRead(page, read)
 	if len(sent) == 0 {
 		if read.name == "sessionIssues" && len(page.sessions) == 0 && len(page.namedIssues()) == 0 {
 			t.Logf("%s holds no event, so it sends no %s, the events page's read", page.name, read.name)

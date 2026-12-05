@@ -507,10 +507,9 @@ func passPage(ctx context.Context, deps Deps, sched schedule, safe int64, now ti
 // pageRead is what one page read and computed, which its write takes (writePage): where the
 // feeds stood when the page read them (from, and committed, whether any cursor row stood at all,
 // readCursors), the projects it computed, where the feeds stand after it (to), the moment it
-// computed at, what the page after it owes, what it took of the workflow feed (workflow), which
-// a write that writes nothing gives back, and how many events it read and the oldest created_at
-// among them (events, oldest, readEventPage), which the pass's end line takes once the page
-// commits (pageLine).
+// computed at, what the page after it owes with the page's part of the pass's end line, which
+// the write completes once the page commits (next), and what it took of the workflow feed
+// (workflow), which a write that writes nothing gives back.
 type pageRead struct {
 	from      feedCursors
 	committed bool
@@ -519,8 +518,6 @@ type pageRead struct {
 	now       time.Time
 	next      nextPage
 	workflow  workflowWork
-	events    int
-	oldest    time.Time
 }
 
 // readPage is the first half of passPage: it reads where each feed stands, reads a page of each and
@@ -693,11 +690,12 @@ func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, now ti
 			changes: delivery.ChangeCursor{Seq: read.changes.position, At: read.changes.at, ReadAt: read.changes.readAt},
 			rollAt:  rollAt,
 		},
-		now:      now,
-		next:     nextPage{more: read.more, unfed: read.unfed, held: read.observations.held},
+		now: now,
+		next: nextPage{
+			more: read.more, unfed: read.unfed, held: read.observations.held,
+			line: pageLine{cursor: read.events.position, events: read.events.count, oldest: read.events.oldest},
+		},
 		workflow: workflow,
-		events:   read.events.count,
-		oldest:   read.events.oldest,
 	}, nil
 }
 
@@ -727,7 +725,7 @@ func writePage(ctx context.Context, deps Deps, sched schedule, page pageRead) ([
 		return nil, nextPage{held: true, line: unwritten}, nil
 	}
 	next := page.next
-	next.line = pageLine{cursor: page.to.events, committed: committed, events: page.events, oldest: page.oldest}
+	next.line.committed = committed
 	return changed, next, nil
 }
 

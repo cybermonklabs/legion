@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -71,9 +73,10 @@ const (
 )
 
 // legionRoles are the roles of Legion's own sessions on an issue, in the order an issue's life
-// passes through them, and the four this writer names besides.
+// passes through them.
 var legionRoles = legionclaim.Roles
 
+// The four of legionRoles this writer names.
 const (
 	roleArchitect   = "architect"
 	roleImplementer = "implementer"
@@ -98,7 +101,7 @@ var legionPhaseCycle = []string{
 
 // legionWaitingReasons are the waiting reasons the open rows take in turn: none, where the issue
 // works, and each of the four the board draws.
-var legionWaitingReasons = []any{nil, "ready", "slot", "blocked", "person"}
+var legionWaitingReasons = []any{nil, legion.WaitingReady, legion.WaitingSlot, legion.WaitingBlocked, legion.WaitingPerson}
 
 // legionPlan is the Legion history of the big project, settled before anything is written: which
 // issues Legion worked, the tree each stands in, which stored rows are open and which issues a
@@ -192,12 +195,12 @@ func newLegionPlan(s sizes) *legionPlan {
 	// an issue before the worked ones, filed by the tester of an open row.
 	for w, issue := range l.issues {
 		if root := l.trees[issue.tree].root; root != w {
-			l.filings[l.first+w] = legionFiling{filer: root, role: roleArchitect, class: "in_tree_at_design", phase: legion.PhasePlanning}
+			l.filings[l.first+w] = legionFiling{filer: root, role: roleArchitect, class: metrics.ClassInTreeAtDesign, phase: legion.PhasePlanning}
 		}
 	}
 	for stray := range s.LegionStrayFilings {
 		l.filings[l.first-1-stray] = legionFiling{
-			filer: l.open[stray%len(l.open)], role: roleTester, class: "out_of_tree", phase: legion.PhaseTesting,
+			filer: l.open[stray%len(l.open)], role: roleTester, class: metrics.ClassOutOfTree, phase: legion.PhaseTesting,
 		}
 	}
 	return l
@@ -464,7 +467,7 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 		at := start.Add(time.Duration(span*int64(j+1)/int64(n+1)) * time.Second)
 		var field, value string
 		switch {
-		case ((j+1)*others+n-1)/n > (j*others+n-1)/n:
+		case ceilDiv((j+1)*others, n) > ceilDiv(j*others, n):
 			switch {
 			case other == 0:
 				field, value = legion.FieldTree, strconv.Quote(root)
@@ -491,8 +494,8 @@ func (r *seedRun) legionObservationRows(project string, w int) [][]any {
 			other++
 		default:
 			role := claim * len(legionRoles) / claims
-			first := (role*claims + len(legionRoles) - 1) / len(legionRoles)
-			last := ((role+1)*claims + len(legionRoles) - 1) / len(legionRoles)
+			first := ceilDiv(role*claims, len(legionRoles))
+			last := ceilDiv((role+1)*claims, len(legionRoles))
 			field = legion.ClaimFieldPrefix + legionRoles[role]
 			value = strconv.Quote(claimState(claim-first, last-first))
 			claim++
@@ -797,9 +800,8 @@ func (r *seedRun) legionNodes(project string, writer []byte, w int) ([]workflowN
 			momentAttribute(workflowstore.AttributeStartedAt, started),
 			textAttribute(workflowstore.AttributeStartCommit, fmt.Sprintf("%040x", 2*n+1)),
 		}, relations: [][3]string{partOf}}}
-		if r.legion.issues[w].open && at == len(legionRuns)-1 {
-			// The open issue's last run is still running: its end has not come.
-		} else {
+		// The open issue's last run is still running: its end has not come.
+		if !r.legion.issues[w].open || at != len(legionRuns)-1 {
 			ended := moment(slot*time.Duration(at) + slot*9/10)
 			result := workflowstore.ResultPassed
 			if run.failed {
@@ -905,8 +907,11 @@ func (r *seedRun) legionFactsRow(project string, w int, tuples legionTupleCounts
 	}, nil
 }
 
-// resolvedRepo is the repository the issue at plan index resolves to by the server's one rule
-// (refs.IssueRepoTerms): its own, else the nearest one up its parent chain, else its project's.
+// resolvedRepo is the repository the seed stores in the facts row of the issue at plan index: its
+// own, else the nearest one up its parent chain, else its project's. A facts pass stores what
+// legionfacts.ReadRepos answers instead, the chain's repository, else legionfacts.DefaultRepo, so
+// where the chain names none the seed writes the project's repository as a stand-in, which the
+// settling pass of a measurement recomputes.
 func (r *seedRun) resolvedRepo(index int) string {
 	project := r.plan.projects[r.plan.issues[index].Project]
 	for at := index; at >= 0; at = r.plan.issues[at].Parent {
@@ -929,11 +934,7 @@ var legionFilingColumns = []string{
 // otherwise, since nothing above an issue Legion did not work is a Legion issue (legion.TreeChain).
 func (r *seedRun) writeLegionFilings(ctx context.Context, project string) error {
 	l := r.legion
-	filed := make([]int, 0, len(l.filings))
-	for index := range l.filings {
-		filed = append(filed, index)
-	}
-	slices.Sort(filed)
+	filed := slices.Sorted(maps.Keys(l.filings))
 	rows := make([][]any, 0, len(filed))
 	for _, index := range filed {
 		filing := l.filings[index]

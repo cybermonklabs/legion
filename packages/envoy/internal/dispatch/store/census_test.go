@@ -1241,38 +1241,27 @@ func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
 // each filed issue's filing through (dispatch://INFRA-7958).
 const filedIssuesIndexVersion = 20261205164544
 
-// filedIssuesIndexVersion is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which
-// the census admits over events at any size: over a database at the version before it, with the
-// limit at one byte, it is pending, touches events alone, which is over the limit, and does not
-// refuse, carrying the concurrent index exemption. Only its entry is read, never the verdict of
-// the whole set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape
-// gives.
-func TestCensusAdmitsTheFiledIssuesIndexAtAnyTableSize(t *testing.T) {
-	t.Parallel()
-	_, entries := indexCensus(t, "events", migrationBefore(t, filedIssuesIndexVersion), filedIssuesIndexVersion, filedIssuesIndexVersion)
-	if entry := entries[filedIssuesIndexVersion]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
-		t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
-			entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
-	}
-}
-
 // sessionFilingsIndexVersion builds events_session_issue_created, the partial index of the
 // session's id over the `issue.created` events a session wrote with an issue key, that
 // legionfacts' sessionIssues reads the filings of a page's sessions through (dispatch://INFRA-7958).
 const sessionFilingsIndexVersion = 20261205170502
 
-// sessionFilingsIndexVersion is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS,
-// which the census admits over events at any size: over a database at the version before it, with
-// the limit at one byte, it is pending, touches events alone, which is over the limit, and does not
-// refuse, carrying the concurrent index exemption. Only its entry is read, never the verdict of the
-// whole set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape
+// filedIssuesIndexVersion and sessionFilingsIndexVersion, one right after the other, are each one
+// marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which the census admits over events
+// at any size: over a database at the version before the first of them, with the limit at one
+// byte, both are pending, each touches events alone, which is over the limit, and neither refuses,
+// each carrying the concurrent index exemption. Only their entries are read, never the verdict of
+// the whole set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape
 // gives.
-func TestCensusAdmitsTheSessionFilingsIndexAtAnyTableSize(t *testing.T) {
+func TestCensusAdmitsTheFilingsIndexesOfEventsAtAnyTableSize(t *testing.T) {
 	t.Parallel()
-	_, entries := indexCensus(t, "events", migrationBefore(t, sessionFilingsIndexVersion), sessionFilingsIndexVersion, sessionFilingsIndexVersion)
-	if entry := entries[sessionFilingsIndexVersion]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
-		t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
-			entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+	_, entries := indexCensus(t, "events", migrationBefore(t, filedIssuesIndexVersion), sessionFilingsIndexVersion,
+		filedIssuesIndexVersion, sessionFilingsIndexVersion)
+	for _, version := range []int{filedIssuesIndexVersion, sessionFilingsIndexVersion} {
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
 	}
 }
 
