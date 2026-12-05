@@ -709,8 +709,9 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // scopePullRequestRow is scopePullRequest's pull request as its row alone, among each task's rows
 // (record.Store.TaskPullRequestRows): none of what it remembers of its settled heads, and a record
 // PutPullRequest refuses. It is the read of a handler that writes the record back nowhere and reads
-// neither its SettledHeads nor its head run's Settled (handoff, backward and signOff), which read the
-// issue's row alone before tasks had pull requests of their own (record.Store.PullRequestRow).
+// neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the sign_off
+// route's judgement, SignOffRefusal), which read the issue's row alone before tasks had pull
+// requests of their own (record.Store.PullRequestRow).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, s.issue.Key)
 	if err != nil {

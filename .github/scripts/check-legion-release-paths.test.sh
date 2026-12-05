@@ -26,7 +26,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The paths of a list that covers the fixture's whole binary: what fixture writes after `--`.
 covering='packages/daemon/ packages/envoy/used/ packages/envoy/deep/ packages/envoy/go.mod packages/envoy/go.sum'
 
 # fixture <name>: a tree that passes. Its legion command links the daemon's own helper package and
@@ -70,8 +69,6 @@ GO
   echo "$root"
 }
 
-# release <root> <paths>: release.yaml with a LEGION_VERSION_ARGS of one --patch-path and <paths>
-# after its `--`, and the version step that reads it, as the real one runs it.
 release() {
   printf 'name: Release\non: push\nenv:\n  LEGION_VERSION_ARGS: >-\n    --patch-path packages/daemon/internal/prompts/roles/\n    -- %s\n%s' \
     "$2" "$version_job" > "$1/.github/workflows/release.yaml"
@@ -91,15 +88,11 @@ step_job() {
 step_command='.github/scripts/release-push.sh version legion-v $LEGION_VERSION_ARGS >> "$GITHUB_OUTPUT"'
 version_job="$(step_job "$step_command")"$'\n'
 
-# gowork <root>: a go.work at the root that binds the two modules, as the real one does, and an
-# empty go.work.sum beside it.
 gowork() {
   printf 'go 1.22\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n)\n' > "$1/go.work"
   : > "$1/go.work.sum"
 }
 
-# run_check <root>: adds every file of <root> to its index, as a commit would track them, and runs
-# the check. Leaves its exit code in status and its output in out.
 run_check() {
   local root=$1
   git -C "$root" add -A
@@ -322,8 +315,6 @@ for i in "${!before_lines[@]}"; do
   check "a step before it that runs ${before_lines[$i]}: exits 1" "$(is "$status" 1)"
   check "names the step" "$(contains "$out" 'legion version step (job legion_build) comes after the step "Before '"$i"'", which runs a command')"
 done
-# env_at <root> <where> <name> <value>: release.yaml at <root> with <name>: <value> in the env of
-# <where>: the workflow, the job or the step.
 env_at() {
   local file="$1/.github/workflows/release.yaml"
   case $2 in
@@ -439,7 +430,6 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
 echo "case: a file a linked package embeds is required"
-# used embeds prompt.md, which is part of the binary as its .go file is.
 root=$(fixture embedded)
 printf 'use it.\n' > "$root/packages/envoy/used/prompt.md"
 cat > "$root/packages/envoy/used/used.go" <<'GO'

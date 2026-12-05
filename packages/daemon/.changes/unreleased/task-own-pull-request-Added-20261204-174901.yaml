@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Step prompts name their task's pull request when one exists, including on resume.
+  When a task has no implementation step, Legion opens its pull request if its branch has commits its base does not.
+  Merging the issue closes the other tasks' open pull requests, and removing a task from a plan closes its pull request and removes its separate working copy.
+  Replacing the only task of a plan keeps the issue's pull request open.
+  A task that must target a need's branch or its join branch cannot complete implementation with a pull request against a different base.
+  This release still refuses plans of several tasks.
+time: 2026-12-04T17:49:01Z
+custom:
+  Issue: task-own-pull-request

@@ -183,9 +183,10 @@ type podUpdateRig struct {
 	// restart builds afresh, as a restarted daemon builds its one pacer anew; nil is the pacing
 	// off.
 	wakePace func(supervise.Clock) supervise.WakePace
-	// pod is what the issue's live pod was built without (podUpdateRigOptions.pod), which a
-	// restart keeps: the pod is the store's and the cluster's, not the daemon's memory, so the
-	// second daemon's runtime answers it too.
+	// pod is what the issue's live pod was built without and the plan-slot drift its runtime
+	// answers (podUpdateRigOptions.pod), which a restart keeps: the pod is the store's and the
+	// cluster's, and the plan the store's, not the daemon's memory, so the second daemon's runtime
+	// answers them too.
 	pod podFacts
 }
 
@@ -220,10 +221,11 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // pacing is. nil is a project that is never paused.
 //
 // pod is what the issue's live pod was built without, as the runtime the sweep reads answers it
-// (runtime.IssuePodRoles and runtime.IssuePodTaskBranches, podRolesRuntime): each role the
-// deployment defined since, with that pod's uid, and the uid of a pod that lacks task-branch
-// adoption. It is set before the supervision is built, so no launch the boot restores reads
-// another runtime. The zero value is a pod built with every role and with task-branch adoption.
+// (runtime.IssuePodRoles, runtime.IssuePodTaskBranches and runtime.PlanSlotsDrift,
+// podRolesRuntime): each role or slot the pod lacks, with that pod's uid, the uid of a pod that
+// lacks task-branch adoption, and the pod's drift from the slots the issue's plan names. It is set
+// before the supervision is built, so no launch the boot restores reads another runtime. The zero
+// value is a pod built with every role and with task-branch adoption, with no plan-slot drift.
 //
 // pauseStopped is the stop transaction a project pause's suspension ends in
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its

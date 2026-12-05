@@ -58,7 +58,7 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 // the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's
 // pod), and true (Contracts.BelowTaskBranch); "" and false where the issue has no Sandbox, no live
 // pod, or a pod recorded at or above that contract, whatever image it runs. It reads the informers'
-// stores and the runtime's clock alone, and makes no API call, as PodLacksRole does.
+// stores and the runtime's clock alone, and makes no API call, as PodLacks does.
 func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
 	pod, live := r.IssuePodContract(issue)
 	if !live || !r.contracts.BelowTaskBranch(pod) {
@@ -103,7 +103,7 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 // is its own, has not ended and has no failed init container; stuck where its node has not
 // started it past its start bound (neverStarted over startBoundFor), with how long it has gone
 // unstarted and how long its node has had it. A launch keeps a pod that is live and not stuck
-// (relaunch), and IssuePodContract and PodLacksRole (through livePod) answer live by the same
+// (relaunch), and IssuePodContract and PodLacks (through livePod) answer live by the same
 // reading.
 type podLiveness struct {
 	live, stuck                    bool
@@ -199,9 +199,11 @@ func releasedKept(u *unstructured.Unstructured) bool {
 // keep_volume, the issue's sandbox, the microVM block's storage class or issue_volume moves the
 // shape, and each of them is also a reason for the round itself. It reads the object as the
 // informer holds it, without a decode, as IssueSandbox does, and it decodes only the claim
-// templates, at the end, for the shape. The daemon asks it only at those three moments, and at the
+// templates, at the end, for the shape. The daemon asks it only at those three moments, at the
 // release of a pod no claim owns only for a pod that release would otherwise take with a read of its
-// disk (internal/daemon's unowned pass, R6 of #5285), never at every tick of the
+// disk (internal/daemon's unowned pass, R6 of #5285), and at the fence of a start that waits for a
+// pod no claim records only where the decline on record holds that pod because its read failed
+// (internal/daemon's podlessDeclineHold), never at every tick of the
 // idle pass, so that decode is rare. Anything that leaves the Sandbox unread answers
 // false, and the issue of a round is then told what the issue of a pod on an ephemeral disk is
 // told: the work its roles did not push is lost.

@@ -225,10 +225,10 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // hold wrote none and the record still holds the status of the last step (PhaseStatus(held) is
 // empty). The implementer is started with the task the pass into the retro would have started it
 // with (transition): the handoff of the step the task passed last, which the hold kept on that
-// step's phases row, and the pull request. Its start raises its entry and the count of starts of
-// the retro's place (start, which writes the retro's step), not restart, which raises neither,
-// since this retro never ran. The act is children_done, which the log line names: no row of the
-// table moves a held issue.
+// step's phases row, and the pull request of the task, which its standing reads (standingPart):
+// the release read none. Its start raises its entry and the count of starts of the retro's place
+// (start, which writes the retro's step), not restart, which raises neither, since this retro never
+// ran. The act is children_done, which the log line names: no row of the table moves a held issue.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
 		return false, nil
@@ -280,10 +280,6 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
-	pr, err := e.store.MergePullRequestRow(ctx, tx, parent.Key)
-	if err != nil {
-		return false, err
-	}
 	status := PhaseStatus(phase.Retro)
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
@@ -315,7 +311,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if _, err := e.clearHandoff(ctx, tx, parent, w, role); err != nil {
 		return false, err
 	}
-	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(parent, last, pr), StepWaitFrom: phase.Held}); err != nil {
+	if err := e.start(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(parent, last), StepWaitFrom: phase.Held}, taskPull{}); err != nil {
 		return false, err
 	}
 	// The release moves the parent into its retro as the pass into the retro would have
