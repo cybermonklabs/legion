@@ -90,10 +90,10 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # why: .github/ci-notes/ci.md#the-changes-jobs-timeout-the-sum-of-its-steps
-    timeout-minutes: 45
+    # why: .github/ci-notes/ci.md#the-changes-jobs-timeout-below-the-sum-of-its-steps-own
+    timeout-minutes: 40
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes
     permissions:
       contents: read
