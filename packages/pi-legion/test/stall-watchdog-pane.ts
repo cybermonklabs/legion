@@ -94,9 +94,16 @@ export const GRACE_MS = 1_000;
  * the rule comes due well within the case. */
 export const SHELL_DEADLINE_MS = 10_000;
 
+/** How long a case watches for something that must not happen once a moment `dueMs` passes,
+ * when a record due then would be written by the next sweep: past `dueMs` by two of the
+ * plugin's sweeps (`SWEEP_MS`) and a margin of two seconds. */
+export function quietPast(dueMs: number): number {
+  return dueMs + 2 * SWEEP_MS + 2_000;
+}
+
 /** How long a case watches for something that must not happen: the bound, two of the plugin's
- * sweeps, and a margin. */
-export const QUIET_MS = BOUND_MS + 2 * SWEEP_MS + 2_000;
+ * sweeps, and a margin (`quietPast`). */
+export const QUIET_MS = quietPast(BOUND_MS);
 
 export const cleanup: Cleanup = [];
 

@@ -2461,13 +2461,13 @@ for (const [index, variant] of UNSENT_STARTS.entries()) {
       const mark = cleanup.length;
       const nextPane = prepareUnsentStart(next);
       // A start that fails fails only the row that takes it: until then its rejection is held here.
-      nextPane.catch(() => undefined);
+      const nextSettled = nextPane.catch(() => undefined);
       try {
         await verifyUnsentStart(pane);
       } finally {
         // The next pane's start ends inside this row, whose guard its waits count from, and its
         // steps leave `cleanup` before this row's `afterEach` runs.
-        await Promise.allSettled([nextPane]);
+        await nextSettled;
         preparedUnsentStarts.set(next, { cleanupSteps: cleanup.splice(mark), pane: nextPane });
       }
     },

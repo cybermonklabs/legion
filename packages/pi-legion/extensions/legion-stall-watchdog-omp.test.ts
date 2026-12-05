@@ -20,13 +20,13 @@ import {
   NO_ABORT_STEP_MS,
   ofKind,
   QUIET_MS,
+  quietPast,
   ROLE,
   runs,
   SHELL_DEADLINE_MS,
   STEER_TEXT,
   STEP_MS,
   type StallPane,
-  SWEEP_MS,
   skip,
   startPane,
   stepOf,
@@ -650,7 +650,7 @@ test.skipIf(skip)(
     // turn immediately after it backgrounds the call, so the turn's own close takes the record
     // either way. No live case can hold one of these four alone.
     await span(
-      SHELL_DEADLINE_MS + GRACE_MS + 2 * SWEEP_MS + 2_000,
+      quietPast(SHELL_DEADLINE_MS + GRACE_MS),
       "a closed record is judged by no sweep and so writes nothing, which neither a read of the pane's state nor a later action's effect can show: the span is the call's own deadline, the grace and two sweeps"
     );
     await pane.settled();

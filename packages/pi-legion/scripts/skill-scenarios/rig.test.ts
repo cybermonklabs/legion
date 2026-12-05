@@ -6587,7 +6587,8 @@ describe("the recorded plans answer", () => {
  * saw and when goes to fake-omp.jsonl. A turn marks its end (fake-omp.ended) once its streaming
  * file is gone and before it prints agent_end, so every get_state the rig sends once it saw that
  * end finds the mark. A report with `afterStates: k` is written, its daemon.log line and then its
- * note, as the stand-in answers the k-th get_state since the mark, before that answer goes out.
+ * note, as the stand-in answers the k-th get_state since the first turn ended, before that answer
+ * goes out; the count never resets.
  */
 const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN
@@ -6669,7 +6670,7 @@ interface FakeOmpPlan {
   skipActivity?: boolean;
   staleTurn?: boolean;
   /** Report 0 is written at each turn's end unless skipActivity, and each later one at its
-   * `afterStates`-th get_state since a turn ended (FAKE_OMP). */
+   * `afterStates`-th get_state since the first turn ended; the count never resets (FAKE_OMP). */
   reports?: {
     running: boolean;
     kinds?: string[];

@@ -118,8 +118,9 @@ jobs:
       # Docker. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
       # digest, which ci.yaml's ci-images job publishes from .github/ci-images.yaml.
       # scripts/skill-scenarios/daemon-pane.test.ts runs daemon-pane.go with `go run` inside packages/daemon.
-      # scripts/skill-scenarios/controller-p0-run.test.ts builds the Envoy listener and the Dispatch
-      # server and runs `go run ./internal/dispatch/store/cmd/connections`, all inside packages/envoy.
+      # scripts/skill-scenarios/controller-p0-run.test.ts, and rig.test.ts's row "a kept notice" in
+      # each of its two batches, build the Envoy listener and the Dispatch server and run
+      # `go run ./internal/dispatch/store/cmd/connections`, all inside packages/envoy.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -143,8 +144,8 @@ jobs:
       # why: .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
       - name: Make the module cache writable for the go-envoy-test restore
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      # go-envoy-test, for controller-p0-run.test.ts's builds of the envoy module, second, after
-      # go-daemon and the step above.
+      # go-envoy-test, for the builds of the envoy module in controller-p0-run.test.ts and in
+      # rig.test.ts's row "a kept notice", second, after go-daemon and the step above.
       # why: .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

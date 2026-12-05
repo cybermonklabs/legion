@@ -1371,7 +1371,7 @@ earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below (two
-in pi-legion) with actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
+in pi-legion and in envoy-go-build) with actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
 package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
@@ -1385,8 +1385,9 @@ and visual jobs of dispatch-browser.yaml, which build the Dispatch server with c
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, dispatch-memory and
 dispatch-multiprocess (.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
-and pi-legion, whose controller-p0-run.test.ts builds the Envoy listener and the Dispatch server
-out of that same set; .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
+and pi-legion, whose controller-p0-run.test.ts, and rig.test.ts's row "a kept notice" in each of
+its two batches, build the Envoy listener and the Dispatch server out of that same set;
+.github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -3297,7 +3298,7 @@ Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
 the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go, the go-daemon
 restore for daemon-pane's `go run` and the go-envoy-test restore after it for
-controller-p0-run.test.ts's builds of the envoy module
+the builds of the envoy module in controller-p0-run.test.ts and in rig.test.ts's row "a kept notice"
 (.github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), and the NATS
 service controller-start-omp.test.ts's role
 claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
@@ -4176,7 +4177,11 @@ build. In the two merge-group reports that hold the file, T36 took 252.5 s and 2
 file 273.3 s and 315.0 s (run 47351551676, job 145117360191; run 47351560625, job 145116560280);
 T37, which runs after T36 in the same worker, took 20.0 s and 18.6 s. That T36's time is a cold
 compile of the envoy module is an inference from T37's time on the warm build cache T36 left, not
-a timed breakdown: no part of T36 was timed on its own.
+a timed breakdown: no part of T36 was timed on its own. Each of the two batches of
+packages/pi-legion/scripts/skill-scenarios/rig.test.ts's row "a kept notice" builds the same three
+programs, rig.sh's listener_up and connections_needed and run-server.sh's Dispatch build, as
+.github/ci-gates/pi-legion.py records, so the restore serves that row too; the figures above are
+T36's alone.
 
 Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener and
 natsd and the test binary of every package of the envoy module, built with cgo on
@@ -4206,9 +4211,11 @@ makes the module cache writable, as ci-caches.yaml's envoy fill did when it rest
 go-envoy-test in one job, whose go-envoy-test restore then logged no such line (job 138205905583,
 run 45323050174); when the go-daemon restore missed and wrote no module cache, the step does
 nothing. The build cache needs no such step: it is writable, and tar replaces what the first
-restore wrote there. The order changes no file's content: a module's tree is the one its version
-names, which go.sum pins, and a build cache object is named by the hash of its content, so a
-module or an object both entries hold is the same in each. So go-daemon's restore keeps its
+restore wrote there. The order changes no module and no build output: a module's tree is the one
+its version names, which go.sum pins, and a build cache output file is named by the hash of its
+content, so a module or an output file both entries hold is the same in each. A build cache
+action entry is named by its action ID instead and carries the time it was written, so the two
+entries' copies of one can differ in bytes; either copy serves. So go-daemon's restore keeps its
 place, and the step and the go-envoy-test restore follow it. Each run's go-envoy-test restore log
 shows whether that held: no `Cannot open: File exists` line, and the key it restored.
 
