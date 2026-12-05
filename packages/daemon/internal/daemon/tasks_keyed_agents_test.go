@@ -51,111 +51,118 @@ var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 // owner gets one notice of the kind session-lost, which names the lost session. The task of that
 // step says that the earlier session is gone (the abandoned session's sentence, which names it).
 //
+// Each walk is a subtest with a rig of its own, the second started once the first ended: a rig
+// takes a NATS server of the package (workflowNATS), which testnats hands one test once, so the
+// first walk's server is free when the second's rig takes one.
+//
 // Its control (the check's own): the same test with the key taken off the implementer of d, d's
 // steps "implementer reviewer:r" in keyedAgentsPlan. The test then fails because that step gets a
 // session of its own, not the session that implemented c.
 func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 	t.Parallel()
-	r := newTasksRig(t, false)
-	r.giveTasksPlan(keyedAgentsPlan)
-	r.openGate(phase.Implementing)
-	r.changesAsked["a"] = 1
-	r.walkOn(func() bool {
-		return r.took("a", phase.Reviewing) == 2 && r.took("c", phase.Reviewing) == 1 && r.took("d", phase.Reviewing) == 1 &&
-			r.took("x", phase.Implementing) == 1 && r.took("y", phase.Implementing) == 1
-	})
+	t.Run("the plan runs with its keyed agents", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		r.giveTasksPlan(keyedAgentsPlan)
+		r.openGate(phase.Implementing)
+		r.changesAsked["a"] = 1
+		r.walkOn(func() bool {
+			return r.took("a", phase.Reviewing) == 2 && r.took("c", phase.Reviewing) == 1 && r.took("d", phase.Reviewing) == 1 &&
+				r.took("x", phase.Implementing) == 1 && r.took("y", phase.Implementing) == 1
+		})
 
-	cImplements, cReviews := r.stepOf("c", phase.Implementing, 1), r.stepOf("c", phase.Reviewing, 1)
-	dImplements, dReviews := r.stepOf("d", phase.Implementing, 1), r.stepOf("d", phase.Reviewing, 1)
-	if dImplements.session != cImplements.session || dImplements.token != cImplements.token {
-		t.Fatalf("the implementer of d ran on %s in session %s, want the claim %s and the session %s that implemented c",
-			dImplements.token, dImplements.session, cImplements.token, cImplements.session)
-	}
-	if dReviews.session != cReviews.session || dReviews.token != cReviews.token {
-		t.Fatalf("the reviewer of d ran on %s in session %s, want the claim %s and the session %s that reviewed c",
-			dReviews.token, dReviews.session, cReviews.token, cReviews.session)
-	}
-	if cImplements.session == cReviews.session {
-		t.Fatalf("the implementer and the reviewer of c and d ran in one session %s, want two", cImplements.session)
-	}
-
-	branches := r.branchesOfTasks()
-	for _, step := range r.walked {
-		if want := r.copyFor(branches[step.task], claim.Role(step.role())); (toldCopy{branch: step.branch, dir: step.dir}) != want {
-			t.Fatalf("the %s step %d of task %s was told the working copy %s in %s, want its own task's, %s in %s",
-				step.phase, step.place, step.task, step.branch, step.dir, want.branch, want.dir)
+		cImplements, cReviews := r.stepOf("c", phase.Implementing, 1), r.stepOf("c", phase.Reviewing, 1)
+		dImplements, dReviews := r.stepOf("d", phase.Implementing, 1), r.stepOf("d", phase.Reviewing, 1)
+		if dImplements.session != cImplements.session || dImplements.token != cImplements.token {
+			t.Fatalf("the implementer of d ran on %s in session %s, want the claim %s and the session %s that implemented c",
+				dImplements.token, dImplements.session, cImplements.token, cImplements.session)
 		}
-	}
+		if dReviews.session != cReviews.session || dReviews.token != cReviews.token {
+			t.Fatalf("the reviewer of d ran on %s in session %s, want the claim %s and the session %s that reviewed c",
+				dReviews.token, dReviews.session, cReviews.token, cReviews.session)
+		}
+		if cImplements.session == cReviews.session {
+			t.Fatalf("the implementer and the reviewer of c and d ran in one session %s, want two", cImplements.session)
+		}
 
-	aImplements, aReviews := r.stepOf("a", phase.Implementing, 1), r.stepOf("a", phase.Reviewing, 1)
-	if again := r.stepOf("a", phase.Implementing, 2); again.session != aImplements.session || again.token != aImplements.token {
-		t.Fatalf("after the failed review of a, its implementer's step ran again on %s in session %s, want the claim %s and the session %s it ran in first",
-			again.token, again.session, aImplements.token, aImplements.session)
-	}
-	if got, want := r.fileAt(r.lasts["a"], "a.txt"), "the work of task a\nrevision 1\n"; got != want {
-		t.Fatalf("the implementer's work after the failed review of a is %q, want the requested revision %q", got, want)
-	}
-	for _, own := range []walkedStep{aImplements, aReviews} {
+		branches := r.branchesOfTasks()
 		for _, step := range r.walked {
-			if step.session == own.session && (step.task != "a" || step.phase != own.phase) {
-				t.Fatalf("the %s step of a ran in session %s, which the %s step of task %s ran in too: want each step of a in a session of its own",
-					own.phase, own.session, step.phase, step.task)
+			if want := r.copyFor(branches[step.task], claim.Role(step.role())); (toldCopy{branch: step.branch, dir: step.dir}) != want {
+				t.Fatalf("the %s step %d of task %s was told the working copy %s in %s, want its own task's, %s in %s",
+					step.phase, step.place, step.task, step.branch, step.dir, want.branch, want.dir)
 			}
 		}
-	}
 
-	x, y := r.stepOf("x", phase.Implementing, 1), r.stepOf("y", phase.Implementing, 1)
-	if r.indexOf(x) > r.indexOf(y) {
-		t.Fatalf("the step of y was taken before the step of x: want y's to start only after x's ended. The steps taken: %v", r.walkedLines())
-	}
-	if x.tasks["y"].wait != record.StepWaitAgent {
-		t.Fatalf("while the step of x ran, y stood %+v: want its step waiting for its agent, k", x.tasks["y"])
-	}
-	if y.tasks["x"].state != record.TaskDone {
-		t.Fatalf("when the step of y started, x stood %+v: want x done, its step ended", y.tasks["x"])
-	}
-	if y.session != x.session || y.token != x.token {
-		t.Fatalf("the step of y ran on %s in session %s, want the claim %s and the session %s of the step of x", y.token, y.session, x.token, x.session)
-	}
+		aImplements, aReviews := r.stepOf("a", phase.Implementing, 1), r.stepOf("a", phase.Reviewing, 1)
+		if again := r.stepOf("a", phase.Implementing, 2); again.session != aImplements.session || again.token != aImplements.token {
+			t.Fatalf("after the failed review of a, its implementer's step ran again on %s in session %s, want the claim %s and the session %s it ran in first",
+				again.token, again.session, aImplements.token, aImplements.session)
+		}
+		if got, want := r.fileAt(r.lasts["a"], "a.txt"), "the work of task a\nrevision 1\n"; got != want {
+			t.Fatalf("the implementer's work after the failed review of a is %q, want the requested revision %q", got, want)
+		}
+		for _, own := range []walkedStep{aImplements, aReviews} {
+			for _, step := range r.walked {
+				if step.session == own.session && (step.task != "a" || step.phase != own.phase) {
+					t.Fatalf("the %s step of a ran in session %s, which the %s step of task %s ran in too: want each step of a in a session of its own",
+						own.phase, own.session, step.phase, step.task)
+				}
+			}
+		}
 
-	// The same plan again, the session file of cd deleted before d starts.
-	again := newTasksRig(t, false)
-	again.giveTasksPlan(keyedAgentsPlan)
-	again.openGate(phase.Implementing)
-	var lost string
-	var cd claim.Token
-	again.afterStep = func(c *stepClaimant, step taskStep) {
-		if step.task == "c" && step.phase == string(phase.Implementing) && lost == "" {
-			lost, cd = c.session, c.token
-			again.loseSession(c)
+		x, y := r.stepOf("x", phase.Implementing, 1), r.stepOf("y", phase.Implementing, 1)
+		if r.indexOf(x) > r.indexOf(y) {
+			t.Fatalf("the step of y was taken before the step of x: want y's to start only after x's ended. The steps taken: %v", r.walkedLines())
 		}
-	}
-	var fresh *stepClaimant
-	var first taskStep
-	for fresh == nil {
-		c, step := again.nextStep("the first step of d, after the session of cd was lost")
-		if step.task == "d" && step.phase == string(phase.Implementing) {
-			fresh, first = c, step
-			continue
+		if x.tasks["y"].wait != record.StepWaitAgent {
+			t.Fatalf("while the step of x ran, y stood %+v: want its step waiting for its agent, k", x.tasks["y"])
 		}
-		again.workStep(c, step)
-	}
-	if fresh.token != cd || fresh.session == lost {
-		t.Fatalf("the first step of d went to %s in session %s, want cd's claim %s in a fresh session, not the lost %s", fresh.token, fresh.session, cd, lost)
-	}
-	again.pod.mu.Lock()
-	refused := slices.Clone(again.pod.refusedResumes)
-	again.pod.mu.Unlock()
-	if want := string(cd) + " " + sessionFile(lost); !slices.Contains(refused, want) {
-		t.Fatalf("the pod refused the Resumes %v, want the one of cd's lost session, %q", refused, want)
-	}
-	told := again.lostSessionNotices(lost)
-	if len(told) != 1 {
-		t.Fatalf("the owner of %s was told %d notices of the kind session-lost that name the lost session %s, want one: %+v", again.key, len(told), lost, told)
-	}
-	if quoted := strconv.Quote(lost); !strings.Contains(first.text, quoted) || !strings.Contains(first.text, "gone") {
-		t.Fatalf("the task of the first step of d, which a fresh agent does, does not say that the earlier session %s is gone: %q", quoted, first.text)
-	}
+		if y.tasks["x"].state != record.TaskDone {
+			t.Fatalf("when the step of y started, x stood %+v: want x done, its step ended", y.tasks["x"])
+		}
+		if y.session != x.session || y.token != x.token {
+			t.Fatalf("the step of y ran on %s in session %s, want the claim %s and the session %s of the step of x", y.token, y.session, x.token, x.session)
+		}
+	})
+
+	t.Run("the same plan again, the session file of cd deleted before d starts", func(t *testing.T) {
+		again := newTasksRig(t, false)
+		again.giveTasksPlan(keyedAgentsPlan)
+		again.openGate(phase.Implementing)
+		var lost string
+		var cd claim.Token
+		again.afterStep = func(c *stepClaimant, step taskStep) {
+			if step.task == "c" && step.phase == string(phase.Implementing) && lost == "" {
+				lost, cd = c.session, c.token
+				again.loseSession(c)
+			}
+		}
+		var fresh *stepClaimant
+		var first taskStep
+		for fresh == nil {
+			c, step := again.nextStep("the first step of d, after the session of cd was lost")
+			if step.task == "d" && step.phase == string(phase.Implementing) {
+				fresh, first = c, step
+				continue
+			}
+			again.workStep(c, step)
+		}
+		if fresh.token != cd || fresh.session == lost {
+			t.Fatalf("the first step of d went to %s in session %s, want cd's claim %s in a fresh session, not the lost %s", fresh.token, fresh.session, cd, lost)
+		}
+		again.pod.mu.Lock()
+		refused := slices.Clone(again.pod.refusedResumes)
+		again.pod.mu.Unlock()
+		if want := string(cd) + " " + sessionFile(lost); !slices.Contains(refused, want) {
+			t.Fatalf("the pod refused the Resumes %v, want the one of cd's lost session, %q", refused, want)
+		}
+		told := again.lostSessionNotices(lost)
+		if len(told) != 1 {
+			t.Fatalf("the owner of %s was told %d notices of the kind session-lost that name the lost session %s, want one: %+v", again.key, len(told), lost, told)
+		}
+		if quoted := strconv.Quote(lost); !strings.Contains(first.text, quoted) || !strings.Contains(first.text, "gone") {
+			t.Fatalf("the task of the first step of d, which a fresh agent does, does not say that the earlier session %s is gone: %q", quoted, first.text)
+		}
+	})
 }
 
 // took is how many steps of task at phase the walk took (walked).
