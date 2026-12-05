@@ -94,7 +94,7 @@ func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 //     says about its scope (commentScopeRow reads the same of one comment). A row is followed by
 //     its parent's while it names no document, replies to a comment, and that comment is not on
 //     the path already (a loop) and is one the reader may see;
-//   - ending is the row the walk stopped at, the deepest;
+//   - ending is the deepest row, selected by its unique depth so a list plans no per-row sort;
 //   - resolved is the scope that row decides, as doc_id, by scopeStep's rule: the document the
 //     comment names itself; else none where it replies to a comment, which the walk could not
 //     follow - a loop, or a parent no row holds or the reader may not see; else the spec of its
@@ -128,8 +128,7 @@ func commentScopeWalk(start string, visible scopeVisibility) string {
 		ending as (
 			select own_doc, own_visible, reply_to, spec_doc, spec_visible
 			from walk
-			order by depth desc
-			limit 1
+			where depth = (select max(depth) from walk)
 		),
 		resolved as (
 			select case
