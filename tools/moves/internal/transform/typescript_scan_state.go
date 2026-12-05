@@ -47,10 +47,18 @@ func (s *tsScanner) advanceState(tok tsToken) {
 	case tokSemi:
 		s.semicolon()
 	case tokBang:
-		// The definite "!" of a declared name (let v!: T) ends the declaration but for its type.
-		s.stmtStart = s.isDeclaredName(prev, prevPrev)
-		if s.stmtStart {
+		// TypeScript reads no non-null "!" after a line break: there it is a prefix one, before
+		// an operand. The definite "!" of a declared name (let v!: T) ends the declaration but
+		// for its type.
+		switch {
+		case tok.newLine:
 			s.regexAllowed = true
+			s.stmtStart = false
+		case s.isDeclaredName(prev, prevPrev):
+			s.regexAllowed = true
+			s.stmtStart = true
+		default:
+			s.stmtStart = false
 		}
 	case tokPlusPlus, tokMinusMinus:
 		s.stmtStart = false
@@ -193,9 +201,12 @@ func (s *tsScanner) openBrace(tok, prev, prevPrev tsToken) {
 	if isClassBody {
 		s.inType = false
 	}
+	// A "{" in a type goes on with it after a token that a type follows, a prefix "!" (!{})
+	// among them, whose token before completes no type; elsewhere it ends the type.
 	if s.inType && !s.typeHead && s.typeAngleDepth == 0 && prev.kind != tokEq && prev.kind != tokColon &&
 		prev.kind != tokOtherPunct && prev.kind != tokArrow && prev.kind != tokComma &&
 		prev.kind != tokLParen && prev.kind != tokLBracket && prev.kind != tokLT &&
+		(prev.kind != tokBang || completesType(s.src, prevPrev)) &&
 		!prev.isWord(s.src, "extends") && !prev.isWord(s.src, "as") && !prev.isWord(s.src, "satisfies") {
 		s.inType = false
 		isTypeBody = false
@@ -376,15 +387,18 @@ func (s *tsScanner) word(tok, prev, prevPrev tsToken) {
 	if member {
 		s.memberWord = tok.end
 	}
+	if s.isDeclaredName(tok, prev) {
+		// A declared name is a name, also where its text is a keyword's (let of, let as): no
+		// operator goes on with it, the declaration ends after it but for its definite "!", its
+		// type, its initializer or the next name, and what a line break puts after it starts a
+		// statement.
+		s.regexAllowed = true
+		s.stmtStart = true
+		return
+	}
 	word := string(s.src[tok.start:tok.end])
 	regexAllowed := isExpressionKeyword(word)
 	stmtStart := word == "else" || word == "do" || word == "try" || word == "finally" || word == "export"
-	if s.isDeclaredName(tok, prev) {
-		// No operator goes on with a declared name: the declaration ends after it but for its
-		// definite "!", its type, its initializer or the next name, and what a line break puts
-		// after it starts a statement.
-		regexAllowed, stmtStart = true, true
-	}
 	switch word {
 	case "async":
 		// The modifier of a function on its line: the function is read where async is.
@@ -413,8 +427,10 @@ func (s *tsScanner) word(tok, prev, prevPrev tsToken) {
 			s.typeHead = true
 		}
 	case "as", "satisfies":
-		// It starts a type, also after the type of an as or satisfies before it.
-		if (!s.inType || (s.atTypeLevel() && completesType(s.src, prev))) && prev.kind != tokStar && !s.isImportExportAs(prevPrev) {
+		// It starts a type, also after the type of an as or satisfies before it, and in the
+		// braces of an import or export, whose "}" ends that type. After a line break it is a
+		// name: TypeScript reads no as or satisfies there as an operator.
+		if !tok.newLine && (!s.inType || (s.atTypeLevel() && completesType(s.src, prev))) && prev.kind != tokStar {
 			s.enterType(true)
 		}
 	case "extends":
@@ -498,6 +514,10 @@ func (s *tsScanner) isBraceBlock(prev, prevPrev tsToken) bool {
 		switch string(s.src[prev.start:prev.end]) {
 		case "else", "try", "finally", "catch", "do", "static", "get", "set":
 			return true
+		case "in", "instanceof":
+			// An operator's operand, also after a name that a declaration's keyword can be
+			// (declare in {}).
+			return false
 		}
 		return prevPrev.isWord(s.src, "class") || prevPrev.isWord(s.src, "extends") ||
 			prevPrev.isWord(s.src, "implements") || prevPrev.isWord(s.src, "enum") ||
@@ -670,25 +690,14 @@ func (s *tsScanner) isForOf(prev tsToken) bool {
 	return false
 }
 
-// isImportExportAs reports whether an as renames a binding in the braces of an import or export
-// declaration: its name, after which the as comes, follows the "{" or a "," of a brace outside
-// every other bracket that opens no block and no JSX expression, or the type of a binding that
-// names only a type (import { type a as b }); prevPrev is the token before that name. In an
-// object literal an as follows an operand after a key's ":", and starts a type.
-func (s *tsScanner) isImportExportAs(prevPrev tsToken) bool {
-	if len(s.stack) != 1 {
-		return false
-	}
-	top := s.stack[0]
-	return top.open == '{' && !top.braceBlock && !top.isJSXExpr &&
-		(prevPrev.kind == tokLBrace || prevPrev.kind == tokComma || prevPrev.isWord(s.src, "type"))
-}
-
 // isDeclaredName reports whether name, read after before, is the first name a let, const or var
-// declaration declares, on the keyword's line. The const of as const, and that before a type
-// parameter, declares none.
+// declaration declares, on the keyword's line. in and instanceof are operators, never a name:
+// after the const of as const, whose type ends at them (x as const in o), and after a let that is
+// a variable's name (let in o). Every other word after as const, and the name after the const of
+// a type parameter, is read in a type, so declares none.
 func (s *tsScanner) isDeclaredName(name, before tsToken) bool {
 	return name.kind == tokIdent && !name.newLine && !s.inAnyType() &&
+		!name.isWord(s.src, "in") && !name.isWord(s.src, "instanceof") &&
 		(before.isWord(s.src, "let") || before.isWord(s.src, "const") || before.isWord(s.src, "var"))
 }
 

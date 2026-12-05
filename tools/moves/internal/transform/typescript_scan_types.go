@@ -57,12 +57,16 @@ func (s *tsScanner) looksLikeGenericCallTypeArgs(afterLT int) bool {
 
 // skipTypeArguments reads a type argument list from afterLT, just past its "<", to the ">" that
 // closes it, and returns the token after that ">". ok is false where a token that no type
-// argument list holds comes first, and where the ">" starts ">=", which TypeScript reads again
-// as an operator.
+// argument list holds comes first, where a "?" or ":" outside every bracket in the list is no
+// conditional type's (a < b ? c : d > e), at which TypeScript's list ends with no ">", and where
+// the ">" starts ">=", which TypeScript reads again as an operator.
 func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 	tmp := tsScanner{tsState: tsState{pos: afterLT, inType: true, typeAngleDepth: 1}, src: s.src, trialDepth: 1}
 	angleDepth := 1
 	bracketDepth := 0
+	// The conditional types outside every bracket whose extends is read and "?" is not, and
+	// whose "?" is read and ":" is not.
+	condPending, condOpen := 0, 0
 	for angleDepth > 0 {
 		tok, err := tmp.nextToken()
 		if err != nil || tok.kind == tokEOF {
@@ -89,6 +93,25 @@ func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 		case tokSemi:
 			if bracketDepth == 0 {
 				return tsToken{}, false
+			}
+		case tokIdent:
+			if bracketDepth == 0 && tok.isWord(s.src, "extends") {
+				condPending++
+			}
+		case tokQuestion:
+			if bracketDepth == 0 {
+				if condPending == 0 {
+					return tsToken{}, false
+				}
+				condPending--
+				condOpen++
+			}
+		case tokColon:
+			if bracketDepth == 0 {
+				if condOpen == 0 {
+					return tsToken{}, false
+				}
+				condOpen--
 			}
 		case tokOtherPunct:
 			if bracketDepth == 0 {
@@ -173,7 +196,8 @@ func (s *tsScanner) enterType(expr bool) {
 
 // completesType reports whether a type can end at tok: a name, other than a word that takes a
 // type after it, a literal, a closing bracket, or the ">" of type arguments. asserts is a name
-// here: TypeScript reads `asserts x` only where x is on asserts's line.
+// here: TypeScript reads `asserts x` only where x is on asserts's line. So are as and satisfies
+// after a line break, where TypeScript reads neither as an operator.
 func completesType(src []byte, tok tsToken) bool {
 	switch tok.kind {
 	case tokIdent:
@@ -181,8 +205,10 @@ func completesType(src []byte, tok tsToken) bool {
 			return true
 		}
 		switch string(src[tok.start:tok.end]) {
+		case "as", "satisfies":
+			return tok.newLine
 		case "keyof", "typeof", "readonly", "infer", "unique", "is", "extends", "new",
-			"abstract", "as", "satisfies", "implements":
+			"abstract", "implements":
 			return false
 		}
 		return true
@@ -211,8 +237,8 @@ func (s *tsScanner) isExpressionOperator(tok tsToken) bool {
 // level where the type can end at the token before the line break and the token after it does
 // not go on with the type: TypeScript reads no type arguments, array type, extends clause or type
 // predicate across a line break. After the type of a declaration that token starts a statement;
-// after the type of an as or satisfies expression, a name, a literal or an opening bracket starts
-// one, and an operator goes on with the expression.
+// after the type of an as or satisfies expression, a name, a literal, an opening bracket or a "!",
+// which is a prefix one there, starts one, and an operator goes on with the expression, a "<" too.
 func (s *tsScanner) endTypeAtLineBreak() {
 	if !s.atTypeLevel() || !completesType(s.src, s.prev) {
 		return
@@ -220,6 +246,13 @@ func (s *tsScanner) endTypeAtLineBreak() {
 	c := s.src[s.pos]
 	if s.typeExpr {
 		switch c {
+		case '<':
+			s.inType = false
+			return
+		case '!':
+			if s.pos+1 < len(s.src) && s.src[s.pos+1] == '=' {
+				return
+			}
 		case '(', '[', '{', '"', '\'', '`', '@', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
 		default:
 			if !isIdentStart(s.src, s.pos) {

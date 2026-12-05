@@ -986,6 +986,16 @@ func tsHazards() []tsRow {
 			`let v`, regexLine,
 			`let w!`, regexLine,
 			`var x`, regexLine)),
+		// A "!" on the line after a declared name is a prefix one, whose "{" opens an object
+		// literal, and in or instanceof after as const is an operator: the "/" after the "}"
+		// divides, so the import after it is a string's text, or a call where a second "/"
+		// divides. A declared name whose text is a keyword's ends the declaration too.
+		same("division_after_prefix_bang", ".ts", tsLines(`let v`, `!{} /'/ + import("../shell/roving") // '`)),
+		same("division_after_as_const_operator", ".ts", tsLines(
+			`const k = "a" as const in {} /'/ + import("../shell/roving") // '`,
+			`const j = "a" as const instanceof {} /'/ + import("../shell/roving") // '`)),
+		moved("division_after_prefix_bang_call", ".ts", tsLines(`let v`, `!{} / 2 + import("../shell/roving") / '/'`)),
+		moved("regex_after_declared_keyword_name", ".ts", tsLines(`let of`, regexLine)),
 		// A class's extends takes an expression, which a regular expression can start, also on
 		// the next line.
 		moved("regex_after_class_extends", ".ts", tsLines(

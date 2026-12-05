@@ -217,8 +217,8 @@ func TestScanSpecifiersTypeAcrossFieldLineBreak(t *testing.T) {
 }
 
 // TestScanSpecifiersAsInBraces reads an as in an object literal and in a JSX expression outside
-// every other bracket: it starts a type there, as everywhere but in an import's or an export's
-// braces, so the import on the line after it is an import type.
+// every other bracket: it starts a type there, as everywhere (in an import's or an export's braces
+// the "}" ends that type), so the import on the line after it is an import type.
 func TestScanSpecifiersAsInBraces(t *testing.T) {
 	rows := []struct {
 		name string
@@ -231,6 +231,90 @@ func TestScanSpecifiersAsInBraces(t *testing.T) {
 	}
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, tc.path, tc.src, transform.FormImportType) })
+	}
+}
+
+// TestScanSpecifiersDeclaredName reads the token after a declaration's first name as TypeScript
+// 5.9.3 does. A "!" on the line after the name is a prefix one, whose "{" opens an object literal,
+// and in or instanceof after as const, or after a let that is a variable's name, is an operator:
+// the "/" after the "}" divides, so the import after it is a string's text, or a call where a
+// second "/" divides. A declared name whose text is a keyword's ends the declaration at the line
+// break, so a regular expression can start the next line.
+func TestScanSpecifiersDeclaredName(t *testing.T) {
+	rows := []struct {
+		name string
+		path string
+		src  string
+		want []transform.SpecifierForm
+	}{
+		{"prefix_bang_string", "src/a.ts", "let v\n!{} /'/ + import(\"./real\") // '\n", nil},
+		{"as_const_in_string", "src/a.ts", `const k = "a" as const in {} /'/ + import("./real") // '` + "\n", nil},
+		{"as_const_instanceof_string", "src/a.ts", `const k = "a" as const instanceof {} /'/ + import("./real") // '` + "\n", nil},
+		{"let_in_string", "src/a.js", "let in {} /'/ + import(\"./real\") // '\n", nil},
+		{"prefix_bang_division", "src/a.ts", "let v\n!{} / 2 + import(\"./real\") / '/'\n", []transform.SpecifierForm{transform.FormImportCall}},
+		{"let_of_regex", "src/a.ts", "let of\n/'/.test(s); import(\"./real\"); //'\n", []transform.SpecifierForm{transform.FormImportCall}},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			specs, err := transform.ScanSpecifiers(tc.path, []byte(tc.src))
+			if err != nil {
+				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
+			}
+			if len(specs) != len(tc.want) {
+				t.Fatalf("got %+v, want %d specifiers of the forms %v", specs, len(tc.want), tc.want)
+			}
+			for i, form := range tc.want {
+				if specs[i].Value != "./real" || specs[i].Form != form {
+					t.Errorf("specs[%d] = {Value:%q Form:%q}, want {Value:\"./real\" Form:%q}", i, specs[i].Value, specs[i].Form, form)
+				}
+			}
+		})
+	}
+}
+
+// TestScanSpecifiersLineStart reads the token that starts a line as TypeScript 5.9.3 does. A "!"
+// there is a prefix one: the type of an as expression before it ends, and in a type the "{" after
+// it opens an object type. as and satisfies there are names, not operators, at which a type can
+// end; a "<" after the type of an as expression is an operator, not type arguments; and in or
+// instanceof after a name is an operator, whose "{" opens an object literal. Each import after it
+// is a call.
+func TestScanSpecifiersLineStart(t *testing.T) {
+	const probe = `a < b || c > /'/.test(s) ? import("./real") : 0 // '` + "\n"
+	const regex = `/'/.test(s); import("./real"); //'` + "\n"
+	rows := []struct {
+		name string
+		src  string
+	}{
+		{"prefix_bang_after_name", "y\n!" + regex},
+		{"prefix_bang_after_as_type", "y as const\n!" + regex},
+		{"prefix_bang_object_type", "f(y as\n  !{} / 2 + import(\"./real\") / '/')\n"},
+		{"as_name", "y\nas\n" + probe},
+		{"satisfies_name", "y\nsatisfies\n" + probe},
+		{"as_type_name", "y as\nas\nimport(\"./real\")\n"},
+		{"less_than_after_as_type", "y as const\n< b\n" + probe},
+		{"in_after_declare", "declare\nin {} / 2 + import(\"./real\") / '/'\n"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, "src/a.ts", tc.src, transform.FormImportCall) })
+	}
+}
+
+// TestScanSpecifiersConditionalTypeArguments reads a "?" or ":" between a "<" and a ">" as
+// TypeScript 5.9.3 does: outside every bracket of a type argument list, only a conditional type's
+// comes, after its extends. So in a < b ? 1 : 2 > c and in { k: a < b, c: d > e } the "<" and ">"
+// compare and the "/" after ">" starts a regular expression, while f<A extends B ? C : D>(1)
+// holds type arguments, after whose call a "/" divides. Each import is a call.
+func TestScanSpecifiersConditionalTypeArguments(t *testing.T) {
+	rows := []struct {
+		name string
+		src  string
+	}{
+		{"ternary_comparison", `const q = a < b ? 1 : 2 > /'/.test(s) ? import("./real") : 0 // '` + "\n"},
+		{"object_literal_comparison", `const o = { k: a < b, c: d > /'/.test(s) ? import("./real") : 0 } // '` + "\n"},
+		{"conditional_type_argument", `const v = f<A extends B ? C : D>(1) / 2 + import("./real") / '/'` + "\n"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) { requireOneSpecifier(t, "src/a.ts", tc.src, transform.FormImportCall) })
 	}
 }
 
