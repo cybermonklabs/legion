@@ -7,8 +7,8 @@ Every open pull request then crosses the move with one local command, `legion-ca
 The carry applies every map the target added since the branch's merge base B to B and to the branch head H, and merges the target U with T(H) over T(B) in one `git merge-tree`.
 The branch's own edits, new files under a moved directory and new callers of a moved package included, end up at the new paths, and nothing the move did conflicts.
 
-This build handles `file_rename`.
-`go_decl_extract` and `file_split` are refused as an `unsupported-kind` until their transforms land.
+This build handles `file_rename` and `file_split`.
+`go_decl_extract` is refused as an `unsupported-kind` until its transform lands.
 
 ## Build `legion-carry`
 
@@ -62,9 +62,71 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
 - Paths are repository-relative, clean, and never leave the tree.
   A destination under its own source, overlapping sources and an unknown field are refused.
 
+### A file split
+
+```json
+{
+  "id": "20261201160000-dispatch-readme",
+  "kind": "file_split",
+  "sources": ["packages/envoy/cmd/dispatch/README.md"],
+  "destinations": ["packages/envoy/cmd/dispatch/readme"],
+  "splitter": ["go", "run", "split.go", "packages/envoy/cmd/dispatch/README.md", "packages/envoy/cmd/dispatch/readme", "^## "],
+  "reads": ["packages/envoy/cmd/dispatch/README.md"],
+  "writes": ["packages/envoy/cmd/dispatch/README.md", "packages/envoy/cmd/dispatch/readme"]
+}
+```
+
+A `file_split` splits one shared file into one file per entry and a skeleton that the shared file keeps.
+
+- `sources` names the shared file, and only it.
+
+- `destinations` names the directories the entries go to, which hold the entries alone: a tree whose destinations already hold a file the split does not write is refused.
+
+- `splitter` is the command that splits the file.
+  It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
+  It runs with `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off` and `-trimpath` added to `GOFLAGS`, so a Go splitter builds from what the machine already has and downloads nothing.
+
+- `writes` names the shared file and the entries' directories, not each entry: an entry a branch adds is then in `writes` too.
+
+- `settle` may list the rules below.
+
+The splitter reads the shared file on standard input.
+It writes, each followed by a NUL byte, a path and a content for each entry, and last the skeleton at the shared file's path.
+It is deterministic, and the skeleton split again gives the skeleton alone.
+`tools/moves/internal/splittest/testdata/split.go` is one: it splits a file at the lines a regular expression matches, each with the `#` comment lines right above it.
+
+The carry runs the splitter on the merge base's copy and on the branch's copy of the shared file.
+It refuses a splitter that fails (`splitter-failed`, with every line from standard error) or gives invalid output (`malformed-split`).
+It also refuses a non-regular shared file (`malformed-split`) or an entry outside `writes` (`split-outside-writes`).
+When the splitter writes entries, the carry refuses an occupied destination (`occupied-destination`).
+Each destination must be free or contain the exact entry the splitter writes.
+Each refusal lists every offending line or path at once.
+A map that is not a file split the carry can run (more than one shared file, no splitter, an unknown settle rule) is refused as `bad-move-map`, and a splitter that cannot start at all stops the carry with a `FAILED` line naming its command.
+
+After the merge, each rule a split declares settles one overlap on an entry file that git leaves in conflict:
+
+- `removed`: one side removed the entry, and the other changed only its comment lines.
+  The entry is removed.
+
+- `reason`: both sides added the entry with the same lines other than comments, and only one wrote comment lines.
+  That copy is kept.
+
+- `appended`: one side only added comment lines, and in each copy the comment lines come before the others.
+  The other side's copy is kept, with the added lines after its own comment lines.
+
+Empty lines at the end of an entry are not compared: an entry in the middle of the shared file ends with the blank line before the next one.
+An executable-mode change is not a comment-only change.
+The rules leave the conflict if they would discard that mode change.
+The rules also leave a conflict if the splitter did not emit the file as an entry on a transformed side that has it.
+If a later map changes the entry at that path, the earlier split's rules no longer apply there.
+
+A comment line is a line whose first byte is `#`.
+Declare no rule for entries whose `#` lines are not comments, such as Markdown headings.
+The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it settles, and leaves every other conflict for you.
+
 ## Make a move
 
-1. Write the map and commit it alone.
+1. Write the map, with a split's splitter beside it, and commit them alone.
 
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
 
@@ -157,6 +219,7 @@ Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then 
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
 Checkout discovery and Git-store command errors quote paths, arguments and command output with ASCII escapes, for example `caf\u00e9`.
 The commands in `Next:` keep the original path characters so that you can paste them into your shell.
+A file split adds `splitter-failed`, `malformed-split`, `split-outside-writes` and `bad-move-map` ("A file split", above).
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.
 It never deletes such a ref with git and then imports: jj would abandon every commit only that ref reached.
