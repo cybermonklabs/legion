@@ -1181,6 +1181,149 @@ test("a margin reply a reload interrupted before it went out, under a root delet
   }
 });
 
+/** A pending suggestion's card under its host: the host decides the suggestion as the margin
+ *  does once the reader's Accept or Reject lands, since its next read of the thread comes back
+ *  resolved by the reader, the suggestion accepted or rejected; and it opens and closes the card
+ *  as `open` says, as the margin's list does when the reader opens another thread and comes
+ *  back. */
+function DecidingCard({ open }: { open: boolean }) {
+  const [current, setCurrent] = useState(() => suggestionThread());
+  return (
+    <EditableCard
+      actionFailure={undefined}
+      artifactSlug="spec"
+      expanded={open}
+      hovered={false}
+      isClosed={false}
+      onAction={(_id, action) => {
+        if (action !== "accept" && action !== "reject") return;
+        const decided = suggestionThread({
+          resolved: true,
+          resolved_at: "2026-09-10T00:02:00Z",
+          resolved_by: { id: "alice", kind: "user" },
+          suggestion: { accepted: action === "accept", replace_with: "Replacement" },
+        });
+        setCurrent({ ...decided, resolved: true });
+      }}
+      onEdit={async () => undefined}
+      onRetryAction={() => {}}
+      onToggle={() => {}}
+      owner={{ key: "CORE-1", kind: "issue" }}
+      pendingAction={false}
+      replyMutationKey={replyKey}
+      thread={current}
+      viewerLogin="alice"
+    />
+  );
+}
+
+// A decided suggestion's thread offers no reply: its reply composer only finishes a send of its
+// own still out, or that send's refusal (`finishing`), and draws no field. A reply the reader
+// typed on the pending suggestion and never sent stays on screen once their Accept or Reject
+// lands, the card open and closed: its exact words, once, with Discard my draft, saying the
+// suggestion was decided - never that it was deleted - and naming no Reply that would open no
+// field. Discard my draft, pressed on the open card or the closed one, drops it where it is kept.
+// Switching between open and closed cards after Discard must not restore the words, either on
+// screen or in storage.
+// Nothing is sent.
+for (const decision of ["accept", "reject"] as const) {
+  for (const where of ["open", "closed"] as const) {
+    const decided = decision === "accept" ? "accepted" : "rejected";
+    test(`unsent work: a reply typed on a suggestion the reader then ${decided} stays on screen open and closed, until Discard my draft on the ${where} card drops it`, async () => {
+      const user = userEvent.setup();
+      const queryClient = new QueryClient({
+        defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+      });
+      const body = `Typed before the ${decision}, never sent`;
+      const createComment = spyOn(api, "createComment").mockResolvedValue({
+        ...reply,
+        body,
+        id: "reply-2",
+      });
+      const tree = (open: boolean) => (
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <DecidingCard open={open} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      const view = render(tree(true));
+      const card = () => screen.getByTestId(`margin-comment-${root.id}`);
+      /** What the card shows of the reply - its status lines, how many times its exact words are
+       *  drawn, and whether a reply field, a Reply and Discard my draft are there - and what the
+       *  thread's reply send name keeps of it. */
+      const reading = () => ({
+        copies: within(card()).queryAllByText(body).length,
+        discard: within(card()).queryByRole("button", { name: "Discard my draft" }) !== null,
+        field: within(card()).queryByRole("textbox", { name: "Reply" }) !== null,
+        lines: statusLines(card()),
+        reply: within(card()).queryByRole("button", { name: "Reply" }) !== null,
+        stored: unsentDraftsOf(queryClient).read(hashKey(replyKey))?.body ?? null,
+      });
+      const kept = {
+        copies: 1,
+        discard: true,
+        field: false,
+        lines: [
+          `The suggestion by alice that your reply answered was ${decided}, so its thread offers no reply. ` +
+            `Your reply is kept here:${body}`,
+        ],
+        reply: false,
+        stored: body,
+      };
+      const gone = {
+        copies: 0,
+        discard: false,
+        field: false,
+        lines: [],
+        reply: false,
+        stored: null,
+      };
+
+      try {
+        await user.type(within(card()).getByRole("textbox", { name: "Reply" }), body);
+        const typed = reading().stored;
+        await user.click(
+          within(card()).getByRole("button", {
+            name: decision === "accept" ? "Accept suggestion" : "Reject suggestion",
+          })
+        );
+        const open = reading();
+        view.rerender(tree(false));
+        const closed = reading();
+        if (where === "open") view.rerender(tree(true));
+        // Pressed where it is drawn, so a card that draws none fails in the comparison below,
+        // which says what the card drew instead.
+        const discard = within(card()).queryByRole("button", { name: "Discard my draft" });
+        if (discard !== null) await user.click(discard);
+        const discardedHere = reading();
+        view.rerender(tree(where !== "open"));
+        const discardedThere = reading();
+        view.rerender(tree(where === "open"));
+        const drawnAgain = reading();
+
+        expect({
+          closed,
+          discarded: { drawnAgain, here: discardedHere, there: discardedThere },
+          open,
+          sent: createComment.mock.calls.length,
+          typed,
+        }).toEqual({
+          closed: kept,
+          discarded: { drawnAgain: gone, here: gone, there: gone },
+          open: kept,
+          sent: 0,
+          typed: body,
+        });
+        expect(card()).not.toHaveTextContent(/deleted/);
+      } finally {
+        view.unmount();
+        createComment.mockRestore();
+      }
+    });
+  }
+}
+
 /** The line a kept edit over a comment deleted since is announced by, which says it is the
  *  reader's own. */
 const KEPT_EDIT_LINE =
