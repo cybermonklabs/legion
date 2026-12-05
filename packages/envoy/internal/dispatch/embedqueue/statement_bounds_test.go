@@ -14,10 +14,10 @@ import (
 
 // The coverage pass's read of whether rows of another identity exist (foreignRowsExist) runs in
 // the pipeline foreignRowsRead builds, read-only under foreignRowsStatementTimeout rather than the
-// role's default, which a store that holds no such row reads every covered row past. A read of
-// the settings queued after the read, in the same implicit transaction, reads them where the read
-// ran. The pool's own are the role's default and read-write before and after: the settings end
-// with the pipeline's transaction.
+// role's default, a bound set when foreignRows read every covered row of a store that held no such
+// row; foreignRows now reads two indexes (#7062). A read of the settings queued after the read, in
+// the same implicit transaction, reads them where the read ran. The pool's own are the role's
+// default and read-write before and after: the settings end with the pipeline's transaction.
 func TestTheForeignRowsReadRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
