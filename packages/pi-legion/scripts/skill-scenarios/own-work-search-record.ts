@@ -136,13 +136,12 @@ export type StageScan = "clean" | "unavailable" | { reason: string };
 export async function scanStagedCase(
   kase: Case,
   dir: string,
-  capture: CaseScanDependencies,
-  env: Readonly<Record<string, string | undefined>> = process.env
+  capture: CaseScanDependencies
 ): Promise<StageScan> {
   const scratch = await mkdtemp(path.join(dir, "scan-"));
   let scannerUnavailable = false;
   try {
-    const { scan } = await prepareCase(kase, scratch, env, capture, async (event) => {
+    const { scan } = await prepareCase(kase, scratch, process.env, capture, async (event) => {
       scannerUnavailable ||= event.event === "scan" && event.result === "unavailable";
     });
     return scan === "clean" ? "clean" : { reason: "refused by the credential scan" };
@@ -179,11 +178,11 @@ export class SearchRecord {
   realControl = false;
 
   /** `left` is the refreshed record's `## Left the record` section, which this record keeps as
-   * read. */
+   * read; `capture` is the stage's capture and credential scan, which each case written takes. */
   constructor(
     private readonly dir: string,
-    private readonly left: ReadonlyMap<string, string> = new Map(),
-    private readonly capture?: CaseScanDependencies
+    private readonly left: ReadonlyMap<string, string>,
+    private readonly capture: CaseScanDependencies
   ) {
     this.record = path.join(dir, "record.md");
   }
@@ -298,8 +297,6 @@ export class SearchRecord {
     const file = path.join(this.dir, "cases", `${kase.id}.json`);
     const { session, mutation, policy, review, trailers, checks } = details;
     const item = savedItem(file, kase, details);
-    if (!this.capture)
-      throw new Error("Case capture and credential scan dependencies are required");
     const scan = await scanStagedCase(kase, this.dir, this.capture);
     if (scan === "unavailable") {
       // A failed read is not a scan answer: the case is named, not counted.

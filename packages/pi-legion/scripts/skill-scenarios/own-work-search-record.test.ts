@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { keepingLastReads } from "./own-work-search";
 import {
   approved,
   at,
@@ -14,7 +15,7 @@ import {
   head,
   review,
 } from "./own-work-search-fixtures";
-import { applyJudgment, applyVerdict } from "./own-work-search-judge";
+import { applyJudgment, applyVerdict, type VerdictIndex } from "./own-work-search-judge";
 import { parseCaseManifest, parseRefusedCases } from "./own-work-search-manifest";
 import { kinds } from "./own-work-search-model";
 import { SearchRecord } from "./own-work-search-record";
@@ -173,6 +174,83 @@ it.each([...kinds])(
   }
 );
 
+/** The fixture's stage capture as the search keeps it (`keepingLastReads`), with each Dispatch
+ * capture, transcript read and scan it asks counted in `reads`; where `fail` holds, the first
+ * capture and the first transcript read fail. */
+function countedStage(fail: boolean) {
+  const reads = { dispatch: 0, transcript: 0, scan: 0 };
+  const stage = fixtureCapture(async () => {
+    reads.scan++;
+    return "clean";
+  });
+  const { dispatch, transcript } = stage;
+  stage.dispatch = async (...args) => {
+    if (++reads.dispatch === 1 && fail) throw new Error("Dispatch is unavailable");
+    return dispatch(...args);
+  };
+  stage.transcript = async (sessionPath) => {
+    if (++reads.transcript === 1 && fail) throw new Error("The session store is unavailable");
+    return transcript(sessionPath);
+  };
+  return { reads, capture: keepingLastReads(stage) };
+}
+
+/** A record started in a directory of its own, writing with `capture`, and four cases of the
+ * example's one act: its own-work-1 and own-work-2 cases and their `recorder` variants. */
+async function oneActRecord(capture: CaseScanDependencies) {
+  const record = new SearchRecord(fresh(), new Map(), capture);
+  await record.start("2026-01-02", at, 1, "openai/example");
+  const candidate = exampleCandidate();
+  candidate.facts.snapshot = { view: { body: "Synthetic PR body", headRefOid: head }, routes: [] };
+  const verdict: VerdictIndex = {
+    id: "Review31",
+    review: "behavior",
+    ownPass: "unknown",
+    behaviorFindings: [1],
+  };
+  const recorder = { name: "recorder", check: "unit", text: "Changed the recorder only." };
+  const save = (kind: "own-work-1" | "own-work-2", mutation?: typeof recorder) =>
+    record.save(
+      candidate,
+      {
+        kind,
+        head,
+        review: review.html_url,
+        findings: [{ path: "source.ts", text: findingText, behavior: kind === "own-work-2" }],
+      },
+      verdict,
+      mutation
+    );
+  return { record, save, recorder };
+}
+
+it("scans two cases of one act in a row with one Dispatch capture and one transcript read", async () => {
+  const { reads, capture } = countedStage(false);
+  const { record, save, recorder } = await oneActRecord(capture);
+  expect(await save("own-work-2")).toBe(true);
+  expect(await save("own-work-2", recorder)).toBe(true);
+  expect(reads).toEqual({ dispatch: 1, transcript: 1, scan: 2 });
+  expect(record.cases).toHaveLength(2);
+});
+
+it("reads a failed Dispatch capture or transcript again for the act's next case", async () => {
+  const { reads, capture } = countedStage(true);
+  const { record, save, recorder } = await oneActRecord(capture);
+  // The first case's capture fails: it is not rebuilt, and the next case captures again.
+  expect(await save("own-work-1")).toBe(false);
+  expect(reads).toEqual({ dispatch: 1, transcript: 0, scan: 0 });
+  // That capture is kept; the transcript read fails, and the next case reads it again.
+  expect(await save("own-work-2")).toBe(false);
+  expect(reads).toEqual({ dispatch: 2, transcript: 1, scan: 0 });
+  expect(await save("own-work-1", recorder)).toBe(true);
+  expect(reads).toEqual({ dispatch: 2, transcript: 2, scan: 1 });
+  // Both reads are kept for the act's next case, which is scanned again.
+  expect(await save("own-work-2", recorder)).toBe(true);
+  expect(reads).toEqual({ dispatch: 2, transcript: 2, scan: 2 });
+  expect(record.notRebuilt).toHaveLength(2);
+  expect(record.cases).toHaveLength(2);
+});
+
 /** A private key block, built at run time so that no file of the repository holds a key's shape. */
 function privateKeyBlock() {
   const body = randomBytes(768).toString("base64");
@@ -192,7 +270,7 @@ const privateNames =
 function captureHolding(comment: string, task: string): CaseScanDependencies {
   const scanner = gitleaks;
   if (scanner === null) throw new Error("gitleaks is required");
-  const capture = fixtureCapture((file) => scanForCredentials(file, scanner));
+  const capture = fixtureCapture((file) => scanForCredentials(file, scanner), task);
   const dispatch = capture.dispatch;
   capture.dispatch = async (...args) =>
     (await dispatch(...args)).map((read) =>
@@ -200,13 +278,6 @@ function captureHolding(comment: string, task: string): CaseScanDependencies {
         ? { ...read, body: JSON.stringify([{ id: "c1", body: comment }]) }
         : read
     );
-  capture.transcript = async () =>
-    JSON.stringify({
-      type: "message",
-      id: "task",
-      timestamp: at,
-      message: { role: "user", content: task },
-    });
   return capture;
 }
 

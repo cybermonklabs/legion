@@ -47,10 +47,12 @@ export const noStores = {
   env: { PGSERVICEFILE: "/example/service", PGPASSFILE: "/example/passfile" },
 };
 
-/** The stage's capture boundary without a network or session store. Tests can inspect the full
- * staged bundle by replacing `scan`, including reads absent from the case JSON. */
+/** The stage's capture boundary without a network or session store, with `task` as the
+ * transcript's task. Tests can inspect the full staged bundle by replacing `scan`, including reads
+ * absent from the case JSON. */
 export function fixtureCapture(
-  scan: CaseScanDependencies["scan"] = async () => "clean"
+  scan: CaseScanDependencies["scan"] = async () => "clean",
+  task = "Review the pull request"
 ): CaseScanDependencies {
   return {
     dispatch: async (_env, paths) =>
@@ -65,7 +67,7 @@ export function fixtureCapture(
         type: "message",
         id: "task",
         timestamp: at,
-        message: { role: "user", content: "Review the pull request" },
+        message: { role: "user", content: task },
       }),
     scan,
   };

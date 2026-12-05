@@ -1,7 +1,7 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { SearchIndex } from "./own-work-search-index";
-import { applyVerdict } from "./own-work-search-judge";
+import { applyVerdict, type VerdictIndex } from "./own-work-search-judge";
 import {
   groupRecordedCases,
   type RecordedCase,
@@ -22,9 +22,10 @@ import {
 import { type Candidate, caseFor, type Note, Replay } from "./own-work-search-replay";
 import type { Sources } from "./own-work-search-sources";
 import {
-  alternateRecorder,
+  nearMissRecorder,
   RecordedVariantCache,
   rebuildVariant,
+  recorderMutation,
 } from "./own-work-search-variants";
 import type { CaseScanDependencies } from "./rebuild";
 
@@ -49,6 +50,13 @@ export function recordedVerdict(
   return prior?.find((row) => row.verdict?.id === id)?.verdict ?? judges.get(id);
 }
 
+/** A copy of `candidate` with `verdict` applied, where there is one; `candidate` is unchanged. */
+function classifiedBy(candidate: Candidate, verdict: VerdictIndex | undefined): Candidate {
+  const classified = { ...candidate, evidence: candidate.evidence.slice() };
+  if (verdict) applyVerdict(classified, verdict, () => {});
+  return classified;
+}
+
 /** Use exactly the recorded judge's indexes; no evaluator runs even if the evidence changed. */
 export async function buildRecordedCase(
   index: SearchIndex,
@@ -57,12 +65,10 @@ export async function buildRecordedCase(
   cache: RecordedVariantCache,
   note: Note
 ): Promise<RecordedBuild | undefined> {
-  const classified = { ...candidate, evidence: candidate.evidence.slice() };
   const { verdict } = row;
-  if (verdict) {
-    if (!candidate.review || `Review${candidate.review.id}` !== verdict.id) return undefined;
-    applyVerdict(classified, verdict, () => {});
-  }
+  if (verdict && (!candidate.review || `Review${candidate.review.id}` !== verdict.id))
+    return undefined;
+  const classified = classifiedBy(candidate, verdict);
   const kind = row.mutation?.startsWith("suggestion-")
     ? verdict?.review === "behavior"
       ? "own-work-2"
@@ -86,9 +92,9 @@ export async function buildRecordedCase(
 }
 
 /** Rebuild one act's listed cases, in the record's order, each with the recorded judge's indexes,
- * and give each case built to `write`. `find` gives the act's candidate. False where the act is not
- * found or its reads fail, which is noted as `recorded-read`; a row whose case fails to build is
- * noted as `recorded-case`. Write and scanner failures stop the caller. */
+ * and give each case built to `write`. `find` gives the act's candidate, which is returned. None
+ * where the act is not found or its reads fail, which is noted as `recorded-read`; a row whose
+ * case fails to build is noted as `recorded-case`. Write and scanner failures stop the caller. */
 export async function rebuildListed<T extends RecordedRow>(
   index: SearchIndex,
   replay: Replay,
@@ -96,14 +102,14 @@ export async function rebuildListed<T extends RecordedRow>(
   find: () => Promise<Candidate | undefined>,
   note: Note,
   write: (row: T, build: RecordedBuild) => Promise<void> | void
-): Promise<boolean> {
+): Promise<Candidate | undefined> {
   let candidate: Candidate | undefined;
   try {
     candidate = await find();
-    if (!candidate || !(await replay.reconstruct(candidate.facts))) return false;
+    if (!candidate || !(await replay.reconstruct(candidate.facts))) return undefined;
   } catch (error) {
     note("recorded-read", `${rows[0]?.file}: ${String(error)}`);
-    return false;
+    return undefined;
   }
   const cache = new RecordedVariantCache(candidate);
   for (const row of rows) {
@@ -115,16 +121,15 @@ export async function rebuildListed<T extends RecordedRow>(
     }
     if (build) await write(row, build);
   }
-  return true;
+  return candidate;
 }
 
 /** A row of a chunk: a case row with its hash, or a row of `## Refused by the credential scan`. */
 type ChunkRow = RecordedCase | RefusedCase;
 
 /** The `recorder` variant of a listed act that is a near miss by the search's rule: with its
- * recorded verdict it has no `own-work-3` or `own-pass` evidence, and `alternateRecorder` accepts
- * it. None where the act already lists a `recorder` row, which is rebuilt as listed, or where its
- * review is in `## Left the record`. */
+ * recorded verdict, `nearMissRecorder` gives one. None where the act already lists a `recorder`
+ * row, which is rebuilt as listed, or where its review is in `## Left the record`. */
 function nearMissVariant(
   candidate: Candidate,
   group: readonly ChunkRow[],
@@ -133,13 +138,9 @@ function nearMissVariant(
   if (group.some(({ mutation }) => mutation === "recorder")) return undefined;
   if (candidate.review && left.has(`Review${candidate.review.id}`)) return undefined;
   const verdict = group.find((row) => row.verdict)?.verdict;
-  const classified = { ...candidate, evidence: candidate.evidence.slice() };
-  if (verdict) applyVerdict(classified, verdict, () => {});
-  if (classified.evidence.some(({ kind }) => kind === "own-work-3" || kind === "own-pass"))
-    return undefined;
-  const variant = alternateRecorder(classified);
+  const variant = nearMissRecorder(classifiedBy(candidate, verdict));
   if (!variant) return undefined;
-  const mutation = { name: "recorder", check: variant.check, text: variant.change };
+  const mutation = recorderMutation(variant);
   return {
     kase: caseFor(variant.candidate, variant.evidence, mutation),
     details: caseDetails(variant.candidate, verdict, mutation),
@@ -156,27 +157,20 @@ async function rebuildGroup(
   const first = group[0];
   if (!first) return { built: [] };
   const kases = new Map<ChunkRow, Case>();
-  const found: { candidate?: Candidate } = {};
-  const read = await rebuildListed(
+  const candidate = await rebuildListed(
     index,
     replay,
     group,
-    async () => {
-      found.candidate = await replay.forRecorded(
-        first,
-        group.find((row) => row.verdict)?.verdict?.id
-      );
-      return found.candidate;
-    },
+    () => replay.forRecorded(first, group.find((row) => row.verdict)?.verdict?.id),
     note,
     (row, { kase }) => {
       kases.set(row, kase);
     }
   );
   let variant: RecordedBuild | undefined;
-  if (read && found.candidate) {
+  if (candidate) {
     try {
-      variant = nearMissVariant(found.candidate, group, left);
+      variant = nearMissVariant(candidate, group, left);
     } catch (error) {
       note("recorded-case", `${first.file}: recorder variant: ${String(error)}`);
     }
@@ -229,7 +223,7 @@ export async function rebuildFromRecord(
   cases: readonly RecordedCase[],
   { capture, refused = [], left = new Map() }: RecordRebuildOptions
 ) {
-  const record = new SearchRecord(dir);
+  const record = new SearchRecord(dir, left, capture);
   const index = new SearchIndex(sources);
   const replay = new Replay(index, record.note);
   const report = path.join(dir, "rebuild-check.jsonl");
@@ -332,7 +326,7 @@ export function pickRecorderVariants(
     rows.flatMap(({ mutation, source }) => (mutation === "recorder" ? [source] : []))
   );
   const clean = variants
-    .filter(({ scan, line }) => scan === "clean" && line !== undefined)
+    .filter(({ scan }) => scan === "clean")
     .sort(
       (a, b) =>
         (order.get(a.source) ?? Number.MAX_SAFE_INTEGER) -

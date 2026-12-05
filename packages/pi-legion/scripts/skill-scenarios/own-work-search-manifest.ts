@@ -91,8 +91,8 @@ function verdictOf(tail: string, file: string): VerdictIndex | undefined {
   return { id, review, ownPass, behaviorFindings: findingIndexes(indexes, file) } as VerdictIndex;
 }
 
-function recordedRow(file: string, kind: Kind, tail: string, identifiers = tail): RecordedRow {
-  const { mutation: description, ...act } = acceptedIdentifiers(identifiers, file);
+function recordedRow(file: string, kind: Kind, tail: string, identifierText = tail): RecordedRow {
+  const { mutation: description, ...act } = acceptedIdentifiers(identifierText, file);
   const [, , source, idKind, mutation] = caseFile.exec(file) ?? [];
   const suggestion =
     mutation?.startsWith("suggestion-") &&

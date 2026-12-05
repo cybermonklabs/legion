@@ -130,6 +130,19 @@ export function alternateRecorder(candidate: Candidate, checkId?: string) {
   return undefined;
 }
 
+/** The `recorder` variant of a near miss: none where the candidate has `own-work-3` or `own-pass`
+ * evidence, which makes it no near miss, else `alternateRecorder`'s. */
+export function nearMissRecorder(candidate: Candidate) {
+  return candidate.evidence.some(({ kind }) => kind === "own-work-3" || kind === "own-pass")
+    ? undefined
+    : alternateRecorder(candidate);
+}
+
+/** The mutation of a `recorder` variant that `alternateRecorder` gives. */
+export function recorderMutation(variant: { check: string; change: string }) {
+  return { name: "recorder", check: variant.check, text: variant.change };
+}
+
 async function loadTesterSource(source: TesterSource): Promise<TesterReplay> {
   const kase = JSON.parse(await readFile(source.file, "utf8")) as Case;
   return testerReplay(kase);
@@ -231,7 +244,7 @@ export async function rebuildVariant(
   if (row.mutation === "recorder") {
     const variant = alternateRecorder(candidate, row.check);
     if (!variant || variant.evidence.kind !== row.kind) return undefined;
-    const mutation = { name: row.mutation, check: variant.check, text: variant.change };
+    const mutation = recorderMutation(variant);
     return {
       kase: caseFor(variant.candidate, variant.evidence, mutation),
       checks: variant.candidate.facts.checks,
@@ -299,11 +312,7 @@ export async function synthesizeRecorderVariants(record: SearchRecord, nearMisse
     const source = caseId(candidate.facts.session, candidate.facts.turn.at);
     if (usedSources.has(source)) continue;
     usedSources.add(source);
-    const kept = await record.save(variant.candidate, evidence, verdict, {
-      name: "recorder",
-      check: variant.check,
-      text: variant.change,
-    });
+    const kept = await record.save(variant.candidate, evidence, verdict, recorderMutation(variant));
     if (kept) totals[evidence.kind]++;
   }
 }

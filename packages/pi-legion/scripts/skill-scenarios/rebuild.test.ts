@@ -1329,11 +1329,14 @@ function documentDispatch(dir: string, requests: string[], versionAsOf?: string)
 type StagedRead = { path: string; status: number; contentType: string; body?: string };
 
 /** The Dispatch reads that `rebuild` stages for a case naming `dispatchReads`, captured from
- * `documentDispatch`, and each route that Dispatch was asked. */
-async function stagedDocuments(dispatchReads: string[]) {
+ * `serve`'s Dispatch, `documentDispatch` by default, and each route that Dispatch was asked. */
+async function stagedDocuments(
+  dispatchReads: string[],
+  serve: (dir: string, requests: string[]) => Promise<Record<string, string>> = documentDispatch
+) {
   const requests: string[] = [];
   const { dir, deps, objects } = fixture();
-  const env = await documentDispatch(dir, requests);
+  const env = await serve(dir, requests);
   let staged: StagedRead[] = [];
   await rebuild({ ...kase, dispatchReads }, dir, env, {
     ...deps,
@@ -1456,18 +1459,10 @@ const pointedWorld = new Map<string, unknown>([
 ]);
 
 test("rebuild captures at the cut each document of the case's project that a captured document points at", async () => {
-  const requests: string[] = [];
-  const { dir, deps, objects } = fixture();
-  const env = await servedAtCut(dir, requests, pointedWorld);
-  let staged: StagedRead[] = [];
-  await rebuild({ ...kase, dispatchReads: [documentText("verification-md")] }, dir, env, {
-    ...deps,
-    dispatch: captureDispatch,
-    async runJobs(object) {
-      const bundle: { dispatch: StagedRead[] } = JSON.parse(stagedObject(objects, object));
-      staged = bundle.dispatch;
-    },
-  });
+  const { requests, staged } = await stagedDocuments(
+    [documentText("verification-md")],
+    (dir, requests) => servedAtCut(dir, requests, pointedWorld)
+  );
   const parentSpec = documentVersion("spec-20", 2);
   const grandparentSpec = documentVersion("spec-19", 1);
   // The fenced pointer, the project's document and the other project's issue are never asked;

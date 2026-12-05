@@ -21,12 +21,15 @@ Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` e
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
 Set `SKILL_REBUILD_GITLEAKS` to the absolute path of a gitleaks v8.30.1 binary: the release that `.github/ci-tools.yaml` pins in its `no_second_source` entry, and the one `packages/daemon/go.mod` links.
 The repository contains no defaults for those inputs.
-Fetch gitleaks from its release and check the archive's SHA-256 before you unpack it:
+Fetch gitleaks from the release and check the archive's SHA-256 before you unpack it, both as `.github/scripts/release-push.sh` pins them (`leak_engine_url` and `leak_engine_sha256`), from `packages/pi-legion` as the commands below run:
 
 ```sh
+pins=../../.github/scripts/release-push.sh
+url=$(sed -n 's/^leak_engine_url=//p' "$pins")
+sha256=$(sed -n 's/^leak_engine_sha256=//p' "$pins")
 dir=$(mktemp -d)
-curl -fsSL -o "$dir/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $dir/gitleaks.tar.gz" | sha256sum -c -
+curl -fsSL -o "$dir/gitleaks.tar.gz" "$url"
+echo "$sha256  $dir/gitleaks.tar.gz" | sha256sum -c -
 tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
 export SKILL_REBUILD_GITLEAKS="$dir/gitleaks"
 ```
@@ -187,6 +190,7 @@ A case that names private issues, people or hosts but holds no credential shape 
 Each kind's `## Counts` line includes its refused count.
 The section also lists a case whose stage Dispatch capture refuses it, with that capture's reason.
 A failed capture or transcript read leaves the case under `## Listed cases not rebuilt`, not counted or runnable.
+The cases of one act, scanned one after another, share one Dispatch capture and one transcript read; a failed read is read again for the next case, and gitleaks scans each case.
 A gitleaks exit other than 0 or 3 stops the run; gitleaks's stdout, stderr and matched text are never recorded.
 `record.md` gives dates, counts and case identifiers, SHA-256 hashes and verdict indexes without quoting evidence.
 Its `## Judges` section holds every verdict the search applied or made, one line per review, acts that made no case included.

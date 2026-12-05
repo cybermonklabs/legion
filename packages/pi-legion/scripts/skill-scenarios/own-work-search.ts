@@ -29,8 +29,8 @@ import { minimum, SearchRecord } from "./own-work-search-record";
 import { type Candidate, Replay } from "./own-work-search-replay";
 import { Sources, sessionStores } from "./own-work-search-sources";
 import {
-  alternateRecorder,
   type NearMiss,
+  nearMissRecorder,
   synthesizeRecorderVariants,
   synthesizeVariants,
 } from "./own-work-search-variants";
@@ -201,12 +201,7 @@ export async function search(dir: string, date: string, options: SearchOptions) 
                 !nearMisses.some(
                   ({ candidate: { facts } }) => turnKey(facts.session, facts.turn.at) === key
                 );
-            const rebuiltCandidate =
-              admitted &&
-              !candidate.evidence.some(
-                ({ kind }) => kind === "own-work-3" || kind === "own-pass"
-              ) &&
-              !!alternateRecorder(candidate);
+            const rebuiltCandidate = admitted && !!nearMissRecorder(candidate);
             for (const { kind } of candidate.evidence) {
               const kindKey = `${key}/${kind}`;
               if (!matchedKinds.has(kindKey)) eligible[kind]++;
@@ -261,14 +256,51 @@ export async function search(dir: string, date: string, options: SearchOptions) 
   }
 }
 
+/** `read` keeping its last answer: a call whose `keys` are each `===` the last call's answers that
+ * call's promise. A read that fails is forgotten before its caller resumes, so the next call reads
+ * again. */
+function keepingLast<A extends unknown[], T>(
+  read: (...args: A) => Promise<T>,
+  keys: (...args: A) => readonly unknown[]
+): (...args: A) => Promise<T> {
+  let kept: { keys: readonly unknown[]; answer: Promise<T> } | undefined;
+  return (...args) => {
+    const asked = keys(...args);
+    const last = kept;
+    if (last?.keys.every((key, i) => key === asked[i])) return last.answer;
+    const entry = { keys: asked, answer: read(...args) };
+    kept = entry;
+    entry.answer.catch(() => {
+      if (kept === entry) kept = undefined;
+    });
+    return entry.answer;
+  };
+}
+
+/** `capture` keeping its last Dispatch capture, by its `env` and its issue, cut and paths, and its
+ * last transcript, by its session path, so the cases of one act scanned back to back make one
+ * Dispatch capture and one transcript read. A read that fails is read again for the next case,
+ * and each case is scanned. */
+export function keepingLastReads(capture: CaseScanDependencies): CaseScanDependencies {
+  return {
+    dispatch: keepingLast(capture.dispatch, (env, paths, at, issue) => [
+      env,
+      JSON.stringify([issue, at, paths]),
+    ]),
+    transcript: keepingLast(capture.transcript, (sessionPath) => [sessionPath]),
+    scan: capture.scan,
+  };
+}
+
 /** The stage's Dispatch capture, transcript read and credential scan, for every case that the
- * search, a refresh or a record rebuild scans. */
+ * search, a refresh or a record rebuild scans, keeping the last capture and transcript read
+ * (`keepingLastReads`). */
 function stageCapture(
   services: readonly string[],
   env: SessionStoreEnvironment
 ): CaseScanDependencies {
   const gitleaks = gitleaksBinary(process.env);
-  return {
+  return keepingLastReads({
     dispatch: captureDispatch,
     transcript: async (sessionPath) => {
       for (const service of services) {
@@ -278,7 +310,7 @@ function stageCapture(
       throw new Error("The session store has no case transcript");
     },
     scan: (file) => scanForCredentials(file, gitleaks),
-  };
+  });
 }
 
 if (import.meta.main) {

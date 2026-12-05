@@ -3,7 +3,12 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { approved, exampleCandidate, findingText } from "./own-work-search-fixtures";
+import {
+  approved,
+  exampleCandidate,
+  findingText,
+  fixtureCapture,
+} from "./own-work-search-fixtures";
 import {
   applyJudgment,
   Judge,
@@ -30,7 +35,7 @@ it("uses the same test of behavior in the search and scoring rubrics", async () 
 
 it("runs a tool-free judge with an empty home, reuses an identical judgment, and drops a three-attempt failure", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-judge."));
-  const record = new SearchRecord(dir);
+  const record = new SearchRecord(dir, new Map(), fixtureCapture());
   const candidate = exampleCandidate();
   let attempts = 0;
   let fail = true;

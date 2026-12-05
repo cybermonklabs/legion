@@ -562,21 +562,16 @@ test.each(["dispatch", "task"] as const)(
     const output = fresh();
     const marker = "Private bundle-only text";
     const gitleaks = await scannerScript(output, 0, marker);
-    const capture = fixtureCapture((file) => scanForCredentials(file, gitleaks));
+    const capture = fixtureCapture(
+      (file) => scanForCredentials(file, gitleaks),
+      part === "task" ? marker : undefined
+    );
     if (part === "dispatch") {
       const dispatch = capture.dispatch;
       capture.dispatch = async (...args) =>
         (await dispatch(...args)).map((read) =>
           read.path.endsWith("/comments") ? { ...read, body: marker } : read
         );
-    } else {
-      capture.transcript = async () =>
-        JSON.stringify({
-          type: "message",
-          id: "task",
-          timestamp: at,
-          message: { role: "user", content: marker },
-        });
     }
     await search(output, date, {
       previous: [],

@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { issueProject } from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { outage } from "@legion/contracts/http-status";
 import { isCut } from "@legion/envoy-client/dispatch-config";
@@ -722,8 +723,9 @@ export async function captureDispatch(
         : newestVersionRead(route, await read(`/api/v1/issues/${key}/artifacts`), segment);
     if (target !== undefined) answers.set(target, await read(target));
   }
-  // The case's project key and its dash, which begins each key of the project's issues.
-  const project = issue.slice(0, issue.lastIndexOf("-") + 1);
+  // The case's project. A pointer names its issue by a key with a project
+  // (`parseCanonicalBlockReference`), so a case key whose project is no project key follows none.
+  const project = issueProject(issue);
   const followed = new Set<string>();
   // A Set's iteration also visits the documents added to it while it runs.
   const documents = new Set(
@@ -733,7 +735,7 @@ export async function captureDispatch(
   );
   for (const document of documents) {
     for (const pointer of blockPointers(versionText(document))) {
-      if (!pointer.issue?.startsWith(project)) continue;
+      if (pointer.issue === undefined || issueProject(pointer.issue) !== project) continue;
       const named = `${pointer.issue}/${pointer.document}`;
       if (followed.has(named)) continue;
       followed.add(named);
