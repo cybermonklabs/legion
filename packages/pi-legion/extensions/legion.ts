@@ -1410,14 +1410,14 @@ export default function legionExtension(pi: PiApi): void {
         // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
         // the pane's `dispatch handoff-write` wrote the record to.
         env: process.env,
-        handoffReport: (phase, role, step) =>
+        handoffReport: (role, step) =>
           paneHandoffReport(
             sessionConfigFile("omp", process.env),
             process.env,
             process.cwd(),
             currentSessionID(),
             PI_LEGION_USER_AGENT
-          )(phase, role, step),
+          )(role, step),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
         dispatch: async () => {

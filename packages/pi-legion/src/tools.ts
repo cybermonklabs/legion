@@ -2,7 +2,6 @@ import {
   GATED_STEPS,
   LEGION_ROLES,
   type LegionRole,
-  type LegionStepRole,
   zodSchemaApi,
 } from "@legion/contracts";
 import {
@@ -11,7 +10,6 @@ import {
   type LegionGrant,
   type LegionIssue,
   LegionP0BoundNumber,
-  type LegionPhase,
   LegionPlanRegisterRequest,
   type LegionState,
 } from "@legion/contracts/legion-api";
@@ -31,7 +29,6 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "@legion/pi-shared/daemon-client";
-import type { HandoffReport, StepCopy } from "@legion/pi-shared/handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -39,6 +36,7 @@ import {
   legionToolDescription,
   mintClaimGrant,
   PHASE_OP_SENTENCES,
+  type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
   readBuild,
@@ -887,7 +885,7 @@ export function createLegionTool(deps: {
   /** Told of each `ready_for_update` that succeeded: the session has answered the daemon's
    * update message on its pod, and the turn it answered in is to be continued by no reminder. */
   readonly onUpdateAnswered: (context: SessionContext) => void;
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env?: PhaseOpRuntime["env"];
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport`): for a file-backed phase the role works or, once the issue has moved
    * on, the one it left, the newest Dispatch handoff record of that phase and the head its body
@@ -898,9 +896,9 @@ export function createLegionTool(deps: {
    * naming the remedy when the phase the role works has no record, Dispatch does not answer, or,
    * in implementing, the implementer's record names no head, the commit its workspace stands on
    * is not pushed, or its record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>;
+  readonly handoffReport: PhaseOpRuntime["handoffReport"];
   /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
-  readonly branchHead: (step: StepCopy) => Promise<string>;
+  readonly branchHead: PhaseOpRuntime["branchHead"];
   /** Resolves to the pane's Dispatch, the one its `dispatch` commands reach, or to undefined where
    * the pane has none configured. register_gate looks a document reference up there
    * (`resolveIssueDocumentId`, as a `dispatch` command's `--artifact` is) and, for a registration

@@ -7,7 +7,6 @@ import {
   LEGION_PLAN_REASON_MAX,
   LegionInstant,
   type LegionIssue,
-  type LegionPhase,
   legionPlanRatingLoneField,
   legionPlanRatingScale,
   legionPlanReasonRules,
@@ -504,16 +503,20 @@ export interface PhaseOpRuntime {
   readonly claim: ClaimCapability;
   /** The build this process loaded, which `read_build` answers with (`pluginBuildOf`). */
   readonly build: PluginBuild;
+  /** The pane's environment, whose `LEGION_ISSUE` and `LEGION_WORKSPACE` `stepCopy` finds the
+   * claim's step with; without it, `stepCopy` reads the claim's issue alone and knows no working
+   * copy. */
   readonly env?: NodeJS.ProcessEnv;
-  /** What a completion by `role` reports beside its summary while the issue stands at `phase`
-   * (`findHandoffReport` with the pane's environment and Dispatch): the newest record this session
-   * wrote of the phase the role works or, once the issue has moved on, of the phase it left, or
+  /** What a completion by `role` reports beside its summary for the claim's step `step`
+   * (`stepCopy`), at the step's phase (`findHandoffReport` with the pane's environment and
+   * Dispatch): the newest record this session wrote of the phase the role works or, once the issue
+   * has moved on, of the phase it left, or
    * `@-` alone where this session wrote none of that left phase or the implementer's left record
    * names no head. Throws naming the remedy when this session wrote no handoff record of the phase
    * the role works, Dispatch does not answer, or, while the issue stands in implementing, the
    * implementer's record names no head, the commit its workspace stands on is not pushed, or its
    * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>;
+  readonly handoffReport: (role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>;
   /** The head of the step's branch at origin the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
    * throw leaves the head out of the signal, which is still sent, and the throw's message goes
@@ -1007,7 +1010,7 @@ async function completeHandoff(
   }
   // Find the report of the delivered step before minting a grant.
   const step = claimStep(runtime, record);
-  const report = await runtime.handoffReport(step.phase, claim.role, step);
+  const report = await runtime.handoffReport(claim.role, step);
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),
     summary: args.summary,

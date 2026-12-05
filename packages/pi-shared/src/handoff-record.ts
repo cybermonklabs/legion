@@ -198,8 +198,8 @@ export function paneLatestOwnHandoff(
   };
 }
 
-/** What a completion by `role` reports in the pane while the issue stands at `phase`
- * (`findHandoffReport` with the pane's environment `env` and its Dispatch,
+/** What a completion by `role` reports in the pane for the claim's step `step` (`stepCopy`), at
+ * the step's phase (`findHandoffReport` with the pane's environment `env` and its Dispatch,
  * `paneLatestOwnHandoff(file, env, cwd, session, userAgent)`), as each harness's `legion` tool asks
  * it. */
 export function paneHandoffReport(
@@ -208,11 +208,11 @@ export function paneHandoffReport(
   cwd: string,
   session: string,
   userAgent: string
-): (phase: LegionPhase, role: LegionStepRole, step?: StepCopy) => Promise<HandoffReport> {
-  return (phase, role, step) =>
+): (role: LegionStepRole, step: StepCopy) => Promise<HandoffReport> {
+  return (role, step) =>
     findHandoffReport({
-      phase,
-      ...(step === undefined ? {} : { step }),
+      phase: step.phase,
+      step,
       role,
       env,
       latestHandoff: paneLatestOwnHandoff(file, env, cwd, session, userAgent),
@@ -244,6 +244,9 @@ function issueBranch(env: NodeJS.ProcessEnv, purpose: string): { issue: string; 
   return { issue, bookmark: `legion/${issue}` };
 }
 
+/** The step a session's claim works, as `stepCopy` finds it: the working copy its jj runs in
+ * (`""` where the pane names none, which leaves it to `LEGION_WORKSPACE`), the branch it pushes,
+ * and the phase it stands at. */
 export interface StepCopy {
   readonly workspace: string;
   readonly bookmark: string;
@@ -270,22 +273,26 @@ export function stepCopy(
       )
     : undefined;
   if (task === undefined) return { workspace, bookmark: own.bookmark, phase: record.phase };
-  if (workspace === "") throw new Error(`LEGION_WORKSPACE is not set, so ${FOR_STEP}`);
+  const dir = requiredVariable(env, "LEGION_WORKSPACE", FOR_STEP);
   const phase = task.state === "held" ? "held" : LEGION_PHASES.find((value) => value === task.phase);
   if (phase === undefined) {
     throw new Error(`the daemon serves a step at phase ${JSON.stringify(task.phase ?? "")}, which this plugin does not know`);
   }
   const bookmark = task.branch ?? own.bookmark;
-  return { workspace: taskDir(workspace, own.bookmark, bookmark), bookmark, phase };
+  return { workspace: taskDir(dir, own, bookmark), bookmark, phase };
 }
 
 /** The inverse of workspace.Location, followed by the daemon's task branch naming rule. */
-function taskDir(workspace: string, own: string, bookmark: string): string {
+function taskDir(
+  workspace: string,
+  own: { readonly issue: string; readonly bookmark: string },
+  bookmark: string
+): string {
   const repositoryDir = path.dirname(workspace);
   const ownerDir = path.dirname(repositoryDir);
   const owner = path.basename(ownerDir);
   const repository = path.basename(repositoryDir);
-  const name = own.slice("legion/".length).toLowerCase();
+  const name = own.issue.toLowerCase();
   const stateDir = path.dirname(path.dirname(ownerDir));
   if (
     !/^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(owner) ||
@@ -297,12 +304,12 @@ function taskDir(workspace: string, own: string, bookmark: string): string {
   ) {
     throw new Error(`LEGION_WORKSPACE ${JSON.stringify(workspace)} is not the issue's working copy`);
   }
-  if (bookmark === own) return workspace;
-  const prefix = `${own}.`;
+  if (bookmark === own.bookmark) return workspace;
+  const prefix = `${own.bookmark}.`;
   const part = bookmark.slice(prefix.length);
   const match = /^([a-z0-9][a-z0-9-]{0,39})(?:\.([2-9]|[1-9][0-9]+))?$/.exec(part);
   if (!bookmark.startsWith(prefix) || match === null || ["lock", "removing", "join"].includes(match[1] ?? "")) {
-    throw new Error(`the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own}`);
+    throw new Error(`the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`);
   }
   return `${workspace}.${part}`;
 }

@@ -128,8 +128,8 @@ function runtime(
     }),
     claim,
     build: BUILD,
-    handoffReport: async (phase, role) => {
-      lookups.push(`${phase} ${role}`);
+    handoffReport: async (role, step) => {
+      lookups.push(`${step.phase} ${role}`);
       return report;
     },
     branchHead: async () => {
@@ -1035,8 +1035,8 @@ function closedRuntime(
     }),
     claim,
     build: BUILD,
-    handoffReport: async (phase, role) => {
-      throw new Error(`no handoff report expected for the ${role} at ${phase}`);
+    handoffReport: async (role, step) => {
+      throw new Error(`no handoff report expected for the ${role} at ${step.phase}`);
     },
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");

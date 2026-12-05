@@ -24,6 +24,7 @@ import {
   findHandoffReport,
   type JjRunner,
   type LatestOwnHandoff,
+  type StepCopy,
 } from "@legion/pi-shared/handoff-record";
 import { phaseOpParameters } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
@@ -76,8 +77,8 @@ const noControllerGrant = async (sessionId: string): Promise<never> => {
 };
 
 /** The handoff report of a tool that must never complete a phase. */
-const noHandoffReport = async (phase: LegionPhase, role: LegionStepRole): Promise<never> => {
-  throw new Error(`no handoff report expected for the ${role} at ${phase}`);
+const noHandoffReport = async (role: LegionStepRole, step: StepCopy): Promise<never> => {
+  throw new Error(`no handoff report expected for the ${role} at ${step.phase}`);
 };
 
 /** The branch-head lookup of a tool that must never read a branch head. */
@@ -2040,8 +2041,8 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
   const reports: unknown[] = [];
   const tool = createLegionTool({
     pi, daemon, env, controllerGrant: noControllerGrant, onUpdateAnswered: () => undefined,
-    handoffReport: async (phase, role, step) => {
-      reports.push({ phase, role, step });
+    handoffReport: async (role, step) => {
+      reports.push({ role, step });
       return { commit: TIP };
     },
     branchHead: noBranchHead, dispatch: noDispatch, session: () => claimSession("reviewer"),
@@ -2049,7 +2050,7 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
   const result = await tool.execute("", { op: "handoff_complete", summary: "Reviewed." }, undefined, undefined, context());
   expect(result).not.toHaveProperty("isError", true);
   expect(reports).toEqual([{
-    phase: "reviewing", role: "reviewer",
+    role: "reviewer",
     step: { phase: "reviewing", workspace, bookmark: branch },
   }]);
   expect(calls.at(-1)).toMatchObject(["handoffComplete", { commit: TIP }]);
@@ -2120,8 +2121,8 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (phase, role) =>
-        findHandoffReport({ phase, role, env: paneEnv, jj, latestHandoff }),
+      handoffReport: (role, step) =>
+        findHandoffReport({ phase: step.phase, role, env: paneEnv, jj, latestHandoff }),
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
@@ -2286,9 +2287,9 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (issuePhase, claimRole) =>
+      handoffReport: (claimRole, step) =>
         findHandoffReport({
-          phase: issuePhase,
+          phase: step.phase,
           role: claimRole,
           env: paneEnv,
           jj: async (args) => {
@@ -2338,9 +2339,9 @@ test("the retro's handoff_complete posts its rating of the plan as planRating an
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
+    handoffReport: (role, step) =>
       findHandoffReport({
-        phase,
+        phase: step.phase,
         role,
         env: paneEnv,
         jj: paneJj(),
@@ -2394,9 +2395,9 @@ test("a completion once the issue moved on posts the role's own newest record of
       daemon,
       controllerGrant: noControllerGrant,
       onUpdateAnswered: () => undefined,
-      handoffReport: (issuePhase, claimRole) =>
+      handoffReport: (claimRole, step) =>
         findHandoffReport({
-          phase: issuePhase,
+          phase: step.phase,
           role: claimRole,
           env: paneEnv,
           jj: paneJj(),
@@ -2445,9 +2446,9 @@ test("an implementer whose issue is in testing posts its implement record, thoug
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
+    handoffReport: (role, step) =>
       findHandoffReport({
-        phase,
+        phase: step.phase,
         role,
         env: paneEnv,
         jj: (args, cwd) => {
@@ -2497,9 +2498,9 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
+    handoffReport: (role, step) =>
       findHandoffReport({
-        phase,
+        phase: step.phase,
         role,
         env: paneEnv,
         jj: paneJj(),
@@ -2827,9 +2828,9 @@ test("a refused completion surfaces the daemon's code", async () => {
     daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
-    handoffReport: (phase, role) =>
+    handoffReport: (role, step) =>
       findHandoffReport({
-        phase,
+        phase: step.phase,
         role,
         env: paneEnv,
         jj: paneJj(TIP),

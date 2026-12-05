@@ -1,13 +1,11 @@
-import type { LegionStepRole } from "@legion/contracts"
-import type { LegionPhase } from "@legion/contracts/legion-api"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import type { HandoffReport, StepCopy } from "@legion/pi-shared/handoff-record"
 import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
+  type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
 } from "@legion/pi-shared/legion-phase-ops"
@@ -43,7 +41,7 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
-  readonly env?: NodeJS.ProcessEnv
+  readonly env?: PhaseOpRuntime["env"]
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
@@ -51,9 +49,9 @@ export interface LegionToolRuntime {
    * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
    * implementer's record names no head, the commit its workspace stands on is not pushed, or its
    * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>
+  readonly handoffReport: PhaseOpRuntime["handoffReport"]
   /** The head of the step's branch at origin, or `""` if the branch is not on the remote. */
-  readonly branchHead: (step: StepCopy) => Promise<string>
+  readonly branchHead: PhaseOpRuntime["branchHead"]
 }
 
 /** Runs one call of the `legion` tool and answers its JSON result; a refusal throws its reason.
