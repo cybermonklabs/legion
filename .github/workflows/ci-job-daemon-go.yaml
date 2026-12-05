@@ -174,7 +174,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 7 # 380 s + 1.5 × 16 s
+        timeout-minutes: 14 # 760 s + 1.5 × 16 s
 
       # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -199,7 +199,7 @@ jobs:
       # working-copy filters are among what they plant), and the daemon resolves jj at boot and
       # refuses to start without it.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 12 # 570 s + 1.5 × 67 s
+        timeout-minutes: 24 # 1330 s + 1.5 × 67 s
 
       # internal/podsafety's baseline test and the pod agent's argv test run the Oh My Pi the worker
       # image ships, and refuse on GitHub Actions without one. The pin is read from
@@ -477,7 +477,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 8 # 380 s + 1.5 × 64 s
+        timeout-minutes: 15 # 760 s + 1.5 × 64 s
 
       # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -549,7 +549,7 @@ jobs:
       # internal/launcher's workspace-bundle and git-lock tests drive the real jj and its
       # working-copy filters (testbin.RequireJJFilters).
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 12 # 570 s + 1.5 × 67 s
+        timeout-minutes: 24 # 1330 s + 1.5 × 67 s
 
       # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi
       # (testbin.OMP), and refuses on GitHub Actions without one.

@@ -1209,6 +1209,22 @@ drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- \
 check "HTTP 200 with NOT_FOUND is permanent, without a wait" \
   "$(is "$status|$(calls /graphql)|$(slept)" '1|1|')"
 
+echo "case: GraphQL permission types are permanent but rate and unknown types keep their ladders"
+for error_type in FORBIDDEN INSUFFICIENT_SCOPES RATE_LIMITED INTERNAL UNKNOWN; do
+  github never
+  freeze_clock
+  printf '{"data":{"repository":null},"errors":[{"type":"%s","message":"refused"}]}\n' \
+    "$error_type" > "$work/state/body"
+  case $error_type in
+    FORBIDDEN | INSUFFICIENT_SCOPES) want=1 ;;
+    RATE_LIMITED) want=3 ;;
+    *) want=6 ;;
+  esac
+  drive_on_clock JOB_TIMEOUT_MINUTES=5 -- \
+    'gh_read gh api graphql -f query='\''query { repository(owner: "o", name: "r") { id } }'\'''
+  check "$error_type makes $want request(s)" "$(is "$status|$(calls /graphql)" "1|$want")"
+done
+
 echo "case: a paginated read inside bash -c and timeout takes the read ladder"
 # The helper's gh classes the gh the wrapper runs; the command's own words name no gh.
 github never

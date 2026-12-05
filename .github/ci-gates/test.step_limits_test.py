@@ -9,9 +9,9 @@ GATE = harness("step_limits_test", "Test the step limits inventory and reading",
                            "install-gotestsum, install-elan, install-model-tools and install-tmux through theirs"),
     (".github/e2e-scripts.json", "list reads e2e.yaml's legs from it, and the case of e2e.yaml's Install tmux reads the "
                                  "legs that install tmux from it"),
-    (".github/ci-tools.yaml", "the ci_tools_fetch case holds the bounds of the install steps to its rows' max_time, and "
-                              "step-limits.py counts its ghcr-mirror rows for mirror-ci-tools.sh's bound"),
-    (f"{SCRIPTS}/ci-tools-proof.sh", "a real-tree case finds the stage step of ci-job-tool-fallback.yaml in through it"),
+    (".github/ci-tools.yaml", "the fetch bounds use each row's second_source and max_time, including every ghcr-mirror "
+                              "row mirror-ci-tools.sh may fill"),
+    (f"{SCRIPTS}/ci-tools-proof.sh", "the stage bound reads STAGED_ROWS and the real-tree case finds its stage step"),
     (f"{SCRIPTS}/check-ci-images.sh", "a real-tree case finds ci-job-ci-images.yaml's package check in through the "
                                       "program it hands python3"),
     (f"{SCRIPTS}/release-push.sh", "a real-tree case finds release.yaml's step in through it"),

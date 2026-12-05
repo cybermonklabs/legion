@@ -43,9 +43,7 @@ jobs:
       # scripts/adopt-api-layout.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 9 # 525 s + 1.5 × 10 s
-        env:
-          CI_TOOLS_RETRY_WINDOW: 105 # 3 ladders × (105 + 10 + 60 s) = 525 s, so with its run it fits the job's 10 min less 1
+        timeout-minutes: 4 # 190 s (one fetch) + 1.5 × 10 s
       - name: Test contracts
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/contracts

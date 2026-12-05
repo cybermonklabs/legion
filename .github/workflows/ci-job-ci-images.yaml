@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/install-crane
-        timeout-minutes: 8 # 380 s + 1.5 × 64 s
+        timeout-minutes: 15 # 760 s + 1.5 × 64 s
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:

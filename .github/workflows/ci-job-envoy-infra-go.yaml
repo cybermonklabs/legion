@@ -79,7 +79,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 7 # 380 s + 1.5 × 10 s
+        timeout-minutes: 13 # 760 s + 1.5 × 10 s
       # go-envoy-infra, under the key .github/workflows/ci-caches.yaml's envoy-infra job fills: the
       # runner's architecture, the Go version and the hash of the files that choose the module
       # versions, so a run whose module files main has already filled restores an entry built from
@@ -147,7 +147,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 7 # 380 s + 1.5 × 12 s
+        timeout-minutes: 13 # 760 s + 1.5 × 12 s
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets and this job's race unit step.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

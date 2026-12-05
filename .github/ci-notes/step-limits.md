@@ -28,6 +28,32 @@ A run of a pull request is read at the commit its `referenced_workflows` name, t
 
 The reading's output, each step's row with its samples, its longest successful run and its rule, is `step-limits-reading.md` on INFRA-7846 (dispatch://INFRA-7846/artifact/step-limits-reading-md).
 
+The complete TSV that run of `limits` wrote is `step-limits-before.tsv.gz` on INFRA-7846 (dispatch://INFRA-7846/artifact/step-limits-before-tsv-gz), and the TSV `rebound` made of it under the current bounds is `step-limits-rebounded.tsv.gz` (dispatch://INFRA-7846/artifact/step-limits-rebounded-tsv-gz).
+To apply changed bounds without reading the API again, download `step-limits-before.tsv.gz` into `$TMPDIR`, decompress it, and rebound and check it:
+
+```sh
+gunzip "$TMPDIR/step-limits-before.tsv.gz"
+python3 .github/scripts/step-limits.py rebound --limits "$TMPDIR/step-limits-before.tsv" > "$TMPDIR/step-limits-rebounded.tsv"
+python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-rebounded.tsv"
+```
+
+`rebound` keeps the reading's samples, longest run, fallback inputs, job limit and frozen-install B, and calls the same limit functions as `limits`.
+It recomputes the smaller bounds a step takes to fit below its job's limit less 1 (`.github/scripts/step-limits.py#bounded_limit`), the bounds-only limits of D14, the one-fetch limits of D15, and the one limit of each mapping a YAML anchor shares (`.github/scripts/step-limits.py#share_limits`).
+It refuses a row with no successful run whose fallback names no other work, rather than size its limit by a guess.
+An unchanged bound produces the same TSV.
+
+### The mirror-chain correction
+
+A `ghcr-mirror` second source takes three independent ladders: the token, the blob request and its redirected store request (`.github/scripts/ci-tools.sh#ci_tools__fetch_ghcr`).
+An `npm` or `pypi` source takes one.
+Each ladder uses its row's own `.github/ci-tools.yaml#max_time`.
+The tester measured 508.6 s for a primary plus mirror chain, above the former two-ladder bound of 380 s (dispatch://INFRA-7846/comment/8d4569c8-3323-4e16-bbac-c9da99872004).
+The corrected four-ladder bound is 760 s at the current 60-s `max_time`.
+`install-jj` has seven ladders, 1,330 s; `install-model-tools` has eight, 1,520 s, or sixteen with Java, 3,040 s.
+The stage command has 33 ladders over its 11 rows, 6,270 s instead of 3,610 s.
+The mirror-fill command still has its token plus one primary fetch per mirrored row, 21 ladders and 3,990 s; the package-blob check still has its one token ladder, 190 s.
+The stage and mirror-fill limits remain 5 minutes under D15.
+
 ### The count of steps by rule
 
 Of the 730 steps, 460 take 1.5 times their longest successful run, 45 run their bounded command alone (43 of them `install-frozen-bun.sh`), and 192 bound their own attempts beside other work.
@@ -35,14 +61,15 @@ Two take the 30-day reading of `.github/workflows/ci-caches.yaml`, whose 7 days 
 Two are second paths that run only after a cut, and take the step-kind rule.
 Twenty-eight are installs whose log showed a failure in each run the API called a success, and take their bounds alone.
 One is new in this change, and takes its bounds alone.
+These rule counts are unchanged by the mirror-chain correction: 75 limits change, but no reading input or job limit changes.
 
 ### The named steps
 
 Second paths that run only after their first step's limit cut it, so have no successful run by design, 2 minutes each from `actions/checkout`'s step-kind 1.5 × 58 s: step 4 of the `dispatch-two-builds` and `dispatch-two-builds-same` jobs of `.github/workflows/ci-job-dispatch-two-builds.yaml`.
 
-Steps of `.github/workflows/ci-caches.yaml` with no successful run in 7 days, from the 30-day reading: `dispatch-builds` step 10, 200 s + 1.5 × 77 s, 6 minutes; `elan` step 3, 380 s + 1.5 × 2 s, 7 minutes.
+Steps of `.github/workflows/ci-caches.yaml` with no successful run in 7 days, from the 30-day reading: `dispatch-builds` step 10, 200 s + 1.5 × 77 s, 6 minutes; `elan` step 3, 760 s + 1.5 × 2 s, 13 minutes.
 
-The 28 installs of `.github/workflows/ci-job-tool-fallback.yaml` that run under a planted fault, whose logs show a failure even where they recover, take their ladders alone, with no 30-day read (D14, dispatch://INFRA-7846/comment/62b73c10-7bac-4397-b01e-dcc2563b2026): `setup-bun` 190 s, 4 minutes (3 steps); `install-jj` 570 s, 10 minutes (2); every other install 380 s, 7 minutes (23).
+The 28 installs of `.github/workflows/ci-job-tool-fallback.yaml` that run under a planted fault, whose logs show a failure even where they recover, take their ladders alone, with no 30-day read (D14, dispatch://INFRA-7846/comment/62b73c10-7bac-4397-b01e-dcc2563b2026): `setup-bun` 190 s, 4 minutes (3 steps); `install-jj` 1,260 s under its 110-s window, 21 minutes (2); primary plus ghcr-mirror installs 760 s, 13 minutes (14); other two-source installs 380 s, 7 minutes (9).
 The install of `tmux` in the `proof` job of `.github/workflows/e2e.yaml` is new in this change: its bounds, 420 s, 7 minutes.
 
 Steps whose command bounds their run by a time of its own, longer than the 1.5 rule gave them, which take that bound:
@@ -64,11 +91,26 @@ Steps whose 1.5 × longest is above their job's limit less 1, clamped to it, the
 
 Steps whose bounds keep no second attempt below their job's limit less 1, which take one fetch's bound (D15):
 
-- `.github/workflows/browser-image.yaml#build` step 2, install-crane: two ladders, 380 s, in a 3-minute job; 190 s + 1.5 × 2 s, 2 minutes, the cap.
-- `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` step 5, which stages the bytes of every row: 19 ladders and 11 rows, 3,610 s, in a 22-minute job; 190 s + 1.5 × 73 s, 5 minutes.
+- `.github/workflows/browser-image.yaml#build` step 2, install-crane: four ladders, 760 s, in a 3-minute job; 190 s + 1.5 × 2 s, 2 minutes, the cap, unchanged.
+- `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` step 5, which stages the bytes of every row: 33 ladders and 11 rows, 6,270 s, in a 22-minute job; 190 s + 1.5 × 73 s, 5 minutes, unchanged.
 - `.github/workflows/ci-job-ci-images.yaml#ci-images` step 6, which fills the package's copy of every ghcr-mirror row: 21 ladders, 3,990 s, in a 25-minute job; 190 s + 1.5 × 71 s, 5 minutes.
+- The `install-jj` steps of `.github/workflows/ci-job-contracts.yaml#contracts` step 5, `.github/workflows/ci-job-pi-shared.yaml#pi-shared` step 5, and `.github/workflows/ci-job-text-checks.yaml#text-checks` step 7: seven ladders, 1,330 s, whose 840-s minimum leaves no room for a second attempt plus other work under jobs of 10, 11 and 15 minutes; 190 s + 1.5 times their longest runs of 10, 23 and 7 s, 4 minutes each (D16 authorizes these three sites, dispatch://INFRA-7846/comment/146e276d-7352-4ab7-886c-5cc363b334e2).
 
-Steps that take smaller bounds that fit: steps 4 and 8 of `.github/workflows/browser-image.yaml#build`, whose registry reads each cut an attempt at 20 s and start none past 60 s (step 4, one read) or 40 s (step 8, two reads), so each read makes at least 3 attempts of a quick refusal and the step fits 2 minutes; and the `install-jj` steps of `.github/workflows/ci-job-contracts.yaml` (a window of 105 s for new attempts, 525 s) and `.github/workflows/ci-job-pi-shared.yaml` (115 s, 555 s), each set by `CI_TOOLS_RETRY_WINDOW`, whose three ladders under the whole 120-s window would not fit beside their runs.
+Steps 4 and 8 of `.github/workflows/browser-image.yaml#build` keep their registry reads' existing smaller bounds: 20 s per attempt and no new attempt past 60 s (step 4, one read) or 40 s (step 8, two reads), fitting 2 minutes.
+Ten steps now set `CI_TOOLS_RETRY_WINDOW` to fit their corrected ladders below the unchanged job limit less 1:
+
+| Workflow and job | Step | Window, s | Corrected full bound → fitted bound, s |
+| --- | --- | --- | --- |
+| `.github/workflows/ci-job-envoy-go-build.yaml#envoy-go-build` | 9, gotestsum | 116 | 760 → 744 |
+| `.github/workflows/ci-job-text-checks.yaml#text-checks` | 3, gotestsum | 115 | 760 → 740 |
+| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 10, jj-primary | 109 | 1330 → 1253 |
+| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 23, base-jj | 110 | 1330 → 1260 |
+| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 39, head jj | 67 | 1330 → 959 |
+| `.github/workflows/ci-job-tool-fallback.yaml#tool-fallback` | 62, jj-second-source | 110 | 1330 → 1260 |
+| `.github/workflows/e2e.yaml#proof` | 6, jj | 91 | 1330 → 1127 |
+| `.github/workflows/release-envoy-listener.yaml#release_build` | 3, changie | 64 | 760 → 536 |
+| `.github/workflows/release.yaml#pi_envoy_build` | 3, changie | 64 | 760 → 536 |
+| `.github/workflows/release.yaml#pi_legion_build` | 3, changie | 63 | 760 → 532 |
 
 Steps that one YAML anchor shares between two jobs of `.github/workflows/release-envoy-listener.yaml` carry one limit, the larger of the two jobs' (8 such mappings).
 
@@ -87,3 +129,90 @@ Each of the 43 fits below its job's limit less 1 minute, so none takes a smaller
 The least room is in the `merge` job of `.github/workflows/dispatch-browser.yaml`: a 4-minute install in a 5-minute job.
 In `.github/workflows/ci.yaml`, the `changes` job's "Install dependencies" runs `install-frozen-bun.sh 90`, so its limit is 4 minutes.
 Its limit was 3 minutes, 180 s, which cut its second attempt before that attempt's 95 s could end.
+
+### Each limit changed by the mirror-chain correction
+
+Every filename below is under `.github/workflows/`.
+Step numbers are the workflow's own steps, not the runner's additional setup and post steps.
+The bounds column compares the old model with the corrected bound under the step's configured window.
+For D15, it also gives the one-fetch allowance used to size the limit; the step deadline still caps the complete chain.
+The reading's longest run and each line's arithmetic remain in the TSV and on the workflow's limit line.
+
+| Workflow | Job, step and install | Minutes, old → new | Bounds in seconds, old → current |
+| --- | --- | --- | --- |
+| `ci-caches.yaml` | elan, 3, elan | 7 → 13 | 380 → 760 |
+| `ci-job-airlock-lean.yaml` | airlock-lean, 3, gotestsum | 8 → 15 | 380 → 760 |
+| `ci-job-airlock-lean.yaml` | airlock-lean, 5, elan | 7 → 13 | 380 → 760 |
+| `ci-job-broker-multiprocess.yaml` | broker-multiprocess, 3, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-ci-images.yaml` | ci-images, 2, crane | 8 → 15 | 380 → 760 |
+| `ci-job-contracts.yaml` | contracts, 5, jj | 9 → 4 | 525 → 1330; D15 190 |
+| `ci-job-daemon-go.yaml` | daemon-go-legs, 3, gotestsum | 7 → 14 | 380 → 760 |
+| `ci-job-daemon-go.yaml` | daemon-go-legs, 6, jj | 12 → 24 | 570 → 1330 |
+| `ci-job-daemon-go.yaml` | daemon-go-race-legs, 3, gotestsum | 8 → 15 | 380 → 760 |
+| `ci-job-daemon-go.yaml` | daemon-go-race-legs, 9, jj | 12 → 24 | 570 → 1330 |
+| `ci-job-dispatch-memory.yaml` | dispatch-memory, 3, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-dispatch-multiprocess.yaml` | dispatch-multiprocess, 3, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-dispatch-two-builds.yaml` | dispatch-two-builds, 7, gotestsum | 7 → 14 | 380 → 760 |
+| `ci-job-dispatch-two-builds.yaml` | dispatch-two-builds-same, 7, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-envoy-go-build.yaml` | envoy-go-build, 9, gotestsum | 8 → 14 | 380 → 744 |
+| `ci-job-envoy-go-checks.yaml` | envoy-go-checks, 7, helm | 9 → 15 | 380 → 760 |
+| `ci-job-envoy-go-claim-model.yaml` | envoy-go-claim-model, 3, gotestsum | 7 → 14 | 380 → 760 |
+| `ci-job-envoy-go-race.yaml` | envoy-go-race-legs, 3, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-envoy-go.yaml` | envoy-go-legs, 10, Quint | 14 → 26 | 760 → 1520 |
+| `ci-job-envoy-go.yaml` | envoy-go-alone, 3, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-envoy-go.yaml` | envoy-go-race-impossible, 3, gotestsum | 8 → 15 | 380 → 760 |
+| `ci-job-envoy-go.yaml` | envoy-go-skips, 3, gotestsum | 8 → 15 | 380 → 760 |
+| `ci-job-envoy-go.yaml` | envoy-go-skips, 16, jj | 14 → 26 | 570 → 1330 |
+| `ci-job-envoy-go.yaml` | envoy-go-natslive, 3, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-envoy-infra-go.yaml` | envoy-infra-go, 3, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-envoy-infra-go.yaml` | envoy-infra-build, 3, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-envoy-smoke.yaml` | envoy-smoke, 3, gotestsum | 7 → 14 | 380 → 760 |
+| `ci-job-listener-server-change.yaml` | listener-server-change, 3, gotestsum | 8 → 14 | 380 → 760 |
+| `ci-job-pi-legion.yaml` | pi-legion, 3, jj | 10 → 23 | 570 → 1330 |
+| `ci-job-pi-shared.yaml` | pi-shared, 5, jj | 10 → 4 | 555 → 1330; D15 190 |
+| `ci-job-plugin-pack.yaml` | plugin-pack, 5, gotestsum | 7 → 14 | 380 → 760 |
+| `ci-job-plugin-pack.yaml` | step-models-chain, 6, jj | 11 → 24 | 570 → 1330 |
+| `ci-job-test.yaml` | test, 4, changie | 7 → 14 | 380 → 760 |
+| `ci-job-test.yaml` | tooling-checks, 6, changie | 7 → 13 | 380 → 760 |
+| `ci-job-text-checks.yaml` | text-checks, 3, gotestsum | 8 → 14 | 380 → 740 |
+| `ci-job-text-checks.yaml` | text-checks, 7, jj | 10 → 4 | 570 → 1330; D15 190 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 5, crane | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 6, changie | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 7, gotestsum | 8 → 15 | 380 → 760 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 8, jj | 10 → 23 | 570 → 1330 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 9, elan | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 18, crane | 7 → 14 | 380 → 760 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 21, changie | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 24, gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 28, jj | 15 → 28 | 570 → 1330 |
+| `ci-job-tool-fallback-arm.yaml` | tool-fallback-arm, 32, elan | 8 → 15 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 10, jj-primary | 10 → 21 | 570 → 1253 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 17, base-crane | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 19, base-changie | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 21, nowhere-gotestsum | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 23, base-jj | 10 → 21 | 570 → 1260 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 28, base-elan | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 36, head crane | 10 → 16 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 37, head changie | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 38, head gotestsum | 8 → 14 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 39, head jj | 15 → 21 | 570 → 959 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 42, head elan | 7 → 14 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 46, head helm | 8 → 14 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 49, crane-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 52, crane-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 55, changie-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 58, changie-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 62, jj-second-source | 10 → 21 | 570 → 1260 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 74, elan-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 78, elan-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 99, helm-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 102, helm-second-source | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 105, gotestsum-primary | 7 → 13 | 380 → 760 |
+| `ci-job-tool-fallback.yaml` | tool-fallback, 108, gotestsum-second-source | 7 → 13 | 380 → 760 |
+| `e2e.yaml` | proof, 6, jj | 10 → 19 | 570 → 1127 |
+| `release-envoy-listener.yaml` | release_build, 3, changie | 7 → 9 | 380 → 536 |
+| `release.yaml` | legion_build, 10, changie | 7 → 13 | 380 → 760 |
+| `release.yaml` | pi_envoy_build, 3, changie | 7 → 9 | 380 → 536 |
+| `release.yaml` | pi_legion_build, 3, changie | 7 → 9 | 380 → 532 |
+| `release.yaml` | claude_envoy_build, 3, changie | 7 → 13 | 380 → 760 |
+

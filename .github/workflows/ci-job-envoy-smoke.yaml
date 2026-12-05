@@ -59,7 +59,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 7 # 380 s + 1.5 × 15 s
+        timeout-minutes: 14 # 760 s + 1.5 × 15 s
       # go-envoy-smoke holds what this job's three go commands compile: the smoke test in
       # packages/envoy's own workspace, and envoy-infra's host live tests and plugin in the infra
       # module's go.work, whose dependencies (the Pulumi SDKs among them) took 182 s of the live

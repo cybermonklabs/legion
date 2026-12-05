@@ -610,7 +610,9 @@ jobs:
           .github/scripts/release-push.sh version legion-envoy-v $LEGION_ENVOY_VERSION_ARGS >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 7 # 380 s + 1.5 × 1 s
+        timeout-minutes: 9 # 536 s + 1.5 × 1 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 64 # 4 ladders × (64 + 10 + 60 s) = 536 s, so with its run it fits the job's 10 min less 1
       # This release's own changelog entries, for the GitHub release's body.
       # why: .github/ci-notes/release-envoy-listener.md#which-changelog-entries-the-release-renders
       - name: Render this release's changelog entries

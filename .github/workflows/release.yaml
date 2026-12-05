@@ -239,7 +239,7 @@ jobs:
 
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 7 # 380 s + 1.5 × 2 s
+        timeout-minutes: 13 # 760 s + 1.5 × 2 s
 
       # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
@@ -322,7 +322,9 @@ jobs:
 
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 7 # 380 s + 1.5 × 2 s
+        timeout-minutes: 9 # 536 s + 1.5 × 2 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 64 # 4 ladders × (64 + 10 + 60 s) = 536 s, so with its run it fits the job's 10 min less 1
 
       # why: .github/ci-notes/release.md#what-the-envoy-plugins-changelog-step-renders
       - name: Render this release's changelog entries
@@ -456,7 +458,9 @@ jobs:
 
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 7 # 380 s + 1.5 × 3 s
+        timeout-minutes: 9 # 532 s + 1.5 × 3 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 63 # 4 ladders × (63 + 10 + 60 s) = 532 s, so with its run it fits the job's 10 min less 1
 
       # why: .github/ci-notes/release.md#what-the-legion-plugins-changelog-step-renders
       - name: Render this release's changelog entries
@@ -593,7 +597,7 @@ jobs:
 
       - uses: ./.github/actions/install-changie
         if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 7 # 380 s + 1.5 × 1 s
+        timeout-minutes: 13 # 760 s + 1.5 × 1 s
 
       # why: .github/ci-notes/release.md#what-the-claude-plugins-changelog-step-renders
       - name: Render this release's changelog entries

@@ -123,7 +123,7 @@ jobs:
       # release-push.test.sh renders its fold-notes cases with the real changie; where changie is
       # absent, as on a developer's machine, those cases print a SKIP line and count nothing.
       - uses: ./.github/actions/install-changie
-        timeout-minutes: 7 # 380 s + 1.5 × 24 s
+        timeout-minutes: 14 # 760 s + 1.5 × 24 s
 
       # The three harnesses that stay steps of their own, run before the pool below queues any.
       # gh-read.test.sh's last case reads this job's own Runner.Worker among its parents, which a
@@ -751,7 +751,7 @@ jobs:
 
       # The step below renders this checkout's own fragments with changie.
       - uses: ./.github/actions/install-changie
-        timeout-minutes: 7 # 380 s + 1.5 × 5 s
+        timeout-minutes: 13 # 760 s + 1.5 × 5 s
 
       # Nothing renders a changelog fragment between the merge and the release that first ships
       # it, so a fragment changie refuses would fail that release's build job, and every run

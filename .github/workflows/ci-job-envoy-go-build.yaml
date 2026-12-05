@@ -138,7 +138,9 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 8 # 380 s + 1.5 × 63 s
+        timeout-minutes: 14 # 744 s + 1.5 × 63 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 116 # 4 ladders × (116 + 10 + 60 s) = 744 s, so with its run it fits the job's 15 min less 1
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 2 # 1.5 × 21 s

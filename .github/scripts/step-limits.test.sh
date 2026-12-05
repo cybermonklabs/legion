@@ -814,6 +814,54 @@ SH
 run_tool "$root" retries
 check "rejects the loop that repeats go test after failure" "$(is "$status" 1)"
 
+echo "case: a loop of any form that repeats a test on its status fails retries, and one that does not passes"
+root=$(fixture retry-forms)
+cat > "$root/.github/scripts/until.sh" <<'SH'
+#!/usr/bin/env bash
+until bun test; do sleep 1; done
+SH
+cat > "$root/.github/scripts/status.sh" <<'SH'
+#!/usr/bin/env bash
+while true; do
+  if .github/scripts/x.test.sh; then
+    break
+  fi
+done
+SH
+cat > "$root/.github/scripts/retry.py" <<'PY'
+import subprocess
+for n in range(3):
+    if subprocess.run(["go", "test", "./..."]).returncode == 0:
+        break
+PY
+run_tool "$root" retries
+check "exits 1" "$(is "$status" 1)"
+check "flags the until loop whose condition is the test" \
+  "$(contains "$out" "^FAIL:test-retry	attempt-loop	\.github/scripts/until\.sh${colon}2	")"
+check "flags the while loop that breaks when the test passes" \
+  "$(contains "$out" "^FAIL:test-retry	attempt-loop	\.github/scripts/status\.sh${colon}2	")"
+check "flags the Python loop that breaks when its go test passes" \
+  "$(contains "$out" "^FAIL:test-retry	attempt-loop	\.github/scripts/retry\.py${colon}2	")"
+root=$(fixture retry-forms-not)
+cat > "$root/.github/scripts/each.sh" <<'SH'
+#!/usr/bin/env bash
+for pkg in a b; do
+  go test "./$pkg" || failed=1
+done
+for n in 1 2 3; do
+  curl -fsS https://example.com/x && break
+done
+for f in *.test.sh; do [ -x "$f" ] || continue; "./$f"; done
+SH
+cat > "$root/.github/scripts/names.py" <<'PY'
+for script in scripts:
+    if script.endswith(".test.sh"):
+        continue
+PY
+run_tool "$root" retries
+check "passes a loop that runs each test once, a fetch's retry, and a loop that only names a test" \
+  "$(is "$status|$(has_text "$out" FAIL)" '0|false')"
+
 # ---------------------------------------------------------------------------
 # Rows on the real working tree (computed once for speed)
 # ---------------------------------------------------------------------------
@@ -889,28 +937,58 @@ import sys
 import yaml
 
 tools = {row["name"]: row for row in yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["tools"]}
-print(sorted({row["max_time"] for row in tools.values()}) == [sl.CI_TOOLS_MAX_TIME])
+print(sl.row_ladders("crane", "fallback") == (tools["crane"]["max_time"],) * 3
+      and sl.row_ladders("bun-linux-x64", "fallback") == (tools["bun-linux-x64"]["max_time"],))
 ladder = 130 + tools["crane"]["max_time"]
-for uses, inputs, ladders in (("./.github/actions/install-crane", None, 2), ("./base/.github/actions/install-jj", None, 3),
-                              ("./.github/actions/install-model-tools", {"java": "false"}, 4),
-                              ("./.github/actions/install-model-tools", {"java": "true"}, 8)):
+for uses, inputs, ladders in (("./.github/actions/install-crane", None, 4), ("./base/.github/actions/install-jj", None, 7),
+                              ("./.github/actions/install-model-tools", {"java": "false"}, 8),
+                              ("./.github/actions/install-model-tools", {"java": "true"}, 16)):
     bound = sl.match_bound(uses, "", inputs)
     print(bound.bound_seconds == ladders * ladder and bound.case == "other work")
 bun = sl.match_bound("./.github/actions/setup-bun", "")
 print(bun.bound_seconds == ladder and bun.case == "other work")
 stage = sl.match_bound("", ".github/scripts/ci-tools-proof.sh stage")
-print(stage.bound_seconds == 19 * ladder and stage.case == "other work")
+print(stage.bound_seconds == 33 * ladder and stage.case == "other work")
 PY
 )
-check "every row of .github/ci-tools.yaml has the max_time the bounds are sized by" "$(is "$(sed -n 1p <<<"$ladders")" True)"
-check "install-crane: its row's primary and second source, each 130 s and the row's max_time" \
+check "a ghcr-mirror second source has three ladders and an npm second source has one, each its row's max_time" \
+  "$(is "$(sed -n 1p <<<"$ladders")" True)"
+check "install-crane: one primary ladder and three mirror ladders" \
   "$(is "$(sed -n 2p <<<"$ladders")" True)"
-check "install-jj from a second checkout: the mise row's two sources and the jj row's second" \
+check "install-jj from a second checkout: mise's four ladders and jj's three" \
   "$(is "$(sed -n 3p <<<"$ladders")" True)"
-check "install-model-tools: two rows of two sources, and four with java" "$(is "$(sed -n 4,5p <<<"$ladders" | sort -u)" True)"
+check "install-model-tools: two rows of four ladders, and four with java" "$(is "$(sed -n 4,5p <<<"$ladders" | sort -u)" True)"
 check "setup-bun: npm's ladder alone, oven-sh/setup-bun's own retry being the step's other work" \
   "$(is "$(sed -n 6p <<<"$ladders")" True)"
-check "ci-tools-proof.sh stage: 19 ladders over its 11 rows" "$(is "$(sed -n 7p <<<"$ladders")" True)"
+check "ci-tools-proof.sh stage: 33 ladders over its 11 rows" "$(is "$(sed -n 7p <<<"$ladders")" True)"
+
+echo "case: fetch bounds read each row's max_time rather than one shared constant"
+row_times=$(with_sl <<'PY'
+tools = sl._tool_rows()
+tools["crane"]["max_time"] = 17
+tools["crane-aarch64"]["max_time"] = 23
+tools["uv"]["max_time"] = 31
+print(sl.match_bound("./.github/actions/install-crane", "").bound_seconds == 4 * (130 + 23))
+print(sl.match_bound("./.github/actions/install-uv", "").bound_seconds == 2 * (130 + 31))
+# Stage reads x64 crane and primary-only uv; mirror fills both crane architectures but not uv.
+print(sl.match_bound("", "ci-tools-proof.sh stage").bound_seconds == 6270 - 4 * (60 - 17) - (60 - 31))
+print(sl.match_bound("", "mirror-ci-tools.sh").bound_seconds == 3990 - (60 - 17) - (60 - 23))
+PY
+)
+check "install-crane covers its slower architecture, uv uses its own row, and stage and mirror use each row" \
+  "$(is "$(sort -u <<<"$row_times")" True)"
+
+echo "case: of the rows a fetch may take, the one whose ladders take longest bounds it, whatever their max_times sum to"
+mixed=$(with_sl <<'PY'
+tools = sl._tool_rows()
+# crane: its primary and three ghcr-mirror ladders of 30 s, 4 x (130 + 30) = 640 s; crane-aarch64: one npm ladder
+# of 150 s, 130 + 150 = 280 s, though its 150 s are more than crane's 4 x 30 s.
+tools["crane"]["max_time"] = 30
+tools["crane-aarch64"].update(primary="", second_source="npm", max_time=150)
+print(sl.match_bound("./.github/actions/install-crane", "").bound_seconds)
+PY
+)
+check "install-crane takes crane's four ladders, 640 s, not crane-aarch64's one of 280 s" "$(is "$mixed" 640)"
 
 echo "case: a script reached through source is followed"
 root=$(fixture sourced-script)
@@ -1505,6 +1583,7 @@ check "limits reads the cache alone" "$(is "$gh_calls" "")"
 echo "case: the ordinal gives each of the two setup-bun steps its own runs"
 make_cache merge 7 46971203955
 limits_of "$fixtures/heads/$h_merge" merge
+merge_out=$out
 check "the first setup-bun is ordinal 1" \
   "$(is "$(cell ci-job-tool-fallback-arm.yaml tool-fallback-arm 3 identity)" "uses:./.github/actions/setup-bun::1")"
 check "it takes job 143795553000's step 4, 3 s" \
@@ -1523,10 +1602,10 @@ check "the warm install takes step 7, 1 s" \
 echo "case: a continue-on-error step whose log shows a failure is no successful run"
 check "job 143795552985's base-crane install, success by the API, is dropped by its log" \
   "$(contains "$out" '^# log dropped: .*tool-fallback::id:base-crane::1: run 46971203955 job 143795552985 step 18 (2 s): its log holds ##\[error\] at 2026-12-02T21:30:31\.524966Z$')"
-check "with no other run, it reads no 30 days: it takes its bounds alone, the install's two ladders" \
-  "$(is "$(cell ci-job-tool-fallback.yaml tool-fallback 17 limit_minutes)/$(cell ci-job-tool-fallback.yaml tool-fallback 17 fallback)/$(cell ci-job-tool-fallback.yaml tool-fallback 17 arithmetic)" "7/dropped-by-logs bounds/380 s")"
+check "with no other run, it reads no 30 days: it takes its bounds alone, the install's four ladders" \
+  "$(is "$(cell ci-job-tool-fallback.yaml tool-fallback 17 limit_minutes)/$(cell ci-job-tool-fallback.yaml tool-fallback 17 fallback)/$(cell ci-job-tool-fallback.yaml tool-fallback 17 arithmetic)" "13/dropped-by-logs bounds/760 s")"
 check "and is named with its reason" \
-  "$(contains "$out" '^# named dropped-by-logs: \.github/workflows/ci-job-tool-fallback\.yaml#tool-fallback step 17 (Run \./base/\.github/actions/install-crane): 380 s = 6\.33 min, limit 7 min; its log shows a failure in each run of it the API called a success (1 dropped, 0 whose log is gone)$')"
+  "$(contains "$out" '^# named dropped-by-logs: \.github/workflows/ci-job-tool-fallback\.yaml#tool-fallback step 17 (Run \./base/\.github/actions/install-crane): 760 s = 12\.67 min, limit 13 min; its log shows a failure in each run of it the API called a success (1 dropped, 0 whose log is gone)$')"
 
 echo "case: a continue-on-error sample whose log is gone is unknown and unused"
 make_cache gone 7 --no-log 144833580061 47269265955
@@ -1702,8 +1781,8 @@ cat >> "$new_root/.github/workflows/ci-job-tool-fallback-arm.yaml" <<'YAML'
 YAML
 limits_of "$new_root" merge
 arm='.github/workflows/ci-job-tool-fallback-arm.yaml::tool-fallback-arm'
-check "a third install-crane, which no revision holds, takes its two ladders alone, 380 s, and no 30-day read" \
-  "$(is "$(keyed "$arm::uses:./.github/actions/install-crane::3" limit_minutes)/$(keyed "$arm::uses:./.github/actions/install-crane::3" fallback)/$(keyed "$arm::uses:./.github/actions/install-crane::3" arithmetic)" "7/new-step bounds/380 s")"
+check "a third install-crane, which no revision holds, takes its four ladders alone, 760 s, and no 30-day read" \
+  "$(is "$(keyed "$arm::uses:./.github/actions/install-crane::3" limit_minutes)/$(keyed "$arm::uses:./.github/actions/install-crane::3" fallback)/$(keyed "$arm::uses:./.github/actions/install-crane::3" arithmetic)" "13/new-step bounds/760 s")"
 check "a new checkout, which bounds no attempt, takes its kind's 58 s" \
   "$(is "$(keyed "$arm::uses:actions/checkout|with={\"path\":\"again\"}::1" limit_minutes)/$(keyed "$arm::uses:actions/checkout|with={\"path\":\"again\"}::1" fallback)" "2/new-step step-kind actions/checkout")"
 check "a second path that runs only after a cut takes its kind's, named as one" \
@@ -1881,30 +1960,32 @@ check "tool-fallback-package-blobs.sh: its token's ladder" \
 
 echo "case: a step that sets CI_TOOLS_RETRY_WINDOW is sized from its ladders under that window"
 jj_bound() { calc "sl.match_bound('./.github/actions/install-jj', '', None, $1).bound_seconds"; }
-check "install-jj's three ladders under the whole window: 3 x (120 + 10 + 60 s) = 570 s" "$(is "$(jj_bound None)" 570)"
-check "under a window of 105 s: 3 x (105 + 10 + 60 s) = 525 s" "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 105}")" 525)"
-check "a window ci_tools_curl refuses sizes nothing of its own: 570 s" \
-  "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 121}") $(jj_bound "{'CI_TOOLS_RETRY_WINDOW': '045'}")" "570 570")"
+check "install-jj's seven ladders under the whole window: 7 x (120 + 10 + 60 s) = 1330 s" "$(is "$(jj_bound None)" 1330)"
+check "under a window of 105 s: 7 x (105 + 10 + 60 s) = 1225 s" "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 105}")" 1225)"
+check "a window ci_tools_curl refuses sizes nothing of its own: 1330 s" \
+  "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 121}") $(jj_bound "{'CI_TOOLS_RETRY_WINDOW': '045'}")" "1330 1330")"
 check "a row that is no ladder keeps its bound: a registry read's 120 s" \
   "$(is "$(calc "sl.match_bound('', 'release-push.sh registry-read x', None, {'CI_TOOLS_RETRY_WINDOW': 60}).bound_seconds")" 120)"
-check "the real tree's contracts install-jj sets 105 s, and is bounded at 525 s" \
-  "$(is "$(calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$repo_root')) if r.key == '.github/workflows/ci-job-contracts.yaml::contracts::uses:./.github/actions/install-jj::1']")" "[525]")"
+check "the real tree's text-checks gotestsum sets 115 s, and is bounded at 740 s" \
+  "$(is "$(calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$repo_root')) if r.key == '.github/workflows/ci-job-text-checks.yaml::text-checks::uses:./.github/actions/install-gotestsum::1']")" "[740]")"
 
 echo "case: a step whose bound keeps no second attempt below its job's limit less 1 takes one fetch's bound (D15)"
 # The step is 1.5 times its longest run plus the bound of one fetch's attempts (a ci_tools ladder,
 # 130 s of new attempts and a last one of 60 s), at least 2 minutes and at most its job's less 1.
-check "install-crane's two ladders, 380 s, under a 3-minute job: 190 s + 1.5 x 2 s -> 2 minutes" \
-  "$(is "$(calc 'sl.bounded_limit(380, "other work", 2, 3, None, None, 240, 190).final')" 2)"
-check "the stage step's 3610 s under a 22-minute job: 190 s + 1.5 x 73 s -> 5 minutes, not 21" \
-  "$(is "$(calc 'sl.bounded_limit(3610, "other work", 73, 22, None, None, 2280, 190).final')" 5)"
+check "install-crane's four ladders, 760 s, under a 3-minute job: 190 s + 1.5 x 2 s -> 2 minutes" \
+  "$(is "$(calc 'sl.bounded_limit(760, "other work", 2, 3, None, None, 480, 190).final')" 2)"
+check "the stage step's 6270 s under a 22-minute job: 190 s + 1.5 x 73 s -> 5 minutes, not 21" \
+  "$(is "$(calc 'sl.bounded_limit(6270, "other work", 73, 22, None, None, 3960, 190).final')" 5)"
 check "and its arithmetic and note name the one fetch" \
-  "$(contains "$(calc 'sl.bounded_limit(3610, "other work", 73, 22, None, None, 2280, 190)')" "190 s (one fetch) + 1.5 × 73 s.*one fetch's attempts, 190 s.*D15")"
+  "$(contains "$(calc 'sl.bounded_limit(6270, "other work", 73, 22, None, None, 3960, 190)')" "190 s (one fetch) + 1.5 × 73 s.*one fetch's attempts, 190 s.*D15")"
 check "one fetch's bound is held to the job's limit less 1" \
-  "$(is "$(calc 'sl.bounded_limit(3610, "other work", 400, 5, None, None, 2280, 190).final')" 4)"
+  "$(is "$(calc 'sl.bounded_limit(6270, "other work", 400, 5, None, None, 3960, 190).final')" 4)"
 check "a step with no fetch bound still goes to the architect" \
-  "$(contains "$(calc 'sl.bounded_limit(380, "other work", 2, 3, None, None, 240).note')" "goes to the architect")"
+  "$(contains "$(calc 'sl.bounded_limit(760, "other work", 2, 3, None, None, 480).note')" "goes to the architect")"
 check "check holds such a step to one fetch's minutes, not its whole bound's" \
-  "$(is "$(calc "sl.match_bound('./.github/actions/install-crane', '', None, None).least_minutes(3)") $(calc "sl.match_bound('./.github/actions/install-crane', '', None, None).least_minutes(10)")" "2 7")"
+  "$(is "$(calc "sl.match_bound('./.github/actions/install-crane', '', None, None).least_minutes(3)") $(calc "sl.match_bound('./.github/actions/install-crane', '', None, None).least_minutes(20)")" "2 13")"
+check "a minimum that fills job less 1 leaves no room for the step's other work, so check accepts D15" \
+  "$(is "$(calc "sl.match_bound('./.github/actions/install-jj', '').least_minutes(15)")" 4)"
 
 echo "case: registry reads that name a window are sized from those windows"
 check "one read of 60 s" \
@@ -2007,6 +2088,52 @@ limits_of "$frozen_root" frozen-unmatched
 check "its row is unmatched" "$(is "$(cell ci.yaml changes 7 limit_minutes)/$(cell ci.yaml changes 7 frozen_bun_b)" unmatched/-)"
 check "limits names no B for it" "$(is "$(grep -c '^# frozen-bun B: \.github/workflows/ci\.yaml#changes ' <<<"$out" || true)" 0)"
 check "limits exits 1 while its runs are unknown" "$(is "$status" 1)"
+
+echo "case: rebound of an unchanged limits TSV gives the same TSV without reading the API"
+printf '%s\n' "$renamed_out" > "$work/rebound-input.tsv"
+reading_tool "$fixtures/head-60502d9f" rebound --limits "$work/rebound-input.tsv"
+check "keeps every row and note byte for byte" "$(is "$out" "$renamed_out")"
+check "makes no API call" "$(is "$gh_calls" "")"
+
+echo "case: rebound of a changed bound changes only the rows that use it and keeps the reading"
+printf '%s\n' "$merge_out" > "$work/rebound-merge.tsv"
+rebounded=$(with_sl "$fixtures/heads/$h_merge" "$work/rebound-merge.tsv" <<'PY'
+import contextlib
+import csv
+import io
+import sys
+
+def rows(text):
+    return {r["key"]: r for r in csv.DictReader((s for s in text.splitlines() if not s.startswith("#")),
+                                               delimiter="\t", quoting=csv.QUOTE_NONE)}
+
+old = rows(sl.Path(sys.argv[2]).read_text())
+sl.SOURCE_LADDERS["ghcr-mirror"] = 4
+capture = io.StringIO()
+with contextlib.redirect_stdout(capture):
+    sl.main(["--root", sys.argv[1], "rebound", "--limits", sys.argv[2]])
+new = rows(capture.getvalue())
+records = {r.key: r for r in sl.inventory_steps(sl.Path(sys.argv[1]))}
+changed = {key for key in old if old[key] != new[key]}
+mirror_actions = {"install-crane", "install-changie", "install-elan", "install-gotestsum", "install-helm",
+                  "install-jj", "install-model-tools", "install-model-tools java", "ci-tools-proof.sh stage"}
+print(bool(changed))
+print(all(records[key].bound and records[key].bound.name in mirror_actions for key in changed))
+reading = ["samples", "longest_seconds", "longest_run", "longest_job", "longest_step", "longest_leg",
+           "fallback", "job_limit", "frozen_bun_b"]
+print(all(old[key][col] == new[key][col] for key in old for col in reading))
+PY
+)
+check "changes at least one mirror row, no unrelated row, and no reading input" \
+  "$(is "$(sort -u <<<"$rebounded")" True)"
+
+echo "case: rebound refuses a row with no successful run whose fallback names no other work"
+# limits writes bounds, step-kind <kind> or 5-minute as such a row's fallback; any other would size its limit by a
+# guess.
+sed 's/\tdropped-by-logs bounds\t/\tdropped-by-logs 7-minute\t/' "$work/rebound-merge.tsv" > "$work/rebound-unknown.tsv"
+reading_tool "$fixtures/heads/$h_merge" rebound --limits "$work/rebound-unknown.tsv"
+check "exits 2, prints no TSV, and names the fallback" \
+  "$(is "$status|$out|$(contains "$(<"$work/stderr")" 'its fallback dropped-by-logs 7-minute names no other work')" '2||true')"
 
 echo "case: audit names the step that ran past its limit"
 make_cache audit 0.5 --end 2026-12-04T12:00:00Z --files ci.yaml 47255381305 47269265955

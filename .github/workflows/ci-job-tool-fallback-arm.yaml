@@ -68,17 +68,17 @@ jobs:
     # (`.github/scripts/step-limits.py#LADDER_NEW_ATTEMPTS`). Before the stand-in curl that is the
     # release asset of each healthy install, which is the outage this job exists to survive; after
     # it, the primary of each faulted install is refused at once by the fault and cut to about a
-    # second by the stand-in, and the slow source left is its ghcr copy. install-jj makes two
-    # fetches each time, mise's archive and jj itself (mise's own download on the healthy half, the
-    # jj copy on the faulted half), so the five healthy and five faulted installs make
-    # (5 + 1) × 2 = 12 fetches: 12 × 190 s, 38 minutes. The five probes that mark the log before
+    # second by the stand-in, and the slow source left is its ghcr copy. Each ghcr copy takes
+    # three independent ladders: token, blob and redirected store. install-jj fetches both mise
+    # and jj, so the healthy half has six fetches and the faulted half six mirror chains:
+    # 6 + 6 × 3 = 24 ladders, 24 × 190 s = 76 minutes. The five probes that mark the log before
     # these faulted installs each make two requests bounded at 15 s (3). The probe that reads the
     # fault before any install meets it is already in the Bun halves' 16. The rest of these cases,
     # the readings, the stand-in and the removals, took 2 s in run 44073112404 and 1 s in the
-    # every-job run 46131305951 at 8cc4da41 (1). That is 42, and with the Bun halves' 16 it is 58,
-    # above the job's `timeout-minutes: 45`: the 45 leave 25 minutes for these fetches, 7 whole
-    # ladders of the 12, so a run in which more than 7 of them each drive a whole ladder is cut by
-    # the job's limit.
+    # every-job run 46131305951 at 8cc4da41 (1). That is 80, and with the Bun halves' 16 it is 96,
+    # above the unchanged job's `timeout-minutes: 45`: the 45 leave 25 minutes for these fetches,
+    # 7 whole ladders of the 24, so a run in which more than 7 each drive a whole ladder is cut
+    # by the job's limit.
     # A lower limit can end a run that would pass during that outage. A job its own limit cuts
     # off reports `cancelled`, which ci-ok fails on exactly the day the copies are doing their
     # work.
@@ -124,19 +124,19 @@ jobs:
       # bytes to the row's digest before it puts the tool on PATH. install-jj does that twice:
       # the mise it installs jj with is the mise-aarch64 row, and the jj mise installs is held
       # to the jj-aarch64 row.
-      - timeout-minutes: 7 # 380 s + 1.5 × 6 s
+      - timeout-minutes: 13 # 760 s + 1.5 × 6 s
         uses: ./.github/actions/install-crane
 
-      - timeout-minutes: 7 # 380 s + 1.5 × 3 s
+      - timeout-minutes: 13 # 760 s + 1.5 × 3 s
         uses: ./.github/actions/install-changie
 
-      - timeout-minutes: 8 # 380 s + 1.5 × 64 s
+      - timeout-minutes: 15 # 760 s + 1.5 × 64 s
         uses: ./.github/actions/install-gotestsum
 
-      - timeout-minutes: 10 # 570 s + 1.5 × 12 s
+      - timeout-minutes: 23 # 1330 s + 1.5 × 12 s
         uses: ./.github/actions/install-jj
 
-      - timeout-minutes: 7 # 380 s + 1.5 × 3 s
+      - timeout-minutes: 13 # 760 s + 1.5 × 3 s
         uses: ./.github/actions/install-elan
 
       # What each installed tool answers, against the row it was held to, and the jj binary held
@@ -207,7 +207,7 @@ jobs:
         timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      - timeout-minutes: 7 # 380 s + 1.5 × 16 s
+      - timeout-minutes: 14 # 760 s + 1.5 × 16 s
         uses: ./.github/actions/install-crane
 
       - name: Read the crane the copy served
@@ -223,7 +223,7 @@ jobs:
         timeout-minutes: 2 # 1.5 × 2 s
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      - timeout-minutes: 7 # 380 s + 1.5 × 9 s
+      - timeout-minutes: 13 # 760 s + 1.5 × 9 s
         uses: ./.github/actions/install-changie
 
       - name: Read the changie the copy served
@@ -239,7 +239,7 @@ jobs:
         timeout-minutes: 2 # 1.5 × 1 s
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      - timeout-minutes: 7 # 380 s + 1.5 × 12 s
+      - timeout-minutes: 13 # 760 s + 1.5 × 12 s
         uses: ./.github/actions/install-gotestsum
 
       - name: Read the gotestsum the copy served
@@ -262,7 +262,7 @@ jobs:
 
       # Two rows meet the fault here: the mise-aarch64 archive the action's first step fetches,
       # and the jj-aarch64 binary mise cannot fetch, which the second step reads from its copy.
-      - timeout-minutes: 15 # 570 s + 1.5 × 200 s
+      - timeout-minutes: 28 # 1330 s + 1.5 × 200 s
         uses: ./.github/actions/install-jj
 
       - name: Read the mise and the jj the copies served
@@ -290,7 +290,7 @@ jobs:
       - name: Take elan away, so the faulted install must read the copy
         run: rm -rf "$RUNNER_TEMP/elan"
 
-      - timeout-minutes: 8 # 380 s + 1.5 × 64 s
+      - timeout-minutes: 15 # 760 s + 1.5 × 64 s
         uses: ./.github/actions/install-elan
 
       - name: Read the elan the copy served

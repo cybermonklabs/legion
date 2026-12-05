@@ -77,7 +77,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 7 # 380 s + 1.5 × 15 s
+        timeout-minutes: 14 # 760 s + 1.5 × 15 s
       # go-envoy-test, restored only: this job builds the test binary of internal/dispatch/api,
       # which the entry .github/workflows/ci-caches.yaml fills with the test binary of every
       # package of the envoy module holds. It saves none.

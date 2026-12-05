@@ -182,7 +182,9 @@ jobs:
       # worker image ships, which is the one the daemon is written for.
       - if: matrix.jj
         uses: ./.github/actions/install-jj
-        timeout-minutes: 10 # 570 s + 1.5 × 6 s
+        timeout-minutes: 19 # 1127 s + 1.5 × 6 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 91 # 7 ladders × (91 + 10 + 60 s) = 1127 s, so with its run it fits the job's 20 min less 1
 
       # A proof whose row sets `omp` runs real Oh My Pi panes, each answered by a model stand-in of
       # its driver's own, so it needs the Oh My Pi .omp-pin names and no model route. This installs

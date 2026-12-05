@@ -105,7 +105,9 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 8 # 380 s + 1.5 × 65 s
+        timeout-minutes: 14 # 740 s + 1.5 × 65 s
+        env:
+          CI_TOOLS_RETRY_WINDOW: 115 # 4 ladders × (115 + 10 + 60 s) = 740 s, so with its run it fits the job's 15 min less 1
       - name: Check the text packages/envoy pins
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/text-envoy.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/textcheck/
         working-directory: packages/envoy
@@ -131,7 +133,7 @@ jobs:
       # On a manual main run the registry test checks each changed registry commit against its
       # own first parent, so an unrelated later commit does not become part of a move.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 10 # 570 s + 1.5 × 7 s
+        timeout-minutes: 4 # 190 s (one fetch) + 1.5 × 7 s
       - name: Point origin/main at the commit this run's tree lands onto
         timeout-minutes: 2 # 1.5 × 70 s
         env:

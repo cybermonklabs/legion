@@ -149,7 +149,7 @@ jobs:
       - name: Install pinned Quint for model replay
         if: matrix.leg == 5
         uses: ./.github/actions/install-model-tools
-        timeout-minutes: 14 # 760 s + 1.5 × 15 s
+        timeout-minutes: 26 # 1520 s + 1.5 × 15 s
         with:
           java: 'false'
       # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
@@ -265,7 +265,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 7 # 380 s + 1.5 × 10 s
+        timeout-minutes: 13 # 760 s + 1.5 × 10 s
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -412,7 +412,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 8 # 380 s + 1.5 × 64 s
+        timeout-minutes: 15 # 760 s + 1.5 × 64 s
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -536,7 +536,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 8 # 380 s + 1.5 × 64 s
+        timeout-minutes: 15 # 760 s + 1.5 × 64 s
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -620,7 +620,7 @@ jobs:
       # .github/scripts/ci_job_reads.py). The package took 4.5 s in job 139022226359; the -timeout
       # fires before the step's limit.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 14 # 570 s + 1.5 × 145 s
+        timeout-minutes: 26 # 1330 s + 1.5 × 145 s
       - name: Test the route adopter under git and jj
         timeout-minutes: 5
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/route-adopter.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 4m ./cmd/dispatch-route-adopt/
@@ -700,7 +700,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 7 # 380 s + 1.5 × 11 s
+        timeout-minutes: 13 # 760 s + 1.5 × 11 s
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

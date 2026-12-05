@@ -388,7 +388,7 @@ PROBE_BOUND=15
 # seconds under the limit is under the fastest a held step can be.
 # Over the 7 days before 2026-12-04T17:00:00Z, the slowest install of a case that refused as
 # arranged was `jj-second-source`, 197 s (job 142023077773), one whole ladder of the faulted mise
-# release asset, against the 540 s its 10-minute limit gives it; the setup-bun cases' slowest,
+# release asset, against the 1,200 s its 21-minute limit gives it; the setup-bun cases' slowest,
 # whose 4-minute limit gives them 180 s, were `bun-second-source`'s 45 s and `base-bun`'s 42 s;
 # every other case took 7 s or less. Each case's bound follows its own limit, so a limit that
 # step-limits.py changes moves its case's bound with it, and `step-limits.py pairs` holds each

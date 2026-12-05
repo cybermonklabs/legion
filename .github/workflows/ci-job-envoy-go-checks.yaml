@@ -94,7 +94,7 @@ jobs:
       # 137388344183. It is a step before the pool's first start, since a harness started in the
       # background takes the PATH the steps before it left.
       - uses: ./.github/actions/install-helm
-        timeout-minutes: 9 # 380 s + 1.5 × 68 s
+        timeout-minutes: 15 # 760 s + 1.5 × 68 s
       # The runner's load once a second, from before the first harness is queued until the step
       # "Stop sampling the runner's load" (.github/scripts/runner-load.sh): an entry whose CPU is far
       # below its wall waited, and the record the upload keeps then says on what over its interval.

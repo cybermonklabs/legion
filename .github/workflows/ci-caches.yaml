@@ -1011,7 +1011,7 @@ jobs:
 
       - if: steps.elan-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-elan
-        timeout-minutes: 7 # 380 s + 1.5 × 2 s
+        timeout-minutes: 13 # 760 s + 1.5 × 2 s
 
       # The build is what downloads the toolchain lean-toolchain names, so the entry holds what
       # airlock-lean will find rather than elan alone.

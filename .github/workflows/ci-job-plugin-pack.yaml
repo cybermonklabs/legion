@@ -116,7 +116,7 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-        timeout-minutes: 7 # 380 s + 1.5 × 15 s
+        timeout-minutes: 14 # 760 s + 1.5 × 15 s
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
@@ -262,7 +262,7 @@ jobs:
 
       # The test seeds each issue's workspace with the real jj.
       - uses: ./.github/actions/install-jj
-        timeout-minutes: 11 # 570 s + 1.5 × 36 s
+        timeout-minutes: 24 # 1330 s + 1.5 × 36 s
 
       # The implementer panes run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_OMP.

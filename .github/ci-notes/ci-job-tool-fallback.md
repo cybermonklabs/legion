@@ -83,16 +83,15 @@ and the two corrupted cases move about 10.5 MB in all. The arranged network fail
 use the shortened ladder. The extra work fits the same budget: 13 minutes plus 9
 minutes of headroom, for a 22-minute limit.
 
-EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm CARRIES A `timeout-minutes` OF ITS OWN,
-the limit `.github/scripts/step-limits.py` sizes from the ladders the install's action runs
-(.github/ci-notes/step-limits.md#the-reading): one ladder for each source a fetch can try, each
-130 s of new attempts and one last attempt of its row's `max_time` of 60 s, so 190 s a source.
-An install of this job under its planted fault leaves the job's log an error even where it
-recovers as the case arranges, so the reading keeps no run of it, and its limit is its ladders
-alone: 4 minutes for `setup-bun` (npm's one ladder), 7 for an install of a row with a primary and
-a second source (two ladders, 380 s) and 10 for `install-jj` (three, 570 s).
-The head's own installs, which run no fault, and every install of tool-fallback-arm, the faulted
-ones too, add 1.5 times their own longest run, as every other install of this repository does.
+Every install step of this job and of tool-fallback-arm has a `timeout-minutes` of its own.
+`.github/scripts/step-limits.py` sizes it from the install's ladders (`.github/ci-notes/step-limits.md#the-reading`).
+Each ladder has 130 s of new attempts and one last attempt of the row's `max_time`, currently 60 s.
+A `ghcr-mirror` second source has three such ladders: token, blob and redirected store.
+Every other source has one.
+An install under the planted fault leaves the job's log an error even where it recovers, so its limit uses its ladders alone.
+The 28 such steps take 4 minutes for `setup-bun` (190 s, 3 steps), 13 for a primary plus ghcr-mirror install (760 s, 14), 7 for other two-source installs (380 s, 9), and 21 for `install-jj` (seven ladders under a 110-s window, 1,260 s, 2).
+The head's installs and the arm job's installs add 1.5 times their own longest run.
+The head's jj-primary and healthy jj installs have 109-s and 67-s windows, 1,253 s and 959 s, to fit their 21-minute limits with their other work.
 The twenty-nine installs whose control accepts a failure are timed as well: a step the runner
 ends at its own limit leaves `outcome=failure` behind it, which those controls accept, so the
 wall time is the only reading that tells a hang from the refusal the case expects.
@@ -103,10 +102,9 @@ each report step passes its install's `timeout-minutes` as `--limit-minutes`, th
 the nine installs with nowhere to go passes each as `<NAME>_LIMIT_MINUTES`, and
 `python3 .github/scripts/step-limits.py pairs` fails on a reader whose number is not its install
 step's own limit, so a limit the reading changes moves its case's bound with it.
-Over the 7 days before 2026-12-04T17:00:00Z the slowest timed install that refused as arranged
-was `jj-second-source`, 197 s (job 142023077773), one whole ladder of the faulted mise release
-asset, under the 540 s its 10-minute limit leaves it; the setup-bun cases' slowest were
-`bun-second-source`'s 45 s and `base-bun`'s 42 s, under 180 s; every other case took 7 s or less.
+Over the 7 days before 2026-12-04T17:00:00Z the slowest timed install that refused as arranged was `jj-second-source`, 197 s (job 142023077773).
+Its former 10-minute limit allowed 540 s under this control; its corrected 21-minute limit allows 1,200 s.
+The setup-bun cases' slowest were `bun-second-source`'s 45 s and `base-bun`'s 42 s, under 180 s; every other case took 7 s or less.
 THE BOUND WOULD HAVE CHANGED NOTHING IN THE INCIDENT THAT ASKED FOR IT, because a bound
 the runner enforces needs a runner that is alive. It is here for the other failure: a
 command that hangs while the runner answers, where without it the job's own ceiling is

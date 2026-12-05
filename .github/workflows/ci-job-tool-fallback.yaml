@@ -76,14 +76,15 @@ jobs:
 
       - id: jj-primary
         continue-on-error: true
-        timeout-minutes: 10 # 570 s + 1.5 × 1 s
+        timeout-minutes: 21 # 1253 s + 1.5 × 1 s
         uses: ./.github/actions/install-jj
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+          CI_TOOLS_RETRY_WINDOW: 109 # 7 ladders × (109 + 10 + 60 s) = 1253 s, so with its run it fits the job's 22 min less 1
 
       - name: Read the jj-primary case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release --limit-minutes 10
+        run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --expect-source github-release --limit-minutes 21
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-mises-install-directory-is-taken-away-again
       - name: Take mise's install away again, so the faulted install must read the copy
@@ -112,7 +113,7 @@ jobs:
 
       - id: base-crane
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./base/.github/actions/install-crane
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
@@ -124,7 +125,7 @@ jobs:
 
       - id: base-changie
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./base/.github/actions/install-changie
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
@@ -138,7 +139,7 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-gotestsum-control
       - id: nowhere-gotestsum
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-gotestsum
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
@@ -149,11 +150,12 @@ jobs:
 
       - id: base-jj
         continue-on-error: true
-        timeout-minutes: 10 # 570 s
+        timeout-minutes: 21 # 1260 s
         uses: ./base/.github/actions/install-jj
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
           CI_TOOLS_NPM_BASE: http://127.0.0.1:1
+          CI_TOOLS_RETRY_WINDOW: 110 # 7 ladders × (110 + 10 + 60 s) = 1260 s, so it fits the job's 22 min less 1
 
       - id: mark-base-bun
         name: Mark when the install with nowhere to go for bun began
@@ -177,7 +179,7 @@ jobs:
 
       - id: base-elan
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./base/.github/actions/install-elan
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
@@ -242,12 +244,12 @@ jobs:
           UV_AT: ${{ steps.mark-base-uv.outputs.at }}
           PULUMI_DOCKER_AT: ${{ steps.mark-nowhere-pulumi-docker.outputs.at }}
           PULUMI_CLI_AT: ${{ steps.mark-base-pulumi.outputs.at }}
-          CRANE_LIMIT_MINUTES: 7
-          CHANGIE_LIMIT_MINUTES: 7
-          GOTESTSUM_LIMIT_MINUTES: 7
-          JJ_LIMIT_MINUTES: 10
+          CRANE_LIMIT_MINUTES: 13
+          CHANGIE_LIMIT_MINUTES: 13
+          GOTESTSUM_LIMIT_MINUTES: 13
+          JJ_LIMIT_MINUTES: 21
           BUN_LIMIT_MINUTES: 4
-          ELAN_LIMIT_MINUTES: 7
+          ELAN_LIMIT_MINUTES: 13
           UV_LIMIT_MINUTES: 7
           PULUMI_DOCKER_LIMIT_MINUTES: 7
           PULUMI_CLI_LIMIT_MINUTES: 7
@@ -257,19 +259,21 @@ jobs:
 
       # This install is the one case that keeps the pinned ladder, and the ladder-report step
       # at the end of this job reads the measurement it leaves.
-      - timeout-minutes: 10 # 380 s + 1.5 × 129 s
+      - timeout-minutes: 16 # 760 s + 1.5 × 129 s
         uses: ./.github/actions/install-crane
         env:
           CI_TOOLS_PROOF_FULL_LADDER: crane-head
 
-      - timeout-minutes: 7 # 380 s + 1.5 × 9 s
+      - timeout-minutes: 13 # 760 s + 1.5 × 9 s
         uses: ./.github/actions/install-changie
 
-      - timeout-minutes: 8 # 380 s + 1.5 × 40 s
+      - timeout-minutes: 14 # 760 s + 1.5 × 40 s
         uses: ./.github/actions/install-gotestsum
 
-      - timeout-minutes: 15 # 570 s + 1.5 × 199 s
+      - timeout-minutes: 21 # 959 s + 1.5 × 199 s
         uses: ./.github/actions/install-jj
+        env:
+          CI_TOOLS_RETRY_WINDOW: 67 # 7 ladders × (67 + 10 + 60 s) = 959 s, so with its run it fits the job's 22 min less 1
 
       - timeout-minutes: 5 # 190 s + 1.5 × 43 s
         uses: ./.github/actions/setup-bun
@@ -278,7 +282,7 @@ jobs:
       - name: Take elan away, so the faulted install must read the copy
         run: rm -rf "$RUNNER_TEMP/elan"
 
-      - timeout-minutes: 7 # 380 s + 1.5 × 18 s
+      - timeout-minutes: 14 # 760 s + 1.5 × 18 s
         uses: ./.github/actions/install-elan
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-uv-install-reads-the-wheel-pypi-serves
@@ -298,7 +302,7 @@ jobs:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-faulted-helm-install-reads-the-copy
-      - timeout-minutes: 8 # 380 s + 1.5 × 52 s
+      - timeout-minutes: 14 # 760 s + 1.5 × 52 s
         uses: ./.github/actions/install-helm
 
       - name: Check every tool is the version its row pins
@@ -312,7 +316,7 @@ jobs:
 
       - id: crane-primary
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-crane
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -320,7 +324,7 @@ jobs:
 
       - name: Read the crane-primary case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report crane-primary --outcome ${{ steps.crane-primary.outcome }} --row crane --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report crane-primary --outcome ${{ steps.crane-primary.outcome }} --row crane --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 13
 
       # Case 2 of 20: crane's second source serves one byte changed, after the primary — the real
       # host, which the fault holds — did not serve them at all.
@@ -330,14 +334,14 @@ jobs:
 
       - id: crane-second-source
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-crane
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the crane-second-source case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report crane-second-source --outcome ${{ steps.crane-second-source.outcome }} --row crane --expect-source ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report crane-second-source --outcome ${{ steps.crane-second-source.outcome }} --row crane --expect-source ghcr-mirror --limit-minutes 13
 
       # Case 3 of 20: changie's primary serves one byte changed.
       - name: Corrupt changie for its primary case
@@ -346,7 +350,7 @@ jobs:
 
       - id: changie-primary
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-changie
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -354,7 +358,7 @@ jobs:
 
       - name: Read the changie-primary case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report changie-primary --outcome ${{ steps.changie-primary.outcome }} --row changie --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report changie-primary --outcome ${{ steps.changie-primary.outcome }} --row changie --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 13
 
       # Case 4 of 20: changie's second source serves one byte changed.
       - name: Corrupt changie for its second-source case
@@ -363,14 +367,14 @@ jobs:
 
       - id: changie-second-source
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-changie
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the changie-second-source case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report changie-second-source --outcome ${{ steps.changie-second-source.outcome }} --row changie --expect-source ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report changie-second-source --outcome ${{ steps.changie-second-source.outcome }} --row changie --expect-source ghcr-mirror --limit-minutes 13
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-20-and-what-the-case-before-it-left
       - name: Corrupt the jj copy for its second-source case
@@ -385,14 +389,15 @@ jobs:
 
       - id: jj-second-source
         continue-on-error: true
-        timeout-minutes: 10 # 570 s
+        timeout-minutes: 21 # 1260 s
         uses: ./.github/actions/install-jj
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+          CI_TOOLS_RETRY_WINDOW: 110 # 7 ladders × (110 + 10 + 60 s) = 1260 s, so it fits the job's 22 min less 1
 
       - name: Read the jj-second-source case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report jj-second-source --outcome ${{ steps.jj-second-source.outcome }} --row jj --expect-source ghcr-mirror --limit-minutes 10
+        run: .github/scripts/ci-tools-proof.sh report jj-second-source --outcome ${{ steps.jj-second-source.outcome }} --row jj --expect-source ghcr-mirror --limit-minutes 21
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-7-of-20-and-the-branch-setup-bun-takes-for-it
       - name: Corrupt nothing at the origin for the bun-primary case
@@ -450,7 +455,7 @@ jobs:
 
       - id: elan-primary
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-elan
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -458,7 +463,7 @@ jobs:
 
       - name: Read the elan-primary case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report elan-primary --outcome ${{ steps.elan-primary.outcome }} --row elan --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report elan-primary --outcome ${{ steps.elan-primary.outcome }} --row elan --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 13
 
       # Case 10 of 20: elan's copy serves one byte changed, after the primary — the real host,
       # which the fault holds — did not serve them at all.
@@ -471,14 +476,14 @@ jobs:
 
       - id: elan-second-source
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-elan
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the elan-second-source case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report elan-second-source --outcome ${{ steps.elan-second-source.outcome }} --row elan --expect-source ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report elan-second-source --outcome ${{ steps.elan-second-source.outcome }} --row elan --expect-source ghcr-mirror --limit-minutes 13
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#case-11-of-20-and-the-digest-the-changed-byte-trips
       - name: Corrupt uv for its primary case
@@ -588,7 +593,7 @@ jobs:
 
       - id: helm-primary
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-helm
         env:
           CI_TOOLS_URL_BASE: ${{ steps.origin.outputs.url }}
@@ -596,7 +601,7 @@ jobs:
 
       - name: Read the helm-primary case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report helm-primary --outcome ${{ steps.helm-primary.outcome }} --row helm --expect-source helm-releases --expect-untried ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report helm-primary --outcome ${{ steps.helm-primary.outcome }} --row helm --expect-source helm-releases --expect-untried ghcr-mirror --limit-minutes 13
 
       # Case 18 of 20: helm's copy serves one byte changed, after the primary — get.helm.sh,
       # which the fault holds — did not serve them at all.
@@ -606,14 +611,14 @@ jobs:
 
       - id: helm-second-source
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-helm
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the helm-second-source case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report helm-second-source --outcome ${{ steps.helm-second-source.outcome }} --row helm --expect-source ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report helm-second-source --outcome ${{ steps.helm-second-source.outcome }} --row helm --expect-source ghcr-mirror --limit-minutes 13
 
       # Case 19 of 20: gotestsum's primary serves one byte changed, and the copy must stay untried.
       - name: Corrupt gotestsum for its primary case
@@ -622,7 +627,7 @@ jobs:
 
       - id: gotestsum-primary
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-gotestsum
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
@@ -630,7 +635,7 @@ jobs:
 
       - name: Read the gotestsum-primary case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report gotestsum-primary --outcome ${{ steps.gotestsum-primary.outcome }} --row gotestsum --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report gotestsum-primary --outcome ${{ steps.gotestsum-primary.outcome }} --row gotestsum --expect-source github-release --expect-untried ghcr-mirror --limit-minutes 13
 
       # Case 20 of 20: gotestsum's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt gotestsum for its second-source case
@@ -639,14 +644,14 @@ jobs:
 
       - id: gotestsum-second-source
         continue-on-error: true
-        timeout-minutes: 7 # 380 s
+        timeout-minutes: 13 # 760 s
         uses: ./.github/actions/install-gotestsum
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the gotestsum-second-source case
         timeout-minutes: 2 # 1.5 × 1 s
-        run: .github/scripts/ci-tools-proof.sh report gotestsum-second-source --outcome ${{ steps.gotestsum-second-source.outcome }} --row gotestsum --expect-source ghcr-mirror --limit-minutes 7
+        run: .github/scripts/ci-tools-proof.sh report gotestsum-second-source --outcome ${{ steps.gotestsum-second-source.outcome }} --row gotestsum --expect-source ghcr-mirror --limit-minutes 13
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-twenty-refusals
       - name: Print what every tool answers now

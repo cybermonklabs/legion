@@ -3,7 +3,8 @@
 # Pass the time limit in seconds for each attempt first; each argument after it is passed on to
 # that command (such as --ignore-scripts or --filter <pattern>):
 #   .github/scripts/install-frozen-bun.sh <seconds> [<bun install argument>...]
-# Retry only a timeout or a transient registry error. Each attempt has a 5 s kill grace.
+# Retry only a timeout or a transient registry error: a refused, reset or closed connection, or a
+# 408 (a request timeout), a 429 or a 5xx answer. Each attempt has a 5 s kill grace.
 # Its cases are in .github/scripts/setup-fetch.test.sh.
 set -euo pipefail
 
@@ -41,7 +42,7 @@ for attempt in 1 2; do
     grep -Fxq "timeout: sending signal TERM to command 'bun'" "$err"; then
     reason="the attempt reached its $seconds s time limit"
   elif grep -Eq -e '^error: Connection(Closed|Refused|Reset)([[:space:]]|$)' \
-    -e '^error: GET [^[:space:]]+ - (429|5[0-9]{2})([[:space:]]|$)' "$err"; then
+    -e '^error: GET [^[:space:]]+ - (408|429|5[0-9]{2})([[:space:]]|$)' "$err"; then
     reason='Bun reported a transient registry error'
   else
     reason='no retryable diagnostic'

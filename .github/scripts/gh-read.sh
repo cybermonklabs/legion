@@ -110,13 +110,21 @@
 # The answer of a failed attempt (_gh_read_verdict): a `gh api` without --paginate gives its
 # status in the answer the helper reads, as above. A paginated `gh api` and every other gh
 # command give it in gh's stderr, which is gh's text and not the server's, in one of two shapes:
-# a last `(HTTP <code>)` line, or a line that starts `HTTP <code>: `, as `gh run list` prints a
-# workflow it does not find (testdata/gh-read/gh-run-list-404.stderr, with its command in that
-# directory's README.md). A git command gives it in git's stderr (gh_read_git_answer). An attempt
-# that a timeout ended (124 or 137), or that got no HTTP answer (a connection refused, reset or
-# dropped, a host that does not resolve), met a fault of the network.
+# a last `(HTTP <code>)` line, or gh's HTTP error, `HTTP <code>: <message> (<url>)` (or `HTTP
+# <code> (<url>)` for an answer with no message: go-gh's pkg/api/errors.go), at the start of a
+# line, as `gh run list` prints a workflow it does not find
+# (testdata/gh-read/gh-run-list-404.stderr, with its command in that directory's README.md), or
+# after the command's own words and `: `, as `gh run list` prints a refusal of its runs route
+# once the workflow lookup has succeeded (`failed to get runs: HTTP 403: Forbidden (…)`, which gh
+# 2.98.0 printed against gh-read-stand-in.py for a 401, a 403 and a 404 of that route alike;
+# pkg/cmd/run/list/list.go wraps the error so). A git command gives it in git's stderr
+# (gh_read_git_answer). An attempt that a timeout ended (124 or 137), or that got no HTTP answer
+# (a connection refused, reset or dropped, a host that does not resolve), met a fault of the
+# network.
 #   * A 4xx that is no rate limit (429 and the rate-limit 403 are gh_wait_reset's), or git's
-#     words for one, is permanent: no further request, and gh_read returns 1.
+#     words for one, is permanent: no further request, and gh_read returns 1. So is GraphQL's 200
+#     whose errors name a type a retry cannot change (_gh_read_graphql_kind): a query of a
+#     repository, an issue or a user that does not exist, or that the token may not read.
 #   * A rate limit takes gh_wait_reset's path whole: its wait, and 75 at once where a deadline is
 #     known. With no limit set (JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES unset, or no
 #     Runner.Worker to measure from), or for a 429 gh_wait_reset could not read as one, the
@@ -136,7 +144,8 @@
 # none; the tests set 0 or 1. Under a known deadline (_gh_read_deadline's, less GH_WAIT_MARGIN)
 # the ladder starts no wait that would end past it and no attempt after it, and runs each attempt
 # under `timeout` to the seconds left, so a stalled connection is cut and the step fails by the
-# helper's own return within its limit, not at it.
+# helper's own return within its limit, not at it. A read whose deadline has passed before its
+# first attempt makes no request: gh_read names the limit and returns 1.
 # Two options, before the command, size one call's ladder for a step whose limit leaves no room
 # for the whole window: `gh_read --window <seconds>` starts no new attempt past that many seconds
 # (a whole number from 30 to GH_READ_WINDOW, in place of GH_READ_WINDOW), and `gh_read --bound
@@ -345,6 +354,10 @@ gh_read() {
         [ -n "$own_bound" ] && [ "$own_bound" -lt "$left" ] || bound=(--bound "$left")
       elif [ "$attempt" -gt 1 ]; then
         break
+      else
+        rm -f "$verdict"
+        echo "::error::gh-read.sh: this ${limit#* }'s limit, at $(_gh_read_utc "${limit%% *}"), leaves less than the $GH_WAIT_MARGIN s a read keeps before it, so no request was made" >&2
+        return 1
       fi
     fi
     : > "$verdict"
@@ -471,7 +484,8 @@ gh_read_registry_answer() {
 # helper's gh wrote into the answer for the last gh the command ran by name, else `read`. The
 # kind: `network` for a run a timeout ended (124, or 137 for its KILL); else, for a registry read
 # (registry_read, which sets _GH_READ_REGISTRY to `read` or `written`), what its stderr says
-# (gh_read_registry_answer); else, from the status the answer holds, or gh's stderr where the
+# (gh_read_registry_answer); else, for GraphQL's 200, the types its errors name
+# (_gh_read_graphql_kind); else, from the status the answer holds, or gh's stderr where the
 # answer was unread (_gh_read_stderr_code), that status's kind (_gh_read_code_kind); else, where
 # no gh status was printed, what git's stderr says (gh_read_git_answer), which reads any other
 # failure as a fault of the network.
@@ -491,11 +505,42 @@ _gh_read_verdict() {
     return
   fi
   code=$(sed -n 2p "$dir/answer")
+  if [ "$code" = 200 ] && [ -f "$dir/answer.graphql" ]; then
+    echo "$class $(_gh_read_graphql_kind "$dir/answer.graphql")"
+    return
+  fi
   [[ $code =~ ^[0-9][0-9][0-9]$ ]] || code=$(_gh_read_stderr_code "$dir/err")
   if [ -n "$code" ]; then
     echo "$class $(_gh_read_code_kind "$code")"
   else
     echo "$class $(gh_read_git_answer "$dir/err")"
+  fi
+}
+
+# _gh_read_graphql_kind <body file>: what GraphQL's 200 answer says by the `type` of its errors,
+# as gh 2.98.0's own source reads each: `permanent` where one is a type a retry cannot change,
+# `rate` for RATE_LIMITED, and `network` for any other answer. The permanent types:
+#   NOT_FOUND            the type GitHub gives a node that does not resolve: gh gives it to a
+#                        repository it cannot resolve and passes over it for one it may skip
+#                        (api/queries_repo.go), and reads it as an issue that does not exist
+#                        (pkg/cmd/issue/shared/lookup.go);
+#   FORBIDDEN            a node the token may not read: gh reads it as an authorization error
+#                        (pkg/cmd/status/status.go) and drops the nodes it names
+#                        (pkg/cmd/issue/shared/lookup.go);
+#   INSUFFICIENT_SCOPES  a field the token's scopes do not reach: gh reads the scopes it lacks
+#                        off its message (pkg/cmd/project/shared/queries/queries.go).
+# Source links for each type are in testdata/gh-read/README.md. RATE_LIMITED takes gh_wait_reset's
+# path when its headers give a wait, else the rate ladder; any unknown type or a body that does
+# not parse (one gh's log cut, or no jq) stays on the network ladder.
+_gh_read_graphql_kind() {
+  local types
+  types=$(jq -r '.errors[]? | objects | .type // empty' "$1" 2> /dev/null) || types=''
+  if grep -q -x 'RATE_LIMITED' <<< "$types"; then
+    echo rate
+  elif grep -q -x -E 'NOT_FOUND|FORBIDDEN|INSUFFICIENT_SCOPES' <<< "$types"; then
+    echo permanent
+  else
+    echo network
   fi
 }
 
@@ -511,10 +556,12 @@ _gh_read_code_kind() {
 }
 
 # _gh_read_stderr_code <stderr file>: the HTTP status gh printed last on that stderr, in either of
-# its two shapes (gh_read's header), or nothing.
+# its shapes (gh_read's header): a last `(HTTP <code>)`, or gh's HTTP error at the start of a line
+# or after the command's own words and `: `; or nothing.
 _gh_read_stderr_code() {
   awk 'match($0, /\(HTTP [0-9][0-9][0-9]\)$/) { code = substr($0, RSTART + 6, 3) }
-    /^HTTP [0-9][0-9][0-9]: / { code = substr($0, 6, 3) }
+    /^HTTP [0-9][0-9][0-9](: | \()/ { code = substr($0, 6, 3) }
+    match($0, /: HTTP [0-9][0-9][0-9](: | \()/) { code = substr($0, RSTART + 7, 3) }
     END { print code }' "$1" 2> /dev/null
 }
 
@@ -680,6 +727,7 @@ _gh_read_gh() {
   local answer=$1 status=0 arg traced='' trace pid='' pending='' stdin='' budgets class
   shift
   PATH=${PATH#"${answer%/answer}/bin:"}
+  rm -f "$answer.graphql"
   budgets=$(_gh_read_budgets "$@")
   class=$(_gh_read_gh_class "$@")
   if [ "${1:-}" = api ]; then
@@ -786,7 +834,10 @@ _gh_read_budgets() {
 # read: both write `unread <budgets>` after the class. Lines before the request and after its end
 # are gh's own and are printed as they came (gh closes a request on a failed connection too, then
 # prints its error), and a request gh never closed (gh killed mid-request) ends the log with
-# nothing of gh's own after it.
+# nothing of gh's own after it. GraphQL's 200 (the path /graphql, or GitHub Enterprise Server's
+# /api/graphql), known at its status line, also has its body, as the log holds it, written line by
+# line to <answer file>.graphql, which _gh_read_verdict reads its errors' types from; it stays in
+# the helper's work directory. No other answer's body is kept.
 _gh_read_answer() {
   awk -v answer="$2" -v budgets="$3" -v class="$4" '
     NR == FNR {
@@ -796,12 +847,23 @@ _gh_read_answer() {
     }
     !first || FNR < first || (last >= first && FNR > last) { print; next }
     !code && /^\* Request to / { url = $4; next }
-    !code && /^< HTTP\// { code = $3; next }
+    !code && /^< HTTP\// {
+      code = $3
+      path = url
+      sub(/^[a-z]+:\/\/[^\/]*/, "", path)
+      sub(/\?.*/, "", path)
+      if (code == "200" && (path == "/graphql" || path == "/api/graphql")) graphql = answer ".graphql"
+      next
+    }
     code && !body && /^< / { headers = headers substr($0, 3) "\n"; next }
-    code { body = 1 }
+    code && FNR != last {
+      body = 1
+      if (graphql != "") print > graphql
+    }
     END {
       if (code == "" || code ~ /^3/) printf "%s\nunread %s\n", class, budgets > answer
       else printf "%s\n%s\n%s\n%s", class, code, url, headers > answer
+      if (graphql != "") printf "%s", "" > graphql
     }
   ' "$1" "$1"
 }
