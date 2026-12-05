@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -768,9 +769,9 @@ func (r *outbox) readStatusChangeAttempt(ctx context.Context, row record.OutboxR
 // first write and again after each ISSUE_CHANGED of a later one. The route checked that reading
 // when it was called, against the daemon's copy of Dispatch; this fence covers the time after the
 // route answered, in which a write made inside the route, as main makes it, had already landed. So
-// only a change that write would have written over refuses this one: a status move by someone
-// other than the daemon (readingOvertaken). The daemon's own status moves, claim releases and
-// message posts refuse nothing. Neither does a person's edit that does not move the status.
+// only a change that write would have written over refuses this one: a status move by a person
+// or a session without a row that wrote it (readingOvertaken). Status moves from the daemon's own
+// rows, claim releases, message posts and edits that leave the status alone refuse nothing.
 // The row writes at the sequence of its newest read (writeStatus, changeStatus). A status
 // move by someone else after the caller's sequence, or a caller's sequence above the issue's
 // last_seq, makes the row write at the caller's sequence instead. Dispatch then refuses it
@@ -830,27 +831,30 @@ func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload re
 	return issue, true, r.callWriteRefused(ctx, row, payload, rule, answer)
 }
 
-// readingOvertaken reports that a caller's sequence is ahead of the issue or that
-// a later status write overtook it. That write may be a person's or a different
-// caller's recorded write (rememberCallWrites), but not a phase status set by
-// the workflow. Comments, labels, and other edits that leave status alone do not count.
+// readingOvertaken reports that the caller's sequence is ahead of the issue or a
+// status move overtook its reading. A move written by a row does not overtake it,
+// even if the row has already ended.
 func (r *outbox) readingOvertaken(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if issue.LastSeq < payload.ObservedSeq {
 		return true, nil
 	}
-	if r.pool != nil && row.ID != 0 {
-		var overtaken bool
+	var written []int64
+	if r.pool != nil {
 		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			overtaken, err = r.records.StatusCallWriteAfter(ctx, tx, row.Issue, payload.ObservedSeq, row.ID)
+			written, err = r.records.StatusCallWritesAfter(ctx, tx, row.Issue, payload.ObservedSeq)
 			return err
 		})
-		if err != nil || overtaken {
-			return overtaken, err
+		if err != nil {
+			return false, err
 		}
 	}
 	change, found, err := r.changeAfter(ctx, row, payload.ObservedSeq, "after its caller's reading %d", func(change intake.StatusChange) bool {
-		return change.DaemonActor || !change.Changed
+		if change.DaemonActor || !change.Changed {
+			return true
+		}
+		_, fromRow := slices.BinarySearch(written, change.Seq)
+		return change.Actor.Kind == "session" && fromRow
 	})
 	if err != nil || !found {
 		return false, err
@@ -1048,11 +1052,10 @@ func (r *outbox) recordStatusAttemptAnswer(ctx context.Context, row record.Outbo
 		if err != nil {
 			return err
 		}
-		if leased {
-			if attempt == nil {
-				return nil
+		if leased && attempt != nil {
+			if err := r.records.PutOutboxAttempt(ctx, tx, row.ID, row.LeaseToken, *attempt); err != nil {
+				return err
 			}
-			return r.records.PutOutboxAttempt(ctx, tx, row.ID, row.LeaseToken, *attempt)
 		}
 		replay, err := r.records.StatusReplay(ctx, tx, row.Issue)
 		if err != nil || replay == nil {
@@ -1251,18 +1254,14 @@ func (r *outbox) applyOwnStatus(ctx context.Context, row record.OutboxRow, paylo
 	return nil
 }
 
-// rememberCallWrites records which caller wrote each Dispatch sequence before releasing the lane.
-// A request that completed after its row was dropped does not fence the call that dropped it.
+// rememberCallWrites records which row wrote each Dispatch sequence. The receipt
+// is evidence of who wrote the move, even when the row ended before the answer.
 func (r *outbox) rememberCallWrites(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, entries []dispatch.StatusChangeEntry) error {
 	if r.pool == nil || row.ID == 0 || !payload.CallFenced() || len(entries) == 0 {
 		return nil
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
-		queued, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
-		if err != nil || !queued {
 			return err
 		}
 		for _, entry := range entries {

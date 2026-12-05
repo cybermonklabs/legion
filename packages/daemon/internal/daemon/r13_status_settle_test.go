@@ -107,8 +107,8 @@ func testR13AcceptedPlainWriteWithNoIssue(t *testing.T, unseenMove bool) {
 		t.Fatalf("settlement read applied an event: last Dispatch sequence = %d, want 10", got.LastDispatchSeq)
 	}
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		marked, err := records.StatusCallWriteAfter(ctx, tx, key, 10, 0)
-		if marked {
+		written, err := records.StatusCallWritesAfter(ctx, tx, key, 10)
+		if len(written) != 0 {
 			t.Error("settlement read recorded a write receipt for the caller")
 		}
 		return err

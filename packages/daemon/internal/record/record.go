@@ -3233,8 +3233,8 @@ type Store interface {
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	// RecordStatusCallWrite remembers which queued caller wrote a Dispatch sequence.
 	RecordStatusCallWrite(ctx context.Context, tx pgx.Tx, key string, seq, row int64) error
-	// StatusCallWriteAfter reports whether another caller wrote a status after sequence.
-	StatusCallWriteAfter(ctx context.Context, tx pgx.Tx, key string, sequence, exceptRow int64) (bool, error)
+	// StatusCallWritesAfter returns the sequences a row wrote on the issue after sequence.
+	StatusCallWritesAfter(ctx context.Context, tx pgx.Tx, key string, sequence int64) ([]int64, error)
 	// StatusForSend reads the record's status and its owner, without loading the rest of the issue.
 	StatusForSend(ctx context.Context, tx pgx.Tx, key string) (status string, owner int64, found bool, err error)
 	// OutboxRowHasCall reports whether an outbox row still exists and names a caller's operation.
@@ -4522,7 +4522,8 @@ type Store interface {
 	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 	StatusReplay(ctx context.Context, tx pgx.Tx, key string) (*StatusReplay, error)
 	SetStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *StatusReplay) error
-	StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string) (bool, error)
+	StatusAttemptsBefore(ctx context.Context, tx pgx.Tx, key string, before int64) (map[int64]StatusObservation, error)
+	StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string, seq int64) (bool, error)
 	// CountedStatusWriteQueued says whether the outbox still holds a Dispatch status write of issue
 	// that its record has already passed — due, running, backing off or waiting behind an older
 	// row: every kind of status row but a person's handover (PersonHandoverStatusRow). An ordinary

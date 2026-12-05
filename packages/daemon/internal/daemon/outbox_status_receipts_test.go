@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall fences a
-// later caller only when the preceding write still held its lease at the reply.
+// TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall covers the
+// opposite of the old rule: an earlier call's move does not refuse the later todo.
 func TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -27,13 +27,25 @@ func TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall(t *testing
 			ctx := t.Context()
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			write := record.OrdinaryStatusWrite("backlog", "in_progress", "")
-			write.ObservedSeq, write.Call, write.Generation, write.Entry = 5, "set_status", 1, 1
-			queued, err := record.NewOutboxRow(key, write, time.Now())
-			if err != nil {
-				t.Fatal(err)
+			seedRecord(t, pool, record.Issue{
+				Key: key, Status: "todo", DispatchStatus: "backlog",
+				LastDispatchSeq: 6, SeenSeq: 6,
+			})
+			queue := func(status, observed string) (record.OutboxRow, record.StatusWrite) {
+				t.Helper()
+				write := record.OrdinaryStatusWrite(status, observed, "")
+				write.ObservedSeq, write.Call = 5, "set_status"
+				var queued record.OutboxRow
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					queued, err = record.NewFencedRow(ctx, tx, records, key, write, time.Now())
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return leasedOutboxRow(t, pool, records, queued), write
 			}
-			row := leasedOutboxRow(t, pool, records, queued)
+			row, write := queue("backlog", "in_progress")
 			if tc.drop {
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := records.DropStatusWrites(ctx, tx, key)
@@ -43,16 +55,20 @@ func TestAStatusCallReadingIsOvertakenByAnotherCallButNotADroppedCall(t *testing
 				}
 			}
 			shown := dispatch.Issue{Key: key, LastSeq: 6, Status: "backlog"}
-			client := &fencedDispatch{events: []json.RawMessage{issueEvent(key, 6, "issue.updated",
-				dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, map[string]any{"changed": []string{"status"}})}}
+			// Use a session actor so the recorded row, not just the daemon's actor ID,
+			// identifies the earlier move.
+			client := &fencedDispatch{outboxDispatch: outboxDispatch{issue: shown}, events: []json.RawMessage{issueEvent(key, 6, "issue.updated",
+				dispatch.Actor{Kind: "session", ID: "earlier-call-writer"}, map[string]any{"changed": []string{"status"}})}}
 			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger()}
 			if err := runner.rememberCallWrites(ctx, row, write, []dispatch.StatusChangeEntry{{Key: key, Issue: &shown}}); err != nil {
 				t.Fatal(err)
 			}
-			later := record.OutboxRow{ID: row.ID + 1, Issue: key}
-			got, err := runner.readingOvertaken(ctx, later, write, shown)
-			if err != nil || got == tc.drop {
-				t.Fatalf("reading overtaken = %t, %v; want %t", got, err, !tc.drop)
+			later, _ := queue("todo", "backlog")
+			if err := runner.execute(ctx, later); err != nil {
+				t.Fatal(err)
+			}
+			if client.issue.Status != "todo" || len(client.at) != 1 || client.at[0] != 6 {
+				t.Fatalf("later todo left Dispatch at %s and sent at %v; want todo sent at [6]", client.issue.Status, client.at)
 			}
 		})
 	}

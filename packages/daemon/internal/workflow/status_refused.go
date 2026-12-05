@@ -58,9 +58,6 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 			return intake.Result{}, err
 		}
 	}
-	if err := e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, false); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, nil); err != nil {
 		return intake.Result{}, err
 	}
@@ -80,7 +77,7 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 		undone = append(undone, legacy...)
 		e.logOnCommit(ctx, "workflow: a refused status write of an earlier run or phase entry changes nothing of its issue", "issue", fact.Issue,
 			"status", fact.Status, "generation", fact.Generation, "entry", fact.Entry, "undone", undone)
-		return intake.Result{}, nil
+		return intake.Result{}, e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, false)
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
@@ -108,6 +105,9 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 		return intake.Result{}, err
 	}
 	undone = append(undone, legacy...)
+	if err := e.statusDecisionEnded(ctx, tx, fact.Issue, fact.Row, false); err != nil {
+		return intake.Result{}, err
+	}
 	if !tell {
 		return intake.Result{}, nil
 	}
@@ -180,7 +180,7 @@ func issueChangedReason(fact intake.StatusRefused, holds string) string {
 		again = "call set_status again with its last_seq"
 	}
 	return fmt.Sprintf("Dispatch refused the daemon's write of %[1]s on %[2]s at sequence %[3]d, the reading %[4]s was decided on, with ISSUE_CHANGED: "+
-		"someone other than the daemon moved the status of %[2]s in Dispatch after that reading, so the write is not made, and %[5]s. "+
+		"Dispatch no longer matched that reading, so the write is not made, and %[5]s. "+
 		"Read %[2]s again (dispatch read --issue %[2]s), decide again, and %[6]s.",
 		fact.Status, fact.Issue, fact.Seq, fact.Call, holds, again)
 }
@@ -376,9 +376,6 @@ func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id in
 	if err != nil || !queued || !write.TracksCount {
 		return err
 	}
-	if err := e.statusDecisionEnded(ctx, tx, key, id, false); err != nil {
-		return err
-	}
 	if write.UnlinkChildren {
 		if err := e.store.SettleGateMarks(ctx, tx, id, nil); err != nil {
 			return err
@@ -386,6 +383,9 @@ func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id in
 	}
 	named, err := e.store.Issue(ctx, tx, key)
 	if err != nil {
+		return err
+	}
+	if err := e.rememberLateStatusAttempt(ctx, tx, named, id, write.Status); err != nil {
 		return err
 	}
 	namedOwner := id
@@ -407,6 +407,9 @@ func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id in
 		if _, err := e.undoMoved(ctx, tx, *write.Moved, id); err != nil {
 			return err
 		}
+	}
+	if err := e.statusDecisionEnded(ctx, tx, key, id, false); err != nil {
+		return err
 	}
 	if droppedWithLeave {
 		// The leave already dropped this row, undid the moved counts, and told the caller.

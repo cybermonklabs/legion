@@ -655,6 +655,16 @@ func TestTheTreeRollbackLive(t *testing.T) {
 		if _, err := pool.Exec(t.Context(), `update issues set status_owner = $2, status_unlink = true where key = $1`, w, option); err != nil {
 			t.Fatal(err)
 		}
+		// The option row owns a counted status, and W has a saved caller decision with a request still open.
+		if _, err := pool.Exec(t.Context(), `update issues set status = 'done', status_replay = jsonb_build_object('Row', 0,
+			'Write', jsonb_build_object('kind', 'ordinary', 'status', 'icebox', 'call', 'set_status'),
+			'Pending', jsonb_build_object(($2::bigint + 100000)::text, jsonb_build_object('issue', $1::text, 'status', 'backlog', 'Seq', 1)), 'Echo', 0)
+			where key = $1`, w, option); err != nil {
+			t.Fatal(err)
+		}
+		if n := treeCount(t, pool, `select count(*) from issues where key = $1 and status = 'done' and status is distinct from dispatch_status and status_replay is not null`, w); n != 1 {
+			t.Fatalf("%s did not enter rollback with a counted status distinct from Dispatch and a saved decision", w)
+		}
 		if _, err := pool.Exec(t.Context(), `update issues set holds_gate = true, gate_mark_owner = $2 where key = $1`, a2, option); err != nil {
 			t.Fatal(err)
 		}
@@ -696,6 +706,12 @@ func TestTheTreeRollbackLive(t *testing.T) {
 			if n := treeCount(t, pool, query, world.Project); n != 0 {
 				t.Fatalf("after the step the database holds %d of %s", n, what)
 			}
+		}
+		if n := treeCount(t, pool, `select count(*) from issues where project = $1 and status_replay is not null`, world.Project); n != 0 {
+			t.Fatalf("after the step the database holds %d of a held decision (status_replay)", n)
+		}
+		if n := treeCount(t, pool, `select count(*) from issues where key = $1 and status is distinct from dispatch_status`, w); n != 0 {
+			t.Fatalf("after the step %s keeps the count of the option row the step deleted: %d issue's counted status differs from dispatch_status", w, n)
 		}
 		if rows, at := treeQueuedReturns(t, pool, world, w, 1); rows == 0 || at != rows {
 			t.Fatalf("after the step %d of the %d effects queued on %s carry the count of returns %s stands at, 1, want each: the step leaves the count each row carries", at, rows, w, w)

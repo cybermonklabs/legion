@@ -195,14 +195,22 @@ type StatusObservation struct {
 	Seq int64
 }
 
-// StatusReplay keeps a later call's decision while a request it dropped might still move
-// the same issue. It owns no status count. Row is zero once the decision's active row ends.
+// StatusReplay keeps the newest caller's decision while an earlier request may still
+// move the issue. It owns no status count. Row is zero once the decision's row ends.
 type StatusReplay struct {
 	Row     int64
 	Write   StatusWrite
 	Pending map[int64]StatusObservation
-	// Echo records a dropped write seen while the decision's own row was still ending.
+	// Previous holds the decisions a refusal can uncover, newest first.
+	Previous []StatusDecision `json:",omitempty"`
+	// Echo records an unexplained earlier write seen while the decision's own row was live.
 	Echo int64
+}
+
+// StatusDecision is a saved decision and the row still responsible for it, if any.
+type StatusDecision struct {
+	Row   int64
+	Write StatusWrite
 }
 
 // ExpireBefore removes attempts fenced before a confirmed Dispatch write.
