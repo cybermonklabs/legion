@@ -22,8 +22,8 @@ import (
 // A name a key held is that key's alone, in every later version and generation, whatever release
 // wrote the rows (keyNamesHeld, from earlier and held by one rule): no step with no key and no other
 // key takes it, so no agent but that key ever runs in the name's claim and resumes its session. A
-// key the version no longer names keeps its name for its return; an agent with no key that would
-// have taken it is left with no name, and an agent of another key takes a numbered name (pass 4).
+// key the version no longer names keeps its name for its return; any other agent that would have
+// taken it takes a numbered name instead (pass 4).
 //
 //  1. A step of the key owner has no name: its agent is the issue's own architect, the owner of its
 //     acceptance (OwnerClaim), whose token ends in the architect's role and no name of the plan.
@@ -36,31 +36,31 @@ import (
 //     that name, or a key holds it. A row with no name, such as one a daemon of the release before
 //     wrote beside this release's on one database, gives none, and pass 4 names the step.
 //  4. Each agent still with no name, in the order of its first step, takes the role of that first
-//     step (RoleName), where no agent of steps has that name and no other key holds it. Otherwise
-//     it takes instead the role's first free numbered name (claim.NumberedAgentName: `<role>-2`,
-//     `<role>-3`, …), the name of the second agent of a role, such as the implementer of each of
-//     three tasks, where it is an agent of a key, or an agent with no key whose role's name another
-//     agent of steps took and no key held in an earlier version: free where no agent of steps has
-//     it, no key holds it and no step of steps is on a role of that name. So the names do not
-//     depend on the order a plan lists its tasks in. In the spec's example plan, where tasks a and
-//     b run `implementer reviewer` with no key and c and d `implementer:cd reviewer:r`, key cd is
-//     implementer-3 beside a's implementer and b's implementer-2, and key r is reviewer-3; listed
-//     c first, key cd is implementer and key r reviewer, a's agents implementer-2 and reviewer-2,
-//     and b's implementer-3 and reviewer-3. A numbered name a key takes is that key's as any name
-//     a key held is (keyNamesHeld), so pass 2 gives it back in each later version.
-//     NumberedAgentName cuts a long role so that the name stays of the role grammar and within its
-//     32 bytes, as claim.AgentToken takes it, and two roles it cuts to one name give that name to
-//     one agent, since a name an agent took is not free.
+//     step (RoleName), where no agent of steps has that name and no other key holds it. Otherwise,
+//     whether it has a key or not, it takes the role's first free numbered name
+//     (claim.NumberedAgentName: `<role>-2`, `<role>-3`, …), the name of the second agent of a
+//     role, such as the implementer of each of three tasks: free where no agent of steps has it, no
+//     key holds it and no step of steps is on a role of that name. So the names do not depend on
+//     the order a plan lists its tasks in, and a name a key holds stays that key's: a fresh step
+//     whose role's name a key held in an earlier version is that role's numbered name. In the
+//     spec's example plan, where tasks a and b run `implementer reviewer` with no key and c and d
+//     `implementer:cd reviewer:r`, key cd is implementer-3 beside a's implementer and b's
+//     implementer-2, and key r is reviewer-3; listed c first, key cd is implementer and key r
+//     reviewer, a's agents implementer-2 and reviewer-2, and b's implementer-3 and reviewer-3. A
+//     numbered name a key takes is that key's as any name a key held is (keyNamesHeld), so pass 2
+//     gives it back in each later version. NumberedAgentName cuts a long role so that the name
+//     stays of the role grammar and within its 32 bytes, as claim.AgentToken takes it, and two
+//     roles it cuts to one name give that name to one agent, since a name an agent took is not
+//     free.
 //
-// An agent left with no name would take a name a key holds: a key whose earlier name another key
-// holds now (pass 2), or an agent with no key whose role's name a key held in an earlier version,
-// since this release gives an agent with no key a numbered name only beside an agent of this
-// version that took its role's name (pass 4). So the caller refuses, before it writes anything, an
-// owner's version in which such an agent has a step in a task the version writes anew
-// (UnnamedAgents, workflow's versionRefusal); a task the version keeps keeps its stored steps and
-// their names, one stored with no name among them. The project's default steps cannot be refused,
-// so their write stores such an agent with no name (workflow's defaultRows), as a row a daemon of
-// the release before wrote is stored, and pass 3 gives no step the empty name of such a row.
+// Pass 4 names every agent it reaches, so an agent is left with no name only by pass 2: a key
+// whose earlier name another key holds now, as rows an earlier build wrote can show (keyNamesHeld).
+// The caller refuses, before it writes anything, an owner's version in which such an agent has a
+// step in a task the version writes anew (UnnamedAgents, workflow's versionRefusal); a task the
+// version keeps keeps its stored steps and their names, one stored with no name among them. The
+// project's default steps cannot be refused, so their write stores such an agent with no name
+// (workflow's defaultRows), as a row a daemon of the release before wrote is stored, and pass 3
+// gives no step the empty name of such a row.
 //
 // On an issue whose plans name no key but the owner's, every step with no key is named for its
 // role, by the role's own name or a numbered name of it: pass 3 finds the name its place had, which
@@ -73,13 +73,10 @@ func NameAgents(earlier, steps []PlanStep, held []KeyName) []PlanStep {
 	keyNames, holders := keyNamesHeld(earlier, held)
 	names := map[plan.Agent]claim.Agent{}
 	taken := map[claim.Agent]bool{}
-	// noKey is each name given to an agent with no key.
-	noKey := map[claim.Agent]bool{}
 	give := func(agent plan.Agent, name claim.Agent) {
 		names[agent] = name
 		if name != "" {
 			taken[name] = true
-			noKey[name] = agent.Key == ""
 		}
 	}
 	// heldByAnother is whether a key other than key holds name.
@@ -137,10 +134,8 @@ func NameAgents(earlier, steps []PlanStep, held []KeyName) []PlanStep {
 		switch {
 		case !taken[name] && !heldByAnother(name, agent.Key):
 			give(agent, name)
-		case agent.Key != "" || noKey[name] || !heldByAnother(name, ""):
-			give(agent, numbered(step.Role))
 		default:
-			give(agent, "")
+			give(agent, numbered(step.Role))
 		}
 	}
 	for i := range named {
@@ -170,10 +165,10 @@ type UnnamedAgent struct {
 // that has no name, with the name it would have taken — a key's newest earlier name, and
 // otherwise its role's (RoleName) — and the key that holds that name: the key of the agent of
 // named that holds it, and otherwise the key whose earlier row, or the lasting record, holds it
-// (keyNamesHeld). A name a key held is that key's alone, and this release gives an agent with no
-// key a numbered name only beside an agent of the version that took its role's name, never where a
-// key held that name in an earlier version (NameAgents' pass 4), so a version with such an agent
-// that has a step in a task it writes anew is refused before any write
+// (keyNamesHeld). A name a key held is that key's alone, and NameAgents' pass 4 gives every agent
+// it reaches a name, so the one agent left with none is a key whose earlier name another key holds
+// now (pass 2), and a version with such an agent that has a step in a task it writes anew is
+// refused before any write
 // (workflow's versionRefusal, which takes a task the version keeps with its stored names). held is
 // required, as it is of NameAgents: a caller with no history passes none of its own, and one that
 // forgets it would read the names from the rows alone.

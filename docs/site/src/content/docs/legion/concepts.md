@@ -243,11 +243,10 @@ release stores each key and the name of its agent. In a plan of several tasks it
 the claim of the agent its plan names, and in a plan of one task it runs each step in the agent of
 its role.
 A key keeps the name it held in an earlier version, any other agent takes the name of its first
-step's role, and an agent whose role's name another agent of the version took, or an agent of a key
-whose role's name another key held, takes that name with a number, as `implementer-2`, so the names
-do not depend on the order a plan lists its tasks in. A later version in which an agent with no key
-would take a name a key held in an earlier version is refused. The owner writes the plan as the
-issue's `plan.md` document, with a `plan_task` block for each task, such as
+step's role, and an agent whose role's name another agent of the version took or a key held takes
+that name with a number, as `implementer-2`, so the names do not depend on the order a plan lists
+its tasks in and a name a key held stays that key's. The owner writes the plan as the issue's
+`plan.md` document, with a `plan_task` block for each task, such as
 `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
 starts: for a child, before `release_children` releases it, since a released child can start its

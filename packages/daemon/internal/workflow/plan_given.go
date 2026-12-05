@@ -158,9 +158,10 @@ func (g givenVersion) writesAnew(task string) bool {
 // Each step of a task the version writes anew (writesAnew) is named from every row of the issue as
 // it stands now and from the lasting record of the names its keys held (record.NameAgents,
 // Store.PlanStepsOf and Store.KeyNames), before anything is written, since the write deletes the
-// steps of each task it gives: so a key keeps its name, and a version in which such a step's agent
-// would need a name another agent holds, a key's from an earlier version among them, is refused as
-// a plan (intake.AgentUnnamed), never by the write. A task the version keeps keeps its stored steps
+// steps of each task it gives: so a key keeps its name, and a step whose role's name another agent
+// holds takes a numbered name of it. A version in which a key would need the name it held where
+// another key holds that name now, as rows of an earlier build can show, is refused as a plan
+// (intake.AgentUnnamed), never by the write. A task the version keeps keeps its stored steps
 // with the names they hold, one stored with no name among them (workflow's defaultRows), so a
 // version that changes only the text of a running task is taken; and the version in force given
 // again (taken) is named and refused nothing, since nothing of it is written but its giver.
