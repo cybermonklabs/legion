@@ -526,7 +526,8 @@ full-lane runs, each weighed by a table read the same day from `main`'s 30 newes
 the placement held the heaviest leg within 1.09 times the mean, while a leg's rows ran 0.74 to
 1.19 times their table time: the runner, which no placement moves. Given the mean weight at its own
 runner's speed and its own setup, each of those legs' jobs gives a 90th percentile of 18.2 minutes
-at six legs and 15.8 at seven.
+at six legs and 15.8 at seven. Measured at seven legs over ten full-lane runs, each shard's job has
+a 90th percentile of 15.0 to 17.3 minutes, and the longest of the 70 took 17.6.
 
 ## What the shard job downloads in place of a Go build
 
