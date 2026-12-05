@@ -224,12 +224,6 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
         "Posting an anchored comment or suggestion indexes citations in refs and comment_block_refs.",
       rowId: "post-citing-item",
     },
-  "features/conversation/send-request.ts#sendAttempt|api.createAgentMessage|POST /api/v1/agents/{session_id}/messages|<dynamic>":
-    {
-      countChanging: false,
-      reason:
-        "Shared helper for direct agent-session messages on the Agents page; unreachable as an issue-page user action.",
-    },
   "features/issue-page/threads/MessageBox.tsx#MessageBox|api.createMessage|POST /api/v1/issues/{key}/messages|<dynamic>":
     {
       countChanging: true,
