@@ -34,6 +34,7 @@ func TestTheCacheTable(t *testing.T) {
 		{name: "fresh ETag removed by 404", first: ghRelayOK(), second: ghRelayReply{Status: 404, Body: `{"message":"Not Found"}`}, validator: "If-None-Match", value: ghRelayETag, charged: 2},
 		{name: "fresh ETag removed by 500", first: ghRelayOK(), second: ghRelayReply{Status: 500, Body: `{"message":"fixture failure"}`}, validator: "If-None-Match", value: ghRelayETag, charged: 2},
 		{name: "rate_limit never stored or charged", uri: "/rate_limit", first: ghRelayOK()},
+		{name: "GraphQL GET is never stored or charged", uri: "/graphql", first: ghRelayOK()},
 		{name: "POST is charged but never stored", method: "POST", first: ghRelayOK(), charged: 2},
 		{name: "another host is passed unchanged", host: "results-receiver.actions.githubusercontent.com", first: ghRelayOK()},
 	} {

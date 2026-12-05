@@ -9,12 +9,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stores `legion gh` keeps under a legion-gh directory, its call log (appendGhCallLog) in the
-// role's $XDG_STATE_HOME and its copies of gh's help (ghHelpKeep) in the role's own state volume
-// (or $XDG_STATE_HOME where there is none), make their directories, open their files and write
-// them through these helpers, so both hold one rule: a directory that is no link, and a file that
-// is no link, each owned by this process's user with no permission for its group or for others
-// (ghPrivate), and a file written whole or not at all (ghReplaceFile).
+// The stores `legion gh` keeps for its call log (appendGhCallLog), copies of gh's help
+// (ghHelpKeep) and sealed REST answers (ghRelayCache) share these helpers: a directory that
+// is no link, and a file that is no link, each owned by this process's user with no permission
+// for its group or for others (ghPrivate), and a file written whole or not at all
+// (ghReplaceFile). The REST cache also seals answers against readers with the same user.
 
 // ghStateDir makes dir with mode 0700 where it is missing and says whether it is one this user may
 // write a store into: a directory, not a link to one, owned by uid, which it then sets to mode 0700.
@@ -90,24 +89,24 @@ func ghOpenedAs(file *os.File, path string, kind fs.FileMode, uid int) bool {
 // ghReplaceFile writes data as the file at path: into a file of mode 0600 made beside it, whose
 // name starts with prefix, renamed over it, so a reader finds the old file or the new one whole.
 // A file that cannot be written leaves the old one.
-func ghReplaceFile(path, prefix string, data []byte) {
+func ghReplaceFile(path, prefix string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), prefix)
 	if err != nil {
-		return
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
-		return
+		return err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return
+		return err
 	}
-	_ = os.Rename(tmp.Name(), path)
+	return os.Rename(tmp.Name(), path)
 }
 
 // ghPrivate says whether info is uid's and no one else's: owned by that user, with no permission

@@ -269,7 +269,8 @@ func ghCountRig(t *testing.T, check string) (env map[string]string, proxy *captu
 		"PUBLIC_LEAK_CHECK": check, leakguard.CheckerVar: ghManifestOf(t, check), testProvenCheckEnv: ghProvenProgramSHA256,
 		"GH_STANDIN_RECORD": filepath.Join(records, "gh"),
 		"LEAK_CHECK_RECORD": filepath.Join(records, "check"), "XDG_STATE_HOME": filepath.Join(records, "state"),
-		"LEGION_ROLE": "tester", "LEGION_ISSUE": "ACME-9", "LEAK_CHECK_STANDIN_TARGET": "acme/widgets",
+		"XDG_CACHE_HOME": filepath.Join(records, "cache"),
+		"LEGION_ROLE":    "tester", "LEGION_ISSUE": "ACME-9", "LEAK_CHECK_STANDIN_TARGET": "acme/widgets",
 		"GIT_AUTHOR_NAME": "legion-reviewer[bot]",
 	}
 	env["HTTPS_PROXY"], env["https_proxy"] = proxy.url, proxy.url

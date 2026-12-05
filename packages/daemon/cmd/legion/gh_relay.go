@@ -46,6 +46,7 @@ func ghRoutedEnviron(environ []string) []string {
 type ghRelays struct {
 	ctx    context.Context
 	stderr io.Writer
+	cache  *ghRelayCache
 
 	mu       sync.Mutex
 	dir      string
@@ -78,7 +79,7 @@ type ghRelay struct {
 }
 
 func newGhRelays(ctx context.Context, stderr io.Writer) *ghRelays {
-	return &ghRelays{ctx: ctx, stderr: stderr}
+	return &ghRelays{ctx: ctx, stderr: stderr, cache: newGhRelayCache()}
 }
 
 // child takes ghChildEnviron's result BEFORE GH_CONFIG_DIR is replaced. In particular, the
@@ -243,6 +244,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	upstream.URL.User, upstream.URL.Fragment, upstream.URL.RawFragment = nil, "", ""
 	upstream.Close = false
 	ghRelayStripHopHeaders(upstream.Header)
+	cache := r.owner.cache.request(upstream, r.owner.cacheError)
 	response, err := r.transport.RoundTrip(upstream)
 	if r.owner.observe != nil {
 		r.owner.observe(r.kind, upstream, response, err)
@@ -255,6 +257,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)
+	response, capture := cache.response(response)
 	for name, values := range response.Header {
 		w.Header()[name] = values
 	}
@@ -267,9 +270,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.(http.Flusher).Flush()
 		body = ghRelayFlushWriter{w}
 	}
+	if capture != nil {
+		body = io.MultiWriter(body, capture)
+	}
 	if _, err := io.Copy(body, response.Body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
+	capture.store()
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
 	}
