@@ -1353,6 +1353,12 @@ func main() {
 	// singleton cursor row, so processes booting together share the work and exit as soon as
 	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill).
 	go api.RunPriorityMembersFill(ctx, database)
+	// The issue fields priority_members stores on each row (migrations 20261205102000 to
+	// 20261205102002) are filled the same way, by a fill with a progress row of its own, which
+	// recomputes the rows written before the recompute wrote them; the priorities read takes the
+	// fields from the table once `priority_members_fields_fill.done` reads true
+	// (api.RunPriorityMembersFieldsFill).
+	go api.RunPriorityMembersFieldsFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

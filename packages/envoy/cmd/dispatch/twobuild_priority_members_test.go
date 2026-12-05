@@ -26,68 +26,94 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The previous build serves on this tree's schema, so its writes of an `advances` relation and of
-// an issue's parent fire the triggers this tree's migrations put on priority_tuples and issues, in
-// that build's own transactions, and priority_members follows them although that build reads and
+// The previous build serves on this tree's schema, so its writes of an `advances` relation, of an
+// issue's parent and of an issue's status and claim fire the triggers this tree's migrations put on
+// priority_tuples and issues, in that build's own transactions, and priority_members follows them,
+// the issue fields it stores on each row (20261205102000) included, although that build reads and
 // writes no row of it. Through the previous build's routes the test asserts, retracts and asserts
-// again, makes a child under a parent, and moves an issue and its child down into a priority's tree
-// and up out of it. After each write the census (graphcensus.CensusPriorityMembers) reads zero
-// differences, the table holds the pairs the write leaves, and this build's GET /api/v1/priorities
-// answers byte for byte what its walking text answers over the same database.
+// again, makes a child under a parent, moves an issue and its child down into a priority's tree and
+// up out of it, and moves an issue's status, closes and reopens it, and claims and releases it.
+// After each write the census (graphcensus.CensusPriorityMembers) reads zero differences, the
+// fields each row stores included, the table holds the pairs the write leaves, and this build's
+// GET /api/v1/priorities answers byte for byte what its walking text answers over the same
+// database.
 //
-// Two processes of this build serve beside the previous build's. The first read the fill's record
-// done at its first read of the priorities, and so reads the stored membership for its life
-// (priorityMembersFilled). The second starts once the record reads not done again and names as the
-// migration's the id of a transaction the test holds open, which holds the second's boot fill back
-// before its first batch, so that process walks for as long as the transaction is open. A row the
-// test writes into the table and no source holds moves the first process's answer and not the
-// second's: that is what says the two send the two texts.
+// Three processes of this build serve beside the previous build's. The first read both fills'
+// records done at its first read of the priorities, and so reads the stored membership and its
+// fields for its life (priorityMembersFilled, priorityMembersFieldsFilled). The second starts once
+// the fields' record reads not done again and names as its migration's the id of a transaction the
+// test holds open, which holds the second's boot fill of the fields back before its first batch, so
+// that process reads the fields from issues for as long as the transaction is open. The third
+// starts once the membership's record reads not done too, behind the same transaction, so it walks.
+// A row the test writes into the table and no source holds moves the first two processes' answers
+// and not the third's, and a status the test writes on a row and its issue does not hold moves the
+// first's and not the second's: that is what says the three send the three texts.
 //
-// Then the fill: the previous build makes enough issues under the tree that the fill takes several
-// batches, and the test empties the table and sets the fill's record back to its start, which is
-// what this tree's migrations leave over sources written before the triggers, and ends the
-// transaction while the previous build writes each kind of source change in turn. The second
-// process's boot fill then runs its batches, each of which the triggers of those writes wait for or
-// go before, and once its record (priority_members_fill) reads done with its cursor at or past the
-// greatest key the store held when the fill could begin, so that it recomputed every issue, the
-// census reads zero differences. The test logs how many of those writes were answered between the
-// end of the transaction and the time the record says the fill finished, and requires no count of
+// Then the fills: the previous build makes enough issues under the tree that a fill takes several
+// batches, and the test empties the table and sets both fills' records back to their start, which
+// is what this tree's migrations leave over sources written before the triggers, and ends the
+// transaction while the previous build writes each kind of source change in turn. The boot fills of
+// the second and the third process then run their batches, each of which the triggers of those
+// writes wait for or go before, and once both records (priority_members_fill,
+// priority_members_fields_fill) read done with their cursors at or past the greatest key the store
+// held when the fills could begin, so that each recomputed every issue, the census reads zero
+// differences. The test logs how many of those writes were answered between the end of the
+// transaction and the time the membership's record says its fill finished, and requires no count of
 // them, since the fill can run all its batches between two writes.
 //
-// Its control is this tree's migrations without the trigger that follows an update of issues'
+// Its controls are this tree's migrations without the trigger that follows an update of issues'
 // parent_key: the previous build's move of an issue down into the tree leaves the table without the
 // issue and its child, and the census refuses it:
-// `census: priority_members REFUSED (2 difference(s))`.
+// `census: priority_members REFUSED (2 difference(s))`; and without the trigger that follows an
+// update of an issue's fields (20261205102001): the previous build's status move of an issue under
+// the first priority leaves its row with the status it had, and the census refuses it:
+// `census: priority_members REFUSED (1 difference(s))`.
 func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	stored := builds.startCurrent(t, nil)
-	testwait.Until(t, "this build's boot fill of priority_members to record itself done", func() (bool, bool) {
-		done := priorityMembersFillDone(t, builds)
+	testwait.Until(t, "this build's boot fills of priority_members and of its fields to record themselves done", func() (bool, bool) {
+		done := priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds)
 		return done, done
 	})
-	// No request reached this process before this one, so this read is its first read of the fill's
-	// record, which reads done, and it keeps that answer for its life.
+	// No request reached this process before this one, so this read is its first read of the
+	// fills' records, which read done, and it keeps that answer for its life.
 	getJSON(t, stored, "/api/v1/priorities", nil)
 
 	older, olderID := olderTransaction(t, builds)
+	options := builds.options(nil)
+	options.Binary = builds.binary
+	if _, err := builds.database.Pool.Exec(ctx,
+		`update priority_members_fields_fill set done = false, completed_at = null, migration_xid = $1::xid8`, olderID); err != nil {
+		t.Fatalf("set the fields fill's record back to not done, behind transaction %s: %v", olderID, err)
+	}
+	fromIssues := startDispatchProcessWith(t, builds.databaseURL(t), options)
+	fromIssues.waitHealthy(t)
+	// The fields' record reads not done behind the open transaction and the membership's done. No
+	// request reached the second process before the read below, so that read is its first read of
+	// both; the fields' record still reads not done after it, so the process reads the stored
+	// membership with the fields from issues.
+	getJSON(t, fromIssues, "/api/v1/priorities", nil)
+	if priorityMembersFieldsFillDone(t, builds) {
+		t.Fatalf("the fields fill's record reads done after the second process's first priorities read, while transaction %s holds its fill back, so that process may read the stored fields", olderID)
+	}
 	if _, err := builds.database.Pool.Exec(ctx,
 		`update priority_members_fill set done = false, completed_at = null, migration_xid = $1::xid8`, olderID); err != nil {
 		t.Fatalf("set the fill's record back to not done, behind transaction %s: %v", olderID, err)
 	}
-	options := builds.options(nil)
+	options = builds.options(nil)
 	options.Binary = builds.binary
 	walking := startDispatchProcessWith(t, builds.databaseURL(t), options)
 	walking.waitHealthy(t)
-	// The fill's record reads not done behind the open transaction. No request reached the second
+	// The fill's record reads not done behind the open transaction. No request reached the third
 	// process before the read below, so that read is its first read of the record; the record still
 	// reads not done after it, so it answered not done and the process walks.
 	getJSON(t, walking, "/api/v1/priorities", nil)
 	if priorityMembersFillDone(t, builds) {
 		t.Fatalf("the fill's record reads done after the walking process's first priorities read, while transaction %s holds the fill back, so that process may read the stored membership rather than walk", olderID)
 	}
-	t.Logf("two processes of the %s serve beside the %s: one reads the stored membership, and one walks while transaction %s holds its fill back",
+	t.Logf("three processes of the %s serve beside the %s: one reads the stored membership and its fields, one the stored membership with the fields from issues, and one walks, while transaction %s holds their fills back",
 		builds.currentName(), builds.previousName(), olderID)
 
 	project := uniqueProjectKey(t, "MEMB")
@@ -126,19 +152,22 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		requirePriorityMembersEqualTheWalk(t, builds, after)
 		requirePriorityMemberRows(t, builds, after, priorities, want...)
 		requireTheStoredReadAnswersAsTheWalk(t, stored, walking, after, targets)
+		requireTheStoredReadAnswersAsTheWalk(t, fromIssues, walking, after, targets)
 	}
 
-	// The two processes send the two texts: a pair the table holds and no source does counts q
-	// under the first priority in the stored read alone.
+	// The three processes send the three texts: a pair the table holds and no source does counts q
+	// under the first priority in both stored reads and not in the walk.
 	if _, err := builds.database.Pool.Exec(ctx,
 		`insert into priority_members (priority_id, issue_key, own, inherited) values ($1, $2, true, false)`, first, q); err != nil {
 		t.Fatalf("write a pair no source holds into priority_members: %v", err)
 	}
 	for _, target := range []string{"", "summary=true"} {
 		path := "/api/v1/priorities?" + target
-		if read := readStoredAndWalked(t, stored, walking, path, "the test wrote a pair no source holds"); read.stored == read.walked {
-			t.Fatalf("with (%s, %s) in priority_members and in no source, GET %s answers the same from both processes of the %s, so neither the stored read nor the walk is shown:\n%.800s",
-				first, q, path, builds.currentName(), read.stored)
+		for _, read := range []*dispatchProcess{stored, fromIssues} {
+			if read := readStoredAndWalked(t, read, walking, path, "the test wrote a pair no source holds"); read.stored == read.walked {
+				t.Fatalf("with (%s, %s) in priority_members and in no source, GET %s answers the same from a stored read and the walk of the %s, so neither the stored read nor the walk is shown:\n%.800s",
+					first, q, path, builds.currentName(), read.stored)
+			}
 		}
 	}
 	if _, err := builds.database.Pool.Exec(ctx, `delete from priority_members where priority_id = $1 and issue_key = $2`, first, q); err != nil {
@@ -177,6 +206,45 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	check("the previous build asserts "+first+" on "+a+" again",
 		member(first, a, true, false), member(first, b, false, true), member(first, c, false, true), member(first, n, false, true),
 		member(second, e, true, false))
+	held := []string{member(first, a, true, false), member(first, b, false, true), member(first, c, false, true), member(first, n, false, true),
+		member(second, e, true, false)}
+
+	// The first and the second process send two texts: a status that b's row stores and b does not
+	// hold moves the read over the stored fields, which counts b in that status, and not the read
+	// over the fields from issues.
+	if _, err := builds.database.Pool.Exec(ctx,
+		`update priority_members set status = 'icebox' where priority_id = $1 and issue_key = $2`, first, b); err != nil {
+		t.Fatalf("write a status b does not hold on its row of priority_members: %v", err)
+	}
+	if read := readStoredAndWalked(t, stored, fromIssues, "/api/v1/priorities", "the test wrote a status b does not hold on its row"); read.stored == read.walked {
+		t.Fatalf("with (%s, %s) stored as icebox and %s in progress, GET /api/v1/priorities answers the same from the read over the stored fields and the read over the fields from issues, so neither is shown:\n%.800s",
+			first, b, b, read.stored)
+	}
+	if _, err := builds.database.Pool.Exec(ctx, `
+		update priority_members m set status = i.status from issues i
+		where m.priority_id = $1 and m.issue_key = $2 and i.key = m.issue_key`, first, b); err != nil {
+		t.Fatalf("write b's own status back on its row of priority_members: %v", err)
+	}
+	check("the test wrote b's own status back on its row", held...)
+
+	// The previous build moves the fields of c, under the first priority, in each way a person or
+	// a session does, and the trigger of 20261205102001 keeps its row in each of its transactions.
+	// Each write appends an event to c, whose newest-event pair the previous build writes on c's
+	// issues row alone, and the pair's trigger writes it on c's row too. Last, it appends to n with
+	// nothing else: a new title, an event the previous build appends, which is then the newest event
+	// under the first priority, and the stored read answers it as the walk, main's read, does.
+	for _, w := range []sourceWrite{
+		moveStatus(c, "in_progress"),
+		moveStatus(c, "done"),
+		moveStatus(c, "todo"),
+		{what: "claim " + c, method: http.MethodPost, path: "/api/v1/issues/" + c + "/claim", body: map[string]any{}, status: http.StatusOK},
+		{what: "release " + c, method: http.MethodDelete, path: "/api/v1/issues/" + c + "/claim", body: map[string]any{}, status: http.StatusOK},
+		{what: "append to " + n, method: http.MethodPatch, path: "/api/v1/issues/" + n,
+			body: map[string]string{"title": "A child made under the grandchild, retitled"}, status: http.StatusOK},
+	} {
+		write(w)
+		check("the previous build's "+w.what, held...)
+	}
 
 	// Enough issues that the fill takes several batches (store.PriorityMembersBatch), so the
 	// previous build's writes can land between them: the previous build makes them under c, which
@@ -207,13 +275,18 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	madeMany := fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, e)
 	requirePriorityMembersEqualTheWalk(t, builds, madeMany)
 	requireTheStoredReadAnswersAsTheWalk(t, stored, walking, madeMany, targets)
+	requireTheStoredReadAnswersAsTheWalk(t, fromIssues, walking, madeMany, targets)
 
-	// The fill, over sources the table holds nothing of, while the previous build writes.
+	// The fills, over sources the table holds nothing of, while the previous build writes: both
+	// records are set back to their start, behind the open transaction, as this tree's migrations
+	// leave them over sources and rows written before the triggers.
 	if _, err := builds.database.Pool.Exec(ctx, `delete from priority_members`); err != nil {
 		t.Fatalf("empty priority_members: %v", err)
 	}
-	if _, err := builds.database.Pool.Exec(ctx, `update priority_members_fill set cursor = '', done = false, completed_at = null`); err != nil {
-		t.Fatalf("set the fill's record back to its start: %v", err)
+	for _, table := range []string{"priority_members_fill", "priority_members_fields_fill"} {
+		if _, err := builds.database.Pool.Exec(ctx, `update `+table+` set cursor = '', done = false, completed_at = null`); err != nil {
+			t.Fatalf("set %s back to its start: %v", table, err)
+		}
 	}
 	emptied, err := graphcensus.CensusPriorityMembers(ctx, builds.database)
 	if err != nil {
@@ -229,7 +302,9 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	cycle := []sourceWrite{
 		stateAdvances(a, first, second),
 		moveUnder(d, c),
+		moveStatus(c, "in_progress"),
 		newIssue(project, "A child made while the fill runs", b),
+		moveStatus(c, "todo"),
 		moveUnder(d, ""),
 		stateAdvances(a, first),
 	}
@@ -279,22 +354,31 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	if err := older.Commit(ctx); err != nil {
 		t.Fatalf("end transaction %s, which holds the fill back: %v", olderID, err)
 	}
-	writing("the fill of priority_members to record itself done", func() bool { return priorityMembersFillDone(t, builds) })
+	writing("the fills of priority_members and of its fields to record themselves done", func() bool {
+		return priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds)
+	})
 	atDone := written.Load()
 	writing("two writes of the previous build after the fill finished", func() bool { return written.Load() >= atDone+2 })
 	close(stopWriting)
 	if err := testwait.Receive(t, "the previous build's writes to stop", writerEnded); err != nil {
 		t.Fatalf("the %s's writes: %v", builds.previousName(), err)
 	}
-	var cursor string
 	var to time.Time
-	var passed bool
-	if err := builds.database.Pool.QueryRow(ctx,
-		`select cursor, completed_at, cursor >= $1 from priority_members_fill`, lastBefore).Scan(&cursor, &to, &passed); err != nil {
-		t.Fatalf("read the fill's record once it reads done: %v", err)
-	}
-	if !passed {
-		t.Errorf("the fill recorded itself done with its cursor at %q, before %q, the greatest key of the issues the store held when it began, so it did not recompute every issue", cursor, lastBefore)
+	for _, table := range []string{"priority_members_fill", "priority_members_fields_fill"} {
+		var cursor string
+		var completed time.Time
+		var passed bool
+		if err := builds.database.Pool.QueryRow(ctx,
+			`select cursor, completed_at, cursor >= $1 from `+table, lastBefore).Scan(&cursor, &completed, &passed); err != nil {
+			t.Fatalf("read %s once it reads done: %v", table, err)
+		}
+		if !passed {
+			t.Errorf("the fill whose record is %s recorded itself done with its cursor at %q, before %q, the greatest key of the issues the store held when it began, so it did not recompute every issue", table, cursor, lastBefore)
+		}
+		if table == "priority_members_fill" {
+			to = completed
+		}
+		t.Logf("%s recorded itself done at %s with its cursor at %q, at or past %q", table, completed.Format(time.RFC3339Nano), cursor, lastBefore)
 	}
 	var before, during, after int
 	for _, at := range writtenAt {
@@ -307,8 +391,8 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 			during++
 		}
 	}
-	t.Logf("the fill could begin at %s and recorded itself done at %s with its cursor at %q, at or past %q, the greatest issue key when it could begin",
-		from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), cursor, lastBefore)
+	t.Logf("the fills could begin at %s, and the fill of the membership recorded itself done at %s",
+		from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano))
 	t.Logf("the %s's writes were answered %d before the fill could begin, %d while it ran and %d after it finished",
 		builds.previousName(), before, during, after)
 	requirePriorityMembersEqualTheWalk(t, builds, "the fill, while the previous build wrote")
@@ -393,6 +477,23 @@ func priorityMembersFillDone(t *testing.T, builds *twoBuilds) bool {
 		t.Fatalf("read the fill of priority_members: %v", err)
 	}
 	return done
+}
+
+// priorityMembersFieldsFillDone is whether the record of the fill of the values priority_members
+// stores reads done (store.PriorityMembersFieldsFillDone).
+func priorityMembersFieldsFillDone(t *testing.T, builds *twoBuilds) bool {
+	t.Helper()
+	done, err := builds.database.PriorityMembersFieldsFillDone(context.Background())
+	if err != nil {
+		t.Fatalf("read the fill of the fields of priority_members: %v", err)
+	}
+	return done
+}
+
+// moveStatus moves the issue to status (PATCH /api/v1/issues/{key}).
+func moveStatus(issue, status string) sourceWrite {
+	return sourceWrite{what: fmt.Sprintf("move %s to %s", issue, status), method: http.MethodPatch,
+		path: "/api/v1/issues/" + issue, body: map[string]string{"status": status}, status: http.StatusOK}
 }
 
 // olderTransaction opens a transaction on a connection of its own and takes a transaction id in

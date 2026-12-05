@@ -877,6 +877,10 @@ type server struct {
 	// priorities read reads its member issues from once the fill is done (priorityMembersFilled):
 	// a done read is kept for the process's life, a not-done one for a second.
 	priorityMembers priorityMembersRead
+	// priorityMembersFields is the same of the fill of the issue fields priority_members stores,
+	// which the priorities read takes from the table rather than from issues once that fill is
+	// done too (priorityMembersFieldsFilled).
+	priorityMembersFields priorityMembersRead
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
 	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about

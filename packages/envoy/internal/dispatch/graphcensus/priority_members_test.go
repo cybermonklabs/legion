@@ -129,10 +129,11 @@ func readMemberRow(t *testing.T, database *store.Store, priorityID, issueKey str
 // recursive walk (count, md5 digest, own and inherited flags, zero differences in either direction)
 // after every kind of source write — assert, retract, reassert, reparent down and up, a reparent
 // that makes a cycle, a new child issue, a subtree deeper than refs.IssueDepthCap (32), a priority
-// made gone, a seed under a seed, a tuple naming a missing issue — and that an event-append update
-// of issues does not fire the trigger, while a write to a source under REPEATABLE READ is refused
-// naming READ COMMITTED. It also runs the census over a corpus at production's counts (17,646
-// issues, 14 priorities, 899 relations), whose largest priority holds 3,617 issues.
+// made gone, a seed under a seed, a tuple naming a missing issue — and that an update of issues
+// naming no value the table follows does not fire a trigger, while a write to a source under
+// REPEATABLE READ is refused naming READ COMMITTED. It also runs the census over a corpus at
+// production's counts (17,646 issues, 14 priorities, 899 relations), whose largest priority holds
+// 3,617 issues.
 func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -286,18 +287,21 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		t.Fatal("non-existent issue entered priority_members")
 	}
 
-	// 11. Event-append update of issues does not fire the trigger (succeeds under REPEATABLE READ),
-	// whereas a parent_key update under REPEATABLE READ is refused naming READ COMMITTED.
+	// 11. An update of issues that names neither parent_key nor a value the table stores fires no
+	// trigger (succeeds under REPEATABLE READ), whereas a parent_key update under REPEATABLE READ is
+	// refused naming READ COMMITTED. An event append's update moves last_seq, which the table
+	// stores since 20261205102000, so it fires that pair's trigger and is held under REPEATABLE READ
+	// in TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind.
 	rrEventTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
-		t.Fatalf("begin repeatable-read event update: %v", err)
+		t.Fatalf("begin repeatable-read update: %v", err)
 	}
-	if _, err := rrEventTx.Exec(ctx, `update issues set last_seq = last_seq + 1, updated_at = now() where key = $1`, root); err != nil {
+	if _, err := rrEventTx.Exec(ctx, `update issues set updated_at = now() where key = $1`, root); err != nil {
 		_ = rrEventTx.Rollback(ctx)
-		t.Fatalf("event-style update under REPEATABLE READ: %v", err)
+		t.Fatalf("update of updated_at under REPEATABLE READ: %v", err)
 	}
 	if err := rrEventTx.Commit(ctx); err != nil {
-		t.Fatalf("commit event-style update under REPEATABLE READ failed (trigger fired on non-parent_key update): %v", err)
+		t.Fatalf("commit an update of updated_at under REPEATABLE READ failed (a trigger fired on an update that names no stored value): %v", err)
 	}
 
 	rrParentTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
@@ -415,10 +419,10 @@ const firstPriorityMembersMigration = 20261203101732
 // same name.
 const priorityMembersFillWaitingLine = "dispatch: the priority_members fill is waiting for transactions older than the migration"
 
-// versionBeforePriorityMembers is the version of the migration that sorts right before the
-// membership's three, read from the store package's migration files as the store package's
-// migrationBefore reads them: the schema of a release that does not carry the three.
-func versionBeforePriorityMembers(t *testing.T) int {
+// versionBefore is the version of the migration that sorts right before first, read from the store
+// package's migration files as the store package's migrationBefore reads them: the schema of a
+// release that does not carry first and the migrations after it.
+func versionBefore(t *testing.T, first int) int {
 	t.Helper()
 	entries, err := os.ReadDir("../store/migrations")
 	if err != nil {
@@ -431,24 +435,31 @@ func versionBeforePriorityMembers(t *testing.T) int {
 		if err != nil {
 			t.Fatalf("%s: %v", entry.Name(), err)
 		}
-		if number < firstPriorityMembersMigration && number > before {
+		if number < first && number > before {
 			before = number
 		}
 	}
 	if before == 0 {
-		t.Fatalf("no migration sorts before %d", firstPriorityMembersMigration)
+		t.Fatalf("no migration sorts before %d", first)
 	}
 	return before
 }
 
 // openBeforePriorityMembers is a store this tree's runner migrated through the version before the
-// stored priority membership's three migrations (versionBeforePriorityMembers) and no further, so
-// a test can write rows the priority_members triggers never saw, as a deployment holds them before
-// this release, and then apply the migrations with database.Migrate.
+// stored priority membership's three migrations (versionBefore) and no further, so a test can write
+// rows the priority_members triggers never saw, as a deployment holds them before this release, and
+// then apply the migrations with database.Migrate.
 func openBeforePriorityMembers(t *testing.T) *store.Store {
 	t.Helper()
-	before := versionBeforePriorityMembers(t)
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforePriorityMembers)", before), func(databaseURL string) error {
+	return openBefore(t, firstPriorityMembersMigration, "openBeforePriorityMembers")
+}
+
+// openBefore is a store this tree's runner migrated through the version before first
+// (versionBefore) and no further, the template named for its caller.
+func openBefore(t *testing.T, first int, caller string) *store.Store {
+	t.Helper()
+	before := versionBefore(t, first)
+	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (%s)", before, caller), func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -459,15 +470,28 @@ func openBeforePriorityMembers(t *testing.T) *store.Store {
 	})
 }
 
-// TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk: two concurrent
-// transactions — Tx A reparenting Y under X, and Tx B asserting a priority P on an ancestor A of X
-// — execute their DML before either commits, and then commit in both launch orders. With the
-// deferred constraint triggers serialized by the shared advisory transaction lock, every round
-// ends with zero census differences.
+// TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk: five concurrent
+// transactions — Tx A reparenting Y under X, Tx B asserting a priority P on an ancestor A of X,
+// Tx C moving the status of, closing and claiming issues under A and under Y, Tx D appending an
+// event to issues under A and under Y as an append writes issues (last_seq and its newest-event
+// pair), and Tx E moving the status of issues under A and under Y and appending an event to the
+// same issues in one transaction, as PATCH /api/v1/issues/{key} does, whose rows the first two
+// recompute and insert — execute their DML before any commits, and then commit in five launch
+// orders, each of the five first. With the deferred constraint triggers serialized by the shared
+// advisory transaction lock, every round ends with zero census differences, the fields and the
+// pair each row stores included, so no append's pair is lost to a recompute that read its issue
+// before the append committed, and no commit deadlocks: the triggers of Tx C, Tx D and Tx E
+// (20261205102001) take the lock every other writer of priority_members takes, at their commit,
+// as theirs do, and Tx C, Tx D and Tx E hold the issues rows they moved, which no holder of the
+// lock locks. Tx E is the case where one transaction fires both of those triggers while Tx A's
+// recompute rewrites the same issues' rows: it holds no row of priority_members while it waits
+// for the lock, since both its triggers write those rows only once they hold it.
 //
-// Negative control: removing the advisory lock from priority_members_recompute allows both
-// deferred triggers to read before either transaction commits, leaving Y and its subtree missing
-// from priority_members and failing the census immediately.
+// Negative controls: removing the advisory lock from priority_members_recompute allows the
+// deferred triggers to read before the others commit, leaving Y and its subtree missing from
+// priority_members, or a row with the fields its issue held before Tx C, and failing the census
+// immediately; removing it from issues_priority_members_pair leaves the rows a recompute rewrote
+// while Tx D waited with the pair before Tx D's append, and the census names them.
 func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -477,16 +501,26 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 	// Give A and Y substantial subtrees (150 descendants each) so each recompute performs real
 	// work during COMMIT, making an unlocked race overlap deterministically rather than by luck.
 	const subtreeSize = 150
-	for _, commitOrder := range []string{"reparent_first", "assert_first"} {
-		t.Run(commitOrder, func(t *testing.T) {
-			// The second order's issues take numbers above the first's.
-			offset := 0
-			if commitOrder == "assert_first" {
-				offset = 100000
-			}
+	// fieldsMoved is how many issues of each subtree Tx C writes the fields of, Tx D appends to
+	// the next as many, and Tx E moves and appends to the as many after those.
+	const fieldsMoved = 40
+	orders := []struct {
+		name   string
+		offset int
+		// commits names the order the five commits are launched in.
+		commits []string
+	}{
+		{"reparent_first", 0, []string{"reparent", "assert", "fields", "append", "patch"}},
+		{"assert_first", 100000, []string{"assert", "fields", "append", "patch", "reparent"}},
+		{"fields_first", 200000, []string{"fields", "append", "patch", "reparent", "assert"}},
+		{"append_first", 300000, []string{"append", "patch", "reparent", "assert", "fields"}},
+		{"patch_first", 400000, []string{"patch", "reparent", "assert", "fields", "append"}},
+	}
+	for _, order := range orders {
+		t.Run(order.name, func(t *testing.T) {
 			for round := range 6 {
-				base := 10000*(round+1) + offset
-				prioID := fmt.Sprintf("conc-%s-%d", commitOrder, round)
+				base := 10000*(round+1) + order.offset
+				prioID := fmt.Sprintf("conc-%s-%d", order.name, round)
 				createPriorityNode(t, database, prioID)
 
 				anc := insertPriorityIssue(t, database, "CONC", base+1, nil)
@@ -509,31 +543,75 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 					t.Fatalf("seed Y subtree: %v", err)
 				}
 
-				txReparent, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin reparent tx: %v", err)
+				txs := map[string]pgx.Tx{}
+				rollback := func() {
+					for _, tx := range txs {
+						_ = tx.Rollback(ctx)
+					}
 				}
-				txAssert, err := database.Pool.Begin(ctx)
-				if err != nil {
-					_ = txReparent.Rollback(ctx)
-					t.Fatalf("begin assert tx: %v", err)
+				for _, name := range []string{"reparent", "assert", "fields", "append", "patch"} {
+					tx, err := database.Pool.Begin(ctx)
+					if err != nil {
+						rollback()
+						t.Fatalf("begin %s tx: %v", name, err)
+					}
+					txs[name] = tx
 				}
 
-				// Both transactions perform their DML before either commits.
-				if _, err := txReparent.Exec(ctx, `update issues set parent_key = $1 where key = $2`, nodeX, nodeY); err != nil {
-					_ = txReparent.Rollback(ctx)
-					_ = txAssert.Rollback(ctx)
+				// The four transactions perform their DML before any commits.
+				if _, err := txs["reparent"].Exec(ctx, `update issues set parent_key = $1 where key = $2`, nodeX, nodeY); err != nil {
+					rollback()
 					t.Fatalf("reparent Y under X: %v", err)
 				}
-				if err := prioritystore.Advance(ctx, txAssert, anc, prioID, priorityMembersActor, time.Now().UTC()); err != nil {
-					_ = txReparent.Rollback(ctx)
-					_ = txAssert.Rollback(ctx)
+				if err := prioritystore.Advance(ctx, txs["assert"], anc, prioID, priorityMembersActor, time.Now().UTC()); err != nil {
+					rollback()
 					t.Fatalf("assert %s on ancestor %s: %v", prioID, anc, err)
+				}
+				for _, write := range []struct {
+					what, sql string
+					first     int
+				}{
+					{"move the status of and claim issues under Y", `
+						update issues set status = 'in_progress', claimed_by = '{"kind":"user","id":"alice"}', claimed_at = now()
+						where project_key = 'CONC' and number between $1::int + 1 and $1::int + $2::int`, base + 500},
+					{"close issues under A", `
+						update issues set status = 'done', closed_at = now()
+						where project_key = 'CONC' and number between $1::int + 1 and $1::int + $2::int`, base + 10},
+				} {
+					if _, err := txs["fields"].Exec(ctx, write.sql, write.first, fieldsMoved); err != nil {
+						rollback()
+						t.Fatalf("%s: %v", write.what, err)
+					}
+				}
+				// Tx D appends to the next fieldsMoved issues of each subtree as an append writes
+				// issues (events/broker.go): last_seq and the newest-event pair, in one update.
+				for _, first := range []int{base + 500 + fieldsMoved, base + 10 + fieldsMoved} {
+					if _, err := txs["append"].Exec(ctx, `
+						update issues set last_seq = last_seq + 1, last_event_at = clock_timestamp(), last_event_at_seq = last_seq + 1
+						where project_key = 'CONC' and number between $1::int + 1 and $1::int + $2::int`, first, fieldsMoved); err != nil {
+						rollback()
+						t.Fatalf("append to the issues from %d: %v", first, err)
+					}
+				}
+				// Tx E moves the status of the next fieldsMoved issues of each subtree and appends an
+				// event to each of them, in one transaction, as a status patch does.
+				for _, first := range []int{base + 500 + 2*fieldsMoved, base + 10 + 2*fieldsMoved} {
+					for _, write := range []string{
+						`update issues set status = 'in_progress'
+						where project_key = 'CONC' and number between $1::int + 1 and $1::int + $2::int`,
+						`update issues set last_seq = last_seq + 1, last_event_at = clock_timestamp(), last_event_at_seq = last_seq + 1
+						where project_key = 'CONC' and number between $1::int + 1 and $1::int + $2::int`,
+					} {
+						if _, err := txs["patch"].Exec(ctx, write, first, fieldsMoved); err != nil {
+							rollback()
+							t.Fatalf("move and append to the issues from %d: %v", first, err)
+						}
+					}
 				}
 
 				// Commit concurrently in the requested launch order.
 				start := make(chan struct{})
-				errs := make(chan error, 2)
+				errs := make(chan error, len(txs))
 				commitTx := func(name string, tx pgx.Tx, delay time.Duration) {
 					<-start
 					if delay > 0 {
@@ -545,26 +623,28 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 					}
 					errs <- nil
 				}
-				var reparentDelay, assertDelay time.Duration
-				if commitOrder == "reparent_first" {
-					assertDelay = time.Millisecond
-				} else {
-					reparentDelay = time.Millisecond
+				for at, name := range order.commits {
+					go commitTx(name, txs[name], time.Duration(at)*time.Millisecond)
 				}
-				go commitTx("reparent", txReparent, reparentDelay)
-				go commitTx("assert", txAssert, assertDelay)
 				close(start)
 
-				for range 2 {
+				for range txs {
 					if err := testwait.Receive(t, "concurrent commit", errs); err != nil {
 						t.Fatal(err)
 					}
 				}
 
-				requirePriorityMembersEqual(t, database, fmt.Sprintf("%s round %d", commitOrder, round))
+				stage := fmt.Sprintf("%s round %d", order.name, round)
+				requirePriorityMembersEqual(t, database, stage)
 				if ok, own, inh := readMemberRow(t, database, prioID, nodeY); !ok || own || !inh {
-					t.Fatalf("%s round %d: Y = (%t, own=%t, inh=%t), want (true, false, true)",
-						commitOrder, round, ok, own, inh)
+					t.Fatalf("%s: Y = (%t, own=%t, inh=%t), want (true, false, true)", stage, ok, own, inh)
+				}
+				for _, moved := range []string{
+					fmt.Sprintf("CONC-%d", base+500+1), fmt.Sprintf("CONC-%d", base+10+1),
+					fmt.Sprintf("CONC-%d", base+500+fieldsMoved+1), fmt.Sprintf("CONC-%d", base+10+fieldsMoved+1),
+					fmt.Sprintf("CONC-%d", base+500+2*fieldsMoved+1), fmt.Sprintf("CONC-%d", base+10+2*fieldsMoved+1),
+				} {
+					requireStoredFields(t, database, moved, 1, stage)
 				}
 			}
 		})

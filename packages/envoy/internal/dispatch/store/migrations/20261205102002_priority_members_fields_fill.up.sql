@@ -1,0 +1,34 @@
+-- 20261205102002_priority_members_fields_fill.up.sql — the single progress row for the batched
+-- boot fill of the fields 20261205102000 stores on `priority_members`
+-- (store.FillPriorityMembersFields).
+--
+-- 20261205102000 made `priority_members_recompute` write the fields with each row, and
+-- 20261205102001 recomputes an issue's rows when one of its fields changes. A row written before
+-- them holds its fields null, or as they were at its write; the fill recomputes every issue's rows
+-- once, as the fill of 20261203101734 does, so each takes its issue's fields. It is a progress row
+-- of its own, beside `priority_members_fill`'s, so a deployment whose membership is filled keeps
+-- reading it while this fill runs: the read takes the fields from `priority_members` only once this
+-- row reads done, and from `issues` until then (api/priority_queries.go).
+--
+-- Why this progress table is its own migration after 20261205102000 and 20261205102001, as
+-- 20261203101734 is after the membership's two trigger migrations: `migration_xid` records
+-- `pg_current_xact_id()` of this migration, which runs in a transaction strictly after both
+-- committed, so a recompute that ran 20261203101732's function, and an update of a field that
+-- fired no trigger, took its transaction id before then. The fill waits until
+-- `pg_snapshot_xmin(pg_current_snapshot()) > migration_xid` before its first batch, so every such
+-- transaction has ended and its rows are visible to the fill. Keeping the insert of this row out
+-- of the two other migrations also leaves them catalog-only, so the census exempts their locks.
+-- This migration touches only the new table `priority_members_fields_fill` and locks no existing
+-- table.
+--
+-- `cursor` is the last `issues.key` the fill recomputed in keyset order (empty before the first
+-- batch). `done` stays false until the last batch commits.
+create table priority_members_fields_fill (
+  singleton boolean primary key default true check (singleton),
+  cursor text not null default '',
+  migration_xid xid8 not null,
+  done boolean not null default false,
+  completed_at timestamptz
+);
+
+insert into priority_members_fields_fill (migration_xid) values (pg_current_xact_id());
