@@ -6743,8 +6743,8 @@ Dispatch commits these writes before replying `200`, including during graceful s
 The receipt reaches the browser feed but is not sent to Envoy.
 A previously marked attempt still appears in the answer but receives no new write.
 The answer names only the messages the caller sees: it leaves out a message the caller does not see as one that does not exist, and nothing in it counts such a message.
-The session is the authority on its own queue, so its withdrawal of such a message is recorded too, a late answer's included: the stop's own transaction takes the locks of the named messages that have an attempt to the session and of their issues, reads and marks that message's latest attempt to the session and appends its `message.withdrawn`, in its own project with the caller as actor, as the table owner, keyed only by the IDs the session named and the session the caller may stop.
-That receipt's actor names no session of the caller's, even when the caller's credential proved one, so it records no session of the caller's as one that acted in a project the caller does not see: such a session stays in the caller's agents list, and that project's limited members do not see it.
+The session is the authority on its own queue, so its withdrawal of such a message is recorded too, a late answer's included: the stop's own transaction takes the locks of the named messages that have an attempt to the session and of their issues, reads and marks the latest attempt of each such message to the session and appends its `message.withdrawn`, in its own project with the caller as actor, as the table owner, keyed only by the IDs the session named and the session the caller may stop.
+That receipt's actor names no session of the caller's, even when the caller's credential proved one, so it records no session of the caller's as one that acted in a project the caller does not see: such a session stays in the caller's agents list, and the receipt shows it to none of that project's limited members.
 The events policy judges every read of that receipt.
 
 `nothing_to_stop` changes nothing.

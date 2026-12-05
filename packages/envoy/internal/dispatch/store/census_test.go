@@ -1219,9 +1219,10 @@ func TestCensusExemptsTheDropOfTheSentDeliveriesIndexAtAnyTableSize(t *testing.T
 // 20261204071104 and 20261204071105 build embeddings_vector_model and embeddings_dead_model, the
 // two indexes the coverage pass's check for rows of another identity reads (embedqueue's
 // foreignRows). Each is one marked, non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS, which the
-// census admits over embeddings at any size: over a database at 20261203101734, the version before
-// them, with the limit at one byte, both are pending, each touches embeddings alone, which is over
-// the limit, and neither refuses, each carrying the concurrent index exemption. Only their entries
+// census admits over embeddings at any size. Over a database at 20261203101734, a version before
+// them, not the one just before: this branch's 20261203101735 to 20261203222830 sit between. With
+// the limit at one byte, both are pending, each touches embeddings alone, which is over the limit,
+// and neither refuses, each carrying the concurrent index exemption. Only their entries
 // are read, never the verdict of the whole set, for the reason
 // TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
 func TestCensusAdmitsTheForeignIdentityIndexesAtAnyTableSize(t *testing.T) {
