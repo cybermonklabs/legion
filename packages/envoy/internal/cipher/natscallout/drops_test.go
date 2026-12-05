@@ -12,6 +12,7 @@ import (
 // of its reason is held, and not once one is, so a flood of drops builds one string a reason a
 // tick rather than one a drop. Every drop is counted all the same.
 func TestADropAsksForItsDetailOnlyWhenNoneWaitsToBeLogged(t *testing.T) {
+	t.Parallel()
 	d := &drops{}
 	require.True(t, d.add(dropHubGaveUp), "the first drop was not asked for its detail")
 	d.note(dropHubGaveUp, "the first")
