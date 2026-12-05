@@ -337,10 +337,10 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 	}
 }
 
-// setupPublishTestClient connects a listener's bus client to a server of the test's own, its calls
-// answered and its own bounds held (heldClient). options apply after those: a test whose row needs
-// the client's own bound to end, as one that freezes the server does, passes
-// bus.WithClock(clock.Real()) among them.
+// setupPublishTestClient connects a listener's bus client to the package's shared server, in a
+// JetStream account of the test's own (testnats.URL), its calls answered and its own bounds held
+// (heldClient). options apply after those: a test whose row needs the client's own bound to end, as
+// one that freezes the server does, passes bus.WithClock(clock.Real()) among them.
 func setupPublishTestClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	return setupPublishTestClientOn(t, testnats.URL(t), options...)

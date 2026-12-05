@@ -803,19 +803,20 @@ func TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t 
 // at ERROR as exceptionPublishFailedLine, which the deployed publish-failure filter counts:
 // `{ $.level = "ERROR" && $.msg = "listener exception publish failed" }`
 // (packages/envoy/infra/aws/rendering/metricfilters.go). The first row freezes the members'
-// routes and thaws them once the leader holds both publishes. Under one message id the stream
-// would refuse the second publish while the first is in process. The first row's two publishes go
-// through a client of the row's own, connected to the leader as the rig's is, whose publish bound
-// and acknowledgement wait are held (heldClient, bus.WithPublishAcknowledgementClock), and one
-// follower is stopped for the freeze. The stream's group then has one other voter, and a member
-// whose log lacks the two publishes the leader holds wins no election without the leader's vote,
-// which the leader gives no log behind its own. So however long a loaded machine keeps the routes
-// frozen, past nats-server's election timeout too, no election drops the two publishes: after the
-// thaw the leader, or the same member elected again, commits both and answers each. With both
-// followers up, such a freeze let them elect one of themselves and drop both publishes, and a held
-// acknowledgement wait then lasted until the binary's deadline. The rig's two bus clients wait for
-// each request the test needs answered, their stream ensure at each connect among them, until the
-// test's give-up (answeredClient), so no loaded machine ends the rig's setup.
+// routes and thaws them once the leader's server has been handed both publishes (heard). Under
+// one message id the stream would refuse the second publish while the first is in process. The
+// first row's two publishes go through a client of the row's own, connected to the leader as the
+// rig's is, whose publish bound and acknowledgement wait are held (heldClient,
+// bus.WithPublishAcknowledgementClock), and one follower is stopped for the freeze. The stream's
+// group then has one other voter, and a member whose log lacks an entry the leader has written
+// wins no election without the leader's vote, which the leader gives no log behind its own. So a
+// publish the leader's stream has written to its log survives a freeze of any length: no
+// election drops it, and after the thaw that member commits it and answers it. A publish the
+// leader's stream has not yet proposed when the leader steps down for lost quorum (nats-server's
+// lostQuorumInterval, about 10 s after the freeze) is answered by nothing, and the row then waits
+// for it until the test's give-up. The rig's two bus clients wait for each request the test needs
+// answered, their stream ensure at each connect among them, until the test's give-up
+// (answeredClient), so no loaded machine ends the rig's setup.
 func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t, answeredClient(t)...)
