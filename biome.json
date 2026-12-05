@@ -123,6 +123,8 @@
         "!packages/proof-editor/src/reference-decorations.ts",
         "!packages/proof-editor/src/reference-picker.ts",
         "!packages/proof-editor/src/list-tab.ts",
+        "!packages/proof-editor/src/list-tab-exit.ts",
+        "!packages/proof-editor/src/empty-list-paragraph.ts",
         "!packages/proof-editor/src/document-json.ts",
         "!packages/proof-editor/src/editor/schema/dom-attributes.ts",
         "!packages/proof-editor/src/editor/schema/leaf-marks.ts",

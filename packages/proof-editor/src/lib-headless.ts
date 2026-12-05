@@ -24,6 +24,7 @@ import {
   type HostBlockRenderer,
 } from './block-schema.js';
 import { configureDispatchLinks } from './dispatch-links.js';
+import { emptyListParagraphSchema } from './empty-list-paragraph.js';
 import { schema as gfmSchema } from '@milkdown/preset-gfm';
 import { Schema, type Node as ProseMirrorNode } from '@milkdown/prose/model';
 import { ParserState, SerializerState } from '@milkdown/transformer';
@@ -206,6 +207,7 @@ export async function createHeadlessProof(options: HeadlessProofOptions = {}): P
     ...codeBlockExtPlugins,
     ...(options.blockSchema ? blockSchemaPlugins(options.blockSchema, options.renderBlock) : []),
     ...blockIdSchemas,
+    ...emptyListParagraphSchema,
     // Some schema nodes reference proof marks (e.g. code_block allows them).
     ...proofMarkPlugins,
     ...dispatchMarkPlugins,

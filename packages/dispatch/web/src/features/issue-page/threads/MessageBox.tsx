@@ -1,4 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef } from "react";
 
@@ -112,6 +113,10 @@ export function MessageBox({
   const name = composerNameOf(sendKey);
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const node = field.current;
+    return () => cancelListTabExit(node);
+  }, []);
   const helpId = useId();
   const { sending } = useSending(sendKey);
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.

@@ -13,6 +13,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   createContext,
   type ReactNode,
@@ -794,6 +795,10 @@ export function AgentThread({
   // is a phone's.
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const node = inputRef.current;
+    return () => cancelListTabExit(node);
+  }, []);
   const [typing, setTyping] = useState(false);
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (

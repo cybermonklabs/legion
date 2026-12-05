@@ -100,6 +100,10 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
+34. `src/lib.ts` and `src/lib-headless.ts` install `emptyListParagraphSchema` from `./empty-list-paragraph` after the block-id schemas.
+    It keeps block ids and writes an empty paragraph directly inside a list item as an empty paragraph, without the preset's preserved-line `<br />`.
+    Authored HTML and empty paragraphs outside list items keep the preset's serializer.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

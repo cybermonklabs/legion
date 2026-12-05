@@ -9,7 +9,7 @@ for (const [before, after, outdent] of [
   ["10. Parent\n    1. Child\n11. Target", "10. Parent\n    1. Child\n    11. Target", false],
   [" - Parent\n- Target", " - Parent\n   - Target", false],
   ["-  Parent\n- Target", "-  Parent\n   - Target", false],
-  ["10.  Parent\n11. Target", "10.  Parent\n     11. Target", false],
+  ["10.  Parent\n11. Target", "10.  Parent\n     1. Target", false],
   [
     "- [ ] Parent\n  - [x] Child\n- [ ] Target",
     "- [ ] Parent\n  - [x] Child\n  - [ ] Target",

@@ -52,11 +52,14 @@ In a heading, quoted paragraph, code block or other paragraph outside a list ite
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
 In a textarea, put the caret on a bullet, numbered or task item's marker line.
 The item and its descendants move together, without changing other lines.
-Dispatch writes nested Markdown: two spaces beneath a bullet marker, or the numbered parent's marker width.
+Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
+A standard `- ` marker adds two spaces.
+Tab stops are four columns apart.
 One undo restores the text before one indent or outdent.
 
-To leave a list with the keyboard, press `Ctrl+M`, then `Tab` or `Shift+Tab`.
+To leave a list with the keyboard, press `Ctrl+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
+Another key or leaving the box cancels that exit.
 The box's `?` help also shows this exit.
 Outside a list, both keys move focus as before.
 The existing send and close keys do not change.

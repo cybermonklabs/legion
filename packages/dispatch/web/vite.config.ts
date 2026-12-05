@@ -239,6 +239,9 @@ export default defineConfig({
       "@legion/proof-editor/block-nesting": fileURLToPath(
         new URL("../../proof-editor/src/block-nesting.ts", import.meta.url)
       ),
+      "@legion/proof-editor/list-tab-exit": fileURLToPath(
+        new URL("../../proof-editor/src/list-tab-exit.ts", import.meta.url)
+      ),
       "@legion/proof-editor/raw-html": fileURLToPath(
         new URL("../../proof-editor/src/raw-html.ts", import.meta.url)
       ),

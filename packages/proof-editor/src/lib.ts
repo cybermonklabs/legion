@@ -140,6 +140,7 @@ import {
 } from './reference-picker';
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
 import { configureListTab, listTabPlugin } from './list-tab';
+import { emptyListParagraphSchema } from './empty-list-paragraph';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 
@@ -646,6 +647,7 @@ async function theConstruction(
     // Every block carries a stable blockId (see ./editor/schema/block-ids.ts).
     .use(opts.blockSchema ? (blockSchemaPlugins(opts.blockSchema, opts.renderBlock, opts.documentRef) as unknown as MilkdownPlugin[]) : [])
     .use(blockIdPlugins)
+    .use(emptyListParagraphSchema)
     .use(history)
     .use(listener)
     .use(collab)

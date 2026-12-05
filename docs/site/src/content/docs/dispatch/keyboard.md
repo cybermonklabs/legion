@@ -198,8 +198,10 @@ terminal, `Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
 | After `/` in the live view's Send or Aside box | Arrow keys choose a command; `Tab` or `Enter` picks it; `Escape` closes the list |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
 | `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
-| `Control+M`, then `Tab` / `Shift+Tab` | Leave a list with the keyboard. On a Mac, use Control, not Command. |
+| `Control+M`, then `Tab` / `Shift+Tab` | Leave a list using the next key. On a Mac, use Control, not Command. |
 
 These list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+A new numbered sublist starts at 1.
 Outside a list, `Tab` and `Shift+Tab` move focus as before.
+Typing, moving the caret or leaving the box cancels a pending `Control+M` exit.
 The box's own `?` help describes the keyboard exit.

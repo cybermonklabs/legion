@@ -1,4 +1,5 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -343,6 +344,7 @@ export function MentionField({
     node.addEventListener("beforeinput", recordEdit);
     node.addEventListener("keydown", pickerKeyDown);
     return () => {
+      cancelListTabExit(node);
       node.removeEventListener("beforeinput", recordEdit);
       node.removeEventListener("keydown", pickerKeyDown);
       element.current = null;

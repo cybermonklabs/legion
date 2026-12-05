@@ -17,6 +17,7 @@ import { listItemKeymap } from "@milkdown/preset-commonmark";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
 import { yUndoPluginKey } from "y-prosemirror";
 import { maxBlockNesting } from "./block-nesting";
+import { armListTabExit, cancelListTabExit, isListTabExit } from "./list-tab-exit";
 import { readThePage } from "./progressive-build";
 
 function withoutShortcut(shortcuts: string | string[], key: string): string | string[] {
@@ -234,12 +235,12 @@ function canHandleTab(view: EditorView, event: KeyboardEvent): boolean {
 export const listTabPlugin = $prose((ctx) => {
   const itemType = ctx.get(schemaCtx).nodes.list_item;
   const commands = { itemType, sink: sinkListItem(itemType), lift: liftListItem(itemType) };
-  let nativeTab = false;
 
   return new Plugin({
     props: {
       handleDOMEvents: {
         keydown(view, event) {
+          if (isListTabExit(event)) return true;
           // The DOM caret can move before selectionchange reaches ProseMirror. Read it
           // before any keymap reads the selection, including the table's cell navigation.
           if (canHandleTab(view, event)) {
@@ -261,14 +262,10 @@ export const listTabPlugin = $prose((ctx) => {
           !view.composing &&
           view.hasFocus()
         ) {
-          nativeTab = !nativeTab;
+          armListTabExit(view.dom);
           return true;
         }
-        if (!canHandleTab(view, event)) return false;
-        if (nativeTab) {
-          nativeTab = false;
-          return false;
-        }
+        if (!canHandleTab(view, event) || isListTabExit(event)) return false;
         const { state } = view;
         const { selection } = state;
         if (!(selection instanceof TextSelection || selection instanceof AllSelection)) {
@@ -286,5 +283,8 @@ export const listTabPlugin = $prose((ctx) => {
         return true;
       },
     },
+    view: (view) => ({
+      destroy: () => cancelListTabExit(view.dom),
+    }),
   });
 });
