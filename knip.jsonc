@@ -156,8 +156,6 @@
     },
     "packages/pi-legion": {
       "entry": [
-        // scripts/e2e/refusal-fallback-omp.sh, at the repository root.
-        "scripts/refusal-fallback-pane.ts",
         // scripts/skill-scenarios/rig.sh.
         "scripts/skill-scenarios/worker-pane.ts",
         "scripts/skill-scenarios/gh-standin.ts",

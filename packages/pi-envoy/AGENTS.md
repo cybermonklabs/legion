@@ -15,7 +15,7 @@ A Legion pane also loads `@sjawhar/pi-legion`, which reaches this plugin only th
 
 - `src/card-wake.ts` and `src/unwritten-frames.ts`: which cards get a turn of their own, and the wake a folded card gets.
 
-- `extensions/askgate/`: AskGate, which reviews each Dispatch write of a main agent before it posts.
+- `extensions/askgate/`: AskGate, which reviews before it posts each Dispatch write that a main agent sends with a `dispatch` command `README.md` names under "AskGate"; a comment that `dispatch proxy` sends passes no review.
 
 ## Rules
 
