@@ -5,10 +5,12 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -990,6 +992,63 @@ func TestNoGoldenSampleHoldsASentenceTakenOutOfAText(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Every row of goldenSteps is of a kind on the daemon's one list (texts.Entries), and the list
+// gives that kind to each reader the row names, so each row the reviewer reads against a reader's
+// prompt is a step that reader is sent; a row whose kind left the list, or whose reader the list
+// no longer gives the kind, is stale. It reads the daemon's own list and no prompt or skill. The
+// control holds the check real: a row of a kind off the list and a row of a reader the list does
+// not give its kind each make a problem.
+func TestEveryStepRowIsOfAKindTheListGivesItsReaders(t *testing.T) {
+	t.Parallel()
+	for _, problem := range goldenStepRowProblems(goldenSteps) {
+		t.Error(problem)
+	}
+	t.Run("control", func(t *testing.T) {
+		stale := []goldenStep{
+			{"no-such-kind", "a sentence of a kind off the list", "architect"},
+			{texts.PodWaitHeld, "a sentence of a kind the architect is not given", "architect (root)"},
+		}
+		if problems := goldenStepRowProblems(stale); len(problems) != len(stale) {
+			t.Fatalf("the check finds %d problems in %d stale rows, want one for each: %q", len(problems), len(stale), problems)
+		}
+	})
+}
+
+// goldenReaderRole is the role of a reader a goldenSteps row names: "architect (root)" and
+// "architect (child)", the root's architect and a child's, are both the architect's role.
+func goldenReaderRole(reader string) claim.Role {
+	for _, architect := range []string{"architect (root)", "architect (child)"} {
+		if reader == architect {
+			return claim.RoleArchitect
+		}
+	}
+	return claim.Role(reader)
+}
+
+// goldenStepRowProblems is each row of steps whose kind the list does not hold, or whose reader
+// the list does not give its kind. The plugin's turn ended notice is no kind of the list, so the
+// list names no reader of it.
+func goldenStepRowProblems(steps []goldenStep) []string {
+	var problems []string
+	for _, step := range steps {
+		entry, listed := texts.Lookup(step.kind)
+		if !listed {
+			if step.kind != goldenTurnEnded {
+				problems = append(problems, string(step.kind)+" step "+strconv.Quote(step.sentence)+": the kind is not on the list (texts.Entries)")
+			}
+			continue
+		}
+		for _, reader := range strings.Split(step.readers, ",") {
+			role := goldenReaderRole(strings.TrimSpace(reader))
+			if !slices.Contains(entry.Readers, role) {
+				problems = append(problems, string(step.kind)+" step "+strconv.Quote(step.sentence)+" is the "+string(role)+
+					"'s, which the list does not give "+string(step.kind)+": the reader does not get the text, so the row is stale")
+			}
+		}
+	}
+	return problems
 }
 
 // goldenSaid is what a golden sample says in the daemon's own words: a task's text but the spans

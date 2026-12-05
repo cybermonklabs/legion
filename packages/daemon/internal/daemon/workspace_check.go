@@ -335,9 +335,10 @@ func unreadReason(failed error) string {
 // lock (shimwire.CutAnswerError, the Legion reviewer's point 6 on R6's review fixes), and quoted
 // (strconv.Quote). The text is the pod's: jj's words about files a role writes, or a path a role
 // wrote that the guard refusing the read names (workspace's sharedRepository). A notice carries it
-// to the issue's architect and, in its place, to the controller, whom the wakes reference tells to
-// publish the notice's reason, so it goes as one quoted string, which no line of it can leave
-// (the Legion reviewer's point 14).
+// in its `read_error` field (texts.WorkspaceKeptRecord, texts.WorkspaceTakenRecord, which carry no
+// reason) to the issue's architect and, in its place, to the controller, which relays the notice's
+// fields and quotes `read_error` as the pod's text, so it goes as one quoted string, which no line
+// of it can leave (the Legion reviewer's point 14).
 func readError(failed error) string {
 	return strconv.Quote(storetext.FarSideErrorEnds(failed.Error()))
 }
