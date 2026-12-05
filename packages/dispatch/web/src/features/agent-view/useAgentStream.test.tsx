@@ -4,6 +4,7 @@ import type {
   AgentStreamFrame,
   AgentStreamHistoryPage,
   AgentStreamReplay,
+  AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -95,7 +96,7 @@ function chain(id: string, seq: number, changed = false): AgentStreamConversatio
   return { id, kind: "conversation", seq, v: 1, ...(changed && { changed: true as const }) };
 }
 
-function liveFrame(socket: FakeLiveSocket, session: string, data: AgentStreamFrame): void {
+function liveFrame(socket: FakeLiveSocket, session: string, data: unknown): void {
   act(() =>
     socket.receive({ type: "agent", sub: subscription(socket, session), event: "frame", data })
   );
@@ -176,6 +177,111 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["new branch live"]);
   expect(result.current.conversation.commands).toEqual(commands);
   expect(result.current.replays).toBe(4);
+});
+
+test("a queued notice from a discarded branch does not restart the replacement's replay", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  responder(socket, PLANNER, true);
+  replay(socket, PLANNER, {
+    conversation: chain("old", 10),
+    earlier: null,
+    frames: [turn("old turn", 1, 11)],
+  });
+  liveFrame(socket, PLANNER, chain("new", 30, true));
+  expect(socket.subscribes()).toHaveLength(2);
+  replay(socket, PLANNER, {
+    conversation: chain("new", 30, true),
+    earlier: null,
+    frames: [turn("new turn", 2, 31)],
+  });
+  liveFrame(socket, PLANNER, { kind: "replay-needed", seq: 29, v: 1 });
+  expect(socket.subscribes()).toHaveLength(2);
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["new turn"]);
+});
+
+test.each([true, false])(
+  "a watch after restart recovers missed turns outside the replay tail (announces chain: %s)",
+  async (announcesChain) => {
+    const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+      frames: [turn("t2", 2, 12), turn("t3", 3, 101), turn("t4", 4, 102)],
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    });
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      responder(socket, PLANNER, true);
+      replay(socket, PLANNER, {
+        ...(announcesChain && { conversation: chain("same chain", 10) }),
+        earlier: null,
+        frames: [turn("t1", 1, 11), turn("t2", 2, 12)],
+      });
+      expect(socket.subscribes()).toHaveLength(1);
+
+      // The relay still has its first answer: the next tick sends only a watch to the new process.
+      if (announcesChain) liveFrame(socket, PLANNER, chain("same chain", 100));
+      const notice: AgentStreamReplayNeededFrame = { kind: "replay-needed", seq: 103, v: 1 };
+      liveFrame(socket, PLANNER, notice);
+      expect(socket.subscribes()).toHaveLength(2);
+
+      // The new reply can time out while live turns continue. The gap still starts after t2.
+      responder(socket, PLANNER, false);
+      liveFrame(socket, PLANNER, turn("t6", 6, 104));
+      expect(result.current.history.gaps).toEqual([{ beforeMessageId: "t6", kind: "waiting" }]);
+      liveFrame(socket, PLANNER, notice);
+      expect(socket.subscribes()).toHaveLength(2);
+
+      responder(socket, PLANNER, true);
+      await act(async () =>
+        replay(socket, PLANNER, {
+          ...(announcesChain && { conversation: chain("same chain", 100) }),
+          earlier: "before t5",
+          frames: [turn("t5", 5, 103)],
+          unwatchedThrough: notice.seq,
+        })
+      );
+      await waitFor(() => expect(result.current.history.gaps).toEqual([]));
+      expect(read.mock.calls.map((call) => call[1])).toEqual(["before t5"]);
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5",
+        "t6",
+      ]);
+      expect(result.current.replays).toBe(2);
+      expect(socket.subscribes()).toHaveLength(2);
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
+test("an initial replay covers its queued notice even when a history page is still needed", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  responder(socket, PLANNER, true);
+  replay(socket, PLANNER, {
+    earlier: "before newest",
+    // The newest live frame does not itself give the sequence of the unwatched writes.
+    frames: [turn("newest", 4, 104)],
+    unwatchedThrough: 103,
+  });
+  const notice: AgentStreamReplayNeededFrame = { kind: "replay-needed", seq: 103, v: 1 };
+  liveFrame(socket, PLANNER, notice);
+  liveFrame(socket, PLANNER, notice);
+  liveFrame(socket, PLANNER, { ...notice, seq: Number.MAX_SAFE_INTEGER + 1 });
+  liveFrame(socket, PLANNER, { ...notice, seq: 105, v: 2 });
+  expect(socket.subscribes()).toHaveLength(1);
+  expect(result.current.replays).toBe(1);
+  expect(result.current.history.control?.kind).toBe("page");
+  expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["newest"]);
 });
 
 // The hook watches the session it is given now: another id lets the old subscription go and sends

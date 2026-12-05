@@ -11,6 +11,7 @@ import {
   type AgentStreamHistoryPage,
   type AgentStreamPart,
   type AgentStreamReplay,
+  type AgentStreamReplayNeededFrame,
   type AgentStreamSettings,
   type AgentStreamSettingsReported,
   type AgentStreamSettingsUnreported,
@@ -153,6 +154,8 @@ interface AttachedHistory {
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
   readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
+  unwatchedThrough: number | undefined;
+  announcedUnwatchedThrough: number | undefined;
 }
 
 function historyEntryOf<M>(
@@ -574,14 +577,10 @@ export class AgentStreamPublisher {
   }
 
   /**
-   * Publishes the settings, the context usage and the command list as they stand, while a viewer
-   * is attached. The caller sends them to a viewer that has just armed a publisher nobody was
-   * watching: what this process read before then was kept without being published, and a viewer
-   * does not always read it from a replay. A page held open while its session is relaunched with
-   * `--resume` gets no replay from the new process — its relay already had an answer and only
-   * re-arms it — so without this its header keeps the earlier process's values and its ring stays
-   * blank until the session's next turn. A viewer that also replays is sent the same frames twice
-   * under the same `seq`, and keeps one.
+   * Publishes the active chain and current header state when a viewer arms a publisher nobody
+   * was watching. Also signals any intervening unwatched writes: a relay that already received a
+   * replay (including across a session restart) only sends `watch`, so its viewer needs to request
+   * a new replay. A relay that already forwards that replay can ignore the queued notice.
    */
   publishState(subject: string): void {
     if (!this.watched) return;
@@ -597,6 +596,17 @@ export class AgentStreamPublisher {
     if (this.#commands !== undefined) {
       this.#deps.publish(subject, JSON.stringify(this.#commandsFrame(this.#commands)));
     }
+    const history = this.#attachedHistory(subject);
+    if (history === undefined) return;
+    const seq = history.unwatchedThrough;
+    if (seq === undefined || seq === history.announcedUnwatchedThrough) return;
+    const notice: AgentStreamReplayNeededFrame = {
+      kind: "replay-needed",
+      seq,
+      v: AGENT_STREAM_PROTOCOL,
+    };
+    this.#deps.publish(subject, JSON.stringify(notice));
+    history.announcedUnwatchedThrough = seq;
   }
 
   get watched(): boolean {
@@ -624,6 +634,8 @@ export class AgentStreamPublisher {
       },
       secret: randomBytes(32),
       sessionID,
+      unwatchedThrough: undefined,
+      announcedUnwatchedThrough: undefined,
     };
     this.#historySource = history;
   }
@@ -862,7 +874,11 @@ export class AgentStreamPublisher {
   record(subject: string, raw: unknown, streaming: boolean, dispatchMessageId?: string): boolean {
     const entry = this.#keep(raw, streaming, dispatchMessageId);
     if (entry === undefined) return false;
-    if (!this.watched) return true;
+    if (!this.watched) {
+      const history = this.#attachedHistory(subject);
+      if (history !== undefined) history.unwatchedThrough = entry.seq;
+      return true;
+    }
     const now = this.#deps.now();
     const published = this.#publishedAt.get(entry.key);
     const tooSoon =
@@ -1048,12 +1064,14 @@ export class AgentStreamPublisher {
         : kept.cut || this.#needsTranscript(history)
           ? historyCursor(history.secret, kept.first)
           : null;
+    const unwatchedThrough = history?.unwatchedThrough;
     return {
       frames: kept.finish(),
       session_id: sessionID,
       v: AGENT_STREAM_PROTOCOL,
       ...(this.#conversation === undefined ? {} : { conversation: this.#conversation }),
       ...(earlier === undefined ? {} : { earlier }),
+      ...(unwatchedThrough === undefined ? {} : { unwatchedThrough }),
     };
   }
 

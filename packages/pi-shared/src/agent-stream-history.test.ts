@@ -72,43 +72,55 @@ test("history control accepts only a bounded, nonempty cursor with the history t
   expect(parseAgentStreamHistoryRequest(null)).toBeNull();
 });
 
-test("a history page uses the replay's UTF-8 array budget and pages a byte cut without rereading the ring", async () => {
-  const stream = publisher();
-  let reads = 0;
-  stream.attachHistory(SESSION, {
-    read: () => {
-      reads += 1;
-      return materializedHistory([]);
-    },
-  });
-  const text = "界".repeat(partChars);
-  const messages = Array.from({ length: 40 }, (_, index) => assistant(index + 1, text));
-  stream.restore(messages);
-  stream.noteViewer();
+test.each(["restore", "record"])(
+  "a history page uses the replay's UTF-8 array budget and pages a byte cut without rereading the ring (%s)",
+  async (fill) => {
+    const stream = publisher();
+    let reads = 0;
+    stream.attachHistory(SESSION, {
+      read: () => {
+        reads += 1;
+        return materializedHistory([]);
+      },
+    });
+    const text = "界".repeat(partChars);
+    const messages = Array.from({ length: 40 }, (_, index) => assistant(index + 1, text));
+    if (fill === "restore") {
+      stream.restore(messages);
+    } else {
+      for (const message of messages) stream.record(SUBJECT, message, false);
+    }
+    stream.noteViewer();
 
-  const replay = stream.replay(SESSION);
-  const newest = ids(replay.frames);
-  expect(newest.length).toBeLessThan(messages.length);
-  expect(encoder.encode(JSON.stringify(replay.frames)).length).toBeLessThanOrEqual(historyBytes);
-  const page = await older(stream, replay.earlier);
-  expect(page.earlier).toBeString();
-  // Filling one more frame would cross the cap; the same array still fits in UTF-16 units.
-  const last = page.frames.at(-1);
-  const full = JSON.stringify([...page.frames, last]);
-  expect(full.length).toBeLessThan(historyBytes);
-  expect(encoder.encode(full).length).toBeGreaterThan(historyBytes);
+    const replay = stream.replay(SESSION);
+    if (fill === "restore") {
+      expect(replay).not.toHaveProperty("unwatchedThrough");
+    } else {
+      expect(replay.unwatchedThrough).toBe(replay.frames.at(-1)?.seq);
+    }
+    const newest = ids(replay.frames);
+    expect(newest.length).toBeLessThan(messages.length);
+    expect(encoder.encode(JSON.stringify(replay.frames)).length).toBeLessThanOrEqual(historyBytes);
+    const page = await older(stream, replay.earlier);
+    expect(page.earlier).toBeString();
+    // Filling one more frame would cross the cap; the same array still fits in UTF-16 units.
+    const last = page.frames.at(-1);
+    const full = JSON.stringify([...page.frames, last]);
+    expect(full.length).toBeLessThan(historyBytes);
+    expect(encoder.encode(full).length).toBeGreaterThan(historyBytes);
 
-  let previous = page;
-  const all = [...ids(page.frames), ...newest];
-  while (previous.earlier !== undefined) {
-    const next = await older(stream, previous.earlier);
-    expect(next.earlier).not.toBe(previous.earlier);
-    all.unshift(...ids(next.frames));
-    previous = next;
+    let previous = page;
+    const all = [...ids(page.frames), ...newest];
+    while (previous.earlier !== undefined) {
+      const next = await older(stream, previous.earlier);
+      expect(next.earlier).not.toBe(previous.earlier);
+      all.unshift(...ids(next.frames));
+      previous = next;
+    }
+    expect(all).toEqual(messages.map((message) => `a${message.timestamp}`));
+    expect(reads).toBe(0);
   }
-  expect(all).toEqual(messages.map((message) => `a${message.timestamp}`));
-  expect(reads).toBe(0);
-});
+);
 
 test("frame arrays accept exactly the byte cap, including brackets and any replay tail", () => {
   const entry = { at: 1, key: "t:tool" };

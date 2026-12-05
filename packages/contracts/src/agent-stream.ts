@@ -219,10 +219,21 @@ export interface AgentStreamConversationFrame {
 }
 
 /**
- * One frame. Live and replay frames use the session's own monotonic `seq` counter, monotonic
- * across the session's processes too: a session relaunched with `--resume` numbers its frames
- * above every frame the earlier process sent so an open page still applies them. The publisher
- * seeds it from its clock (milliseconds × 1,000), so that holds while a process averages under
+ * Sent only on the live frames subject, once when the publisher is armed after keeping records
+ * while unwatched. `seq` is the last such record's sequence, not a transcript restore sequence.
+ * A viewer that has not caught up to it can ask for a bounded replay and page back from its tail.
+ */
+export interface AgentStreamReplayNeededFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "replay-needed";
+  readonly seq: number;
+}
+
+/**
+ * A conversation or state frame. Live and replay frames use the session's own `seq` counter,
+ * monotonic across the session's processes too: a session relaunched with `--resume` numbers its
+ * frames above what the page already applied. The publisher seeds it from its clock
+ * (milliseconds × 1,000), so that holds while a process averages under
  * 1,000 frames a millisecond and the clock does not run back across a relaunch. Frames for one
  * message arrive in any order the host's concurrent handlers produce them, so a viewer applies a
  * frame only when its `seq` beats the one it already holds for that id.
@@ -373,6 +384,8 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   /** Omitted without a history source, null at the start, or a cursor for an older page. */
   readonly earlier?: string | null;
+  /** Covers any queued `replay-needed` notice through this sequence, even if some turns need a page. */
+  readonly unwatchedThrough?: number;
 }
 
 /** A session's answer on the request's reply subject, strictly before `before`, oldest first. */

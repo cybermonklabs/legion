@@ -2,6 +2,7 @@ import {
   AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamConversationFrame,
+  type AgentStreamReplayNeededFrame,
 } from "@legion/contracts/agent-stream";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -141,6 +142,20 @@ function readConversation(value: unknown): AgentStreamConversationFrame | undefi
     : undefined;
 }
 
+function isUnwatchedWatermark(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function readReplayNotice(value: unknown): number | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const frame = value as AgentStreamReplayNeededFrame;
+  return frame.v === AGENT_STREAM_PROTOCOL &&
+    frame.kind === "replay-needed" &&
+    isUnwatchedWatermark(frame.seq)
+    ? frame.seq
+    : undefined;
+}
+
 /** The relay and query cache keep no transcript. This mount merges replays and pages for its
  * active chain, but leaves the abandoned turns behind when the session moves to another. */
 export function useAgentStream(sessionID: string): AgentStreamState {
@@ -176,30 +191,35 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       current.request = undefined;
     };
     let activeChain: AgentStreamConversationFrame | undefined;
+    // One subscription can hear the same notice more than once, or its covering replay first.
+    let handledUnwatchedThrough = 0;
     const observeConversation = (next: AgentStreamConversationFrame): boolean => {
       const replaced =
         activeChain === undefined ? next.changed === true : next.id !== activeChain.id;
       activeChain = next;
+      // Frames queued from a replaced chain have lower sequence numbers.
+      if (replaced) handledUnwatchedThrough = next.seq;
       return replaced;
+    };
+    const pauseForReplay = (responding: boolean) => {
+      stopRead();
+      update((previous) => {
+        const history = pauseHistory(previous);
+        if (
+          previous.answered &&
+          previous.responding === responding &&
+          history === previous.history
+        ) {
+          return previous;
+        }
+        return { ...previous, answered: true, history, responding };
+      });
     };
     const subscribe = () =>
       scope.live.subscribeAgent(scope.sessionID, {
-        onResponder: ({ responding }) => {
-          // The relay reports its responder before forwarding live frames, even when the replay
-          // times out. Keep the old boundary until a replay arrives on a later watch tick.
-          stopRead();
-          update((previous) => {
-            const history = pauseHistory(previous);
-            if (
-              previous.answered &&
-              previous.responding === responding &&
-              history === previous.history
-            ) {
-              return previous;
-            }
-            return { ...previous, answered: true, history, responding };
-          });
-        },
+        // The relay can report a responder without a replay. Keep the retained edge until a
+        // replay arrives, even as more live turns arrive.
+        onResponder: ({ responding }) => pauseForReplay(responding),
         onReplay: (replay) => {
           if (
             typeof replay !== "object" ||
@@ -219,6 +239,16 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             return;
           }
           const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
+          if (
+            "unwatchedThrough" in replay &&
+            "v" in replay &&
+            replay.v === AGENT_STREAM_PROTOCOL &&
+            "session_id" in replay &&
+            replay.session_id === scope.sessionID &&
+            isUnwatchedWatermark(replay.unwatchedThrough)
+          ) {
+            handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
+          }
           const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
           stopRead();
           update((previous) => {
@@ -240,6 +270,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           });
         },
         onFrame: (frame) => {
+          const through = readReplayNotice(frame);
+          if (through !== undefined) {
+            if (through <= handledUnwatchedThrough) return;
+            handledUnwatchedThrough = through;
+            pauseForReplay(true);
+            current.resubscribe();
+            return;
+          }
           const next = readConversation(frame);
           const afterSeq = activeChain?.seq;
           if (next !== undefined) {
