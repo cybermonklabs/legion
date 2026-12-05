@@ -19,13 +19,57 @@ func StampTopLevelBlockIDs(served *Node, sources DisplaySources, blocks []BlockO
 	if served == nil {
 		return
 	}
+	children := make([]servedBlock, len(served.Children))
+	for i, node := range served.Children {
+		if node == nil {
+			children[i] = servedBlock{null: true}
+			continue
+		}
+		held, present := node.Attrs[BlockIDAttr]
+		id, _ := held.(string)
+		children[i] = servedBlock{typ: node.Type, blockID: id, hasID: present}
+	}
+	for i, stamp := range stampTopLevelBlockIDs(children, sources, blocks, warn) {
+		if !stamp.change {
+			continue
+		}
+		node := served.Children[i]
+		node.Attrs = cloneAttrs(node.Attrs)
+		if stamp.id == "" {
+			delete(node.Attrs, BlockIDAttr)
+		} else {
+			if node.Attrs == nil {
+				node.Attrs = make(Attrs, 1)
+			}
+			node.Attrs[BlockIDAttr] = stamp.id
+		}
+	}
+}
+
+// servedBlock is what deciding a served top-level child's ID reads of it.
+type servedBlock struct {
+	typ     string
+	blockID string // the child's blockId attribute where it is a string, else ""
+	hasID   bool   // whether the child has a blockId attribute of any value
+	null    bool   // the child is a JSON null, which UnmarshalServedTree reads as a nil node
+}
+
+// blockIDStamp is what stamping does to one served top-level child's blockId attribute.
+type blockIDStamp struct {
+	change bool   // false leaves the attribute as it stands
+	id     string // the ID to write where change is true, or "" to remove the attribute
+}
+
+// stampTopLevelBlockIDs decides each served child's ID, warning in child order.
+func stampTopLevelBlockIDs(children []servedBlock, sources DisplaySources, blocks []BlockOffset, warn func(string, ...any)) []blockIDStamp {
 	// Count all contained nodes before checking their types: a block drawn as
 	// more than one node proves none of their IDs, even if one type matches.
-	pairs := make([]int, len(served.Children))
+	// A null child draws nothing, so it is no such node.
+	pairs := make([]int, len(children))
 	draws := make([]int, len(blocks))
-	for i := range served.Children {
+	for i := range children {
 		pairs[i] = -1
-		if i >= len(sources.Blocks) {
+		if children[i].null || i >= len(sources.Blocks) {
 			continue
 		}
 		span := sources.Blocks[i]
@@ -44,39 +88,38 @@ func StampTopLevelBlockIDs(served *Node, sources DisplaySources, blocks []BlockO
 			ids[block.ID]++
 		}
 	}
-	for i, node := range served.Children {
+	stamps := make([]blockIDStamp, len(children))
+	for i, child := range children {
 		var id string
 		switch at := pairs[i]; {
+		case child.null:
+			// A null child holds no attribute, so it proves and takes no ID.
+			if warn != nil {
+				warn("served block is null", "index", i)
+			}
+			continue
 		case at < 0:
 			// An explicit empty range draws nothing. A literal fallback has
 			// no block ranges at all and cannot prove its nodes' positions.
 			if warn != nil && (i >= len(sources.Blocks) || sources.Blocks[i].From < sources.Blocks[i].To) {
 				warn("served block has no matching live range", "index", i)
 			}
-		case draws[at] != 1 || node.Type != blocks[at].Type:
+		case draws[at] != 1 || child.typ != blocks[at].Type:
 			if warn != nil {
 				warn("served block does not draw one live block of its type", "index", i)
 			}
 		case ids[blocks[at].ID] == 1:
-			existing, _ := node.Attrs[BlockIDAttr].(string)
-			if existing == "" || existing == blocks[at].ID {
+			if child.blockID == "" || child.blockID == blocks[at].ID {
 				id = blocks[at].ID
 			}
 		}
-		held, present := node.Attrs[BlockIDAttr]
-		if id == "" && !present || id != "" && held == id {
+		// A held ID that is no string never equals the ID to write, so it is replaced.
+		if id == "" && !child.hasID || id != "" && child.blockID == id {
 			continue
 		}
-		node.Attrs = cloneAttrs(node.Attrs)
-		if id == "" {
-			delete(node.Attrs, BlockIDAttr)
-		} else {
-			if node.Attrs == nil {
-				node.Attrs = make(Attrs, 1)
-			}
-			node.Attrs[BlockIDAttr] = id
-		}
+		stamps[i] = blockIDStamp{change: true, id: id}
 	}
+	return stamps
 }
 
 type stampSourceRun struct {
@@ -185,10 +228,15 @@ func StampAnchorMarks(served *Node, sources DisplaySources, blocks []BlockOffset
 	}
 	textblock := 0
 	Walk(served, func(node *Node) bool {
-		if textblock >= len(edges) {
+		// A null node draws nothing, and the textblocks from it on may not be those the sources
+		// count, so the walk stops there and their segments are refused like any unmapped one.
+		if node == nil || textblock >= len(edges) {
 			return false
 		}
 		if IsTextblock(node.Type) {
+			if slices.Contains(node.Children, nil) {
+				return false
+			}
 			if edits := edges[textblock]; len(edits) != 0 {
 				stampTextblock(node, edits, segments, refusedAt)
 			}

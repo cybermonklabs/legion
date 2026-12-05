@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"log/slog"
 	"maps"
 
@@ -155,50 +153,10 @@ func (r *displayTreeReader) resolveCurrentTextSources() {
 	}
 }
 
-// These wire types match pmdoc's node and mark layouts. Streaming conversion keeps the display
-// shape (including omitted defaults) without copying each node into a second tree or applying
-// live-document validation to a display fallback. Only the stamped answer uses this codec.
-type currentDisplayNode struct {
-	Type     string        `json:"type"`
-	Attrs    pmdoc.Attrs   `json:"attrs,omitempty"`
-	Text     string        `json:"text,omitempty"`
-	Marks    []pmdoc.Mark  `json:"marks,omitempty"`
-	Children []*pmdoc.Node `json:"content,omitempty"`
-}
-
-type currentDisplayMark struct {
-	Type  string      `json:"type"`
-	Attrs pmdoc.Attrs `json:"attrs,omitempty"`
-}
-
-var currentDisplayMarshalers = jsonv2.WithMarshalers(jsonv2.JoinMarshalers(
-	jsonv2.MarshalToFunc(func(out *jsontext.Encoder, node *pmdoc.Node) error {
-		return jsonv2.MarshalEncode(out, (*currentDisplayNode)(node))
-	}),
-	jsonv2.MarshalToFunc(func(out *jsontext.Encoder, mark *pmdoc.Mark) error {
-		return jsonv2.MarshalEncode(out, (*currentDisplayMark)(mark))
-	}),
-))
-
-var currentDisplayUnmarshalers = jsonv2.WithUnmarshalers(jsonv2.JoinUnmarshalers(
-	jsonv2.UnmarshalFromFunc(func(in *jsontext.Decoder, node *pmdoc.Node) error {
-		return jsonv2.UnmarshalDecode(in, (*currentDisplayNode)(node))
-	}),
-	jsonv2.UnmarshalFromFunc(func(in *jsontext.Decoder, mark *pmdoc.Mark) error {
-		return jsonv2.UnmarshalDecode(in, (*currentDisplayMark)(mark))
-	}),
-))
-
 func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySources, marks map[textAnchorKey]textAnchorRecord) model.CurrentTextTree {
-	var served pmdoc.Node
-	if err := jsonv2.Unmarshal(tree, &served, currentDisplayUnmarshalers); err != nil {
-		slog.Warn("dispatch: decode current display tree failed", "artifact", c.artifactID, "error", err)
-		return model.CurrentTextTree(tree)
-	}
 	warn := func(message string, args ...any) {
 		slog.Warn("dispatch: "+message, append(args, "artifact", c.artifactID)...)
 	}
-	pmdoc.StampTopLevelBlockIDs(&served, sources, c.live.TopLevel, warn)
 	var anchors []pmdoc.AnchorMarkSegment
 	for _, segment := range c.live.Anchors {
 		id, _ := segment.Mark.Attrs["id"].(string)
@@ -225,8 +183,21 @@ func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySourc
 		}
 		anchors = append(anchors, anchor)
 	}
+	if len(anchors) == 0 {
+		// With no mark to draw, only top-level IDs change, and the JSON stamp writes them into
+		// the tree's bytes without decoding the tree. It declines a tree it cannot copy exactly.
+		if stamped, ok := pmdoc.StampTopLevelBlockIDsJSON(tree, sources, c.live.TopLevel, warn); ok {
+			return model.CurrentTextTree(stamped)
+		}
+	}
+	var served pmdoc.Node
+	if err := pmdoc.UnmarshalServedTree(tree, &served); err != nil {
+		slog.Warn("dispatch: decode current display tree failed", "artifact", c.artifactID, "error", err)
+		return model.CurrentTextTree(tree)
+	}
+	pmdoc.StampTopLevelBlockIDs(&served, sources, c.live.TopLevel, warn)
 	pmdoc.StampAnchorMarks(&served, sources, c.live.TopLevel, anchors, warn)
-	encoded, err := jsonv2.Marshal(&served, currentDisplayMarshalers, jsonv2.Deterministic(true))
+	encoded, err := pmdoc.MarshalServedTree(&served)
 	if err != nil {
 		slog.Warn("dispatch: encode current display tree failed", "artifact", c.artifactID, "error", err)
 		return model.CurrentTextTree(tree)
