@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
@@ -511,8 +512,9 @@ type relatedTerms struct {
 // a spec can be thousands.
 //
 // Parameters: $1 project, $2 text, $3 excluded issue key (empty for none), $4 excluded document
-// artifact id (null for none), $5 the title.
-const relatedTermsSQL = `
+// artifact id (null for none), $5 the title. A document version's vector is read through
+// versions.SearchOf.
+var relatedTermsSQL = `
 with body as (
   select search_document_text($2::text) as text
 ),
@@ -528,7 +530,7 @@ own_items as (
    where i.key = $3 and i.project_key = $1 and i.created_at <= t.refreshed_at
   union all
   select v.search from artifacts a cross join totals t
-    join lateral (select v.search from artifact_versions v
+    join lateral (select ` + versions.SearchOf("v") + ` as search from artifact_versions v
                   where v.artifact_id = a.id and v.created_at <= t.refreshed_at
                   order by v.number desc limit 1) v on true
    where a.kind = 'doc' and a.project_key = $1 and (a.issue_key = $3 or a.id = $4::uuid)

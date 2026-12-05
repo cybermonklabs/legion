@@ -29,24 +29,29 @@ func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // checkBlocksAtTheCut is checkBlocksOf at the cut ctx carries: every check block of the newest
-// version at the cut of artifact, the Verification document, parsed as the present read parses
-// the live text (checkBlocksOfRendering), with its issue and its reference. The text of a check's
-// tree is the text that the index recorded, as the present read takes it from the live text. It
-// reads and fills in no check's version or digest (reason E). The block index of a version can
-// be written after the version is saved: a write defers it (docs' IndexDocumentReferences), and
-// the reconciliation re-indexes a version in place. No record gives the time of that write, so no
-// record gives what the index held at the cut, and the answer leaves both out (checksAtTheCut).
-// One batch reads the version and what the index recorded of its blocks, and nothing is read
-// from the live document.
+// version at the cut of artifact, the Verification document (checkBlocksOfTree), read back as
+// every read of a stored version that can refuse it reads one (docs.ReadStoredVersion: admitted
+// by the schema version it declares, then parsed as the present read parses the live text), with
+// its issue and its reference (addressChecks). A version a newer build wrote - it declares a
+// schema version this build does not read, or holds an element it does not know - is refused 409
+// DOC_NEWER_CONTENT, as every read of a document refuses it; any other refusal is the parser's
+// own error, which the route answers as it always has. The text of a check's tree is the text
+// that the index recorded, as the present read takes it from the live text. It reads and fills in
+// no check's version or digest (reason E). The block index of a version can be written after the
+// version is saved: a write defers it (docs' IndexDocumentReferences), and the reconciliation
+// re-indexes a version in place. No record gives the time of that write, so no record gives what
+// the index held at the cut, and the answer leaves both out (checksAtTheCut). One batch reads the
+// version and what the index recorded of its blocks, and nothing is read from the live document.
 func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *displayTreeReader) ([]model.CheckBlock, error) {
-	markdown, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
+	stored, _, recorded, err := s.versionAtTheCut(ctx, artifact.ID, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
-	checks, err := checkBlocksOfRendering(artifact.ID, markdown, recorded, trees)
+	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the check blocks of document %s: %w", artifact.ID, err)
 	}
+	checks := checkBlocksOfTree(artifact.ID, tree, recorded, trees)
 	if len(checks) == 0 {
 		return []model.CheckBlock{}, nil
 	}
@@ -54,12 +59,12 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-// checkBlocksOfRendering is checkBlocksIn of markdown, a rendering of document artifactID, with
-// texts the text the block index stores for each block, by id (visitTypedBlocks).
-func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]model.CheckBlock, error) {
+// checkBlocksOfTree is checkBlocksIn of tree, the parse of a rendering of document artifactID,
+// with texts the text the block index stores for each block, by id (visitTypedBlocks).
+func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]string, trees *displayTreeReader) []model.CheckBlock {
 	var checks []model.CheckBlock
 	var typedTrees []typedBlockTree
-	err := visitTypedBlocks(artifactID, "check", markdown, texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
+	visitTypedBlocks(tree, "check", texts, trees != nil, func(node *pmdoc.Node, _ string, tree typedBlockTree) {
 		check := docs.CheckBlockOf(node)
 		check.ArtifactID, check.Text, check.Results = artifactID, blockWords(node), []model.CheckResult{}
 		checks = append(checks, check)
@@ -67,13 +72,10 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 			typedTrees = append(typedTrees, tree)
 		}
 	})
-	if err != nil {
-		return nil, err
-	}
 	for index, tree := range typedTrees {
 		registerBlockTree(trees, pmdoc.DisplayLatest, &checks[index].TextTree, tree.markdown, tree.source)
 	}
-	return checks, nil
+	return checks
 }
 
 // checksAtTheCut completes checks, the checks of a read of the results at the cut ctx carries,

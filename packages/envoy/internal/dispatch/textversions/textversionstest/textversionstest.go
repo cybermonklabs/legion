@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Project is the project SeedProject writes, which the issues of InsertIssue, and so of
@@ -255,11 +256,25 @@ func (issue WrittenIssue) InsertVersion(t testing.TB, tx pgx.Tx, number int, mar
 		Payload: map[string]any{"artifact_id": issue.Artifact, "version": map[string]any{"number": number, "size": len(markdown)}}}
 }
 
+// versionSchemaVersion is the schema version each version these helpers write records
+// (versions.Insert): their documents hold headings and paragraphs alone, the elements every
+// version of the block manifest reads, for which pmdoc.DocumentSince answers 1.
+const versionSchemaVersion = 1
+
 // insertVersion writes version number of the issue's primary document, of markdown, in tx.
 func (issue WrittenIssue) insertVersion(t testing.TB, tx pgx.Tx, number int, markdown string) {
 	t.Helper()
-	if _, err := tx.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1::uuid, $2, $3, '[]')`,
-		issue.Artifact, number, markdown); err != nil {
+	statement, args, err := versions.Insert(versions.InsertParams{
+		Columns:       `artifact_id, number, authors`,
+		Values:        `$1::uuid, $2, '[]'`,
+		Args:          []any{issue.Artifact, number},
+		Markdown:      markdown,
+		SchemaVersion: versionSchemaVersion,
+	})
+	if err != nil {
+		t.Fatalf("write the insert of version %d of %s's primary document: %v", number, issue.Key, err)
+	}
+	if _, err := tx.Exec(t.Context(), statement, args...); err != nil {
 		t.Fatalf("insert version %d of %s's primary document: %v", number, issue.Key, err)
 	}
 }

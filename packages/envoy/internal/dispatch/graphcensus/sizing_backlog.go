@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // blockIndexBacklogQuery is what the block-index reconciliation still owes documents: how many
@@ -22,9 +23,15 @@ import (
 // Nothing dates a debt, so the rows are dated by the write that owed them, which is what
 // refs.OwedBlockIndexDebts derives; the tick's own read of the same backlog derives it from
 // that one text too, so the two figures cannot drift.
-var blockIndexBacklogQuery = `
-	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebts + `
+//
+// form is the database's, read from its catalogue (readSizing): the sizing takes its readings
+// before a release's migrations run, on a database that holds the mark and none of the version
+// form's columns, and reads a document version there as the release before does.
+func blockIndexBacklogQuery(form versions.Form) string {
+	return `
+	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebts(form) + `
 	) owed`
+}
 
 // blockIndexBacklogBeforeTheMarkQuery is the same backlog on a database migration
 // 20261120122600 has not reached, where the mark's rule (store_owed_rule) the full text reads
@@ -66,19 +73,19 @@ func (b BlockIndexBacklog) Age() time.Duration {
 }
 
 // readBlockIndexBacklog reads what the block-index reconciliation owes documents and the clock
-// its age is measured against. It refuses nothing: a backlog is a fact for the reader of the
-// report and for the driver that watches it grow, and what counts as too large depends on the
-// rate the database is written at, which the lines above this one carry.
-func readBlockIndexBacklog(ctx context.Context, tx pgx.Tx) (BlockIndexBacklog, error) {
+// its age is measured against, on a database of form. It refuses nothing: a backlog is a fact for
+// the reader of the report and for the driver that watches it grow, and what counts as too large
+// depends on the rate the database is written at, which the lines above this one carry.
+func readBlockIndexBacklog(ctx context.Context, tx pgx.Tx, form versions.Form) (BlockIndexBacklog, error) {
 	var backlog BlockIndexBacklog
 	var oldest *time.Time
 	var markHeld bool
 	if err := tx.QueryRow(ctx, backfillMarkHeldQuery).Scan(&markHeld); err != nil {
 		return BlockIndexBacklog{}, fmt.Errorf("read whether the backfill's mark exists: %w", err)
 	}
-	query, args := blockIndexBacklogQuery, []any{refs.BlockIndexMarkingRule}
-	if !markHeld {
-		query, args = blockIndexBacklogBeforeTheMarkQuery, nil
+	query, args := blockIndexBacklogBeforeTheMarkQuery, []any(nil)
+	if markHeld {
+		query, args = blockIndexBacklogQuery(form), []any{refs.BlockIndexMarkingRule}
 	}
 	if err := tx.QueryRow(ctx, query, args...).Scan(&backlog.Documents, &oldest); err != nil {
 		return BlockIndexBacklog{}, fmt.Errorf("read the documents owed a block index: %w", err)

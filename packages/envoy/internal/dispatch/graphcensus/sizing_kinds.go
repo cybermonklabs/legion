@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The five children of the parent change whose writes the sizing sums (R4), each with the kinds
@@ -590,8 +591,9 @@ var sizingWritesWith = `
 
 // readStoreKinds reads how many writes of each term the window holds: every term a statement
 // counts in one statement over sizingWritesWith, so each set of rows it names is read once, the
-// moved parents by replayParents, and an assumed term from the writes it is assumed at.
-func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
+// moved parents by replayParents, over a database of form, and an assumed term from the writes it
+// is assumed at.
+func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]StoreKind, error) {
 	kinds := storeKinds()
 	counts := make([]string, 0, len(kinds))
 	targets := make([]any, 0, len(kinds))
@@ -609,7 +611,7 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		kind := &kinds[index]
 		switch {
 		case kind.Name == movedParents:
-			replayed, err := replayParents(ctx, tx)
+			replayed, err := replayParents(ctx, tx, form)
 			if err != nil {
 				return nil, err
 			}

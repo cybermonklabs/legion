@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // RecordTaskProgress stores on the issue owning artifactID, when that artifact is the issue's
@@ -173,6 +174,23 @@ func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 	return driftLeft
 }
 
+// driftedIssueSpecs reads, of the issues whose keys $1 holds, each one whose stored task count
+// is not its primary document's latest version's (TaskProgressDrift), with the text of that
+// document's latest version that holds document text (versions.IsDocument, versions.TextOf), the
+// empty text where it holds none, and the number of its latest version (latestPrimaryVersion).
+var driftedIssueSpecs = `
+		select i.key,
+		       coalesce((
+		         select ` + versions.TextOf("v") + ` from artifacts a join artifact_versions v on v.artifact_id = a.id
+		         where a.issue_key = i.key and a.is_primary and ` + versions.IsDocument("v") + `
+		         order by v.number desc limit 1
+		       ), ''),
+		       ` + latestPrimaryVersion + `
+		from issues i
+		where i.key = any($1::text[]) and ` + TaskProgressDrift + `
+		order by i.key
+	`
+
 // reconcileTaskProgressBatch counts one batch of drifted issues in one transaction and returns how
 // many it counted and whether drift remained past them. Each issue's owner lock is tried without
 // waiting (store.TryLockOwners, the advisory form of `for no key update skip locked`), so a
@@ -226,18 +244,7 @@ func (s *Service) reconcileTaskProgressBatch(
 			break
 		}
 	}
-	rows, err := tx.Query(ctx, `
-		select i.key,
-		       coalesce((
-		         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
-		         where a.issue_key = i.key and a.is_primary and v.markdown is not null
-		         order by v.number desc limit 1
-		       ), ''),
-		       `+latestPrimaryVersion+`
-		from issues i
-		where i.key = any($1::text[]) and `+TaskProgressDrift+`
-		order by i.key
-	`, locked)
+	rows, err := tx.Query(ctx, driftedIssueSpecs, locked)
 	if err != nil {
 		return 0, false, fmt.Errorf("read drifted issue task counts: %w", err)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // markKeptAcrossRenderers decides waiting_review for each agent decision whose keep holds another
@@ -97,10 +98,12 @@ func (v storedDecisions) holds(key sectionKey, now decisionCut) bool {
 	return ok && (stored.sum == now.sum || v.otherRenderer && stored.alone && now.alone && pmdoc.FragmentReadsAs(stored.text, now.text))
 }
 
-// storedDecisionsQuery reads the number, renderer version and markdown of the named versions of a
-// document, the columns scanStoredDecisions scans in that order.
-const storedDecisionsQuery = `
-	select number, renderer_version, coalesce(markdown, '') from artifact_versions
+// storedDecisionsQuery reads the number, renderer version, text (versions.TextOf, the empty text
+// for a file version) and declared schema version (versions.SchemaVersionOf, 0 for none) of the
+// named versions of a document, the columns scanStoredDecisions scans in that order.
+var storedDecisionsQuery = `
+	select number, renderer_version, coalesce(` + versions.TextOf("") + `, ''), coalesce(` + versions.SchemaVersionOf("") + `, 0)
+	from artifact_versions
 	where artifact_id = $1::uuid and number = any($2::int[])`
 
 // storedDecisionsAt is each named version's decisions, each one's text and its sum: the version's
@@ -111,26 +114,26 @@ const storedDecisionsQuery = `
 func (s *server) storedDecisionsAt(
 	ctx context.Context, artifactID string, numbers []int, current documentCut, keepsRead map[int]storedDecisions,
 ) (map[int]storedDecisions, error) {
-	versions := make(map[int]storedDecisions, len(numbers))
+	decisions := make(map[int]storedDecisions, len(numbers))
 	var unread []int
 	for _, number := range numbers {
 		if version, ok := keepsRead[number]; ok {
-			versions[number] = version
+			decisions[number] = version
 		} else {
 			unread = append(unread, number)
 		}
 	}
 	if len(unread) == 0 {
-		return versions, nil
+		return decisions, nil
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, storedDecisionsQuery, artifactID, unread)
 	if err != nil {
 		return nil, err
 	}
-	if err := scanStoredDecisions(artifactID, rows, current, versions); err != nil {
+	if err := scanStoredDecisions(artifactID, rows, current, decisions); err != nil {
 		return nil, err
 	}
-	return versions, nil
+	return decisions, nil
 }
 
 // otherRendererDecisionsAt is storedDecisionsAt for those of the named versions another renderer
@@ -145,42 +148,49 @@ func (s *server) otherRendererDecisionsAt(
 	if err != nil {
 		return nil, err
 	}
-	versions := map[int]storedDecisions{}
-	if err := scanStoredDecisions(artifactID, rows, current, versions); err != nil {
+	decisions := map[int]storedDecisions{}
+	if err := scanStoredDecisions(artifactID, rows, current, decisions); err != nil {
 		return nil, err
 	}
-	return versions, nil
+	return decisions, nil
 }
 
-// scanStoredDecisions reads rows of versions' number, renderer_version and markdown
-// (storedDecisionsQuery), every row, and closes them before it cuts any (pgx.CollectRows), so no
-// parse runs while the query holds a pool connection. It then puts each version's decisions into
-// versions, its markdown cut by decisionCuts: a version whose markdown is current's, the
-// document's as it stands, takes current's cut rather than a second parse of the same markdown,
-// and every other takes the cut the process keeps for that version of artifactID (documentCuts),
-// which parses its markdown only where none is kept. So a view parses each version it reads at
-// most once, and none whose cut is kept. A version whose markdown the parser refuses is marked
-// refused (storedDecisions.refused) rather than read as a version that holds no decision's text.
-func scanStoredDecisions(artifactID string, rows pgx.Rows, current documentCut, versions map[int]storedDecisions) error {
+// scanStoredDecisions reads rows of versions' number, renderer_version, markdown and declared
+// schema version (storedDecisionsQuery), every row, and closes them before it cuts any
+// (pgx.CollectRows), so no parse runs while the query holds a pool connection. It then puts each
+// version's decisions into decisions, its markdown cut by decisionCuts: a version whose markdown
+// is current's, the document's as it stands, takes current's cut rather than a second parse of
+// the same markdown, and every other takes the cut the process keeps for that version of
+// artifactID (documentCuts), which parses its markdown only where none is kept. So a view parses
+// each version it reads at most once, and none whose cut is kept. A version whose markdown the
+// parser refuses is marked refused (storedDecisions.refused) rather than read as a version that
+// holds no decision's text, and so is a version that declares a schema version this build does
+// not read (pmdoc.AdmitDeclared), before any cut of it is read or made.
+func scanStoredDecisions(artifactID string, rows pgx.Rows, current documentCut, decisions map[int]storedDecisions) error {
 	type storedVersion struct {
 		number   int
 		stamp    *int
 		markdown string
+		declared int
 	}
 	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedVersion, error) {
 		var version storedVersion
-		err := row.Scan(&version.number, &version.stamp, &version.markdown)
+		err := row.Scan(&version.number, &version.stamp, &version.markdown, &version.declared)
 		return version, err
 	})
 	if err != nil {
 		return err
 	}
 	for _, version := range stored {
+		if pmdoc.AdmitDeclared(version.declared) != nil {
+			decisions[version.number] = storedDecisions{otherRenderer: pmdoc.OtherRenderer(version.stamp), refused: true}
+			continue
+		}
 		cut := current
 		if version.markdown != current.markdown {
 			cut = documentCuts.cut(documentCutKey{artifactID: artifactID, number: version.number}, version.markdown)
 		}
-		versions[version.number] = storedDecisions{
+		decisions[version.number] = storedDecisions{
 			otherRenderer: pmdoc.OtherRenderer(version.stamp), refused: !cut.read, decisions: cut.cuts,
 		}
 	}

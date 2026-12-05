@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type versionWrite struct {
@@ -794,6 +795,9 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	// The version the caller queues of this rendering records the schema version that reads the
+	// tree it was rendered from (Ledger.SchemaVersionOf).
+	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree, false)
 	return seeded.markdown, nil
 }
 
@@ -845,6 +849,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's update observer with it
 	// (replicaRendering), so taking it costs the observer no render either.
 	var written renderedTree
+	// repaired says this write replaced a tree outside the Proof schema, which it knows only under
+	// the locks the operation holds; the ledger records it beside the rendering (wroteWholeText).
+	var repaired bool
 	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
@@ -858,6 +865,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// A tree holding an element this build does not know (ErrDocNewerContent) is refused, as
 		// applyLive refuses it before this runs, so no replacement deletes that element.
 		repairing := errors.Is(err, ErrDocOutsideSchema)
+		repaired = repairing
 		if err != nil && !repairing {
 			return err
 		}
@@ -876,7 +884,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// upload is the only way to repair the document, so a repair names no token, and one
 		// that names a token names a token this document has never had. That token is refused
 		// rather than dropped, since a dropped guard tells the caller its write was conditional
-		// when nothing had checked it.
+		// when nothing had checked it. The upload route counts a repair it stores apart from the
+		// replacements that name no token (api's noteDocumentRepair, WrittenText.Repaired).
 		if repairing {
 			if precondition != nil {
 				return ErrPreconditionUnavailable
@@ -1028,10 +1037,15 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		return "", wrapUnlessTooLarge(err, "replace live document")
 	}
+	ledger := ledgerFrom(ctx)
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	ledger.wroteReadBack(artifactID, read)
+	// The version the caller queues of this rendering records the schema version that reads the
+	// tree it was rendered from, the replacement as parsed (Ledger.SchemaVersionOf): a write the
+	// document already held stores that rendering too. A repair is recorded with it.
+	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired)
 	return canonical, nil
 }
 
@@ -1258,9 +1272,9 @@ func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
 // version is still the document's state (storedText); otherwise it reads the document and
 // renders it.
 func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string, string, error) {
-	markdown, token, served, err := s.storedText(ctx, artifactID)
+	stored, token, served, err := s.storedText(ctx, artifactID)
 	if err != nil || served {
-		return markdown, token, err
+		return stored.Text, token, err
 	}
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
@@ -1431,30 +1445,52 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 	return rendered.markdown, rendered.blocks, nil
 }
 
+// ReadStoredVersion is stored, a document version as the store holds it (versions.Stored), read
+// back into a tree as every read of a stored version that can refuse it reads one
+// (versions.Stored.Tree): admitted by the schema version it declares before any parse, then parsed
+// as a rendering. A version that declares a schema version this build does not read, or that holds
+// an element it does not know, is a NewerContentError, which every route answers 409
+// DOC_NEWER_CONTENT; any other refusal is the parser's own error, which each caller answers as it
+// answers that refusal (documentSchemaError where it reads a document's tree).
+func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
+	tree, err := stored.Tree()
+	if errors.Is(err, pmdoc.ErrUnknownElement) {
+		return nil, newerContent(err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tree, nil
+}
+
 // versionBlockIDNamespace is the namespace of the ids VersionRenderingBlocks mints. It means
 // nothing of its own: it only keeps those ids apart from every other name-based id.
 var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a64560898")
 
 // VersionRenderingBlocks is every block of a stored document version, read from that version's
-// own markdown rather than the live tree: the version parsed as a rendering with a block-id mint of
-// its own (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
+// own markdown rather than the live tree: the version admitted by the schema version it declares
+// (versions.Stored.Admit), then parsed as a rendering with a block-id mint of its own
+// (pmdoc.ParseRenderingWithBlockIDs), then rendered once into its markdown and its blocks
 // (documentBlocks). The markdown it answers is that rendering, which the blocks' byte ranges index.
 // A block whose stored text names its id keeps it, and only a typed block's opening line can name
 // one. The mint names the id of every other block from the stored text: its n-th id, n from 0, is
-// the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace) of stored's hex
-// SHA-256, a line feed and n. So one stored text gives each block the same id on each read, and
-// two different stored texts mint different ids. That is what lets an unchanged version's JSON
+// the name-based UUID (RFC 9562 section 5.5, under versionBlockIDNamespace) of the stored text's
+// hex SHA-256, a line feed and n. So one stored text gives each block the same id on each read,
+// and two different stored texts mint different ids. That is what lets an unchanged version's JSON
 // with include=blocks keep the same bytes on each read, which api's conditional-read layer answers
 // 304 (conditional_reads.go); a new random id on each read would move those bytes every time. The
 // mint is the call's own, so reads on other goroutines share nothing, and n grows on each call, so
 // it never answers one id twice and ensureBlockIDs, which asks again on a duplicate, gets a new
 // one. No id it mints is one a reader knows from elsewhere: a reader that names an untyped block
 // gives it an id from a record of its own (api's blocksAtTheCut, for a read of a document at a
-// past time, since the live document holds the present only). A version holding an element this
-// build does not know is a NewerContentError, any other refusal an OutsideSchemaError
-// (documentSchemaError).
-func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error) {
-	sum := sha256.Sum256([]byte(stored))
+// past time, since the live document holds the present only). A version that declares a schema
+// version this build does not read, or holds an element it does not know, is a
+// NewerContentError, any other refusal an OutsideSchemaError (documentSchemaError).
+func VersionRenderingBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
+	if err := stored.Admit(); err != nil {
+		return "", nil, documentSchemaError(err)
+	}
+	sum := sha256.Sum256([]byte(stored.Text))
 	const prefix = 2*sha256.Size + 1
 	name := make([]byte, prefix, prefix+20)
 	hex.Encode(name, sum[:])
@@ -1465,7 +1501,7 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 		n++
 		return uuid.NewSHA1(versionBlockIDNamespace, name).String()
 	}
-	tree, err := pmdoc.ParseRenderingWithBlockIDs(stored, mint)
+	tree, err := pmdoc.ParseRenderingWithBlockIDs(stored.Text, mint)
 	if err != nil {
 		return "", nil, documentSchemaError(err)
 	}
@@ -1478,7 +1514,7 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 // in every read of the version and in every later version that keeps it: an untyped block's id
 // is named from the version's text and its place (VersionRenderingBlocks), so it is the same in
 // each read of one version and moves with any other change of the text.
-func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {
+func VersionBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {
 	markdown, blocks, err := VersionRenderingBlocks(stored)
 	if err != nil {
 		return "", nil, err
@@ -1734,7 +1770,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		if err != nil {
 			return VersionResult{}, err
 		}
-		if !changed && readsAs(latest.markdown, rendered.markdown) {
+		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
 			return VersionResult{Version: latest.Version}, nil
 		}
 	}
@@ -1770,9 +1806,14 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 // readsAs reports whether stored, a version's markdown that any build may have rendered, reads as
 // the document whose rendering is markdown: this build reads stored and renders it again
 // (renderAgain, which counts the render), and the two are one rendering (pmdoc.SameRendering).
-// It is the one rule a whole document is compared by; a fragment cut from one is compared by
-// pmdoc.FragmentReadsAs.
-func readsAs(stored, markdown string) bool {
+// declared is the schema version the version declares (versions.Stored.SchemaVersion), admitted
+// before the read (pmdoc.AdmitDeclared): a version that declares one this build does not read
+// reads as no document, as one holding an element it does not know does. It is the one rule a
+// whole document is compared by; a fragment cut from one is compared by pmdoc.FragmentReadsAs.
+func readsAs(stored string, declared int, markdown string) bool {
+	if pmdoc.AdmitDeclared(declared) != nil {
+		return false
+	}
 	again, rendered := renderAgain(stored)
 	return rendered && pmdoc.SameRendering(again, markdown)
 }
@@ -1789,13 +1830,14 @@ func renderAgain(stored string) (string, bool) {
 	return again, err == nil
 }
 
-// holdsRendering reports whether stored, a version's markdown stamped stamp (renderer_version),
-// holds rendering, the document as this build renders it: byte for byte, or, for a version another
-// renderer version wrote or none stamped (pmdoc.OtherRenderer), as markdown this build reads as
-// that rendering (readsAs). The read is made only for such a version and only once the bytes
-// differ, so a version this renderer version wrote pays nothing for it.
-func holdsRendering(stored string, stamp *int, rendering string) bool {
-	return stored == rendering || pmdoc.OtherRenderer(stamp) && readsAs(stored, rendering)
+// holdsRendering reports whether stored, a version's markdown stamped stamp (renderer_version)
+// that declares the schema version declared, holds rendering, the document as this build renders
+// it: byte for byte, or, for a version another renderer version wrote or none stamped
+// (pmdoc.OtherRenderer), as markdown this build reads as that rendering (readsAs). The read is
+// made only for such a version and only once the bytes differ, so a version this renderer version
+// wrote pays nothing for it.
+func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {
+	return stored == rendering || pmdoc.OtherRenderer(stamp) && readsAs(stored, declared, rendering)
 }
 
 // prevalidateLiveOperations performs database-backed table-anchor checks
@@ -2703,48 +2745,61 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 
 // latestVersionRow is a document's latest version as a write reads it to decide whether to write
 // the next: the version, its stored markdown, the update its write recorded (doc_update_version),
-// and the renderer version that wrote that markdown (renderer_version), nil where no write
-// stamped one.
+// the renderer version that wrote that markdown (renderer_version), nil where no write stamped
+// one, and the schema version the version declares (versions.Stored.SchemaVersion), 0 where it
+// declares none.
 type latestVersionRow struct {
 	model.Version
 	markdown         string
 	docUpdateVersion int64
 	rendererVersion  *int
+	schemaVersion    int
 }
 
 // holds reports whether the version holds rendering, the document as this build renders it, by
 // holdsRendering's rule: byte for byte, or, for a version another renderer version wrote or none
-// stamped, as markdown this build reads as that rendering (readsAs). A version a renderer change
-// alone left in another spelling of the same tree is unchanged by that rule, so no version is
-// written for the change, and a document whose latest version this renderer version wrote pays
-// nothing for the read.
+// stamped, as markdown this build reads as that rendering (readsAs), which a version declaring a
+// schema version this build does not read never does. A version a renderer change alone left in
+// another spelling of the same tree is unchanged by that rule, so no version is written for the
+// change, and a document whose latest version this renderer version wrote pays nothing for the
+// read.
 func (v latestVersionRow) holds(rendering string) bool {
-	return holdsRendering(v.markdown, v.rendererVersion, rendering)
+	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
+}
+
+// stored is the version as the accessor reads a stored row (versions.Stored): its number, its
+// stored markdown, the renderer version that wrote it and the schema version it declares, which
+// admits it before a parse of it (versions.Stored.Tree).
+func (v latestVersionRow) stored() versions.Stored {
+	return versions.Stored{Number: v.Number, Text: v.markdown, RendererVersion: v.rendererVersion, SchemaVersion: v.schemaVersion}
 }
 
 // latestVersion is artifactID's latest version as tx sees it: the last one this transaction has
-// queued and not yet written, when it has one (writeVersionTx), else the stored one. A queued
-// version carries the renderer version its row stores, nil where its write stored no render stamp
-// (queueVersionInsert), so it reads as that row will once written.
+// queued and not yet written, when it has one (writeVersionTx), else the stored one, read through
+// the accessor (versions.Newest). A queued version carries the renderer version its row stores,
+// nil where its write stored no render stamp (queueVersionInsert), so it reads as that row will
+// once written. A document's latest version holds document text: one that stores a file is an
+// error.
 func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVersionRow, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued {
 			return pending, nil
 		}
 	}
-	var version latestVersionRow
-	var authors []byte
-	if err := tx.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, `+model.VersionSize+`, v.markdown, v.doc_update_version, v.renderer_version
-		from artifact_versions v where v.artifact_id = $1
-		order by v.number desc limit 1
-	`, artifactID).Scan(&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt, &version.Size, &version.markdown, &version.docUpdateVersion, &version.rendererVersion); err != nil {
-		return version, fmt.Errorf("read latest document version: %w", err)
+	version, stored, docUpdateVersion, err := versions.Newest(ctx, tx, artifactID)
+	if err != nil {
+		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
 	}
-	if err := json.Unmarshal(authors, &version.Authors); err != nil {
-		return version, fmt.Errorf("decode latest document version authors: %w", err)
+	if stored.File {
+		return latestVersionRow{}, fmt.Errorf("read latest document version: version %d of %s stores a file, which holds no document text", stored.Number, artifactID)
 	}
-	return version, nil
+	return latestVersionRow{
+		Version:          version,
+		markdown:         stored.Text,
+		docUpdateVersion: docUpdateVersion,
+		rendererVersion:  stored.RendererVersion,
+		schemaVersion:    stored.SchemaVersion,
+	}, nil
 }
 
 // contentChangedSinceVersion reports whether an update past cursor changed the document's content,
@@ -2833,8 +2888,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
-	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree))
+	// there serves it rather than rendering the document again (storedText), and the schema
+	// version that reads that tree (pmdoc.DocumentSince), which the row records.
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree), pmdoc.DocumentSince(tree))
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -2864,7 +2920,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// person (MoveApprovalAsk). A move over versions written while the issue was closed names
 		// the editor a closed issue's settlement kept, where this version names SettlementActor only
 		// because it adds none of that editor's text (versionWrite.keptEditor).
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
+		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
 			return versionWriteResult{}, err
 		}
 		// A human's approval carries to the version this writes by carryApproval's rules: his
@@ -2904,8 +2960,9 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 // and queues the insert in tx's write phase (write). The ledger that queues tx's writes records
 // the version as it will stand, so the reads that follow in this transaction take it from there
 // rather than from a table that holds the row only once the write phase has run (latestVersion,
-// PendingVersionMarkdown).
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp) (model.Version, error) {
+// PendingVersionMarkdown). schemaVersion is pmdoc.DocumentSince of the tree markdown is the
+// rendering of, which the row records (versionInsert).
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err
@@ -2916,7 +2973,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp)
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -2924,18 +2981,22 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		return model.Version{}, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer})
+		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer, schemaVersion: schemaVersion})
 	}
 	return version, nil
 }
 
 // versionInsert is a document version's row as its insert leaves it - its size is its markdown's
-// (model.VersionSize), its authors what they decode to - and the step that inserts it. stamp is
-// what the markdown was rendered from, stored with the head this insert meets, so a text read of
-// a document still standing there serves the stored markdown rather than rendering the document
-// again (storedText): the head and the transaction standing at it are read in the insert itself,
-// which the write phase runs after the appends this transaction queued before it.
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp) (model.Version, WriteStep, error) {
+// (versions.SizeOf), its authors what they decode to - and the step that inserts it, whose
+// statement the accessor writes (versions.Insert). stamp is what the markdown was rendered from,
+// stored with the head this insert meets, so a text read of a document still standing there serves
+// the stored markdown rather than rendering the document again (storedText): the head and the
+// transaction standing at it are read in the insert itself, which the write phase runs after the
+// appends this transaction queued before it. schemaVersion is the schema version that reads the
+// markdown, pmdoc.DocumentSince of the tree it is the rendering of, which the row records; one
+// below 1, a caller's that holds no tree, is refused (versions.ErrInvalidSchemaVersion), so no
+// row records 0.
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -2945,10 +3006,18 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err := json.Unmarshal(encodedAuthors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode document version authors: %w", err)
 	}
-	return version, execStep("write document version", RenderStampHead+`
-		insert into artifact_versions (artifact_id, number, markdown, authors, named, summary, doc_update_version, created_at, `+RenderStampColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, `+RenderStampValues+`, $9, $10)
-	`, artifactID, number, markdown, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer), nil
+	statement, args, err := versions.Insert(versions.InsertParams{
+		With:          RenderStampHead,
+		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns,
+		Values:        `$1, $2, $3, $4, $5, $6, $7, ` + RenderStampValues + `, $8, $9`,
+		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
+		Markdown:      markdown,
+		SchemaVersion: schemaVersion,
+	})
+	if err != nil {
+		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
+	}
+	return version, execStep("write document version", statement, args...), nil
 }
 
 // versionSlot numbers and dates the next version of artifactID tx writes: through the ledger tx's

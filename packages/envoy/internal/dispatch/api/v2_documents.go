@@ -113,12 +113,14 @@ const fileUploadPreconditionText = fileReplacementText + " " + uploadPreconditio
 
 // artifactUploadPreconditionText is the guard: the token of
 // live document text, which GET /api/v2/artifacts/{id}?include=text answers, and a file's or a
-// picture's.
+// picture's. A repair of a document outside the Proof schema names none, and is counted apart
+// (noteDocumentRepair).
 const artifactUploadPreconditionText = "To replace a document, precondition {document} names the token " +
 	"GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), " +
 	"which Dispatch checks under the write lock; a replacement naming none is taken for now and counted " +
-	"(envoy_dispatch_document_replacements_unguarded_total on /metrics). " + fileReplacementText + " " +
-	uploadPreconditionRefusalText
+	"(envoy_dispatch_document_replacements_unguarded_total on /metrics). A repair of a document outside the " +
+	"Proof schema has no token to name and is counted apart (envoy_dispatch_document_repairs_total). " +
+	fileReplacementText + " " + uploadPreconditionRefusalText
 
 // artifactUploadRoleText is what the description of an issue's upload says of the documents that
 // play a role on an issue.

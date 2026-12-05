@@ -1,0 +1,7 @@
+package insertpattern
+
+import "regexp"
+
+// versionInsertPattern matches the insert of a whole-markdown document version: a regular
+// expression, not SQL (loadtest/pgwire.go).
+var versionInsertPattern = regexp.MustCompile(`(?i)\binsert\s+into\s+(public\.)?artifact_versions\b`)

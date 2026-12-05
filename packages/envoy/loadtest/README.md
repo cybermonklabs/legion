@@ -1690,7 +1690,7 @@ comes from Dispatch's API.
 | --- | --- |
 | `day` | `from` and `to`, the day read. |
 | `rule` | The rule a document is open by (below), as text. |
-| `source` | `log`, the log read; `query`, the Cloud Logging filter, which reads closes up to `-close-margin` past the day's end; `view_after_30_days`, the `-view` a day older than 30 days needs; and `sizes`, where each document's size comes from: `GET /api/v1/artifacts/{id}`, the size of the newest version created at or before the peak (`model.VersionSize`). |
+| `source` | `log`, the log read; `query`, the Cloud Logging filter, which reads closes up to `-close-margin` past the day's end; `view_after_30_days`, the `-view` a day older than 30 days needs; and `sizes`, where each document's size comes from: `GET /api/v1/artifacts/{id}`, the size of the newest version created at or before the peak (`versions.SizeOf`). |
 | `readings_s` | The interval of the readings, 15 s. |
 | `peak` | `documents`, `at` and `sockets`: the highest reading of the day (the first on a tie), its instant, and the sockets open at it. |
 | `rows` | One row for each document open at the peak, largest first: `bytes`, its size, and `sockets`, the sockets open to it. The rows hold no document id. |
@@ -4271,7 +4271,10 @@ update=` line names it), the check exports that document's rows before the step 
 - `issue-events-in-window.csv.gz`: the events of the document or of its issue (`artifact_id` is
   the document, or `issue_key` is the document's issue) created at or after the step's
   `window_start`, by `seq`.
-- `version-<n>.md`: the stored markdown of each mismatched version, byte for byte, when it has one.
+- `version-<n>.md`: the document text of each mismatched version, byte for byte, as Dispatch's
+  accessor (`internal/dispatch/versions`) reads it from a whole or a delta row, when the version is
+  a document. On a database an older build migrated, which has no delta rows, it is the `markdown`
+  column.
 - `start-doc_checkpoints.csv.gz`, `start-artifact_versions.csv.gz`, `start-doc_updates.csv.gz` and
   `start-doc_snapshots.csv.gz`: the same tables from the template database the step was reset from
   (`template` in `reset.json`: `dispatch_seed` for a step, `dispatch_replay` for a replay), the

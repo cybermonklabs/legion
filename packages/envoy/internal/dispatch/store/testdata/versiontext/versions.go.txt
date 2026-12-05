@@ -1,0 +1,17 @@
+package versions
+
+// This file stands for the accessor package: its import path is the one the scan is told is the
+// accessor's, so the scan reads none of its SQL, and each of its constants and calls is a part of
+// a text that the scan does not open.
+
+// TextColumn is the text of the version aliased v.
+const TextColumn = `v.markdown`
+
+// TextOf is the text of the version aliased a.
+func TextOf(a string) string {
+	return `case when ` + a + `.text_form is null then ` + a + `.markdown else artifact_version_text(` +
+		a + `.markdown, ` + a + `.text_form, ` + a + `.artifact_id, ` + a + `.number) end`
+}
+
+// textStatement reads a version's text: the accessor names the columns it owns.
+const textStatement = `select markdown, text_form from artifact_versions where artifact_id = $1 and number = $2`

@@ -173,8 +173,9 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 // written. A rendering can repeat an id; the block index keys one row per id, and so does this,
 // so only the first holder of an id is visited. Both readers of a live document's typed blocks
 // read it by this rule: the checks of a Verification document (checkBlocksIn, which takes its
-// two halves, typedBlockMarkdown and visitTypedBlocks, one at a time, so that a read at a cut
-// parses a stored version with the second) and the requirements of a spec (requirementBlocksIn).
+// parts, typedBlockMarkdown, parseTypedBlocks and visitTypedBlocks, one at a time, so that a read
+// at a cut reads a stored version back its own way and walks it with the last) and the
+// requirements of a spec (requirementBlocksIn).
 //
 // When trees is true, visit is handed what the block's text_tree is read from (typedBlockTree),
 // and the zero typedBlockTree otherwise. The markdown is blockTextContent of the block's text as
@@ -195,18 +196,30 @@ func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string
 	if err != nil {
 		return err
 	}
-	return visitTypedBlocks(artifactID, blockType, markdown, texts, trees, visit)
+	tree, err := parseTypedBlocks(artifactID, blockType, markdown)
+	if err != nil {
+		return err
+	}
+	visitTypedBlocks(tree, blockType, texts, trees, visit)
+	return nil
 }
 
-// visitTypedBlocks parses markdown, a rendering of document artifactID, and hands visit each block
-// of blockType in it as typedBlocksIn says. texts is the text the block index stores for each
-// block, by id, which the content visit is handed when trees is true is cut from
-// (typedBlockTree); a block it holds no text for answers its own content.
-func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
+// parseTypedBlocks is markdown, a rendering of document artifactID, parsed as every reader of a
+// live document's typed blocks parses it (pmdoc.ParseRendering), a refusal named by the blocks of
+// blockType the read is for.
+func parseTypedBlocks(artifactID, blockType, markdown string) (*pmdoc.Node, error) {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
-		return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
+		return nil, fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
 	}
+	return tree, nil
+}
+
+// visitTypedBlocks hands visit each block of blockType in tree, the parse of a rendering of a
+// document, as typedBlocksIn says. texts is the text the block index stores for each block, by
+// id, which the content visit is handed when trees is true is cut from (typedBlockTree); a block
+// it holds no text for answers its own content.
+func visitTypedBlocks(tree *pmdoc.Node, blockType string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) {
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != blockType {
@@ -234,7 +247,6 @@ func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]s
 		visit(node, id, blockTree)
 		return true
 	})
-	return nil
 }
 
 // typedBlockTree is what typedBlocksIn hands visit for the text_tree of one typed block, which its

@@ -12,8 +12,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // blockIndexDocumentBatch is how many owed documents one block-index tick reads,
@@ -437,13 +439,14 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	// `envoy-dispatch census --store --sizing` reads the same two figures from the database
 	// alone (graphcensus's blockIndexBacklogQuery), so an operator who cannot read the server's
 	// log can still read the backlog; both derive the debts from one text
-	// (refs.OwedBlockIndexDebts).
+	// (refs.OwedBlockIndexDebts), which the tick reads over the head's schema
+	// (versions.HeadForm): it only ever runs on a migrated database.
 	var oldestOwed *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `
 		select (select count(*) from document_block_versions where version is null) +
 		       (select count(*) from document_block_versions b
 		        where b.version is not null and `+refs.OwedMarkListed("b", "$1::integer")+`),
-		       (select min(owed.owed_at) from (`+refs.OwedBlockIndexDebts+`
+		       (select min(owed.owed_at) from (`+refs.OwedBlockIndexDebts(versions.HeadForm)+`
 		       ) owed),
 		       (select count(*) from block_grammar_owed),
 		       (select count(*) from refs_grammar_owed),
@@ -552,6 +555,11 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 			switch {
 			case ctx.Err() != nil:
 				return false, ctx.Err()
+			case errors.Is(err, ErrDocNewerContent):
+				// Another build wrote an element this build does not know, during a release; a
+				// build that reads it windows the owner, which stays owed until then.
+				s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
+					"owner", owner.name, "id", id, "error", err)
 			case err != nil:
 				s.log().Error("dispatch: block index skipped an owner it could not window",
 					"owner", owner.name, "id", id, "error", err)
@@ -590,6 +598,15 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 	return windowed, tx.Commit(ctx)
 }
 
+// latestDocumentText reads the text (versions.TextOf) of the latest version of document $1 that
+// holds document text (versions.IsDocument), which is the version the block index indexed, with
+// the schema version it declares (versions.SchemaVersionOf, 0 for none).
+var latestDocumentText = `
+		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0) from artifact_versions v
+		where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
+		order by v.number desc limit 1
+	`
+
 // windowDocument writes the windows of one document whose windows do not stand for its blocks,
 // in a transaction of its own: it reads the document the server serves (TextWithBlocks) with no
 // transaction held, then, under the document owner's advisory lock, which every version write
@@ -611,7 +628,11 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // the version it writes (indexOwedDocument). A version this build cannot read back is windowed
 // as whole text under no block, and a document the server cannot read at all is windowed the
 // same way, as indexOwedDocument indexes one: its blocks came from its version's own markdown,
-// which is what is embedded.
+// which is what is embedded. A version a newer build wrote - one that declares a schema version
+// this build does not read, admitted before any parse (pmdoc.AdmitDeclared), or that holds an
+// element this build does not know - is no such version: its windows are left to a build that
+// reads it, and the document stays owed, its error ErrDocNewerContent, as the owed-document arm
+// leaves such a document.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	markdown, blocks, err := s.TextWithBlocks(ctx, artifactID)
 	unreadable := false
@@ -635,11 +656,8 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	var stored string
-	err = tx.QueryRow(ctx, `
-		select v.markdown from artifact_versions v
-		where v.artifact_id = $1 and v.markdown is not null
-		order by v.number desc limit 1
-	`, artifactID).Scan(&stored)
+	var declared int
+	err = tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&stored, &declared)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
@@ -650,6 +668,9 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case unreadable || markdown == "" && len(blocks) == 0:
 		markdown, blocks = stored, nil
 	case markdown != stored:
+		if err := pmdoc.AdmitDeclared(declared); err != nil {
+			return false, newerContent(err)
+		}
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {
@@ -888,7 +909,7 @@ func (s *Service) owedDocuments(ctx context.Context, after string) ([]owedDocume
 	rows, err := s.store.Pool.Query(ctx, `
 		select b.artifact_id::text,
 		       coalesce((select max(v.number) from artifact_versions v
-		                 where v.artifact_id = b.artifact_id and v.markdown is not null), 0),
+		                 where v.artifact_id = b.artifact_id and `+versions.IsDocument("v")+`), 0),
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from (
 			(select artifact_id from document_block_versions
@@ -1151,14 +1172,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.markdown, v.created_at,
+		select v.number, v.text, v.created_at,
 		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
-			select number, markdown, created_at from artifact_versions
-			where artifact_id = b.artifact_id and markdown is not null
-			order by number desc limit 1
+			select latest.number, `+versions.TextOf("latest")+` as text, latest.created_at from artifact_versions latest
+			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
+			order by latest.number desc limit 1
 		) v on true
 		where b.artifact_id = $1
 	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt)

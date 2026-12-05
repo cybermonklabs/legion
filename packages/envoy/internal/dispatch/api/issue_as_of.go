@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The issue read and the issue listing at a cut. Both run their present statements under the
@@ -126,15 +127,15 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.Issu
 // tasksAtTheCutStatement reads, of the issues whose keys $1 holds, each issue whose primary
 // document's newest version at the cut is not the version its stored task count names
 // (tasks_version, which the issues shadow gives as the row holds it now), with that version's
-// markdown: the newest version that holds markdown, or the empty text. It is the
-// reconciliation's own reading of a drifted count (docs.RecordTaskProgressMarkdown,
-// docs.TaskProgressDrift), read through the shadows of artifacts and artifact_versions, so it
-// reads the versions at the cut.
-const tasksAtTheCutStatement = `
+// text: the newest version that holds document text (versions.IsDocument, versions.TextOf), or
+// the empty text. It is the reconciliation's own reading of a drifted count
+// (docs.RecordTaskProgressMarkdown, docs.TaskProgressDrift), read through the shadows of
+// artifacts and artifact_versions, so it reads the versions at the cut.
+var tasksAtTheCutStatement = `
 		select i.key,
 		       coalesce((
-		         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
-		         where a.issue_key = i.key and a.is_primary and v.markdown is not null
+		         select ` + versions.TextOf("v") + ` from artifacts a join artifact_versions v on v.artifact_id = a.id
+		         where a.issue_key = i.key and a.is_primary and ` + versions.IsDocument("v") + `
 		         order by v.number desc limit 1
 		       ), '')
 		from issues i

@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // goingItemTextQuery reads one page of hits' texts in one statement, whatever kinds the page
@@ -45,7 +46,7 @@ select w.kind, w.id, left(txt.text, $3::int)
   left join lateral (
     select case w.kind
       when 'issue' then (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) from issues i where i.key = w.id)
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = w.uuid order by v.number desc limit 1)
+      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = w.uuid order by v.number desc limit 1)
       when 'comment' then (select c.body from comments c where c.id = w.uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = w.uuid)
       when 'message' then (select m.body from messages m where m.id = w.uuid)

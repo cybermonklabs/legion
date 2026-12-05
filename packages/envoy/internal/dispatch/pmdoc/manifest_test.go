@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -246,6 +247,40 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 		if got := DocumentSince(c.doc); got != c.want {
 			t.Errorf("DocumentSince(%s) = %d, want %d", c.name, got, c.want)
 		}
+	}
+}
+
+// AdmitDeclared admits a stored version by the schema version it declares: no declaration (0),
+// this build's own version and every version below it are admitted, and a declaration above it is
+// refused as an element this build does not know, naming both versions. The refusal is the
+// installed manifest's, so a build installed at an earlier version refuses what this one reads.
+func TestAdmitDeclared(t *testing.T) {
+	// Not parallel: it installs an earlier manifest (pmdoc.UseManifestForTest), a package variable.
+	reads := SchemaVersion()
+	for _, declared := range []int{0, 1, reads - 1, reads} {
+		if err := AdmitDeclared(declared); err != nil {
+			t.Errorf("AdmitDeclared(%d) under schema version %d = %v, want nil", declared, reads, err)
+		}
+	}
+	refused := AdmitDeclared(reads + 1)
+	if !errors.Is(refused, ErrUnknownElement) || !errors.Is(refused, ErrSchema) {
+		t.Fatalf("AdmitDeclared(%d) under schema version %d = %v, want ErrUnknownElement and ErrSchema", reads+1, reads, refused)
+	}
+	for _, named := range []string{"schema version " + strconv.Itoa(reads+1), "schema version " + strconv.Itoa(reads) + " and below"} {
+		if !strings.Contains(refused.Error(), named) {
+			t.Errorf("AdmitDeclared(%d) = %q, want it to name %q", reads+1, refused, named)
+		}
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, reads-1))
+	if err != nil {
+		t.Fatalf("install the manifest at version %d: %v", reads-1, err)
+	}
+	defer restore()
+	if err := AdmitDeclared(reads); !errors.Is(err, ErrUnknownElement) {
+		t.Errorf("AdmitDeclared(%d) under the manifest at version %d = %v, want ErrUnknownElement", reads, reads-1, err)
+	}
+	if err := AdmitDeclared(reads - 1); err != nil {
+		t.Errorf("AdmitDeclared(%d) under the manifest at version %d = %v, want nil", reads-1, reads-1, err)
 	}
 }
 

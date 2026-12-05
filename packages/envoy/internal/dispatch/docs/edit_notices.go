@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const defaultEditNoticeQuiet = 30 * time.Second
@@ -351,11 +352,11 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if err := json.Unmarshal(lastEditor, &actor); err != nil {
 		return false, fmt.Errorf("decode edit notice last editor: %w", err)
 	}
-	before, beforeFound, err := editNoticeVersionMarkdown(ctx, tx, artifactID, payload.FromVersion)
+	before, beforeFound, err := editNoticeVersion(ctx, tx, artifactID, payload.FromVersion)
 	if err != nil {
 		return false, err
 	}
-	after, afterFound, err := editNoticeVersionMarkdown(ctx, tx, artifactID, payload.ToVersion)
+	after, afterFound, err := editNoticeVersion(ctx, tx, artifactID, payload.ToVersion)
 	if err != nil {
 		return false, err
 	}
@@ -366,7 +367,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 			// its own ask event, so the window goes with no notice, as a closed issue's does.
 			return drop()
 		}
-		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before, after, editNoticeDiffBytes)
+		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
 	}
 	payload.ArtifactID = artifactID
 	payload.Name = owner.Name
@@ -402,13 +403,14 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 // shape whose reading changed, a document stored before the reader learned to read a blank line
 // inside a typed block in a list item as that item's reading back spread where the live tree is
 // tight. A person's own spacing edit of any other list still sends its notice. A version that
-// does not read back is not judged, and its notice goes.
-func serverStateOnly(before, after string) bool {
-	beforeTree, err := pmdoc.ParseRendering(before)
+// does not read back is not judged, and its notice goes, and so does a version that declares a
+// schema version this build does not read, which is not parsed at all (versions.Stored.Tree).
+func serverStateOnly(before, after versions.Stored) bool {
+	beforeTree, err := before.Tree()
 	if err != nil {
 		return false
 	}
-	afterTree, err := pmdoc.ParseRendering(after)
+	afterTree, err := after.Tree()
 	if err != nil {
 		return false
 	}
@@ -457,18 +459,16 @@ func listItemHoldsTypedBlock(list *pmdoc.Node) bool {
 	return false
 }
 
-// editNoticeVersionMarkdown reads the markdown of artifactID's version number, and reports whether that
-// version is stored: a rebuild can leave a notice naming a version that is not.
-func editNoticeVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool, error) {
-	var markdown string
-	err := tx.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
+// editNoticeVersion reads artifactID's version number (versions.Text), whose text is empty for a
+// version that stores a file, and reports whether that version is stored: a rebuild can leave a
+// notice naming a version that is not.
+func editNoticeVersion(ctx context.Context, tx pgx.Tx, artifactID string, number int) (versions.Stored, bool, error) {
+	stored, err := versions.Text(ctx, tx, artifactID, number)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return versions.Stored{}, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read document version %d: %w", number, err)
+		return versions.Stored{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	return markdown, true, nil
+	return stored, true, nil
 }

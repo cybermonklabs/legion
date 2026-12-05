@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The ways a top-level unit or a typed block of a document stands between two of its versions
@@ -152,7 +153,7 @@ func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.
 // for a large document as soon as both versions are stored, without waiting for the index's
 // deferred pass over its blocks (deferBlockIndexBlocks).
 func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int) {
-	before, after, err := s.twoVersionsMarkdown(r.Context(), artifactID, from, to)
+	before, after, err := s.twoVersions(r.Context(), artifactID, from, to)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -166,20 +167,21 @@ func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 	WriteJSON(w, http.StatusOK, changes)
 }
 
-// twoVersionsMarkdown is the stored markdown of versions from and to of one document, in one
-// read (versionsMarkdown). A version the document does not have is the 404 NOT_FOUND GET
-// …/versions/{number} answers for it, naming the version.
-func (s *server) twoVersionsMarkdown(ctx context.Context, artifactID string, from, to int) (string, string, error) {
-	markdown, err := s.versionsMarkdown(ctx, artifactID, []int{from, to})
+// twoVersions is versions from and to of one document as they are stored, in one read
+// (versions.Texts): each one's text, the empty text for a file version, and the schema version it
+// declares. A version the document does not have is the 404 NOT_FOUND GET …/versions/{number}
+// answers for it, naming the version.
+func (s *server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {
+	stored, err := versions.Texts(ctx, s.deps.Store.Pool, artifactID, []int{from, to})
 	if err != nil {
-		return "", "", err
+		return versions.Stored{}, versions.Stored{}, err
 	}
 	for _, number := range []int{from, to} {
-		if _, held := markdown[number]; !held {
-			return "", "", errorf(apicode.NotFound, "the document has no version %d", number)
+		if _, held := stored[number]; !held {
+			return versions.Stored{}, versions.Stored{}, errorf(apicode.NotFound, "the document has no version %d", number)
 		}
 	}
-	return markdown[from], markdown[to], nil
+	return stored[from], stored[to], nil
 }
 
 // cutVersion is one stored version as a change set compares it: the text it cuts to once its
@@ -245,7 +247,7 @@ type cutBlock struct {
 	node *pmdoc.Node
 }
 
-// compareVersions is the change set from the stored markdown before to the stored markdown after
+// compareVersions is the change set from the stored version before to the stored version after
 // (artifactChanges), its document and version numbers left for the caller to fill in.
 //
 // It names what differs first (nameChanges), and then says whether the change set is unchanged,
@@ -253,9 +255,9 @@ type cutBlock struct {
 // unchanged, whatever its two texts were. So no pair of texts can answer a change that names
 // nothing. Two stored texts that are the same are never parsed, since they cut to one text and
 // name nothing, and the same line makes them unchanged.
-func compareVersions(before, after string) (artifactChanges, error) {
+func compareVersions(before, after versions.Stored) (artifactChanges, error) {
 	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
-	if before != after {
+	if before.Text != after.Text {
 		earlier, err := readCutVersion(before)
 		if err != nil {
 			return artifactChanges{}, err
@@ -353,12 +355,16 @@ func keyRuns(earlier, later []cutUnit) {
 	}
 }
 
-// readCutVersion parses one stored version with the parser every read of a stored text uses
-// (pmdoc.ParseRendering, as typedBlocksIn and docs.CutDecisionBlocks parse), cuts its decision
-// blocks out of the tree and renders what is left once, which is the text docs.CutDecisionBlocks
-// answers for it, with the offset of every block in that text.
-func readCutVersion(markdown string) (cutVersion, error) {
-	tree, err := pmdoc.ParseRendering(markdown)
+// readCutVersion reads one stored version back into a tree as every read of a stored version that
+// can refuse it does (docs.ReadStoredVersion: admitted by the schema version it declares, then
+// parsed with pmdoc.ParseRendering, as typedBlocksIn and docs.CutDecisionBlocks parse), cuts its
+// decision blocks out of the tree and renders what is left once, which is the text
+// docs.CutDecisionBlocks answers for it, with the offset of every block in that text. A version a
+// newer build wrote - it declares a schema version this build does not read, or holds an element
+// it does not know - is refused 409 DOC_NEWER_CONTENT, as every read of a document refuses it; any
+// other refusal is the parser's own error, which the route answers as it always has.
+func readCutVersion(stored versions.Stored) (cutVersion, error) {
+	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {
 		return cutVersion{}, err
 	}
@@ -367,7 +373,7 @@ func readCutVersion(markdown string) (cutVersion, error) {
 	if err != nil {
 		return cutVersion{}, err
 	}
-	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, markdown)}, nil
+	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, stored.Text)}, nil
 }
 
 // cutUnits cuts a version's cut text into its top-level units, in document order: its `##`
