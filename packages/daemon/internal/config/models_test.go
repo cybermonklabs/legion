@@ -10,13 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// `models` lists the models a role may name, in the file's order, and the file that names none, or
-// names an empty list, lists none (nil); each value the key cannot take is refused naming the key
-// and the entry at fault, by the daemon's load and the check's alike, and warns nothing: the
-// release before refuses the key itself, so no file an earlier release took holds one. A typo that
-// a load leaving the entry out would take, `[m-a m-b]` for `[m-a, m-b]`, would list no model, and
-// the boot would stop each task whose plan role names one (workflow's
-// TestATypoInModelsRefusesTheLoadAndStopsNoTask).
+// `models` lists the models a role may name, in the file's order, and the file without the key, or
+// with an empty list, lists none (nil); each value the key cannot take, a null among them, is
+// refused naming the key and the value or the entry at fault, by the daemon's load and the check's
+// alike, and warns nothing: the release before refuses the key itself, so no file an earlier
+// release took holds one. A typo that a load leaving the entry out would take, `[m-a m-b]` for
+// `[m-a, m-b]`, would list no model, and the boot would stop each task whose plan role names one
+// (workflow's TestATypoInModelsRefusesTheLoadAndStopsNoTask).
 func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, key string
@@ -26,8 +26,12 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 		{name: "two models", key: "models: [m-one, m-two]\n", want: []string{"m-one", "m-two"}},
 		{name: "no key"},
 		{name: "an empty list", key: "models: []\n"},
-		{name: "a scalar", key: "models: m-one\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]"},
+		{name: "a scalar", key: "models: m-one\n", refusal: `models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got "m-one"`},
+		{name: "a quoted null", key: "models: \"null\"\n", refusal: `models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got "null"`},
+		{name: "a mapping", key: "models: {m-one: x}\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got a mapping"},
 		{name: "a null", key: "models: null\n", refusal: "models"},
+		{name: "no value", key: "models:\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got null"},
+		{name: "a tilde", key: "models: ~\n", refusal: "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got null"},
 		{name: "a number", key: "models: [7]\n", refusal: "models[0] must be a model's name"},
 		{name: "a mapping entry", key: "models: [m-one, {name: m-two}]\n", refusal: "models[1] must be a model's name"},
 		{name: "an empty entry", key: "models: [\"\"]\n", refusal: "models[0] is empty"},

@@ -144,17 +144,22 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 
 // mergeForwardOnEntry applies the merge policy of the phase the transition of s's task just
 // entered, on the pull request of that task (record.Store.PullRequestOfTask), whatever the plan's
-// count of tasks. The task's implementation step (Walk.atImplementation: implementing on today's
-// steps, or a step of the type implementation under another role's name) owns changes to the
-// branch and clears the old ask. Testing and reviewing withdraw an earlier ask of the
-// implementation step's agent before it can hold the new round. Other phases keep an ask their
-// role still owes. Without an owed ask, merging asks the merger about a recorded conflict, and an
-// ask made at the implementation step, which covers that step alone, is asked again where the task
-// now stands. An outstanding ask carried to another phase is reconsidered with no fresh rules.
+// count of tasks. An ask of an agent the plan in force gives no step of the type implementation on
+// the task is withdrawn first (withdrawStaleAsk). The task's implementation step
+// (Walk.atImplementation: implementing on today's steps, or a step of the type implementation
+// under another role's name) owns changes to the branch and clears the old ask. Testing and
+// reviewing withdraw an earlier ask of the implementation step's agent before it can hold the new
+// round. Other phases keep an ask their role still owes. Without an owed ask, merging asks the
+// merger about a recorded conflict, and an ask made at the implementation step, which covers that
+// step alone, is asked again where the task now stands. An outstanding ask carried to another
+// phase is reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	issue, w := s.issue, s.walk
 	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, s.pullRequestTask())
 	if err != nil || pr == nil {
+		return err
+	}
+	if err := e.withdrawStaleAsk(ctx, tx, issue, w, pr); err != nil {
 		return err
 	}
 	if w.atImplementation(issue.Phase) {
@@ -192,6 +197,34 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 		return err
 	}
 	return e.tellConfirmedConflict(ctx, tx, issue, pr)
+}
+
+// withdrawStaleAsk withdraws the record's open ask of an agent of the implementation step whose
+// role runs no step of the type implementation on w's task, the walk of the plan in force: a
+// version taken for a stopped task can give the role asked another type, or leave it out, and the
+// ask was made of it as the agent of that step (implementationAgent). The role asked is told the
+// merge is no longer its work (record.MergeForwardWithdrawn), as withdrawUnowed tells it, and the
+// record marks the ask withdrawn, so it is owed to nobody and holds no worker
+// (record.MergeForwardOwedAt). The entry's policy then asks the agent of the implementation step
+// in force at the same head where a merge forward stands there (mergeForward), and asks nobody
+// where the task has no such step. The merger's ask is the merger's wherever the task's steps go.
+func (e *Engine) withdrawStaleAsk(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest) error {
+	asked, open := record.OpenMergeForward(*pr)
+	if !open || asked.Withdrawn || asked.Asked() == claim.RoleMerger || slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return claim.Role(step.Role) == asked.Asked() && step.Type == plan.TypeImplementation
+	}) {
+		return nil
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
+		return err
+	}
+	if err := e.tellRole(ctx, tx, issue, pr, asked.Asked(), record.MergeForwardWithdrawn, asked.Why, nil); err != nil {
+		return err
+	}
+	withdrawn := asked
+	withdrawn.Withdrawn = true
+	pr.MergeForward = &withdrawn
+	return e.putPullRequest(ctx, tx, *pr)
 }
 
 // heldWorker is the worker of the phase issue stands at that the merge owed at the head pr stands

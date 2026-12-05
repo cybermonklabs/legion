@@ -132,3 +132,47 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 		})
 	}
 }
+
+// The type the plan in force gives a step decides both commit sentences of a role of the plan,
+// never the type its phases rows were written under: the critic runs steps 2 and 3 of task a as two
+// agents, step 2's row holds the commit its review read, and step 3's row holds none. Where the plan
+// gives the critic the type review, step 2's task names its own commit and step 3's the commit
+// step 2's agent read; where a later version gives it the type testing, the same rows name neither,
+// as a stopped task's critic after such a version (the engine drives that change in
+// TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit).
+func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
+	t.Parallel()
+	const task = "Check the change."
+	planOf := func(typ plan.Type) *record.StoredPlan {
+		return &record.StoredPlan{Steps: map[string][]record.PlanStep{"a": {
+			{Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+			{Task: "a", Position: 2, Role: "critic", Type: typ, AgentKey: "one"},
+			{Task: "a", Position: 3, Role: "critic", Type: typ, AgentKey: "two"},
+		}}}
+	}
+	reviewed := record.PhaseRow{Role: "critic", Claim: "legion-acme-k-1-critic", StepTask: "a", StepPlace: 2, ReviewedHead: stepCommitX}
+	unreviewed := record.PhaseRow{Role: "critic", Claim: "legion-acme-k-1-critic-2", StepTask: "a", StepPlace: 3}
+	rows := []record.PhaseRow{reviewed, unreviewed}
+	for _, tc := range []struct {
+		name string
+		typ  plan.Type
+		row  record.PhaseRow
+		want string
+	}{
+		{"a review step whose row holds a commit", plan.TypeReview, reviewed, task + reviewround.CommitSentence(stepCommitX)},
+		{"a review step after another agent's review", plan.TypeReview, unreviewed, task + reviewround.AnotherAgentsSentence(stepCommitX)},
+		{"a testing step whose row holds a commit", plan.TypeTesting, reviewed, task},
+		{"a testing step after another agent's review", plan.TypeTesting, unreviewed, task},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			typ := stepTypeOf(planOf(tc.typ), tc.row)
+			if typ != tc.typ {
+				t.Fatalf("stepTypeOf(step %d) = %q, want %q", tc.row.StepPlace, typ, tc.typ)
+			}
+			if got := namingTheReviewRound(task, "critic", phase.Step, typ, tc.row, rows); got != tc.want {
+				t.Errorf("the critic's task at step %d = %q, want %q", tc.row.StepPlace, got, tc.want)
+			}
+		})
+	}
+}

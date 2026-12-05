@@ -386,11 +386,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	// The task of the reviewer, and of a review step of a role of the deployment or of the plan,
 	// names its round from the ready's read of the rows, as the queue would name it from a read of
-	// its own (queuedRow, RoundTask): the phase the issue stands in, as the record holds it, and the
-	// role's row.
+	// its own (queuedRow, RoundTask): the phase the issue stands in, as the record holds it, the
+	// role's row, and the type the plan of the scope, the plan in force, gives that row's step.
 	named := NamesTheRound(role)
 	if named {
-		resume = namingTheReviewRound(resume, role, stood, row, workers.rows)
+		resume = namingTheReviewRound(resume, role, stood, stepTypeOf(scope.plan, row), row, workers.rows)
 	}
 	// The level claim's resume is enqueued directly (StartOrOwe says why), built by the one builder
 	// of a phase worker's start (startRequest), so it names the plan task of its step and the

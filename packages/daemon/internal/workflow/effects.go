@@ -281,11 +281,12 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 
 // RoundTask is task as role, the reviewer or a role of the deployment or of the plan
 // (NamesTheRound), is given it now on issue: task followed by the daemon's sentences of its review
-// round (namingTheReviewRound), read from the phase the issue stands in and the role's phases row
-// as tx holds them, with the issue's other rows, which the commit of another agent's review on the
-// task is read from. The queue names each such start it queues through it (queuedRow), and the
-// daemon's start executor names such a start queued for news alone through it, which carries no
-// task for the queue to name and is composed only when it runs (the daemon's newsForStart).
+// round (namingTheReviewRound), read from the phase the issue stands in, the role's phases row and
+// the type the plan in force gives that row's step (stepTypeOf) as tx holds them, with the issue's
+// other rows, which the commit of another agent's review on the task is read from. The queue names
+// each such start it queues through it (queuedRow), and the daemon's start executor names such a
+// start queued for news alone through it, which carries no task for the queue to name and is
+// composed only when it runs (the daemon's newsForStart).
 func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string, role claim.Role, task string) (string, error) {
 	standing, err := store.Issue(ctx, tx, issue)
 	if err != nil {
@@ -296,13 +297,20 @@ func RoundTask(ctx context.Context, tx pgx.Tx, store record.Store, issue string,
 	var standsIn phase.Phase
 	var row record.PhaseRow
 	var rows []record.PhaseRow
+	var stored *record.StoredPlan
 	if standing != nil {
 		if rows, err = store.Phases(ctx, tx, issue); err != nil {
 			return "", err
 		}
 		standsIn, row = standing.Phase, record.PhaseRowOf(rows, role)
+		// The plan is read only where the step's type decides a sentence (namingTheReviewRound).
+		if standsIn == phase.Step && claim.IsDeploymentRole(role) {
+			if stored, err = store.Plan(ctx, tx, issue, standing.Generation); err != nil {
+				return "", err
+			}
+		}
 	}
-	return namingTheReviewRound(task, role, standsIn, row, rows), nil
+	return namingTheReviewRound(task, role, standsIn, stepTypeOf(stored, row), row, rows), nil
 }
 
 // status queues the Dispatch write for a status the workflow has just given issue. reason is the
@@ -950,9 +958,9 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		// The resume task of the reviewer, and of a review step of a role of the deployment or of
 		// the plan, names its round from row, as the queue would name it from a read of its own
 		// (queuedRow, RoundTask): the role's row and the phase the issue stands in as the record
-		// holds it, and the issue's phases rows, read once, for another agent's commit (roundRows).
-		// Each caller hands s's issue at the phase its step runs as (IssueAtStep), so the standing
-		// phase is read here.
+		// holds it, the type the plan of s, the plan in force, gives row's step, and the issue's
+		// phases rows, read once, for another agent's commit (roundRows). Each caller hands s's
+		// issue at the phase its step runs as (IssueAtStep), so the standing phase is read here.
 		if NamesTheRound(role) {
 			standing, err := e.store.Issue(ctx, tx, s.issue.Key)
 			if err != nil {
@@ -966,7 +974,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			if err != nil {
 				return err
 			}
-			work, marks.roundNamed = namingTheReviewRound(work, role, at, row, rows), true
+			work, marks.roundNamed = namingTheReviewRound(work, role, at, stepTypeOf(s.plan, row), row, rows), true
 		}
 	}
 	return e.started(ctx, tx, s, role, work, row.Entry, marks)
@@ -1523,10 +1531,11 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	}
 	// The entry's sentence is named only while the row holds the task of that entry, as the row
 	// written here does: raised is that row, read for the sentences alone, and the row is given its
-	// task once, the text the worker is sent.
+	// task once, the text the worker is sent. The step's type is read from the plan of s, the plan in
+	// force as the entry is raised.
 	raised := row
 	raised.EntryTask = sent
-	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, raised, rows)
+	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, stepTypeOf(s.plan, raised), raised, rows)
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return 0, "", err
 	}

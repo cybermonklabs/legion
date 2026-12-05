@@ -521,7 +521,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 		"a resume": resumeText(issue, at),
 	} {
 		t.Run(name, func(t *testing.T) {
-			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, reviewer, nil)
+			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, "", reviewer, nil)
 			if !strings.HasSuffix(told, round) {
 				t.Fatalf("the reviewer's task %q does not end with the daemon's round %q", told, round)
 			}
@@ -586,7 +586,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, reviewer, nil)
+		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, "", reviewer, nil)
 	}
 	start := func(issue record.Issue, at Standing) string {
 		return task(issue, at, handoff, &record.PullRequest{Number: 42}, reason)
