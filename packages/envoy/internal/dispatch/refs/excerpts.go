@@ -106,11 +106,16 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 // document compares under rule 3 and rewrites, as that build's own next version would. A row this
 // build writes takes its row lock in its own update, and that build's guard then skips it, as on
 // that build alone. Its guard also admits a row a version too large to cut marked owed
-// (ClearExcerpts), or that MarkStaleExcerpts owed, while it read an older version, and stores the
-// older read's cut there until the recorder of the latest version - the block-index pass the large
-// version owes, or the reconciliation - writes the latest cut (rule 3 here, its guard there): no
-// writer of this build moves the document's freshness to that version before that recorder, since
-// ClearExcerpts writes none and MarkStaleExcerpts writes none while the document holds an owed row.
+// (ClearExcerpts) while it read an older version, and stores the older read's cut there until the
+// recorder of the latest version - the block-index pass the large version owes, or the
+// reconciliation - writes the latest cut (rule 3 here, its guard there): no writer of this build
+// moves the document's freshness to that version before that recorder, since ClearExcerpts writes
+// none and MarkStaleExcerpts writes none while the document holds an owed row. It does the same
+// over a row MarkStaleExcerpts owed only where this build's marking fell between that read and
+// that record, which needs a pass that outlived the session holding its lease, as when its lease
+// connection broke while the pass went on: both builds run each reconciliation pass - its read,
+// its record, and in a process's first pass the marking - under one lease
+// (docs.ReferenceExcerptLease), which a pass holds on a connection of its own until it returns.
 // Rule 1 under the owner lock keeps this build's own reconciliation out of that race.
 //
 // It returns the targets whose excerpt the route answers differently after the write, in kind and
@@ -549,33 +554,40 @@ func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait tim
 // freshness (reference_excerpt_freshness) as it is.
 //
 // It queues two statements. The first takes `for no key update` every mention row of the document
-// in key order. That closes the deadlock cycle against a writer that takes those rows in key order:
-// the previous build's reconciliation, which takes no owner lock, when its one update, of the owed
-// rows and the rows stamped below its version, runs the generic Index Scan of refs_pkey. Two
-// writers that take their rows in one order never each hold a row that the other waits for, the
-// cycle that Postgres ends by killing one of them, so the owe waits for such a reconciliation at
-// the first row both take. A lock of the owed rows alone leaves that cycle open: the owe holds an
-// owed row while its update waits on a stamped row before it that the reconciliation writes, and
-// the reconciliation then waits on the owed row. Replacement.Queue deletes the document's dropped
-// edges earlier in the same batch (replaceVersionRefs), so the owe holds those rows' locks before
-// the first statement runs. The second, a statement of its own so that it reads what that
-// reconciliation committed, sets null only the rows not owed already, so a second version too
-// large to cut before any drain writes no row, and calls pg_notify on dispatch_excerpts_owed where
-// the document holds a mention row (a probe of refs_pkey), which wakes the reconciliation in every
-// process at commit; a document with no mention row wakes nothing, as that build's update of no row
-// wakes nothing. A row it sets null announces itself there too (refs_excerpts_owed_notify,
-// migration 0153), and Postgres folds the two into one notification; the call is what wakes the
-// reconciliation where every row was owed already and the statement writes none.
+// in key order, the order a writer of the previous build takes them in: its reconciliation, which
+// takes no owner lock, when its one update, of the owed rows and the rows stamped below its
+// version, runs the generic Index Scan of refs_pkey. Two writers that take their rows in one order
+// never each hold a row that the other waits for, the cycle that Postgres ends by killing one of
+// them, so the owe waits for such a reconciliation at the first row both take. A lock of the owed
+// rows alone leaves that cycle open: the owe holds an owed row while its update waits on a stamped
+// row before it that the reconciliation writes, and the reconciliation then waits on the owed row.
+// The lock in key order closes the cycle only for the rows the owe has not locked before it:
+// Replacement.Queue deletes the document's dropped edges earlier in the same batch
+// (replaceVersionRefs), so the owe already holds those rows' locks when the first statement runs,
+// and a cycle through one of them stays open (the first case below). The second, a statement of
+// its own so that it reads what that reconciliation committed, sets null only the rows not owed
+// already, so a second version too large to cut before any drain writes no row, and calls
+// pg_notify on dispatch_excerpts_owed where the document holds a mention row (a probe of
+// refs_pkey), which wakes the reconciliation in every process at commit; a document with no
+// mention row wakes nothing, as that build's update of no row wakes nothing. A row it sets null
+// announces itself there too (refs_excerpts_owed_notify, migration 0153), and Postgres folds the
+// two into one notification; the call is what wakes the reconciliation where every row was owed
+// already and the statement writes none.
 //
 // Two writers of the previous build can still meet the owe in a deadlock (SQLSTATE 40P01, which
 // ends one of the two; a version write so ended answers 500), a cost of a roll and of a rollback:
 //
-//   - The previous build's reconciliation on a custom plan. For a document among from_id's most
-//     common values, Postgres can choose a Bitmap Heap Scan in the first five runs of the statement
-//     on a connection, which takes the rows in heap order. The previous build alone has the same
-//     deadlock, between its own ClearExcerpts and its reconciliation when the two take different
-//     plans. After the roll, this build's reconciliation holds the document owner's lock, as
-//     ClearExcerpts' caller does, so the case ends with the roll.
+//   - The previous build's reconciliation on a custom plan, or through a dropped edge. For a
+//     document among from_id's most common values, Postgres can choose a Bitmap Heap Scan in the
+//     first five runs of the statement on a connection, which takes the rows in heap order. On the
+//     generic Index Scan, where the version drops an edge that the reconciliation's update writes,
+//     the reconciliation can hold a row A while the owe already holds the dropped edge C, after A
+//     in key order: the reconciliation then waits on C and the first statement here on A. The
+//     previous build alone has the same deadlocks, between its own ClearExcerpts and its
+//     reconciliation when the two take different plans, and through a dropped edge, since its own
+//     version write deletes the dropped edges before its ClearExcerpts. After the roll, this
+//     build's reconciliation holds the document owner's lock, as ClearExcerpts' caller does, so
+//     the case ends with the roll.
 //   - The previous build's MarkStaleExcerpts at a process start: a restart of that build during the
 //     roll, or a rollback. It is one update over every artifact mention stamped below its
 //     document's latest version, which after this build has run includes every row this build left
@@ -746,16 +758,21 @@ const staleExcerptDocumentsQuery = `
 // refs_excerpt_drift, the partial index that holds exactly those rows. Where the document holds an
 // owed row, the freshness stays behind, so rule 3 (RecordExcerpts) stays on for the block-index
 // pass or the reconciliation that records the document at its latest version, and that recorder's
-// rule 5 moves it: a row the previous build's reconciliation writes in between with the cut of an
-// older read, over a row a version too large to cut owed (ClearExcerpts) or this statement owed,
-// is then rewritten with the latest cut, as the previous build's own block-index pass, whose guard
-// writes every row stamped below its version, rewrites it. A freshness moved to the latest version
-// over that owed row would turn rule 3 off for the recorder, which would write only the rows still
-// owed and leave that row serving the older cut until the next version write. The cost is that the
-// marking at a later process start lists the document again, until a recorder records it. A
-// document whose latest version its freshness holds, or that is gone, is left as it is. Each row it
-// sets null announces itself on dispatch_excerpts_owed at commit (refs_excerpts_owed_notify,
-// migration 0153).
+// rule 5 moves it: a row the previous build's reconciliation writes in between with the cut of a
+// read older than the version this statement finds latest, over a row a version too large to cut
+// owed (ClearExcerpts) or this statement owed, is then rewritten with the latest cut, as the
+// previous build's own block-index pass, whose guard writes every row stamped below its version,
+// rewrites it. Such a reconciliation read before that version was written, so before this
+// statement, and records after it, which needs a pass that outlived the session holding its lease,
+// as when its lease connection broke while the pass went on: both builds run each reconciliation
+// pass - its read, its record, and in a process's first pass this marking - under one lease
+// (docs.ReferenceExcerptLease), which a pass holds on a connection of its own until it returns. A
+// freshness moved to the latest version over that owed row would turn rule 3 off for the recorder,
+// which would write only the rows still owed and leave that row serving the older cut until the
+// next version write. The cost is that the marking at a later process start lists the document
+// again, until a recorder records it. A document whose latest version its freshness holds, or that
+// is gone, is left as it is. Each row it sets null announces itself on dispatch_excerpts_owed at
+// commit (refs_excerpts_owed_notify, migration 0153).
 const markStaleDocumentStatement = `
 	with document as (
 		select (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1::text::uuid) as latest,

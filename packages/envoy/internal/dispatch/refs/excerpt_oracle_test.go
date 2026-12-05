@@ -2143,6 +2143,13 @@ func TestMainsOwnRaceAnswersAsMainAloneAndTheBlockIndexPassRepairsIt(t *testing.
 // drift answer equals what the twin answers, and every stamped row meets I (requireInvariant);
 // right after main's record both serve A, the exception to I; after the pass each mention row
 // holds B stamped 2 on both databases.
+//
+// In both orders the marking falls between main's read and main's record, which a roll reaches
+// only where a pass outlived the session holding its lease, as when its lease connection broke
+// while the pass went on: both builds run each reconciliation pass - its read, its record, and in
+// a process's first pass the marking - under one lease (docs.ReferenceExcerptLease), which a pass
+// holds on a connection of its own until it returns. The test's statements take no lease, so it
+// drives the history such a pass makes.
 func TestARestartDuringMainsRaceLeavesTheBlockIndexPassToRepairIt(t *testing.T) {
 	t.Parallel()
 	mention := issueTarget("CORE-1")

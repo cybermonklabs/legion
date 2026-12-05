@@ -590,13 +590,9 @@ const ReferenceExcerptLease = "reference-excerpts"
 // fills every batch ahead of the documents that sort after it; a document holding an element
 // this build does not know (ErrDocNewerContent), which a newer build wrote while two builds serve
 // one database, is deferred the same way, its mentions left owed for a build that reads it. The
-// first pass each process runs also runs refs.MarkStaleExcerpts, once per process: it walks every
-// document that holds a mention and whose freshness (reference_excerpt_freshness) is missing or
-// below its latest version, owes again each of the document's rows stamped below a latest version
-// this build never checked, and writes the document's freshness row where the document then holds
-// no owed row, leaving it behind for the recorder of that version otherwise. A marking that fails
-// is tried again by the next pass. A mention owed an excerpt is answered with the document's name
-// until this stores one.
+// first pass each process runs also runs refs.MarkStaleExcerpts, once per process, and a marking
+// that fails is tried again by the next pass. A mention owed an excerpt is answered with the
+// document's name until this stores one.
 func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
 }

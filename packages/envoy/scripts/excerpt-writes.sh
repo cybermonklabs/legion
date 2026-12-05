@@ -101,30 +101,30 @@
 # mention row of refs and fewer than 1,900 blocks (document_blocks), so each version cuts its
 # excerpts in its own request and none takes the large-version path, hold no decision block and no
 # anchored ask or comment, and are not the script's own two documents: the first
-# EXCERPT_WRITES_DAY_VERSIONS of them (default 19000: production's artifact_versions took about
-# 19,000 inserts a day, 722,116 over the 38 days to 2026-12-05), the most documents a day of that
-# many versions can leave stamped below their latest version. It runs in two phases through the
-# same API as the same person, each writing one version to each document in turn, one round over
-# the list at a time, so no document is written by two requests at once, and 8 requests at once
-# within a round, for the Job's 8 CPUs. First it settles each document: a seeded document has no
-# live document state, so its text route answers no token, and its first rendered version gives its
-# blocks new ids and so rewrites each of its mention rows, which no version of a production
-# document does. The settling version is the document's latest stored markdown (artifact_versions)
-# with a last paragraph that cites nothing appended, uploaded under its name with no precondition;
-# a document whose settling version fails is left out of the day. Then it writes the day:
-# EXCERPT_WRITES_DAY_VERSIONS versions to the documents it settled, starting again at the first
-# only where they are fewer than the setting. Each is the document's markdown as GET
-# /api/v1/issues/<key>/artifacts/<slug>/text answers it, with a numbered last paragraph that cites
-# nothing appended, so it changes no excerpt, sent under the document's name with the token that
-# read answered as its precondition. A version is written when the answer is 2xx and names a
-# version number. A request that fails (a non-2xx answer, a missing token or number, or a curl
-# failure) is recorded with its HTTP code, the code its answer names and the head of its answer,
-# and the phase goes on to the next document. Each phase prints its versions written, its failures,
-# the distinct documents it wrote, its seconds of wall time and its versions a second, and, where a
-# request failed, the count of failures by code and the first five. The run fails where no document
-# settled, or where more of the day's requests failed than one hundredth of the setting; the day
-# then waits for refs' counters to hold still. Once the head server has stopped, `analyze refs,
-# artifact_versions` gives the after side's plans the statistics production's autovacuum keeps.
+# EXCERPT_WRITES_DAY_VERSIONS of them (default 19000: production's artifact_versions take about
+# 19,000 inserts a day), the most documents a day of that many versions can leave stamped below
+# their latest version. It runs in two phases through the same API as the same person, each writing
+# one version to each document in turn, one round over the list at a time, so no document is written
+# by two requests at once, and 8 requests at once within a round, for the Job's 8 CPUs. First it
+# settles each document: a seeded document has no live document state, so its text route answers no
+# token, and its first rendered version gives its blocks new ids and so rewrites each of its mention
+# rows, which no version of a production document does. The settling version is the document's
+# latest stored markdown (artifact_versions) with a last paragraph that cites nothing appended,
+# uploaded under its name with no precondition; a document whose settling version fails is left out
+# of the day. Then it writes the day: EXCERPT_WRITES_DAY_VERSIONS versions to the documents it
+# settled, starting again at the first only where they are fewer than the setting. Each is the
+# document's markdown as GET /api/v1/issues/<key>/artifacts/<slug>/text answers it, with a numbered
+# last paragraph that cites nothing appended, so it changes no excerpt, sent under the document's
+# name with the token that read answered as its precondition. A version is written when the answer
+# is 2xx and names a version number. A request that fails (a non-2xx answer, a missing token or
+# number, or a curl failure) is recorded with its HTTP code, the code its answer names and the head
+# of its answer, and the phase goes on to the next document. Each phase prints its versions written,
+# its failures, the distinct documents it wrote, its seconds of wall time and its versions a second,
+# and, where a request failed, the count of failures by code and the first five. The run fails where
+# no document settled, or where more of the day's requests failed than one hundredth of the setting;
+# the day then waits for refs' counters to hold still. Once the head server has stopped,
+# `analyze refs, artifact_versions` gives the after side's plans the statistics production's
+# autovacuum keeps.
 #
 # Every step prints what it does as an `excerpt-writes:` line. At the end the script prints the
 # result table again, under a line naming its columns, and exits 0 only when every step ran. A
