@@ -874,10 +874,10 @@ func TestGitHubHandlerMergeGroup(t *testing.T) {
 			if len(pub.published) != wantPublished {
 				t.Fatalf("published = %d, want %d", len(pub.published), wantPublished)
 			}
-			if wantPublished == 1 && pub.published[0].Topic != "notifications.github.sjawhar.legion.merge_group" {
-				t.Fatalf("topic = %q", pub.published[0].Topic)
-			}
 			if wantPublished == 1 {
+				if pub.published[0].Topic != "notifications.github.sjawhar.legion.merge_group" {
+					t.Fatalf("topic = %q", pub.published[0].Topic)
+				}
 				var payload map[string]string
 				if err := json.Unmarshal([]byte(pub.published[0].Payload), &payload); err != nil {
 					t.Fatalf("decode the merge_group payload: %v", err)

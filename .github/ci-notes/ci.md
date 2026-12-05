@@ -4531,8 +4531,9 @@ CI depends on no deployment. A run such a cancel ended first lists `completed`, 
 nothing; a run whose force-cancel GitHub accepted but that still lists unfinished is
 force-cancelled again, and GitHub's 202 or 409 for that call ends the act with no error.
 .github/scripts/cancel-started-act.test.sh holds both cases for each act, and its two `workflow:`
-rows run each act from the step its workflow runs, so a change that takes an act's call out of
-its job fails a row.
+rows run each act from the step its workflow runs, so a change that removes an act's step from
+its workflow, or makes the step's `run:` stop calling the act, fails a row. The rows do not
+evaluate the `if:` of a job or of a step, so a condition that skips the step fails no row.
 
 ## What the cancel-started job checks out
 

@@ -158,11 +158,10 @@ judge() {
 }
 
 table_loop() {
-  local count index case_json name mode head reason
-  local -a inputs
-  count=$(jq '.cases | length' "$table")
-  for ((index = 0; index < count; index++)); do
-    case_json=$(jq -c ".cases[$index]" "$table")
+  local case_json name mode head reason
+  local -a cases inputs
+  mapfile -t cases < <(jq -c '.cases[]' "$table")
+  for case_json in "${cases[@]}"; do
     name=$(jq -r .name <<<"$case_json")
     mode=$(jq -r .mode <<<"$case_json")
     echo "case: $name"

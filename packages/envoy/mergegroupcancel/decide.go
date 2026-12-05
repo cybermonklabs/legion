@@ -74,7 +74,9 @@ type Decision struct {
 var (
 	queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,40}$`)
 	// jq's started parser also accepts a shorter parent and a final newline.
-	groupBranch      = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]+\n?$`)
+	groupBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]+\n?$`)
+	// Go's non-multiline $ is end-of-text, so a final newline is rejected as
+	// jq's \z rejects it.
 	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head ([0-9a-f]{40})$`)
 )
 
@@ -130,13 +132,12 @@ func DecideStarted(asking Asking, runs []Run) Decision {
 	for _, run := range runs {
 		why := keptWhy(run, runs)
 		if why == "" {
-			branch := groupBranch.FindStringSubmatch(run.HeadBranch)
 			switch {
 			case run.ID == asking.ID:
 				why = "this is the asking run"
 			case run.Status == "completed":
 				why = "the run has completed"
-			case branch == nil || branch[2] != me[2]:
+			case !ofPullRequest(run.HeadBranch, me[2]):
 				why = "the run is not a queue group of the asking pull request"
 			case run.CreatedAt.Unix() >= self.CreatedAt.Unix():
 				why = "the run was not created strictly before the asking run, at whole-second precision"
@@ -169,22 +170,20 @@ func DecideRemoval(removed Removed, runs []Run, reads [2]Read, merged []string) 
 	}
 	var decision Decision
 	for _, run := range runs {
-		var why string
-		if run.HeadBranch != removed.Ref {
-			why = "the run is on another branch"
-		} else {
+		why := "the run is on another branch"
+		if run.HeadBranch == removed.Ref {
 			why = keptWhy(run, runs)
-			if why == "" {
-				switch {
-				case run.Status == "completed":
-					why = "the run has completed"
-				case removed.HeadSha != "" && run.HeadSha != removed.HeadSha:
-					why = "the run tests another head of the reused branch, not the removed group's head"
-				case slices.Contains(merged, run.HeadSha):
-					why = "the base contains this head, so the run tested a tree that landed"
-				case run.HeadSha == reads[0].BranchTip || run.HeadSha == reads[1].BranchTip:
-					why = "a read names the branch at this head, so the queue still holds that group"
-				}
+		}
+		if why == "" {
+			switch {
+			case run.Status == "completed":
+				why = "the run has completed"
+			case removed.HeadSha != "" && run.HeadSha != removed.HeadSha:
+				why = "the run tests another head of the reused branch, not the removed group's head"
+			case slices.Contains(merged, run.HeadSha):
+				why = "the base contains this head, so the run tested a tree that landed"
+			case run.HeadSha == reads[0].BranchTip || run.HeadSha == reads[1].BranchTip:
+				why = "a read names the branch at this head, so the queue still holds that group"
 			}
 		}
 		if why != "" {
@@ -201,9 +200,15 @@ func mergeGroup(run Run) bool {
 	return run.Event == "" || run.Event == "merge_group"
 }
 
+// ofPullRequest reports whether headBranch is a queue group branch of pull
+// request pr, read as jq's started parser reads one.
+func ofPullRequest(headBranch, pr string) bool {
+	branch := groupBranch.FindStringSubmatch(headBranch)
+	return branch != nil && branch[2] == pr
+}
+
 // A replacement must name a listed merge-group run on its own branch and head;
-// another dispatch cannot vouch for it. Go's non-multiline $ is end-of-text, so a
-// final newline is rejected as jq's \z rejects it.
+// another dispatch cannot vouch for it.
 func keptWhy(run Run, runs []Run) string {
 	switch {
 	case mergeGroup(run):

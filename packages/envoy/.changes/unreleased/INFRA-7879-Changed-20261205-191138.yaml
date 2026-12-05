@@ -2,6 +2,9 @@ kind: Changed
 body: |-
   The listener's `merge_group` payload now carries `reason` for a destroyed group, as GitHub
   sends it: `dequeued`, `invalidated` or `merged`. A `checks_requested` payload carries none.
+  The new public `mergegroupcancel` package decides which ci.yaml runs a merge queue event must
+  force-cancel, and its tests hold it to the case table of the Bash decision,
+  `.github/merge-group-cancels.cases.json`.
 time: 2026-12-05T19:11:38Z
 custom:
     Issue: INFRA-7879

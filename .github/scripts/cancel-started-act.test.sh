@@ -8,7 +8,8 @@
 # which runs of that branch it force-cancels, and what a refused read or cancel does. For both
 # acts: that a run a webhook cancel force-cancelled first ends the act with no error, and, in the
 # `workflow:` rows, that the step each workflow runs makes the act's force-cancel, so that a
-# change that takes the act's call out of its job fails a row.
+# change that removes the act's step from its workflow, or makes the step's `run:` stop calling
+# the act, fails a row. Those rows do not evaluate the `if:` of a job or of a step.
 #
 # Each case runs the real scripts with a stand-in `gh` first on PATH. It answers the routes the
 # act calls - `runs`, the merge-group run list; `compare`, the comparison of a run's head with
@@ -164,7 +165,7 @@ chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git"
 # fresh: a case's stand-in GitHub, with no refusal, no answer and no call behind it, and a bare
 # repository with no branch.
 fresh() {
-  rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work/calls" \
+  rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body \
     "$work/posts" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit"
   : > "$work/calls"
   rm -rf "$work/cache"
@@ -483,9 +484,10 @@ check "it makes no force-cancel call" "$(is "$(calls force-cancel)" 0)"
 
 # The workflow rows: each runs the one step of a workflow file whose `run:` calls
 # cancel-started-act.sh as GitHub's runner runs it, with no call from the service, so that a
-# change that takes an act's call out of its job fails its row. CI_YAML and
-# MERGE_GROUP_REMOVED_YAML name another copy of each file, for the check that a copy whose step
-# runs `true` in place of the act fails.
+# change that removes an act's step from its workflow, or makes the step's `run:` stop calling
+# the act, fails its row. A row does not evaluate the `if:` of the step or of its job, so a
+# condition that skips the step fails no row. CI_YAML and MERGE_GROUP_REMOVED_YAML name another
+# copy of each file, for the check that a copy whose step runs `true` in place of the act fails.
 ci_yaml=${CI_YAML:-$repo_root/.github/workflows/ci.yaml}
 removed_yaml=${MERGE_GROUP_REMOVED_YAML:-$repo_root/.github/workflows/merge-group-removed.yaml}
 
