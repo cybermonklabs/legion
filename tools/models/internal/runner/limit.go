@@ -111,6 +111,15 @@ func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output)
 	return func() { s.slots.release(n) }, checker.Output{}
 }
 
+// holdAllSlots waits for every slot of the model's --jobs pool in one request, as holdSlots waits
+// for n: it takes none until all are free, and the checkers that ask after it wait behind it.
+func (s *session) holdAllSlots(ctx context.Context) (func(), checker.Output) {
+	if s.slots == nil {
+		return s.holdSlots(ctx, 1)
+	}
+	return s.holdSlots(ctx, s.slots.size)
+}
+
 // captureHeld runs a checker in slots its caller holds.
 func (s *session) captureHeld(ctx context.Context, command checker.Command) checker.Output {
 	out := s.Capture(ctx, command)

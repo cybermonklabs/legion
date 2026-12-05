@@ -27,6 +27,10 @@ type search struct {
 	args                                 []string
 	workers                              int
 	faultModule                          *faultModule
+	// init and step are the initializer and step action the entry's checks start from and take,
+	// and call, on an exhaustive check that Apalache runs, is its property's own Quint call.
+	init, step string
+	call       manifest.Invocation
 	// backed, on a simulation that TLC follows, says whether a simulated trace decides a property.
 	backed func(manifest.Property) bool
 	// decided, where set, hears each property's final row as the stage decides it, or nil where
@@ -50,7 +54,7 @@ func (s *session) apalacheVersion(ctx context.Context) (string, error) {
 
 func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string, b manifest.Search) (*search, error) {
 	entry := b.Entry(m.Quint, stage, manifest.Property{Kind: "hold"})
-	q := &search{session: s, model: m, bounds: b, stage: stage, file: entry.Main, module: entry.Module}
+	q := &search{session: s, model: m, bounds: b, stage: stage, file: entry.Main, module: entry.Module, init: entry.Init, step: entry.Step}
 	if !q.tlc() {
 		q.backend = s.rustBackend()
 		q.limits = fmt.Sprintf("samples=%s steps=%s threads=1", b.Samples, b.Steps)
@@ -95,7 +99,11 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 	if q.tlc() {
 		limits += " timeout=" + q.timeout(kind, own)
 	}
-	return report.Row{Model: q.model.ID, Property: prop, Stage: q.stage, Verdict: v, Backend: q.backend, Bounds: limits + " main=" + q.file + " module=" + q.module}
+	bounds := limits + " main=" + q.file + " module=" + q.module
+	if q.init != manifest.DefaultInit || q.step != manifest.DefaultStep || q.call.Bounded() {
+		bounds += " init=" + q.init + " step=" + q.step
+	}
+	return report.Row{Model: q.model.ID, Property: prop, Stage: q.stage, Verdict: v, Backend: q.backend, Bounds: bounds}
 }
 
 // capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
@@ -144,14 +152,36 @@ func parseBound(timeout string) time.Duration {
 // it, so the order the checks reach it in decides none of their verdicts.
 func (q *search) transpileBound() time.Duration { return parseBound(q.timeout("transpile", "")) }
 
+// forProperty is the search of p's own entry: its main file, module, initializer and step, and, for
+// a check that Apalache runs, its Quint call, its backend and its step bound at the stage's heap.
 func (q *search) forProperty(p manifest.Property) *search {
 	entry := q.bounds.Entry(q.model.Quint, q.stage, p)
-	if q.file == entry.Main && q.module == entry.Module {
+	var call manifest.Invocation
+	if q.byApalache(p) {
+		call = p.Quint
+	}
+	if q.file == entry.Main && q.module == entry.Module && q.init == entry.Init && q.step == entry.Step && q.call == call {
 		return q
 	}
 	effective := *q
-	effective.file, effective.module = entry.Main, entry.Module
+	effective.file, effective.module, effective.init, effective.step, effective.call = entry.Main, entry.Module, entry.Init, entry.Step, call
+	if call.Bounded() {
+		effective.backend = fmt.Sprintf("Apalache %s (quint %s)", q.apalache, q.env["QUINT_VERSION"])
+		effective.limits = fmt.Sprintf("steps=%s heap=%s", call.Steps, q.bounds.Heap)
+	}
 	return &effective
+}
+
+// ownTimeout is the bound a check of p, or of its fault f, names for itself: a fault's own, else,
+// for a check that Apalache runs, which has no kind's bound, its property's.
+func (q *search) ownTimeout(p manifest.Property, f manifest.Fault) string {
+	switch {
+	case f.Name == "":
+		return p.Timeout
+	case q.call.Bounded():
+		return cmp.Or(f.Timeout, p.Timeout)
+	}
+	return f.Timeout
 }
 
 func searchKind(p manifest.Property) string {
@@ -192,10 +222,7 @@ func (q *search) javaRequired() verdict.Verdict {
 
 func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind string, f manifest.Fault, deferAbsence bool) report.Row {
 	q = q.forProperty(p)
-	own := p.Timeout
-	if f.Name != "" {
-		own = f.Timeout
-	}
+	own := q.ownTimeout(p, f)
 	row := q.row(p.Name, kind, own, verdict.Verdict{})
 	row.Fault = f.Name
 	if ctx.Err() != nil {
@@ -206,12 +233,21 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 		row.Verdict = q.javaRequired()
 		return row
 	}
-	out, seed := q.run(ctx, tree, check{flags: flagsFor(p), tlc: tlcCheckFor(p)}, kind, own)
-	v := verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
-	if v.Status == "" {
-		explored := v.Exploration
-		v = sampledMiss("sampling found no deciding trace")
-		v.Exploration = explored
+	var out checker.Output
+	var v verdict.Verdict
+	var seed string
+	if q.call.Bounded() {
+		var result []byte
+		out, result = q.apalacheCheck(ctx, tree, p.Name, parseBound(q.timeout(kind, own)))
+		v = verdict.Apalache(out, result, p, q.call.Steps.String())
+	} else {
+		out, seed = q.run(ctx, tree, check{flags: flagsFor(p), tlc: tlcCheckFor(p)}, kind, own)
+		v = verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
+		if v.Status == "" {
+			explored := v.Exploration
+			v = sampledMiss("sampling found no deciding trace")
+			v.Exploration = explored
+		}
 	}
 	if f.Name != "" {
 		v = verdict.Fault(v)

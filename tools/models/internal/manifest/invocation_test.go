@@ -33,13 +33,19 @@ func TestPropertyQuintCallAccepted(t *testing.T) {
 		{"backend": "apalache", "steps": 1},
 		{"backend": "apalache", "steps": 0},
 	} {
-		invocationFixture(t, call).valid(1)
+		f := invocationFixture(t, call)
+		if call["backend"] == "apalache" {
+			f.prop(2)["timeout"] = "30s"
+		}
+		f.valid(1)
 	}
 }
 
-// An Apalache hold is its own run, so it may name its own timeout, unlike the shared TLC holds.
-func TestApalacheHoldMayNameItsOwnTimeout(t *testing.T) {
+// An Apalache check is a run of its own with no kind's bound, so it names its own timeout, the
+// bound of the whole check; a TLC hold may not, as the holds share one run.
+func TestApalacheCallNeedsATimeoutOfItsOwn(t *testing.T) {
 	f := invocationFixture(t, fields{"backend": "apalache", "steps": 1})
+	f.refused("properties[2].timeout", "required with quint.backend apalache")
 	f.prop(2)["timeout"] = "30s"
 	f.valid(1)
 	f.prop(2)["timeout"] = "0s"
@@ -63,6 +69,28 @@ func TestPropertyQuintCallSelectsItsOwnEntry(t *testing.T) {
 	addProperty(f.model, fields{"name": "guard2", "kind": "hold", "stage": "exhaustive",
 		"quint": fields{"main": "other.qnt", "module": "other", "init": "otherInit"}})
 	f.valid(1)
+}
+
+// A property's Quint call is resolved in the entry each depth's exhaustive stage gives it, as the
+// runner runs it: an initializer that only the deep stage's module declares is valid where deep
+// alone checks the property, and refused where ci, whose entry is the main module, checks it too.
+func TestPropertyQuintCallIsResolvedInEachDepthsEntry(t *testing.T) {
+	f := invocationFixture(t, fields{"init": "deepInit"})
+	f.write(fixtureDir+"/deep.qnt", "module deep {\n  var x: int\n  action init = all { x' = 0 }\n  action step = all { x' = x + 1 }\n"+
+		"  action deepInit = all { x' = 3 }\n  invariant mutex = true\n  invariant guard = true\n  val bothEntered = false\n}\n")
+	ex := f.depth("deep")["exhaustive"].(fields)
+	ex["main"], ex["module"] = "deep.qnt", "deep"
+	f.prop(2)["depths"] = []string{"deep"}
+	f.valid(1)
+	delete(f.prop(2), "depths")
+	f.refused("properties[2].quint.init", "expected an action of the main module")
+}
+
+// A file that only a property's own Quint call names is read where validation reads the property:
+// its removal is refused by name.
+func TestPropertyQuintCallsMissingFileIsRefused(t *testing.T) {
+	f := invocationFixture(t, fields{"main": "gone.qnt", "module": "gone"})
+	f.refused("properties[2].quint.main", "gone.qnt")
 }
 
 func TestPropertyQuintCallRefusals(t *testing.T) {

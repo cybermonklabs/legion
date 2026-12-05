@@ -368,7 +368,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err != nil {
 		return err
 	}
-	props, err := v.properties(m, kind, config, dir, defs, goNames)
+	props, err := v.properties(m, kind, defs, goNames)
 	if err != nil {
 		return err
 	}
@@ -581,10 +581,6 @@ func (p property) routing() Property {
 	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Depths: p.depths, Quint: p.call}
 }
 
-// ownEntry reports a property whose Quint call names its own main file or module, so that file
-// and module declare it, not the model's main module.
-func (p property) ownEntry() bool { return p.call.Main != "" || p.call.Module != "" }
-
 // rawProperty reads a validated property's routing from the manifest.
 func rawProperty(p object) property {
 	return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"),
@@ -594,7 +590,7 @@ func rawProperty(p object) property {
 var stepsPattern = fullMatch(`0|[1-9][0-9]*`)
 
 // invocation checks a property's own Quint call (properties[].quint), apart from what its entry
-// declares, which each depth's exhaustive stage checks (calls): a Quint definition bound to
+// declares, which each depth's exhaustive stage checks (callEntry): a Quint definition bound to
 // exhaustive names it, its names are Quint names, and an Apalache check has an explicit bound.
 func (v validator) invocation(value any, field, kind string, prop property) (Invocation, error) {
 	o, err := v.fields(value, field, "", "main module init step backend steps")
@@ -642,7 +638,7 @@ func (v validator) invocation(value any, field, kind string, prop property) (Inv
 	return call, nil
 }
 
-func (v validator) properties(m object, kind string, config object, dir string, defs map[string]string, goNames set) ([]property, error) {
+func (v validator) properties(m object, kind string, defs map[string]string, goNames set) ([]property, error) {
 	items, err := v.array(m, "properties", "properties")
 	if err != nil {
 		return nil, err
@@ -726,31 +722,18 @@ func (v validator) properties(m object, kind string, config object, dir string, 
 			}
 			prop.call = call
 		}
-		if kind == "quint" && !prop.goTest {
-			entry := (Search{}).Entry(entryConfig(config), "exhaustive", prop.routing())
-			entryDefs, where := defs, "the main module"
-			if prop.ownEntry() {
-				entryDefs, err = v.quintMain(entry, field+".quint", dir)
-				if err != nil {
-					return nil, err
-				}
-				where = filepath.Base(entry.Main) + " module " + entry.Module
+		// A property with a Quint call of its own is resolved in the entry each depth's exhaustive
+		// stage gives it (stage, callEntry), as the runner runs it there.
+		if kind == "quint" && !prop.goTest && prop.call == (Invocation{}) {
+			if declared(defs, prop.name) == "" {
+				return nil, v.error(field+".name", "no such definition in the main module")
 			}
-			if declared(entryDefs, prop.name) == "" {
-				return nil, v.error(field+".name", "no such definition in "+where)
-			}
-			temporalDef := entryDefs[prop.name] == "temporal"
+			temporalDef := defs[prop.name] == "temporal"
 			if temporalDef && !prop.temporal {
 				return nil, v.error(field+".temporal", "must be true for a temporal declaration")
 			}
 			if !temporalDef && prop.temporal {
 				return nil, v.error(field+".temporal", "must not be true for a non-temporal declaration")
-			}
-			if prop.call.Init != "" && entryDefs[prop.call.Init] != "action" {
-				return nil, v.error(field+".quint.init", "expected an action of "+where)
-			}
-			if prop.call.Step != "" && entryDefs[prop.call.Step] != "action" {
-				return nil, v.error(field+".quint.step", "expected an action of "+where)
 			}
 		}
 		if p.has("timeout") {
@@ -766,6 +749,9 @@ func (v validator) properties(m object, kind string, config object, dir string, 
 			if duration(prop.timeout) <= 0 {
 				return nil, v.error(field+".timeout", "expected a positive Go duration")
 			}
+		}
+		if prop.call.Bounded() && prop.timeout == "" {
+			return nil, v.error(field+".timeout", "required with quint.backend apalache: the one bound of its check, from the stop of the run's transpile server to the stop of its own")
 		}
 		props = append(props, prop)
 	}

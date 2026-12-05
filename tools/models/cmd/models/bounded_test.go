@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
@@ -31,6 +36,10 @@ func boundedProperties() []any {
 	tlc := func(name, kind string, call map[string]any) map[string]any {
 		return map[string]any{"name": name, "kind": kind, "stage": "exhaustive", "quint": call}
 	}
+	temporal := func(p map[string]any) map[string]any {
+		p["temporal"] = true
+		return p
+	}
 	checked := apalache("noThreeChecked", "violate", "checksInit", "checksStep", 1)
 	checked["quint"].(map[string]any)["main"] = "bounded_checks.qnt"
 	checked["quint"].(map[string]any)["module"] = "bounded_checks"
@@ -38,6 +47,7 @@ func boundedProperties() []any {
 		map[string]any{"name": "noThree", "kind": "hold"},
 		tlc("noThreeStaying", "hold", map[string]any{"init": "inductiveInit", "step": "stay"}),
 		map[string]any{"name": "neverThree", "kind": "hold", "temporal": true},
+		temporal(tlc("neverThreeStaying", "hold", map[string]any{"init": "inductiveInit", "step": "stay"})),
 		tlc("noThreeFromAnyStart", "violate", map[string]any{"init": "inductiveInit"}),
 		tlc("oneReachedFromAnyStart", "witness", map[string]any{"init": "inductiveInit"}),
 		apalache("noThreeInOneStep", "violate", "inductiveInit", "", 1),
@@ -156,6 +166,7 @@ func TestBoundedChecksThroughTheCommand(t *testing.T) {
 				{"PASS", "noThree", "", "exhaustive", "no violation of noThree found"},
 				{"PASS", "noThreeStaying", "", "exhaustive", "no violation of noThreeStaying found"},
 				{"PASS", "neverThree", "", "exhaustive", "no violation of neverThree found"},
+				{"PASS", "neverThreeStaying", "", "exhaustive", "no violation of neverThreeStaying found"},
 				{"PASS", "noThreeFromAnyStart", "", "exhaustive", "noThreeFromAnyStart was violated"},
 				{"PASS", "oneReachedFromAnyStart", "", "exhaustive", "observed oneReachedFromAnyStart"},
 				{"PASS", "noThreeInOneStep", "", "exhaustive", "noThreeInOneStep was violated"},
@@ -201,19 +212,18 @@ func TestBoundedChecksThroughTheCommand(t *testing.T) {
 
 // A translation is the entry's with its initializer and step: whichever check transpiles the
 // entry first, the other does not reuse it. The default start holds neverThree, inductiveInit
-// breaks it in one step.
+// breaks it in one step; from inductiveInit, staying holds neverThreeStaying, and step breaks it.
 func TestBoundedTranslationsKeepTheirSelectorsInEitherOrder(t *testing.T) {
 	boundedRequire(t)
-	var never, start map[string]any
+	named := map[string]any{}
 	for _, p := range boundedProperties() {
-		switch p := p.(map[string]any); p["name"] {
-		case "neverThree":
-			never = p
-		case "noThreeFromAnyStart":
-			start = p
-		}
+		named[p.(map[string]any)["name"].(string)] = p
 	}
-	for name, order := range map[string][]any{"default first": {never, start}, "inductiveInit first": {start, never}} {
+	never, staying, start := named["neverThree"], named["neverThreeStaying"], named["noThreeFromAnyStart"]
+	for name, order := range map[string][]any{
+		"default init first": {never, start}, "inductiveInit first": {start, never},
+		"staying step first": {staying, start}, "breaking step first": {start, staying},
+	} {
 		t.Run(name, func(t *testing.T) {
 			root := boundedRoot(t, order, []any{})
 			code, rows, _ := boundedRun(t, root, "--jobs", "1", "--stage", "exhaustive")
@@ -227,4 +237,214 @@ func TestBoundedTranslationsKeepTheirSelectorsInEitherOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+// serverLog reads the run's standard error for each Apalache server that a bounded check starts,
+// and reports its pid as the server accepts connections.
+type serverLog struct {
+	mu      sync.Mutex
+	text    strings.Builder
+	started chan int
+}
+
+var checkServer = regexp.MustCompile(`the Apalache server on localhost:[0-9]+ \(pid ([0-9]+)\) for \S+ accepts connections`)
+
+func (l *serverLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	before := len(checkServer.FindAllString(l.text.String(), -1))
+	l.text.Write(p)
+	for _, m := range checkServer.FindAllStringSubmatch(l.text.String(), -1)[before:] {
+		pid, _ := strconv.Atoi(m[1])
+		select {
+		case l.started <- pid:
+		default:
+		}
+	}
+	return len(p), nil
+}
+
+func (l *serverLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+// processes watches /proc while a run lasts and records when each process was first and last
+// seen, with its command line.
+type processes struct {
+	mu    sync.Mutex
+	seen  map[int]*seenProcess
+	stop  chan struct{}
+	done  chan struct{}
+	scans int
+}
+
+type seenProcess struct {
+	cmdline     string
+	first, last int
+}
+
+func watchProcesses(t *testing.T) *processes {
+	t.Helper()
+	p := &processes{seen: map[int]*seenProcess{}, stop: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(p.done)
+		for {
+			p.scan()
+			select {
+			case <-p.stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	t.Cleanup(p.end)
+	return p
+}
+
+func (p *processes) scan() {
+	entries, _ := os.ReadDir("/proc")
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.scans++
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		s, ok := p.seen[pid]
+		if ok {
+			s.last = p.scans
+			if strings.Contains(s.cmdline, "java") {
+				continue
+			}
+		}
+		// A launcher script execs its JVM in the same process, so its command line changes once.
+		cmdline, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil || len(cmdline) == 0 {
+			continue
+		}
+		if !ok {
+			s = &seenProcess{first: p.scans, last: p.scans}
+			p.seen[pid] = s
+		}
+		s.cmdline = strings.ReplaceAll(string(cmdline), "\x00", " ")
+	}
+}
+
+func (p *processes) end() {
+	select {
+	case <-p.stop:
+	default:
+		close(p.stop)
+	}
+	<-p.done
+}
+
+// tlcStarts are the scans at which each TLC JVM was first seen.
+func (p *processes) tlcStarts() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var firsts []int
+	for _, s := range p.seen {
+		if strings.Contains(s.cmdline, "tlc2.TLC") {
+			firsts = append(firsts, s.first)
+		}
+	}
+	return firsts
+}
+
+func (p *processes) process(pid int) (seenProcess, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s, ok := p.seen[pid]
+	if !ok {
+		return seenProcess{}, false
+	}
+	return *s, true
+}
+
+func alive(pid int) bool {
+	_, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid)))
+	return err == nil
+}
+
+// At --jobs 1 an Apalache check and then a TLC check run one after the other: the check's own
+// server, at the stage's heap, has exited before the TLC JVM starts, after a counterexample; and
+// an interrupt during the check leaves no server behind. A server the watcher never saw is no
+// evidence of either: the run is UNKNOWN, a failure.
+func TestBoundedApalacheServerIsGoneBeforeTheTLCJVMStarts(t *testing.T) {
+	boundedRequire(t)
+	named := map[string]any{}
+	for _, p := range boundedProperties() {
+		named[p.(map[string]any)["name"].(string)] = p
+	}
+	t.Run("counterexample then TLC", func(t *testing.T) {
+		root := boundedRoot(t, []any{named["noThreeInOneStep"], named["noThreeFromAnyStart"]}, []any{})
+		log := &serverLog{started: make(chan int, 1)}
+		watch := watchProcesses(t)
+		var stdout bytes.Buffer
+		code := execute(root, []string{"run", "bounded", "--depth", "ci", "--jobs", "1", "--stage", "exhaustive"}, &stdout, log)
+		watch.end()
+		t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), log.String())
+		if code != 0 {
+			t.Fatalf("exit %d, want 0: the bounded counterexample and the TLC violation both expected", code)
+		}
+		var pid int
+		select {
+		case pid = <-log.started:
+		default:
+			t.Fatal("UNKNOWN: standard error names no server of a bounded check")
+		}
+		server, seen := watch.process(pid)
+		starts := watch.tlcStarts()
+		if !seen || len(starts) == 0 {
+			t.Fatalf("UNKNOWN: the watcher saw the check's server %t and %d TLC JVMs", seen, len(starts))
+		}
+		if !strings.Contains(server.cmdline, "-Xmx1G") {
+			t.Errorf("the check's server ran %q, want the stage's 1G heap", server.cmdline)
+		}
+		for _, first := range starts {
+			if first <= server.last {
+				t.Errorf("a TLC JVM was first seen at scan %d, while the check's server (pid %d) was still seen at scan %d", first, pid, server.last)
+			}
+		}
+		if alive(pid) {
+			t.Errorf("the check's server (pid %d) outlived the run", pid)
+		}
+	})
+	t.Run("interrupted", func(t *testing.T) {
+		root := boundedRoot(t, []any{named["noThreeCounting"]}, []any{})
+		log := &serverLog{started: make(chan int, 1)}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		pids := make(chan int, 1)
+		go func() {
+			select {
+			case pid := <-log.started:
+				pids <- pid
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		var stdout bytes.Buffer
+		code := executeContext(ctx, root, []string{"run", "bounded", "--depth", "ci", "--jobs", "1", "--stage", "exhaustive"}, &stdout, log)
+		t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), log.String())
+		var pid int
+		select {
+		case pid = <-pids:
+		default:
+			t.Fatal("UNKNOWN: the run ended before the check's server accepted a connection")
+		}
+		if code != 1 || !strings.Contains(stdout.String(), "interrupted") {
+			t.Errorf("exit %d, want the interrupted run's 1", code)
+		}
+		if alive(pid) {
+			t.Errorf("the check's server (pid %d) outlived the interrupt", pid)
+		}
+		if want := fmt.Sprintf("(pid %d) for noThreeCounting stopped", pid); !strings.Contains(log.String(), want) {
+			t.Errorf("standard error does not say %q", want)
+		}
+	})
 }

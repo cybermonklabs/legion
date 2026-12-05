@@ -93,7 +93,8 @@ func (m Model) RunsFamilies(depth string) bool {
 		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && FamilyHold(p) })
 }
 
-// FamilyHold reports whether a TLC family can check this property.
+// FamilyHold reports whether a TLC family can check this property. A family's shard runs from its
+// own module's initializer and step, so a hold with a Quint call of its own runs that call alone.
 func FamilyHold(p manifest.Property) bool {
-	return p.ChecksStage("exhaustive") && p.Kind == "hold" && !p.Temporal
+	return p.ChecksStage("exhaustive") && p.Kind == "hold" && !p.Temporal && p.Quint == (manifest.Invocation{})
 }
