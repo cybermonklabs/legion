@@ -330,6 +330,55 @@ func TestAPodUpdateRoundSendsTheMergedHeadsAndItsKeepNamesThem(t *testing.T) {
 	}
 }
 
+// A pod update round whose read goes through the pod's launcher sends that read the merged heads
+// the record names too: here the round over a pod a project's pause held, whose one role the pause
+// stopped, which once the pause has ended reads every head of the disk through the launcher
+// (runtime.PodWorkspaceReader, AllHeads) before it replaces the pod by issue. Each such read is sent
+// the merge snapshot's head, and none where the record names none. The round is the one of
+// TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt over a clean disk.
+func TestAPodUpdateRoundsLauncherReadSendsTheMergedHeads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{name: "a record whose merge snapshot names a head", want: []string{snapshotHead}},
+		{name: "a record that names no merged head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect))
+			if tc.want != nil {
+				recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
+			}
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			rig.awaitRound(claim.RoleArchitect, podUpdateRound)
+			pause := openLegionPause(t, rig.pool, rig.clock.Now())
+			holdLegionPod(t, rig.st, pause, podUpdateIssue, rig.clock.Now())
+			rig.suspendBy(claim.RoleArchitect, supervise.SuspendedByReleased)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			rig.clock.advance(2 * podUpdateGrace)
+			rig.tick()
+			endLegionPause(t, rig.pool, pause, rig.clock.Now())
+			rig.awaitSwept(claim.RoleArchitect, "the post-pause round to read its disk and end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+
+			calls := rig.rt.CallsOf("PodWorkspaceWork")
+			if len(calls) == 0 {
+				t.Fatal("the round ended without a read through the pod's launcher")
+			}
+			for _, call := range calls {
+				if !call.AllHeads || !slices.Equal(call.MergedHeads, tc.want) {
+					t.Fatalf("the round's launcher reads = %+v, want each an all-head read sent the merged heads %q", calls, tc.want)
+				}
+			}
+			if got := len(rig.rt.CallsOf("ReplaceIssuePod")); got != 1 {
+				t.Fatalf("replaced the issue pod %d times, want once over the clean read", got)
+			}
+		})
+	}
+}
+
 // A worker's launch carries the merged heads its issue's record names
 // (runtime.SpawnSpec.MergedHeads), read from the daemon's store as boot wires it
 // (launchMergedHeads), which the Sandbox runtime sends with the read before the launch's own
