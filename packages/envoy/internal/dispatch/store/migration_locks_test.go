@@ -21,7 +21,7 @@ import (
 // embedded migration, as a deployed database of the older release meets them as pending. It
 // reads from pg_locks every lock each migration's connection holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
-// migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 24 tables
+// migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
 // that long reads hold and that the pre-deploy census refuses that lock on. Each of this
 // change's nine migrations has an exact list of locks above ACCESS SHARE; a later migration
 // added to migrations/ enters the selected set without an edit to this test and is held to the
@@ -142,33 +142,37 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read existing relations: %v", err)
 	}
 
-	// heldRelations is the held list: the 24 tables that long reads hold, on which the
+	// heldRelations is the held list: the 28 tables that long reads hold, on which the
 	// pre-deploy census refuses an ACCESS EXCLUSIVE lock.
 	heldRelations := map[string]bool{
-		"graph_nodes":          true,
-		"artifacts":            true,
-		"comments":             true,
-		"messages":             true,
-		"message_blocks":       true,
-		"asks":                 true,
-		"document_blocks":      true,
-		"issues":               true,
-		"artifact_versions":    true,
-		"graph_tuples":         true,
-		"document_block_texts": true,
-		"ask_block_texts":      true,
-		"comment_block_texts":  true,
-		"projects":             true,
-		"document_search":      true,
-		"embeddings":           true,
-		"refs":                 true,
-		"block_refs":           true,
-		"ask_block_refs":       true,
-		"comment_block_refs":   true,
-		"message_block_refs":   true,
-		"comment_blocks":       true,
-		"ask_blocks":           true,
-		"events":               true,
+		"graph_nodes":             true,
+		"artifacts":               true,
+		"comments":                true,
+		"messages":                true,
+		"message_blocks":          true,
+		"asks":                    true,
+		"document_blocks":         true,
+		"issues":                  true,
+		"artifact_versions":       true,
+		"graph_tuples":            true,
+		"document_block_texts":    true,
+		"ask_block_texts":         true,
+		"comment_block_texts":     true,
+		"projects":                true,
+		"document_search":         true,
+		"embeddings":              true,
+		"refs":                    true,
+		"block_refs":              true,
+		"ask_block_refs":          true,
+		"comment_block_refs":      true,
+		"message_block_refs":      true,
+		"comment_blocks":          true,
+		"ask_blocks":              true,
+		"events":                  true,
+		"issue_components":        true,
+		"issue_links":             true,
+		"components":              true,
+		"issue_component_members": true,
 	}
 	for rel := range heldRelations {
 		if !existingRelations[rel] {
