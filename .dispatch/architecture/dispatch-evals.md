@@ -5,7 +5,7 @@ depends_on: [dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-events, d
 paths: [packages/envoy/internal/dispatch/evals]
 ---
 The eval registry: an eval is a number of a project, with its definition, its series and its readings (`evals.go`, migration `20261117100005_eval_registry`).
-Three callers outside the package use it: `cmd/dispatch` starts its day-row refresher, a project's create through the API seeds the project's evals, and `GET /api/v1/projects/{key}/evals/{slug}/items` reads the rows behind an eval's numbers (`api/evals_items.go`).
+Callers outside the package use it: `cmd/dispatch` starts its day-row refresher, a project's create through the API seeds the project's evals, the API's eval routes read and write it, and the `evals` live view reads it (`api/evals.go`, `api/evals_items.go`).
 A definition is append-only: each change, a target's among them, writes the next version, and a reader reads the newest, so every version a reader once saw stays readable (`Register`, `Current`).
 A reading is append-only too: a correction is a new reading naming the one it replaces (`WriteReadings`).
 A logged eval's day rows are kept by its readings write.
@@ -23,8 +23,7 @@ Its tables are created by these migrations, whose headers say what each column h
 `20261117100021_eval_days_refresher`: the refresher's own state, `eval_days_cursor` (where it stands in each feed it reads), `eval_days_walks` (how far each walk has come), `eval_days_serving` (which build's rules built each served family of day rows, and the first day they are not whole through) and `eval_days_settings` (the delivery settings the delivery and CI rows stand built under, and the deploy repository a read takes); and the rebuilds, `eval_rebuilds`, `eval_rebuild_walks`, `eval_rebuild_firsts` and `eval_rebuild_reverify`, with what a rebuild stages in `eval_rebuild_days` and `eval_rebuild_members`.
 The window reads read two of the refresher's tables: `eval_days_serving` (`BuiltIn`) and `eval_days_settings` (`DeployRepoIn`, `BuiltSettingsIn`).
 
-Its writers are the seed, the day-row refresher and the boot's rename pass.
-`Store.WriteReadings` and `Store.Register` have no caller outside tests: no route of this build writes a reading or a registration.
+Its writers are the seed, the day-row refresher, the boot's rename pass and the API's register and readings writes (`api/evals.go`: `registerEval` calls `Store.Register`, `logEvalReadings` calls `Store.WriteReadings`).
 `Store.WriteReadings` (`readings.go`) stores one batch of readings in one transaction, registers a slug no eval holds as a logged eval, and keeps a logged eval's day rows in the same transaction, the zero rows its readings leave owed among them, and deletes a row a correction leaves with no value (`days.go`: `writeDays`, `writeLoggedZeros`, `dropEmptiedRows`).
 `Store.Register` (`register.go`) writes the next version of a definition and of the series it names, copying forward every field it leaves out, and refuses a field of a computed eval's computation (`computationField`).
 The seed writes the catalogue into a project (`seed.go`): in the transaction that creates the project (`api/projects.go`'s `createProjectFrom`, through `Store.EnsureTx`), and on the refresher's passes, the first pass of each process seeding every project (`Store.Ensure`, `UnseededProjects`).
@@ -38,7 +37,7 @@ A release, a lost change cursor, no change cursor recorded, and delivery setting
 A process of an older build that starts after a flip rebuilds the rows back, and the newer build takes them back once no live server process serves the older one (`liveBuilds`, read from `server_processes`).
 The boot's rename pass rewrites a renamed repository in the owner keys and the published defaults (`store/repo_rename_pass.go`, `dispatch-store`).
 
-Its reads are the window reads (`reads.go`), and one route calls them: `GET /api/v1/projects/{key}/evals/{slug}/items` (`api/evals_items.go`) reads an eval's readings (`ItemsIn`), its day rows (`EvalDaysIn`) and the items they counted (`CountedIn`), under the settings the rows stand built under (`BuiltSettingsIn`), in one read-only snapshot.
+Its reads are the window reads (`reads.go`), which the eval read routes call, each answer in one read-only snapshot: the list reads and one eval's read (`api/evals.go`: `readEvalList`, `getProjectEval`, `readEvalValues`) read the definitions (`CurrentIn`, `EvalVersionsIn`) and the day rows (`DayWindowIn`), and `GET /api/v1/projects/{key}/evals/{slug}/items` (`api/evals_items.go`) reads an eval's readings (`ItemsIn`), its day rows (`EvalDaysIn`) and the items they counted (`CountedIn`), under the settings the rows stand built under (`BuiltSettingsIn`).
 A caller can read several of them in one read-only snapshot, which `Store.BeginSnapshot` opens.
 `CurrentIn` reads each eval's current definition and series, `EvalIn` and `EvalVersionsIn` one eval's current definition and its versions, and `Store.Method` the method its section holds (`document.go`).
 `DayWindowIn` reads the day rows of each listed series over a window and a compare range, never the population, `FirstDaysIn` each series' first day, and `StoredRepos` the spellings the stored rows hold of each repository a read names.

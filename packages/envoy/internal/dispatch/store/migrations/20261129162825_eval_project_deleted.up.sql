@@ -8,21 +8,24 @@
 -- that carries a project_key or an eval_id of `<key>/<slug>`, and keeps every row of every other
 -- project, one whose key begins with the deleted key among them (EVTX's rows stay when EVT goes).
 --
--- Before it, the delete removed the project's rows from nine such tables, and from none of eleven:
+-- Before it, the delete removed the project's rows from ten of the twenty-one such tables:
 --   - eval_versions, eval_days_defaults, eval_range_figures, eval_day_figures, eval_figures_built
 --     and eval_figure_cuts_stale cascade, their project_key referencing projects on delete cascade
 --     (20261117100005, 20261117100006, 20261120072042).
 --   - eval_days, eval_day_members and eval_days_owed lose them to the trigger
 --     eval_days_project_deleted (20261117100006).
---   - eval_series and eval_readings (20261117100005) carry an eval_id and no project_key, and
---     eval_days_walks, eval_days_serving, eval_rebuild_walks, eval_rebuild_firsts,
+--   - eval_rebuild_moved loses them to its own trigger, eval_rebuild_moved_project_deleted
+--     (20261120072042).
+-- Twelve of the twenty-one hold no foreign key to projects and lose no row to
+-- eval_days_project_deleted: eval_rebuild_moved, and eleven whose rows nothing deleted:
+--   - eval_series and eval_readings (20261117100005) carry an eval_id and no project_key.
+--   - eval_days_walks, eval_days_serving, eval_rebuild_walks, eval_rebuild_firsts,
 --     eval_rebuild_days, eval_rebuild_members, eval_rebuild_range_figures, eval_rebuild_day_figures
---     and eval_rebuild_reverify (20261117100021) a project_key with no foreign key: nothing deleted
---     their rows.
+--     and eval_rebuild_reverify (20261117100021) carry a project_key with no foreign key: seven of
+--     the eight tables named eval_rebuild_, eval_rebuild_moved being the eighth.
 -- The trigger eval_project_deleted below deletes the deleted project's rows of those eleven.
 --
--- A trigger, and no foreign key with on delete cascade (the rule main's own tables follow: 13 of
--- its migrations declare `references projects (key) on delete cascade`), for each of the eleven:
+-- A trigger, and no foreign key with on delete cascade, for each of the eleven:
 --   - eval_series and eval_readings have no column that a foreign key to projects could name: the
 --     project is the first part of the eval id, and a project_key column to reference would be a
 --     new column for every reader and writer to fill, and a write of every stored row.
@@ -59,31 +62,37 @@
 --     index moves a read's plan. Each costs one index entry per row inserted: the series the seed
 --     and a register write store, a few per eval and version, and the readings the readings write
 --     stores, none of them among the rows a walk or a rebuild writes in bulk.
---   - the primary key of each eval_rebuild_ table, which leads with rebuild_id: the delete names
---     the ids of eval_rebuilds (rebuild_id = any(rebuilds)), one probe per rebuild begun, as the
---     refresher's cleanRebuilds names them (evals/rebuild.go). A rebuild stages every row under the
---     id of its eval_rebuilds row, and no writer deletes a row of eval_rebuilds but the bench's
---     reset, which deletes the staged rows with it (evals/evalbench). The key's second column is
---     project_key in eval_rebuild_days, eval_rebuild_members, eval_rebuild_range_figures,
---     eval_rebuild_day_figures and eval_rebuild_reverify, so each probe reads the project's rows
---     alone; in eval_rebuild_walks and eval_rebuild_firsts the family stands between them, so a
---     probe reads the project's rows within each family of the rebuild.
+--   - the primary key of each of the seven eval_rebuild_ tables it deletes from, which leads with
+--     rebuild_id: the delete names the ids of eval_rebuilds (rebuild_id = any(rebuilds)), one probe
+--     per row of eval_rebuilds, as the refresher's cleanRebuilds names them (evals/rebuild.go). A
+--     rebuild, and a staging of first paints, stages every row under the id of its eval_rebuilds
+--     row, and that row outlives the rows staged under it: cleanRebuilds deletes a staging's row
+--     (state staged) only once it has deleted the staging's staged rows, and keeps a rebuild's;
+--     the bench's reset deletes every row of those tables as well as of eval_rebuilds
+--     (evals/evalbench). The key's second column is project_key in eval_rebuild_days,
+--     eval_rebuild_members, eval_rebuild_range_figures, eval_rebuild_day_figures and
+--     eval_rebuild_reverify, so each probe reads the project's rows alone; in eval_rebuild_walks
+--     and eval_rebuild_firsts the family stands between them, so a probe reads the project's rows
+--     within each family of the rebuild.
 --   - the primary key (family, project_key) of eval_days_walks and eval_days_serving, by its
 --     second column (a skip scan over their five families at most, which Postgres 18 can make).
 --     Each holds one row per family and project, a few pages, which Postgres may read whole
 --     instead.
 --
 -- Order and locks. The trigger runs in the delete's transaction, after the delete has locked the
--- project's row, and after the foreign keys' cascades and eval_days_project_deleted: Postgres fires
--- a table's AFTER ROW triggers of one event in the order of their names, the foreign keys' own
--- (RI_ConstraintTrigger_…) before every lower-case name, and eval_days_project_deleted before
--- eval_project_deleted. So the days that the deletes of eval_days_project_deleted queue into
--- eval_rebuild_reverify under the project's key while a rebuild is building (eval_rebuild_queue_days
--- and eval_rebuild_queue_members, through the project's Legion walk and the delivery walk, whose
--- project_key is '') go with the project's other queued days. It deletes the registry's rows,
--- then the walk and serving records in the order a page of the refresher writes them (evals'
--- recordWalkIn: eval_days_walks, then eval_days_serving), then the staged rows in the order
--- cleanRebuilds deletes them, so the trigger and those two writers take those tables in one order.
+-- project's row: Postgres fires a table's AFTER ROW triggers of one event in the order of their
+-- names, the foreign keys' own (RI_ConstraintTrigger_…) before every lower-case name, so the
+-- foreign keys' cascades fire first, then eval_days_project_deleted, eval_project_deleted and
+-- eval_rebuild_moved_project_deleted. So the days that the deletes of eval_days_project_deleted
+-- queue into eval_rebuild_reverify under the project's key while a rebuild is building
+-- (eval_rebuild_queue_days and eval_rebuild_queue_members, through the project's Legion walk and
+-- the delivery walk, whose project_key is '') go with the project's other queued days, and the
+-- rows those deletes record in eval_rebuild_moved (eval_rebuild_record_moved) go with
+-- eval_rebuild_moved_project_deleted, which fires after this trigger; this trigger writes no row
+-- of eval_days, so it records none there. It deletes the registry's rows, then the walk and
+-- serving records in the order a page of the refresher writes them (evals' recordWalkIn:
+-- eval_days_walks, then eval_days_serving), then the staged rows in the order cleanRebuilds
+-- deletes them, so the trigger and those two writers take those tables in one order.
 -- A rebuild's flip (evals' flipRebuild) takes the walk and serving records in the other order: it
 -- upserts eval_days_serving before eval_days_walks.
 -- Each delete takes ROW EXCLUSIVE on its table, which no write waits on, and locks the rows it

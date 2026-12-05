@@ -1154,11 +1154,11 @@ func evalNotFound(project, slug string) error {
 }
 
 // writeEvalError answers err: a registry refusal (*evals.Error) as its own body, {code, error}
-// and for a readings write its refused rows, the first evals.MaxRefusedRows of them, and
-// rows_omitted, how many more there are, every text in it bounded, so the answer the write's
-// idempotency key keeps stays within the bound of a statement's parameters whatever the body; 404
-// for a project no row holds, 409 for a project whose `evals-md` slug names a file and 400 for
-// every other; anything else as writeHandlerError does.
+// and for a readings write its row errors, the first evals.MaxRefusedRows of them by row index (a
+// row can hold several), and rows_omitted, how many more errors there are, every text in it
+// bounded, so the answer the write's idempotency key keeps stays within the bound of a statement's
+// parameters whatever the body; 404 for a project no row holds, 409 for a project whose `evals-md`
+// slug names a file and 400 for every other; anything else as writeHandlerError does.
 func (s *server) writeEvalError(w http.ResponseWriter, r *http.Request, err error) {
 	var refused *evals.Error
 	if !errors.As(err, &refused) {
@@ -1176,17 +1176,18 @@ func (s *server) writeEvalError(w http.ResponseWriter, r *http.Request, err erro
 }
 
 // logEvalReadings answers POST /api/v1/projects/{key}/evals/{slug}/readings: one batch of readings
-// of one eval, stored in one transaction or not at all (evals.Store.WriteReadings), every refused
-// row named by its index. A slug no eval holds registers its eval with the caller as owner (R3),
-// and a reading under a computed eval's slug is stored and never folded into its value. The write
-// needs an Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED), so a retry is answered from the keyed
-// layer (keyedWrites) rather than written twice (R4). It takes no query key but the `session`
-// parameter every operation carries (actingPerson), once (evalWriteQueryKey). The body's actor
-// follows Dispatch's bearer rule (bearerSessionActor); the server sets recorded_by and
-// recorded_at, and a row carrying either is refused (READING_FIELD_SERVER_SET). The day rows the
-// write keeps record s.deps.Build as the build that wrote them. It answers 201 with how many
-// readings it stored and the first of them, as many as the keyed layer keeps in its answer
-// (evalReadingsResponse, answerPrefix).
+// of one eval, stored in one transaction or not at all (evals.Store.WriteReadings), a refused
+// batch listing its first evals.MaxRefusedRows row errors by row index and counting the rest. A
+// slug no eval holds registers its eval with the caller as owner (R3), and a reading under a
+// computed eval's slug is stored and never folded into its value. The write needs an
+// Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED), so a retry is answered from the keyed layer
+// (keyedWrites) rather than written twice (R4). It takes no query key but the `session` parameter
+// every operation carries (actingPerson), once (evalWriteQueryKey). The body's actor follows
+// Dispatch's bearer rule (bearerSessionActor); the server sets recorded_by and recorded_at, and a
+// row carrying either is refused (READING_FIELD_SERVER_SET). The day rows the write keeps record
+// s.deps.Build as the build that wrote them. It answers 201 with how many readings it stored and
+// the first of them, as many as the keyed layer keeps in its answer (evalReadingsResponse,
+// answerPrefix).
 func (s *server) logEvalReadings(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1232,8 +1233,8 @@ func (s *server) logEvalReadings(w http.ResponseWriter, r *http.Request) {
 }
 
 // refuseReadingChange answers PUT and DELETE /api/v1/projects/{key}/evals/{slug}/readings/{id}
-// with 405 READING_APPEND_ONLY, whatever the id names: a reading is never updated or deleted, and
-// a correction is a new reading naming the one it replaces (R4). The resource allows no method,
+// with 405 READING_APPEND_ONLY, whatever the id names: no route deletes a reading, and a
+// correction is a new reading naming the one it replaces (R4). The resource allows no method,
 // which an empty Allow header says.
 func (s *server) refuseReadingChange(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {

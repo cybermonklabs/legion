@@ -24,8 +24,7 @@ import (
 // json.Unmarshal, which type-checks every member its struct declares) accepts an `issue` member
 // of any JSON type, since DeliveryLiveView holds it raw, and only legion_issue's parse reads it
 // (parseLegionIssueLiveView). The timeline, measures, pipeline, legion and evals kinds ignore it
-// whatever its type, as they did before any kind read one, so a frame a deployed page sends with
-// one is answered exactly as it was and never becomes INVALID_FRAME.
+// whatever its type, so none of them refuses a frame INVALID_FRAME for carrying one.
 func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError) {
 	classes, known := deliveryLiveKinds[view.Kind]
 	if !known {
@@ -129,11 +128,11 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 // project key is refused PROJECT_NOT_FOUND, as the route answers it, since no project row holds
 // such a key (loadProject); one the key's shape allows and no row holds is the read's to refuse.
 // A query the route refuses, a key it does not take among them, is refused here, by the route's
-// own reading of the query the view's read sends it (listQuery, parseEvalListQuery), before the
-// view is held. That query holds the view's own from and to: a custom window readWindow takes can
-// still end its days past the year 9999, which the route refuses (evalDaysAnswerable), and a view
-// held with it would read and fail every deliveryLiveRetry for as long as it stood, its
-// subscribers told nothing.
+// own reading of the query the view's read sends it (listQuery, parseEvalListQuery). That query
+// holds the view's own from and to: a custom window readWindow takes can still end its days past
+// the year 9999, which the route refuses (evalDaysAnswerable). So a view whose query the route
+// refuses is refused INVALID_QUERY when it is subscribed, before the hub holds it, rather than
+// held and refused at its first read.
 func parseEvalsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
 	project, refusal := readLiveProject(view, "an evals view", apicode.ProjectNotFound.V1Name())
 	if refusal != nil {

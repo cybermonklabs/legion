@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/projects/{key}/evals/{slug}/readings/{id}", Auth: authAny,
-		Description: "Refused, whatever the id names: 405 READING_APPEND_ONLY. A reading is never deleted; a correction is a new reading naming the one it replaces in replaces.",
+		Description: "Refused, whatever the id names: 405 READING_APPEND_ONLY. No route deletes a reading; a correction is a new reading naming the one it replaces in replaces.",
 		Handler:     s.refuseReadingChange,
 		Shape: routeShape{
 			// The route answers no success: 204 is the shape a success with no body would take,
