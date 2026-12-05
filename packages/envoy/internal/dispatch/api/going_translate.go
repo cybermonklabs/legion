@@ -1815,25 +1815,12 @@ func goingTranslateReview(ctx context.Context, read goingReader, call goingCallI
 	return goingCall{path: map[string]string{"id": id, "number": call.path["number"]}, body: body}, nil
 }
 
-// goingAnsweredAsk is the part of an ask's read (GET /api/v1/asks/{id}) an answer's translation
-// reads: whether the ask is an approval request, and the document version it asks to approve.
-type goingAnsweredAsk struct {
-	Ask struct {
-		ID       string `json:"id"`
-		Kind     string `json:"kind"`
-		Approval *struct {
-			Name    string `json:"name"`
-			Version int    `json:"version"`
-		} `json:"approval"`
-	} `json:"ask"`
-}
-
 // goingAnswerApprovalRefusal is why the bar sends no answer to an approval request, in the words
 // `dispatch answer` refuses one with (`approvalRefusal` in the envoy client's answer.ts): its
 // answer is a review of a document version, which the person records on the document's page,
 // and the answer route would record it as that review. It names the document and the version
 // where the ask names them.
-func goingAnswerApprovalRefusal(asked goingAnsweredAsk) string {
+func goingAnswerApprovalRefusal(asked goingAskRead) string {
 	what := "a document"
 	if approval := asked.Ask.Approval; approval != nil {
 		what = fmt.Sprintf("%s at version %d", approval.Name, approval.Version)
@@ -1851,7 +1838,7 @@ func goingAnswerApprovalRefusal(asked goingAnsweredAsk) string {
 // literal null as null; and the session the caller acts as in its actor, where it acts as one.
 func goingTranslateAnswer(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
 	id, _ := goingReplyTarget(call.path["id"])
-	var asked goingAnsweredAsk
+	var asked goingAskRead
 	if err := read.get(ctx, goingAskPath(id), &asked); err != nil {
 		return goingCall{}, err
 	}

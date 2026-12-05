@@ -1109,7 +1109,9 @@ func (o goingObserver) claimHolder(ctx context.Context, key string) (*goingHolde
 	return &issue.Claim.Actor, issue.Key, nil
 }
 
-// goingAskRead is the part of an ask's read the writes and their undos read.
+// goingAskRead is the part of an ask's read (GET /api/v1/asks/{id}) the writes and their undos
+// read, with what an answer's translation reads of it (goingTranslateAnswer): whether the ask is
+// an approval request, and the document version it asks to approve.
 type goingAskRead struct {
 	Ask struct {
 		ID       string            `json:"id"`
@@ -1119,6 +1121,11 @@ type goingAskRead struct {
 		Multiple bool              `json:"multiple"`
 		Urgency  string            `json:"urgency"`
 		State    string            `json:"state"`
+		Kind     string            `json:"kind"`
+		Approval *struct {
+			Name    string `json:"name"`
+			Version int    `json:"version"`
+		} `json:"approval"`
 	} `json:"ask"`
 }
 
