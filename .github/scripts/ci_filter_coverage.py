@@ -1085,10 +1085,13 @@ def apply_rules(session: Session, rules: dict, source: str, seen: set) -> list:
 _SKIP_STATE: tuple | None = None
 
 
+@functools.lru_cache(maxsize=None)
 def _go_edit_json(kind: str, path: Path) -> dict | None:
     """go's own reading of a go.work or go.mod file, with `go work edit -json` or `go mod edit -json`
     (`kind` is "work" or "mod"), which writes nothing, as Session.module_files reads a go.work; None
-    where go refuses the file or cannot run, which listing_skipped reads as a scope it cannot bound."""
+    where go refuses the file or cannot run, which listing_skipped reads as a scope it cannot bound.
+    Cached: a run reads each file once, however many scopes name it, and the tree does not change
+    during a run (check-ci-filters.sh fails one that does)."""
     try:
         done = subprocess.run(["go", kind, "edit", "-json", str(path)], capture_output=True, text=True,
                               env=dict(os.environ, GOTOOLCHAIN="local", GOFLAGS="", GOWORK=""))
