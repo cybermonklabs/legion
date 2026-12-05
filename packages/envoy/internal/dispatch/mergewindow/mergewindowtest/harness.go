@@ -436,7 +436,16 @@ type Harness struct {
 // evaluator for Repo on a held fake clock.
 func NewHarness(t *testing.T, database *store.Store) *Harness {
 	t.Helper()
-	origin := NewOrigin(t)
+	return NewHarnessOn(t, database, NewOrigin(t))
+}
+
+// NewHarnessOn is NewHarness over origin, an origin fixture the caller built (NewOrigin) and
+// shares among harnesses none of which pushes to it (Commit, Push) or moves it (MoveAway). Each
+// harness still clones it, and its worker only fetches from it. Building the fixture runs
+// testdata/origin.sh, which takes most of a harness's start, so a test that starts a harness for
+// each of many runs builds it once.
+func NewHarnessOn(t *testing.T, database *store.Store, origin *Origin) *Harness {
+	t.Helper()
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}}

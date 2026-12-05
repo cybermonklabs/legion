@@ -91,12 +91,15 @@ var sequenceScenarios = []sequenceScenario{
 // post nothing: the evaluator owes none either. The traces are the scripted runs of
 // testdata/sequence_scenarios.qnt, the model's saved race (its directed lostEnqueueStep), and a
 // seeded sample of every step the replay drives. The replay is conflict-only: it drives no explicit
-// merge order step, and a state with an order fact fails (modelDecoder.noOrder). It fails, never
-// skips, without the pinned Quint or Postgres.
+// merge order step, and a state with an order fact fails (modelDecoder.noOrder). Each trace starts a
+// harness of its own over one origin fixture (mergewindowtest.NewHarnessOn), which no step pushes
+// to, since the stand-in worker answers every conflict question. It fails, never skips, without the
+// pinned Quint or Postgres.
 func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	t.Parallel()
 	quint := modelreplay.Quint(t)
 	requireDatabase(t)
+	origin := mergewindowtest.NewOrigin(t)
 	count := &sequenceCount{checks: map[string]int{}, kinds: map[string]int{}}
 	for _, s := range sequenceScenarios {
 		t.Run(s.module, func(t *testing.T) {
@@ -105,7 +108,7 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 				t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
 			}
 			reached := false
-			replaySequence(t, traces[0], count, func(prev, next sequenceState) { reached = reached || s.reached(prev, next) })
+			replaySequence(t, origin, traces[0], count, func(prev, next sequenceState) { reached = reached || s.reached(prev, next) })
 			if !reached {
 				t.Fatalf("the scripted run %s drove no step where %s", s.module, s.reaches)
 			}
@@ -113,7 +116,7 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	}
 	t.Run("accepted-race", func(t *testing.T) {
 		raced := false
-		replaySequence(t, readSavedTrace(t, modelRacePath), count, func(prev, next sequenceState) {
+		replaySequence(t, origin, readSavedTrace(t, modelRacePath), count, func(prev, next sequenceState) {
 			raced = raced || next.raceEntry && !prev.raceEntry
 		})
 		if !raced {
@@ -123,7 +126,7 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	t.Logf("Quint replay main=%s, module=%s, seed=%s, traces=%d, samples=%d, steps=%d",
 		sequenceSampled.Main, sequenceSampled.Module, sequenceSampled.Seed, sequenceSampled.Traces, sequenceSampled.Samples, sequenceSampled.Steps)
 	for _, trace := range sampledTraces(t, quint, sequenceSampled) {
-		t.Run(trace.Name, func(t *testing.T) { replaySequence(t, trace, count, nil) })
+		t.Run(trace.Name, func(t *testing.T) { replaySequence(t, origin, trace, count, nil) })
 	}
 	count.require(t)
 }
@@ -225,7 +228,7 @@ func sequenceStart(t *testing.T, quint modelreplay.QuintRunner) sequenceState {
 // the window showed (renderCapturedTrace).
 func captureWindowRun(t *testing.T, start sequenceState) string {
 	t.Helper()
-	d := newWindowDriver(t, start)
+	d := newWindowDriver(t, mergewindowtest.NewOrigin(t), start)
 	seen := []windowObservation{d.observe()}
 	for _, s := range capturedSteps {
 		if err := d.step(s); err != nil {
@@ -236,10 +239,10 @@ func captureWindowRun(t *testing.T, start sequenceState) string {
 	return renderCapturedTrace(capturedSteps, seen)
 }
 
-// replaySequence drives the window through trace from its start, and compares after each step,
-// stopping at the first step where the window and the model differ. seen, when set, is given each
-// step compared.
-func replaySequence(t *testing.T, trace modelreplay.Trace, count *sequenceCount, seen func(prev, next sequenceState)) {
+// replaySequence drives the window through trace from its start, in a harness over origin, and
+// compares after each step, stopping at the first step where the window and the model differ. seen,
+// when set, is given each step compared.
+func replaySequence(t *testing.T, origin *mergewindowtest.Origin, trace modelreplay.Trace, count *sequenceCount, seen func(prev, next sequenceState)) {
 	t.Helper()
 	vars := sequenceVarsOf(t, trace)
 	states := make([]sequenceState, len(trace.States))
@@ -253,7 +256,7 @@ func replaySequence(t *testing.T, trace modelreplay.Trace, count *sequenceCount,
 	if len(states) == 0 || states[0].taken.kind != "init" {
 		t.Fatalf("%s does not start at the model's init", trace.Name)
 	}
-	d := newWindowDriver(t, states[0])
+	d := newWindowDriver(t, origin, states[0])
 	at := 0
 	modelreplay.Replay(t, trace, func(modelreplay.State) error {
 		next := states[at]
@@ -458,12 +461,12 @@ func (r *queueRefresh) preserved(prev modelFacts) error {
 	return nil
 }
 
-// newWindowDriver starts the window in a new harness at start, the model's state before a trace's
-// first step: each pull request opened with its issue's rank, its checks settled and its approvals
-// given, a reconcile, and a pass, which posts the verdicts the model's start posts.
-func newWindowDriver(t *testing.T, start sequenceState) *windowDriver {
+// newWindowDriver starts the window in a new harness over origin at start, the model's state before
+// a trace's first step: each pull request opened with its issue's rank, its checks settled and its
+// approvals given, a reconcile, and a pass, which posts the verdicts the model's start posts.
+func newWindowDriver(t *testing.T, origin *mergewindowtest.Origin, start sequenceState) *windowDriver {
 	t.Helper()
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h := mergewindowtest.NewHarnessOn(t, storetest.Open(t), origin)
 	d := &windowDriver{t: t, h: h, base: h.Origin.SHA("main"), conflicts: start.recorded.conflicts, issues: map[string]string{},
 		numbers: map[string]int{}, heads: map[int]int{}, ranks: map[int]modelRank{}}
 	if err := startable(start); err != nil {

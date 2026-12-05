@@ -109,9 +109,14 @@ var modelScenarios = []modelScenario{
 	{"issueReadRefused", 2, []modelReach{{"#4 Not judged on #2's issue alone", func(p modelPost) bool {
 		return p.head == 4 && p.members[4].kind == "not-judged" && slices.Equal(p.members[4].unread, []string{"issue"})
 	}}}},
-	{"checksReadRefused", 2, []modelReach{{"#4 Not judged on #2's state alone", func(p modelPost) bool {
-		return p.head == 4 && p.members[4].kind == "not-judged" && slices.Equal(p.members[4].unread, []string{"state"})
-	}}}},
+	{"checksReadRefused", 2, []modelReach{
+		{"head 2 Not judged on #2's own checks alone (R8)", func(p modelPost) bool {
+			return p.head == 2 && p.members[2].kind == "not-judged" && slices.Equal(p.members[2].unread, []string{"checks"})
+		}},
+		{"#4 Not judged on #2's state alone", func(p modelPost) bool {
+			return p.head == 4 && p.members[4].kind == "not-judged" && slices.Equal(p.members[4].unread, []string{"state"})
+		}},
+	}},
 	{"conflictAnswerRefused", 2, []modelReach{{"#4 Not judged on its conflict with #2 alone", func(p modelPost) bool {
 		return p.head == 4 && p.members[4].kind == "not-judged" && slices.Equal(p.members[4].unread, []string{"conflict"})
 	}}}},
@@ -488,9 +493,11 @@ func compareModelHead(want modelPost, got mergewindow.HeadVerdict, count *modelR
 
 // codeUnreadCategories is the category of each unread fact the code names, each once, sorted. The
 // model names facts by category (README, "Record coverage and gaps"); the code names them in the text
-// its check run shows, which judge, Ready and BuildSnapshot write. A subject's own reviews or checks
-// that were not read (Ready) are categories of their own, which no model verdict names, so a code
-// verdict that names one disagrees with the model by its category rather than by an unreadable text.
+// its check run shows, which judge, Ready and BuildSnapshot write. A subject's own readiness fact that
+// was not read is the text Ready gives it (ready.go, approvalReadiness: "the state of #n at <head>",
+// "the reviews of #n", "the checks of #n at <head>"), which judge adds to the subject's own unread
+// facts (window.go, judge: unread.add(w.readiness[i].Unread)); each is the category of its first
+// words, as the model's own unread readiness fact is (modelUnreadCategories).
 func codeUnreadCategories(facts []string) ([]string, error) {
 	var categories []string
 	for _, fact := range facts {
@@ -522,13 +529,16 @@ func codeUnreadCategories(facts []string) ([]string, error) {
 // modelUnreadCategories is the category of each unread fact a model verdict names, each once, sorted.
 // The model's refused read of a rank and its refused read of an issue link are one fact in the code:
 // Dispatch holds no answer for the issue the head names, which BuildSnapshot names "the Dispatch
-// issue of #n" (modelSnapshot projects both so).
+// issue of #n" (modelSnapshot projects both so). A subject's own unread readiness fact, `reviews` or
+// `checks` (merge_window.qnt, readiness), joins its verdict's unread facts (judgeRun's ownUnread, R8),
+// as Ready's "the reviews of #n" and "the checks of #n at <head>" join the code's (window.go, judge),
+// so each is the category of that name in both.
 func modelUnreadCategories(facts []string) ([]string, error) {
 	var categories []string
 	for _, fact := range facts {
 		category := fact
 		switch fact {
-		case "stack", "state", "conflict", "issue":
+		case "stack", "state", "conflict", "issue", "reviews", "checks":
 		case "rank":
 			category = "issue"
 		default:
@@ -692,7 +702,7 @@ func modelAnswers(s mergewindow.Snapshot, f modelFacts) (mergewindow.Answers, er
 }
 
 // modelUnreadKinds is every category of unread fact the replay compares (codeUnreadCategories).
-var modelUnreadKinds = []string{"conflict", "issue", "stack", "state"}
+var modelUnreadKinds = []string{"checks", "conflict", "issue", "reviews", "stack", "state"}
 
 // modelReplayCount counts what the replay compared, so a run that compared nothing of a kind fails.
 // states, heads and members count comparisons: a state repeats the posts of the last evaluation until
