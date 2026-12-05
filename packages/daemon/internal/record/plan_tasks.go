@@ -256,8 +256,9 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8
-		where issue = $1 and generation = $2 and task = $3 and state = 'running' and step_wait in ('join', 'agent')`,
-		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack)
+		where issue = $1 and generation = $2 and task = $3 and state = $9 and step_wait in ($10, $11)`,
+		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
+		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
