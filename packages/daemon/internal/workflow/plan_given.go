@@ -96,8 +96,14 @@ func (e *Engine) acceptWherePastSteps(ctx context.Context, tx pgx.Tx, issue reco
 	return e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, acceptedAt))
 }
 
+// sameHold says whether a and b, each nil for none, are one hold by what the derivation of an
+// issue's standing sets (derivedStanding, record.TaskStanding): the phase it is from and its
+// reason. The moment it began (record.Hold.Since) is the store's, which the derivation names none of.
 func sameHold(a, b *record.Hold) bool {
-	return a == b || a != nil && b != nil && *a == *b
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.From == b.From && a.Reason == b.Reason
 }
 
 // leaveWhereDone runs when a plan version leaves only finished tasks. It takes the issue into

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -11,26 +12,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A merger that runs no step cannot move either task back. The control restores the
-// one-merge fallback, which errors instead of leaving both tasks at their own places.
+// A move back that reaches no task is refused BACKWARD_REFUSED, as one of a plan of one task by a
+// role that runs none of its acts is (backwardRefusal), and moves neither task: a merger that runs
+// no act of either task while both merge, and the architect while no task stands at accepting.
+// The fault it catches is a move that reaches no task answered as taken, which its caller cannot
+// tell from a move that happened (its control: the zero scope answered with no refusal).
 func TestABackwardMoveWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Retro)
-	seedMergingPair(t, pool, root, atRetro, atRetro, false)
-	before := tasksOf(t, pool, engine, root.Key)
-	mustTake(t, "the move without a task", applyFacts(t, pool, engine)("move-without-task", intake.BackwardMove{
-		Issue: root.Key, Requester: claim.RoleMerger, To: phase.Implementing, Reason: "Return to implementation.",
-	}))
-	if got := tasksOf(t, pool, engine, root.Key); !reflect.DeepEqual(got, before) {
-		t.Fatalf("tasks after the move = %+v, want them unchanged from %+v", got, before)
+	for _, tc := range []struct {
+		requester claim.Role
+		words     string
+	}{
+		{claim.RoleMerger, "the merger runs no act of any task of LEGION-208 while several of its tasks merge"},
+		{claim.RoleArchitect, "no task of LEGION-208 stands at accepting while several of its tasks merge"},
+	} {
+		t.Run(string(tc.requester), func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Retro)
+			seedMergingPair(t, pool, root, atRetro, atRetro, false)
+			before := tasksOf(t, pool, engine, root.Key)
+			move := intake.BackwardMove{Issue: root.Key, Requester: tc.requester, To: phase.Implementing, Reason: "Return to implementation."}
+			if tc.requester == claim.RoleArchitect {
+				move = rootsMoveBack(t, pool, engine, root.Key, move.To, move.Reason)
+			}
+			result := applyFacts(t, pool, engine)("move-without-task", move)
+			if refusalCode(result) != "BACKWARD_REFUSED" || !strings.Contains(result.Refusal.Message, tc.words) {
+				t.Fatalf("the %s's move without a task = %+v, want BACKWARD_REFUSED saying %q", tc.requester, result.Refusal, tc.words)
+			}
+			if got := tasksOf(t, pool, engine, root.Key); !reflect.DeepEqual(got, before) {
+				t.Fatalf("tasks after the move = %+v, want them unchanged from %+v", got, before)
+			}
+		})
 	}
 }
 
-// A sign-off with no task makes no promise that admission returns a parent with no task at its wait.
+// The sign-off of a parent in awaiting_children is refused WAITING_ON_CHILDREN from the issue
+// alone where no task stands at the wait, as it is where one does (waitingRefusal): the parent
+// stands in no phase a sign-off acts on, and the refusal names its open child. Nothing is written.
+// The fault it catches is a sign-off that reaches no task answered as taken (its control: the
+// zero scope answered with no refusal).
 func TestASignOffOfAWaitingParentNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -46,9 +71,12 @@ func TestASignOffOfAWaitingParentNamesNoTaskWhileSeveralTasksMerge(t *testing.T)
 		entry, err = engine.store.OpenStep(ctx, tx, issue.Key)
 		return err
 	})
-	mustTake(t, "the sign-off without a task", applyFacts(t, pool, engine)("sign-off-without-task", intake.SignOff{
+	result := applyFacts(t, pool, engine)("sign-off-without-task", intake.SignOff{
 		Issue: root.Key, By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: entry,
-	}))
+	})
+	if refusalCode(result) != waitingOnChildren || !strings.Contains(result.Refusal.Message, cwChild) {
+		t.Fatalf("the sign-off without a task = %+v, want %s naming the open child %s", result.Refusal, waitingOnChildren, cwChild)
+	}
 	if got := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(got, before) {
 		t.Fatalf("parent after the sign-off = %+v, want it unchanged from %+v", got, before)
 	}
@@ -56,6 +84,64 @@ func TestASignOffOfAWaitingParentNamesNoTaskWhileSeveralTasksMerge(t *testing.T)
 		t.Fatalf("tasks after the sign-off = %+v, want them unchanged from %+v", got, tasks)
 	}
 	assertOutboxKinds(t, pool, nil)
+}
+
+// A failed claim of a role that runs no act of either task while both merge, on an issue no task
+// of which stands where it stands, is told: the architect gets the worker-died that says the role
+// works no task's act and nothing is held, as it gets for a role that does not work the issue's
+// phase, and nothing is held. An operator's restart of that role is refused PHASE_NOT_RESTARTED,
+// as for a role that does not work the issue's phase. The fault it catches is a fact that reaches
+// no task dropped with a log line and answered as taken (its control: the zero scope's early
+// return, under which the architect is told nothing and the restart is taken).
+func TestAFailedClaimThatReachesNoTaskIsToldWhileSeveralTasksMerge(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Accepting)
+	seedMergingPair(t, pool, root, atRetro, atRetro, false)
+	before := tasksOf(t, pool, engine, root.Key)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "the tester's failed claim", apply("tester-failed", intake.ClaimFailed{
+		Issue: root.Key, Role: claim.RoleTester, Reason: "the process died", Cause: supervise.CauseDied,
+	}))
+	died := noticesOfKind(t, pool, root.Key, "worker-died")
+	if len(died) != 1 || died[0].Role != claim.RoleTester || !strings.Contains(died[0].Reason, "nothing is held") {
+		t.Fatalf("worker-died notices of %s = %+v, want one of the tester saying nothing is held", root.Key, died)
+	}
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Accepting || got.Hold != nil {
+		t.Fatalf("%s after the failed claim stands in %s (hold %+v), want accepting with no hold", root.Key, got.Phase, got.Hold)
+	}
+	if got := tasksOf(t, pool, engine, root.Key); !reflect.DeepEqual(got, before) {
+		t.Fatalf("tasks after the failed claim = %+v, want them unchanged from %+v", got, before)
+	}
+	result := apply("tester-restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleTester})
+	if refusalCode(result) != "PHASE_NOT_RESTARTED" || !strings.Contains(result.Refusal.Message, "while several of its tasks merge") {
+		t.Fatalf("the operator's restart of the tester = %+v, want PHASE_NOT_RESTARTED naming no task while several merge", result.Refusal)
+	}
+}
+
+// A person's todo on a held root no task of which stands held, while several of its tasks merge,
+// releases nothing, and says so: the hold stands, and the board is put back at the status the
+// record keeps with the reason posted beside it, as for a root held before its retro. The fault it
+// catches is a todo that leaves the hold with nobody told (its control: the zero scope's early
+// return, under which no status write is queued).
+func TestATodoOnAHeldRootThatReachesNoTaskSaysWhyItStaysHeld(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Retro)
+	holdFrom(t, pool, root.Key, phase.Implementing)
+	seedMergingPair(t, pool, root, atRetro, atRetro, false)
+	mustTake(t, "the person's todo", applyFacts(t, pool, engine)("root-todo", intake.DispatchIssue{
+		Key: root.Key, ResolvedRepo: root.GitHubRepo, Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank,
+	}))
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Implementing {
+		t.Fatalf("%s after the todo stands in %s (hold %+v), want held from implementing still", root.Key, got.Phase, got.Hold)
+	}
+	writes := statusWrites(t, pool, root.Key)
+	if len(writes) != 1 || writes[0].Status != root.Status || writes[0].ObservedStatus != "todo" || !strings.Contains(writes[0].Reason, "stays held") {
+		t.Fatalf("status writes of %s = %+v, want one that puts back %s over the todo and says why it stays held", root.Key, writes, root.Status)
+	}
 }
 
 // A promotion has no phase work to give a role that works neither task. The control
@@ -67,8 +153,8 @@ func TestAPromotionOfARoleWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testi
 	root := stepRoot(t, pool, phase.Implementing)
 	seedMergingPair(t, pool, root, stepPlace(1), stepPlace(1), false)
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleReviewer)
-		if err == nil && s.Task() != "" {
+		s, ok, err := engine.PromotedScope(ctx, tx, issue, claim.RoleReviewer)
+		if err == nil && ok {
 			t.Errorf("a promotion of the reviewer names task %q, want no task", s.Task())
 		}
 		return err

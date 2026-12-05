@@ -756,7 +756,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 // of stored merges, which of them the issue's merge snapshot names (StoredPlan.MergedTask).
 //   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
 //     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
-//     alone beside its running task, which RunningOf reads as that step held; and in
+//     alone beside its running task, whose hold holds that task's step (Issue.HoldsStep); and in
 //     awaiting_children where the issue waits there holding the start of that phase of that task
 //     (heldStartOf), its task at the place of that start (workflow's awaitChildren). Where the
 //     tasks hold starts of their own, a running task that holds none stands at its own place while
@@ -1369,6 +1369,15 @@ func (i Issue) StepIsOf(role claim.Role) bool {
 // architect's steps (the owner's acceptance) are its own turn rather than a worker's.
 func (i Issue) TakesWork(step RunningStep) bool {
 	return i.Hold == nil && !step.Held && step.Role != claim.RoleArchitect
+}
+
+// HoldsStep says whether step, a running step of the issue, is held: by its own task's hold
+// (RunningStep.Held), or by the issue's, which holds each step at the phase it is from (Hold.From):
+// the one step of a run with no plan rows, and the step of a running task under a hold the release
+// before wrote on the issue alone (StandingOfTask). A step at another phase is held by its own task
+// alone, as a retro or a merge of one task that runs beside another task's hold (PhaseHolds).
+func (i Issue) HoldsStep(step RunningStep) bool {
+	return step.Held || i.Hold != nil && i.Hold.From == step.Phase
 }
 
 // FirstOpenStep is the first of the issue's steps that take work (TakesWork), in task id order,
@@ -2521,10 +2530,11 @@ func LetsImplementationMove(pr *PullRequest) bool {
 // IssueMerged reports whether pr records the issue's own merge: merged, and not into another
 // issue's branch (MergedIntoIssueBase), which is no merge of the issue. It is nil-safe: no pull
 // request recorded is no merge. Every reader of a recorded PullRequest that asks whether the
-// issue's work merged asks it. Three readers hold no PullRequest and spell the same rule over
+// issue's work merged asks it. Four readers hold no PullRequest and spell the same rule over
 // their own fields: the merge evidence over a MergeEvidencePullRequest's State and
 // MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base
-// columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).
+// columns it scans of a row (Postgres.PutPullRequest, clearPullRequests) and over those it joins
+// to read the task of the issue's merge (Postgres.Plan, StoredPlan.MergedTask).
 func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
@@ -2681,6 +2691,16 @@ func (c ProductionCheck) OfMerge(merge Merge) bool {
 		return sameCommit(c.MergeSHA, merge.SHA)
 	}
 	return c.MergeSHA == merge.SHA && c.Number == merge.Number
+}
+
+// CountsFor says whether the check is the check of merge on run generation that the close's
+// production term counts (productionTerm): of that generation, never 0, which binds none, and of
+// that merge (OfMerge). The workflow's opening of the check of an issue in verifying, whose close
+// waits on that term, passes over only such a check (workflow's checkStands), so the opening and
+// the term agree: a check the term does not count costs at most one more check, and never a close
+// that waits for an opening nothing makes.
+func (c ProductionCheck) CountsFor(generation uint64, merge Merge) bool {
+	return c.Generation != 0 && c.Generation == generation && c.OfMerge(merge)
 }
 
 // ID is the check instance's identity as an event id spells it: OpenedAt as microseconds since
@@ -5236,11 +5256,13 @@ func (i Issue) HoldsStart(start SuperviseRequest) bool {
 }
 
 // PhaseHolds says whether a task queued for phase queuedFor on run generation is still the work
-// of issue, the record of the issue its claim works. The issue stands in that phase, or it has an
-// unheld retro or merge in that phase beside another task. A delivery for a generation above 0
-// also has to match the issue's run. An issue not in the record (nil) holds every task, since
-// only a claim the workflow never made has none. The daemon answers supervise's Deps.PhaseHolds
-// with this rule (daemon's workflowRuntime.phaseHolds), and tests use it too.
+// of issue, the record of the issue its claim works. The issue stands in that phase, or a retro or
+// a merge of it runs in that phase that no hold holds (HoldsStep): one beside another task, whose
+// standing the issue's phase or hold is, since the step of the task the issue stands for runs at
+// the issue's phase or is held by its hold. A delivery for a generation above 0 also has to match
+// the issue's run. An issue not in the record (nil) holds every task, since only a claim the
+// workflow never made has none. The daemon answers supervise's Deps.PhaseHolds with this rule
+// (daemon's workflowRuntime.phaseHolds), and tests use it too.
 func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64) bool {
 	if issue == nil {
 		return true
@@ -5249,7 +5271,7 @@ func PhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64) bool {
 		return false
 	}
 	return issue.Phase == queuedFor || (AcceptedPhase(queuedFor) && slices.ContainsFunc(issue.Running, func(step RunningStep) bool {
-		return !step.Held && step.Phase == queuedFor
+		return step.Phase == queuedFor && !issue.HoldsStep(step)
 	}))
 }
 

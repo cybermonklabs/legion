@@ -719,7 +719,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // after the first read again from the record the release before it wrote, the observation with it
 // (scopeAgain), since every path above writes the issue (putScope). Where no task of its plan stands
 // held, the hold is the root's own, read on the task that stands where it stands (standingScopeOn),
-// on the one read of the plan its tasks' scopes were read on (scopesOn).
+// on the one read of the plan its tasks' scopes were read on (scopesOn). Where no task stands there
+// either while several tasks merge, the todo releases nothing: the hold stands, and the status the
+// record keeps is queued over the todo with why posted beside it, as for a root held before its
+// retro, so the person who set the todo is told rather than left with a hold that did not end.
 // The status queued for the tasks retried is that of the phase the root then stands in: the one the
 // retry answers where it retried one task, and the record's (phaseNow) where it retried several.
 func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
@@ -738,15 +741,15 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 	}
 	if len(holds) == 0 {
-		s := noPlanScope(released)
-		if stored != nil {
-			if s, err = standingScopeOn(released, stored); err != nil {
-				return err
-			}
+		s, ok, err := standingScopeOn(released, stored)
+		if err != nil {
+			return err
 		}
-		if s.Task() == "" {
+		if !ok {
 			e.logNoTask(ctx, released, "no task to release from hold")
-			return nil
+			why := fmt.Sprintf("This todo released nothing: %s stays held from %s, since no task of it stands held while several of its tasks merge.",
+				issue.Key, issue.Hold.From)
+			return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, why))
 		}
 		holds = []TaskScope{s}
 	}
@@ -1611,10 +1614,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
 // while another role works the issue's phase, or while the issue waits on a person: the architect
 // is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
-// and nothing is held, since the phase is not that role's. A later start of the role relaunches its
-// session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
-// tree holds its members where they stood, so neither tells anyone.
+// and nothing is held, since the phase is not that role's (diedHoldingNothing). So is a role whose
+// failure reaches no task while several of the issue's tasks merge, its reason saying it runs no act
+// of any task. A later start of the role relaunches its session (the outbox executor's retry of a
+// failed claim). An issue that left the workflow suspended its claims (a parked child) or closed
+// them (a child closed as done), and a lingering tree holds its members where they stood, so
+// neither tells anyone.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
@@ -1737,33 +1742,30 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// the copy of the issue read for that step's task, which stands in that task's own phase and
 	// hold. A role that runs no step of the plan and stands at no held or stopped one is read on the
 	// task that stands where the issue stands (scopeOfRole's standingScopeOn), whose phase the role
-	// works or not.
-	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role)
+	// works or not. A failure that reaches no task, while several tasks merge, is of a role that
+	// works no act of any task: it holds nothing, and the architect is told so.
+	s, ok, err := e.scopeOfRole(ctx, tx, *issue, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if s.Task() == "" {
-		e.logNoTask(ctx, *issue, "the failed claim reaches no task")
-		return intake.Result{}, nil
+	failure := noticeFailure(fact)
+	if !ok {
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.diedHoldingNothing(ctx, tx, *issue, stored, fact, failure,
+			fmt.Sprintf("the %s runs no act of any task of %s while several of its tasks merge", fact.Role, issue.Key))
 	}
 	view := s.issue
 	working := view.WorkingPhase()
-	failure := noticeFailure(fact)
 	works, err := record.WorksAt(ctx, e.store, tx, view, working, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if !works {
-		// A merge owed to the role whose claim failed is asked again at the ready of that role's
-		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
-		// after the role's own clauses, so the "it" of noStartOfItsOwn still names the role.
-		owed, err := e.owedAskClause(ctx, tx, s, fact.Role)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		reason := joinReason(fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working), noStartOfItsOwn(fact))
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
-			Reason: reason + owed})
+		return intake.Result{}, e.diedHoldingNothing(ctx, tx, view, s.plan, fact, failure,
+			fmt.Sprintf("the %s does not work %s's phase %s", fact.Role, issue.Key, working))
 	}
 	if view.Phase == phase.Held {
 		return intake.Result{}, nil
@@ -1815,6 +1817,24 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+// diedHoldingNothing tells the architect of the failure of fact's role where it holds nothing
+// (claimFailed), what saying why: a role that does not work the phase of the step its failure is
+// read on, and one whose failure reaches no task while several tasks merge. view is the copy of
+// the issue the failure is read on, or the issue itself where it reaches no task, and stored the
+// plan of its run (nil for none). A merge owed to the role is asked again at the ready of its next
+// launch (askAgainAtLaunch), and the notice says so (owedAskClause), after the role's own clauses,
+// so the "it" of noStartOfItsOwn still names the role.
+func (e *Engine) diedHoldingNothing(ctx context.Context, tx pgx.Tx, view record.Issue, stored *record.StoredPlan, fact intake.ClaimFailed,
+	failure *record.NoticeFailure, what string) error {
+	owed, err := e.owedAskClause(ctx, tx, view, stored, fact.Role)
+	if err != nil {
+		return err
+	}
+	reason := joinReason(what+"; nothing is held", noStartOfItsOwn(fact))
+	return e.notice(ctx, tx, view.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
+		Reason: reason + owed})
 }
 
 // noStartOfItsOwn is the clause a worker-died notice of a claim that failed on OpenAI's
@@ -2866,19 +2886,20 @@ func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact int
 // restart releases and starts that task alone; a role that runs no step of the plan and stands at
 // no held or stopped one is read on the task that stands where the issue stands, whose phase the
 // role works or not. scopeOfRole reads all three on one read of the plan, the last through
-// standingScopeOn.
+// standingScopeOn. A role whose restart reaches no task, while several tasks merge, runs no act of
+// any task, and is refused PHASE_NOT_RESTARTED as a role that does not work the issue's phase is.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role)
+	s, ok, err := e.scopeOfRole(ctx, tx, *issue, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if s.Task() == "" {
-		e.logNoTask(ctx, *issue, "no task to restart")
-		return intake.Result{}, nil
+	if !ok {
+		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s runs no act of any task of %s while several of its tasks merge, so nothing restarted it",
+			fact.Role, issue.Key)), nil
 	}
 	view := s.issue
 	working := view.WorkingPhase()
@@ -3106,7 +3127,10 @@ func (e *Engine) phaseNow(ctx context.Context, tx pgx.Tx, issue record.Issue) (p
 // request has merged, in whichever phase the issue stands: a merged change never moves back.
 // GitHub reopens no merged pull request and its change is already on the base branch, so an
 // earlier phase has no pull request left to carry new work; that work goes to an issue whose pull
-// request is still open, which the architect decides.
+// request is still open, which the architect decides. A move that reaches no task while several
+// tasks merge is refused too (noTaskMovesBack), as a move of a plan of one task by a role that runs
+// none of its acts is, and a parent waiting on its children is refused with the wait's own code
+// from the issue alone.
 func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMove) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -3116,13 +3140,15 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// of this handler reads the copy of the issue read for that task, which stands in its own phase,
 	// and its walk, read once, for the refusal of a parent waiting on its children
 	// (waitingRefusal) and for the table below.
-	s, refusal, err := e.backwardScope(ctx, tx, *issue, fact)
+	s, ok, refusal, err := e.backwardScope(ctx, tx, *issue, fact)
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	if s.Task() == "" {
-		e.logNoTask(ctx, *issue, "the backward move reaches no task")
-		return intake.Result{}, nil
+	if !ok {
+		if issue.Phase == phase.AwaitingChildren {
+			return e.waitingRefusal(ctx, tx, *issue, todaysWalk(), actBackwardMove, fact.Requester)
+		}
+		return refused("BACKWARD_REFUSED", noTaskMovesBack(*issue, fact)), nil
 	}
 	view, w := s.issue, s.walk
 	issue = &view
@@ -3195,6 +3221,18 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return intake.Result{Refusal: staleBackwardMove(issue.Key, fact.Requester, issue.Phase, row.Entry, fact.PhaseEntry)}, nil
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerBackward, target, row, pr, fact.Reason)
+}
+
+// noTaskMovesBack is why a move back that reaches no task (backwardScope) changed nothing: the
+// requester runs no act of any task of the issue while several of its tasks merge, and for the
+// architect, whose move is of the task at accepting, no task stands there.
+func noTaskMovesBack(issue record.Issue, fact intake.BackwardMove) string {
+	if fact.Requester == claim.RoleArchitect {
+		return fmt.Sprintf("no task of %s stands at accepting while several of its tasks merge, so the architect's move to %s changed nothing",
+			issue.Key, fact.To)
+	}
+	return fmt.Sprintf("the %s runs no act of any task of %s while several of its tasks merge, so its move to %s changed nothing",
+		fact.Requester, issue.Key, fact.To)
 }
 
 // staleBackwardMove is the 409 BACKWARD_REFUSED refusal of requester's move of issue back from p,
@@ -3516,7 +3554,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 		return intake.Result{}, err
 	}
 	s, refusal, err := e.signOffRefusal(ctx, tx, *issue, fact.Task)
-	if err != nil || refusal != nil || s.Task() == "" {
+	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
 	view, w := s.issue, s.walk
@@ -3578,7 +3616,7 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 		return refusal, false, err
 	}
 	s, refusal, err := e.signOffRefusal(ctx, tx, *issue, fact.Task)
-	if err != nil || refusal != nil || s.Task() == "" {
+	if err != nil || refusal != nil {
 		return refusal, false, err
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
@@ -3608,19 +3646,21 @@ func transitionSnapshot(issue record.Issue, pr *record.PullRequest) Snapshot {
 // signOffRefusal judges the sign-off on issue as the caller read it. When it refuses nothing,
 // it returns the scope of the named task or the one task at accepting (actScope). It refuses
 // TASK_REQUIRED when several tasks at accepting match an unnamed request, and TASK_NOT_AT_PHASE
-// for a named task elsewhere or any named task of a run with no plan rows. For an issue waiting
-// on children it reads the standing task's walk (standingScope). If that scope names no task,
-// it returns no scope and no refusal.
+// for a named task elsewhere or any named task of a run with no plan rows. An issue waiting on
+// children is refused with the wait's code (waitingRefusal), which names where the return takes
+// it on the walk of the task that stands at the wait (standingScope), or on today's line where
+// none does while several tasks merge: the wait is the issue's own.
 func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
 	if issue.Phase == phase.AwaitingChildren {
-		waiting, err := e.standingScope(ctx, tx, issue)
+		waiting, ok, err := e.standingScope(ctx, tx, issue)
 		if err != nil {
 			return TaskScope{}, nil, err
 		}
-		if waiting.Task() == "" {
-			return TaskScope{}, nil, nil
+		w := waiting.walk
+		if !ok {
+			w = todaysWalk()
 		}
-		result, err := e.waitingRefusal(ctx, tx, issue, waiting.walk, actSignOff, claim.RoleArchitect)
+		result, err := e.waitingRefusal(ctx, tx, issue, w, actSignOff, claim.RoleArchitect)
 		return TaskScope{}, result.Refusal, err
 	}
 	s, ok, refusal, err := e.actScope(ctx, tx, issue, task, phase.Accepting)
@@ -4467,11 +4507,15 @@ func phaseRowNow(ctx context.Context, store record.Store, tx pgx.Tx, issue recor
 // phaseRow is role's phases row of issue where its task stands (roleRowIn, record.RoleRowAt),
 // stamped with the issue and the role, also where the record holds none: every caller that writes
 // the row back writes the row the role's next entry raises, and a caller that only reads it reads
-// the zero value of each field. issue is the record as the caller read it in tx.
+// the zero value of each field. issue is the record as the caller read it in tx. An issue no task
+// of which stands where it stands, while several tasks merge, has no such row, which is an error.
 func (e *Engine) phaseRow(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
-	s, err := e.standingScope(ctx, tx, issue)
+	s, ok, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return record.PhaseRow{}, err
+	}
+	if !ok {
+		return record.PhaseRow{}, fmt.Errorf("read the %s's row of %s: no task stands at %s while several of its tasks merge", role, issue.Key, issue.Phase)
 	}
 	return e.phaseRowOn(ctx, tx, s.issue, s.walk, role)
 }

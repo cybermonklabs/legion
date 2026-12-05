@@ -30,7 +30,7 @@ func firstScope(ctx context.Context, tx pgx.Tx, e *Engine, issue record.Issue) (
 // startPromotedOn starts role's worker of issue as a re-admitted tree's promotion does, on the
 // scope of role's step's task (PromotedScope, StartPromotedWorker), with no carried slot.
 func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) error {
-	s, err := e.PromotedScope(ctx, tx, issue, role)
+	s, _, err := e.PromotedScope(ctx, tx, issue, role)
 	if err != nil {
 		return err
 	}
@@ -41,7 +41,7 @@ func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Is
 // sendOwedOn sends role of issue the work of row's entry as admission's sweep does, on the scope
 // of role's step's task (PromotedScope, SendOwedEntry).
 func (e *Engine) sendOwedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, row record.PhaseRow) error {
-	s, err := e.PromotedScope(ctx, tx, issue, role)
+	s, _, err := e.PromotedScope(ctx, tx, issue, role)
 	if err != nil {
 		return err
 	}
@@ -53,7 +53,7 @@ func (e *Engine) sendOwedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.RoleRun, row record.PhaseRow,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
-	s, err := e.PromotedScope(ctx, tx, issue, fact.Role)
+	s, _, err := e.PromotedScope(ctx, tx, issue, fact.Role)
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Is
 // ownerOn is the suspended owner role of issue, its own root, whose claim's run is run, on the
 // scope of role's step's task (PromotedScope), as the boot reads it (suspendedPhaseOwners).
 func (e *Engine) ownerOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, run record.RoleRun) (suspendedOwner, error) {
-	s, err := e.PromotedScope(ctx, tx, issue, role)
+	s, _, err := e.PromotedScope(ctx, tx, issue, role)
 	return suspendedOwner{scope: s, root: issue, role: role, run: run}, err
 }
 

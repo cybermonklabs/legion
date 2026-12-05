@@ -359,11 +359,11 @@ func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	if !recordsSteps(issue) {
 		return nil
 	}
-	s, err := e.mergingScope(ctx, tx, issue)
+	s, ok, err := e.mergingScope(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if s.Task() == "" {
+	if !ok {
 		e.logNoTask(ctx, issue, "no task to write the carried plan from")
 		return nil
 	}

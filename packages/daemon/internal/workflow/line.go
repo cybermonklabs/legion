@@ -101,8 +101,11 @@ func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 	if err != nil || stored == nil {
 		return todaysWalk().Line, err
 	}
-	s, err := standingScopeOn(issue, stored)
-	return s.walk.Line, err
+	s, ok, err := standingScopeOn(issue, stored)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return s.walk.Line, nil
 }
 
 // readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over

@@ -336,6 +336,44 @@ func TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass(t *testing.T) {
 	}
 }
 
+// The fresh read of a merged issue opens the check its close waits for beside a check of the same
+// pull request that the close's production term does not count (record's productionTerm): one of
+// generation 0, which an older release opened, and one of the issue's generation that names no
+// merge commit. Neither holds the close, so the opening (openCheckAtRead, openCheck) passes over
+// only a check the term counts: of the issue's generation, not 0, at its merge
+// (record.ProductionCheck.OfMerge). The close then reads the new check open. The fault it catches
+// is the opening's own reading of the check of a merge, which counts both, so the close waits at an
+// opening nothing makes (its control).
+func TestACheckTheCloseDoesNotCountLeavesTheOpeningOfTheCheckItWaitsFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		merge      string
+	}{
+		{name: "a check of generation 0", generation: 0, merge: waitRootMerge},
+		{name: "a check that names no merge commit", generation: waitGeneration, merge: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			rig.seedRoot(phase.Merging, "retro")
+			rig.mergeRoot()
+			rig.seedCheck(waitRoot, tc.generation, tc.merge, record.CheckRecorded)
+			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+			check := productionCheck(t, rig.pool, waitRoot)
+			if check == nil {
+				t.Fatalf("%s has no production check, want one opened at generation %d on %s", waitRoot, waitGeneration, waitRootMerge)
+			}
+			if check.Generation != waitGeneration || check.MergeSHA != waitRootMerge || !check.Open() {
+				t.Fatalf("the newest production check of %s is of generation %d on %q (open %t), want one opened at generation %d on %s",
+					waitRoot, check.Generation, check.MergeSHA, check.Open(), waitGeneration, waitRootMerge)
+			}
+			rig.stands(waitRoot, phase.Verifying, "testing")
+		})
+	}
+}
+
 // A merge that comes while the issue stands in retro tells the architect and moves nothing. The
 // retro's completion then moves the issue into merging on a merged pull request, where it enters
 // verifying as a merge in merging does, and starts no merger.

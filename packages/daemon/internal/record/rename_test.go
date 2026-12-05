@@ -301,6 +301,52 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 	}
 }
 
+// Of a plan two tasks of which merge, the task whose pull request the issue's merge snapshot names
+// is read with the plan (StoredPlan.MergedTask) by the issue and the number alone, as the
+// snapshot's own writer matches its row (PutMergeSnapshot): under a configured rename the snapshot
+// names the repository's new spelling while b's merged row still holds the old one, and b is read
+// all the same. The fault it catches is the row matched on the snapshot's repository too, which
+// reads no task under the rename, so neither done task that merges stands in verifying
+// (mergedLast).
+func TestAPlansMergedTaskIsReadUnderARename(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	const from, to = "sjawhar/legion", "cybermonklabs/legion"
+	generation := issueFixture(planIssue).Generation
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(planIssue)
+		issue.Tree, issue.Parent, issue.Repo, issue.GitHubRepo = planIssue, nil, from, from
+		must(t, records.PutIssue(ctx, tx, issue))
+		putPlan(t, tx, PlanVersion{Issue: planIssue, Generation: generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
+			{Issue: planIssue, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", Merges: true, State: TaskRunning},
+			{Issue: planIssue, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Merges: true, State: TaskRunning},
+		}, nil)
+		branches := map[string]string{}
+		for _, task := range []string{"a", "b"} {
+			branch, err := records.AssignTaskBranch(ctx, tx, planIssue, generation, task)
+			if err != nil {
+				t.Fatalf("give task %s its branch: %v", task, err)
+			}
+			branches[task] = branch
+		}
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: planIssue, Repo: from, Number: 8, Branch: branches["b"],
+			HeadSHA: "head-b", MergeSHA: "merge-b", State: PullRequestMerged}))
+		_, err := tx.Exec(ctx, `update issues set merge_number = 8, merge_sha = 'merge-b', merge_repo = $2 where key = $1`, planIssue, to)
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		stored := readPlan(t, tx, planIssue, generation)
+		if stored == nil {
+			t.Fatalf("%s has no plan at generation %d", planIssue, generation)
+		}
+		if stored.MergedTask != "b" {
+			t.Fatalf("the plan of %s under the rename reads the merged task %q, want b, whose #8 the snapshot names on %s", planIssue, stored.MergedTask, to)
+		}
+	})
+}
+
 // The rename's deletion of a row the new name would hold twice keeps what the row shows of the
 // merge (clearPullRequests). LEGION-1's merged row collides with LEGION-2's row on the new name and
 // the same branch: the rename saves its merge as LEGION-1's snapshot, under the new name, and

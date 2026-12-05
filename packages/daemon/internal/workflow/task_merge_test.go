@@ -373,7 +373,7 @@ func TestOfTwoDoneTasksThatMergeTheLastToMergeStandsInVerifying(t *testing.T) {
 		t.Fatalf("%s after b's merge stands in %s with the merge snapshot %+v, want verifying on #45 at merge-b", issue.Key, verifying.Phase, verifying.Merge)
 	}
 	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		s, err := engine.standingScope(ctx, tx, verifying)
+		s, _, err := engine.standingScope(ctx, tx, verifying)
 		if err != nil {
 			return err
 		}
@@ -980,6 +980,101 @@ func TestPhaseFinishedReadsTheMergingTasksPullRequest(t *testing.T) {
 				t.Errorf("PhaseFinished for task %s = %t, want %t", want.task, finished, want.finished)
 			}
 			return err
+		})
+	}
+}
+
+// The pull request of a one-task child that merges after a person took the child out of the
+// workflow is the child's merge (rememberMerge), whether the person closed it, which ends its
+// task done, or parked it in backlog, which ends its task left: the task merges as the merge
+// slots stood (record.StoredPlan.TasksThatMerge, which holds a left task as it stood before its
+// leave), so the snapshot names #43 at its merge commit either way, and the child's production
+// check, once it is done, reads that merge and no earlier run's. The fault it catches is the merge
+// read on the live merge slots (record.StoredPlan.Merging), which leave a left task out (its
+// control: scopeAtRecordedMerge only for a task that waits at its merge, under which the backlog
+// row records no snapshot).
+func TestAMergeAfterAPersonTookAOneTaskChildOutIsItsMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status, kind string
+		state        record.TaskState
+	}{
+		{status: record.DoneStatus, kind: "issue.closed", state: record.TaskDone},
+		{status: "backlog", kind: "issue.updated", state: record.TaskLeft},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			stepRoot(t, pool, phase.Implementing)
+			child := stepChild(t, pool, heldParentChild, phase.Implementing, nil)
+			seedChildPR(t, pool, record.PullRequestOpen)
+			seedTasks(t, pool, child.Key, child.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				store := record.NewStore()
+				branch, err := store.AssignTaskBranch(t.Context(), tx, child.Key, child.Generation, "a")
+				if err != nil {
+					return err
+				}
+				if branch != claim.IssueBranch(child.Key) {
+					return fmt.Errorf("task a took the branch %s, want the child's own, where its pull request #43 is", branch)
+				}
+				return store.MoveTask(t.Context(), tx, child.Key, child.Generation, "a", stepPlace(1), record.TaskRunning)
+			})
+			apply := applyFacts(t, pool, engine)
+			mustTake(t, "the person's "+tc.status, apply("child-"+tc.status, intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.GitHubRepo, Seq: 2,
+				Type: tc.kind, Status: tc.status, Title: child.Title, Parent: "LEGION-208", Rank: child.Rank}))
+			assertTask(t, tasksOf(t, pool, engine, child.Key), "a", tc.state, stepPlace(1))
+
+			mustTake(t, "merge #43", apply("merged-43", intake.PullRequestMerged{Repo: child.GitHubRepo, Number: 43, MergeSHA: "merge-43", HeadSHA: "head-43"}))
+			if got := issueOf(t, pool, engine, child.Key).Merge; got.Number != 43 || got.SHA != "merge-43" {
+				t.Errorf("%s's merge snapshot after #43 merged = %+v, want #43 at merge-43: its one task merges", child.Key, got)
+			}
+		})
+	}
+}
+
+// A one-task plan's merge that a hold the release before wrote on the issue alone holds, while the
+// task's row still runs at the merge (heldBefore), is no merge the workflow works (MergingAt): a
+// queue removal or a read of its merge state is dropped while the issue waits for its owner's
+// retry, as for a run with no plan rows held from merging. The control is the same merge with the
+// issue not held, which the workflow works. The fault it catches is the task's own state alone read
+// for its merge, which reads it running there.
+func TestAMergeHeldWithItsIssueIsNoMergeTheWorkflowWorks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		held bool
+		want string
+	}{
+		{name: "held from merging on the issue alone", held: true, want: "task a is held at its merge with LEGION-208"},
+		{name: "control: not held"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Merging)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				store := record.NewStore()
+				if _, err := store.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "a"); err != nil {
+					return err
+				}
+				return store.MoveTask(t.Context(), tx, root.Key, root.Generation, "a", atMerge, record.TaskRunning)
+			})
+			if tc.held {
+				holdFrom(t, pool, root.Key, phase.Merging)
+			}
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				_, _, why, err := MergingAt(ctx, engine.store, tx, root.Key, 42, "head")
+				if err == nil && why != tc.want {
+					t.Errorf("the merge of a's pull request #42 is left because %q, want %q", why, tc.want)
+				}
+				return err
+			})
 		})
 	}
 }

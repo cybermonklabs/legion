@@ -511,7 +511,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if !onPlan {
 		return true, nil
 	}
-	if run.place.Kind == record.PlaceMerge {
+	if run.place.Kind == record.PlaceMerge && awaitsMerge(s.issue) {
 		var err error
 		if s, err = e.scopeAtRecordedMerge(ctx, tx, s); err != nil {
 			return false, err

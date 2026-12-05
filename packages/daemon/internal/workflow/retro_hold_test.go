@@ -2,10 +2,13 @@ package workflow
 
 import (
 	"bytes"
+	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -535,5 +538,56 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	}
 	if starts[0].Task != control[0].Task {
 		t.Fatalf("the held retro's task = %q, want the task the pass into the retro starts it with: %q", starts[0].Task, control[0].Task)
+	}
+}
+
+// A version taken while a plan's one task is held at its retro for the issue's children
+// (record.HoldForChildren), the issue held from retro with it, writes no issue row: nothing of the
+// issue's standing changes (acceptWherePastSteps). The hold its task derives and the hold the store
+// reads are one hold by what the derivation sets, the phase it is from and its reason, though the
+// store reads the moment the hold began with it (record.Hold.Since) and the derivation names none.
+// The fault it catches is the two holds compared whole, the moment's pointer among them, which
+// writes the issue again, as one the transaction wrote, at each version taken (its control).
+func TestATakenVersionOfAnIssueHeldAtItsRetroWritesNoIssue(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Retro)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: atRetro})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		if err := store.HoldTask(t.Context(), tx, root.Key, root.Generation, "a", record.HoldForChildren); err != nil {
+			return err
+		}
+		held := root
+		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+		if err := store.PutIssue(t.Context(), tx, held); err != nil {
+			return err
+		}
+		return store.MarkHoldBegan(t.Context(), tx, root.Key, stepClock)
+	})
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held || got.Hold == nil || got.Hold.Since == nil {
+		t.Fatalf("premise: %s stands in %s with the hold %+v, want held, its hold read with when it began", root.Key, got.Phase, got.Hold)
+	}
+	version := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "a", " Say more.", []string{"implementer:a"}))
+	var written []string
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = record.WithIssueWrites(ctx)
+		result, err := engine.planGiven(ctx, tx, version)
+		if err == nil {
+			mustTake(t, "version 2", result)
+		}
+		written = record.IssuesWritten(ctx)
+		return err
+	})
+	if got := planStandingOf(t, pool, engine, root.Key, root.Generation).plan.Version.Version; got != 2 {
+		t.Fatalf("premise: the stored version = %d, want 2, the version taken", got)
+	}
+	if slices.Contains(written, root.Key) {
+		t.Fatalf("the issues the taken version wrote = %v, want none: %s stands held from its retro as before", written, root.Key)
+	}
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Retro || got.Hold.Reason != record.HoldForChildren {
+		t.Fatalf("%s after the version stands in %s with the hold %+v, want held from retro for its children", root.Key, got.Phase, got.Hold)
 	}
 }

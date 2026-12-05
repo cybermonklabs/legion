@@ -35,8 +35,8 @@ func (s TaskScope) withMergeSlots(merging []string) TaskScope {
 	return s
 }
 
-// Task is the id of s's task: a task of the plan, defaultTask for a run with no plan rows,
-// or "" when a fact reaches no task.
+// Task is the id of s's task: a task of the plan, defaultTask for a run with no plan rows, or ""
+// for the zero scope, which a reader that reaches no task answers beside false (mergingScopeOn).
 func (s TaskScope) Task() string { return s.walk.Task }
 
 // textNamesTask says whether arrive's journal line and the held notice's summary (heldSummary)
@@ -189,29 +189,29 @@ func (e *Engine) scopes(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]T
 // acts on when it names no task and reaches none by its claim or branch. Its retro, merge and
 // pull request are the issue's own (record.Store.MergePullRequest). A run with no plan rows
 // is its issue (noPlanScope). A plan with several tasks that merge (StoredPlan.Merging) gives
-// no scope, whose Task is "": the fact acts on no task. Any other plan with no unique task for
-// the issue's merge is an error.
-func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
+// no scope: ok is false, and the fact acts on no task, which its caller decides how to answer.
+// Any other plan with no unique task for the issue's merge is an error.
+func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
-		return noPlanScope(issue), err
+		return noPlanScope(issue), err == nil, err
 	}
 	return mergingScopeOn(issue, stored)
 }
 
 // mergingScopeOn is mergingScope on stored, the plan of issue's run, which the caller read and
 // which is not nil.
-func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
+func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, bool, error) {
 	merging := stored.Merging()
 	if len(merging) > 1 {
-		return TaskScope{}, nil
+		return TaskScope{}, false, nil
 	}
 	if task, ok := stored.MergingTask(); ok {
 		if row, ok := stored.TaskOf(task); ok {
-			return scopeOfRow(issue, stored, row, merging), nil
+			return scopeOfRow(issue, stored, row, merging), true, nil
 		}
 	}
-	return TaskScope{}, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
+	return TaskScope{}, false, fmt.Errorf("read %s at generation %d: its plan of %d tasks holds no one task that merges", issue.Key, issue.Generation, len(stored.Tasks))
 }
 
 // mergeSlotsAsStood reads the run's merge slots, including left tasks. The issue's
@@ -234,27 +234,28 @@ func (e *Engine) mergeSlotsAsStood(ctx context.Context, tx pgx.Tx, issue record.
 // scope a reader of the step issue itself stands in reads where nothing names a task, as the
 // admission pass's stop of a parent for its children (StopForChildren) and the return out of
 // awaiting_children (ReturnFromChildren) do, and the line a reader outside the engine names
-// (LineOf). A run with no plan rows is its issue (noPlanScope).
-func (e *Engine) standingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
+// (LineOf). A run with no plan rows is its issue (noPlanScope). ok is false where no task stands
+// there while several tasks merge.
+func (e *Engine) standingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return TaskScope{}, err
+		return TaskScope{}, false, err
 	}
-	s, err := standingScopeOn(issue, stored)
-	if err == nil && s.Task() == "" {
+	s, ok, err := standingScopeOn(issue, stored)
+	if err == nil && !ok {
 		e.logNoTask(ctx, issue, "no task stands at the issue's phase")
 	}
-	return s, err
+	return s, ok, err
 }
 
 // standingScopeOn is standingScope on the plan the caller read: the first task at issue's
 // phase (actScopeOn), else the merge fallback (mergingScopeOn); noPlanScope if stored is nil.
-func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, error) {
+func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, bool, error) {
 	if stored == nil {
-		return noPlanScope(issue), nil
+		return noPlanScope(issue), true, nil
 	}
 	if s, ok := actScopeOn(issue, stored, issue.Phase); ok {
-		return s, nil
+		return s, true, nil
 	}
 	return mergingScopeOn(issue, stored)
 }
@@ -263,31 +264,42 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 // branch pr is on (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one
 // task's pull request moves that task and no other, and one of a done or left task's moves none, its
 // copy standing in done, or in verifying for the done task whose merge its issue verifies, while it
-// does (record.StandingOfTask); else the merge fallback (mergingScopeOn), which may name no task.
-// A run with no plan rows is its issue, whatever branch the pull request is on.
+// does (record.StandingOfTask); else the merge fallback (mergingScopeOn), whose ok is false where
+// it reaches no task. A run with no plan rows is its issue, whatever branch the pull request is on.
 // Every handler of a fact of a pull request reads its task here,
 // never the phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
 // pullRequestScopeIn), and through issueOfPullRequest the synchronize, the push, the merge state's
-// read and its failed read, the review, the merge and the close.
-// A recorded merge uses the as-stood walk if its task is still at that merge
-// but has no live merge slot.
-func (e *Engine) pullRequestScope(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, error) {
+// read and its failed read, the review, the merge and the close. The walk of a task at a merge the
+// record holds is read on the merge slots as they stood (scopeAtRecordedMerge).
+func (e *Engine) pullRequestScope(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
-		return noPlanScope(issue), err
+		return TaskScope{}, false, err
 	}
-	s, err := pullRequestScopeIn(issue, stored, pr)
-	if err != nil || !record.IssueMerged(&pr) {
-		return s, err
+	s, ok, err := pullRequestScopeIn(issue, stored, pr)
+	if err != nil || !ok || !record.IssueMerged(&pr) {
+		return s, ok, err
 	}
-	return e.scopeAtRecordedMerge(ctx, tx, s)
+	s, err = e.scopeAtRecordedMerge(ctx, tx, s)
+	return s, err == nil, err
 }
 
-// scopeAtRecordedMerge keeps the walk of a task still at a recorded merge
-// even when the live merge set no longer includes it.
+// scopeAtRecordedMerge is s, the scope of a task with a merge the record holds, its walk read on
+// the merge slots as they stood wherever the task stands now, so a task the live slots leave out
+// (record.StoredPlan.Merging) merged all the same. A task that waits at its merge reads them with
+// the merges the record holds (mergeSlotsAsStood), its own among them: it stood at its merge when
+// a later version took its slot. Every other task reads the plan's merge rule over every row
+// (record.StoredPlan.TasksThatMerge with no merge), which reads a task a person's park left as it
+// stood before its leave, so its later merge is the issue's (merged, rememberMerge); its own merge
+// is no slot of it, so a task whose work merges only through another task's merges nothing by its
+// own pull request. Its standing is s's. A run with no plan rows, and a walk that merges already,
+// are s as it is.
 func (e *Engine) scopeAtRecordedMerge(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
-	if s.plan == nil || s.walk.Merges || !awaitsMerge(s.issue) {
+	if s.plan == nil || s.walk.Merges {
 		return s, nil
+	}
+	if !awaitsMerge(s.issue) {
+		return s.withMergeSlots(s.plan.TasksThatMerge(nil)), nil
 	}
 	merging, err := e.mergeSlotsAsStood(ctx, tx, s.issue, s.plan)
 	if err != nil {
@@ -298,12 +310,12 @@ func (e *Engine) scopeAtRecordedMerge(ctx context.Context, tx pgx.Tx, s TaskScop
 
 // pullRequestScopeIn is pullRequestScope on stored, the plan of issue's run, which the caller read:
 // noPlanScope where stored is nil.
-func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, error) {
+func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, bool, error) {
 	if stored == nil {
-		return noPlanScope(issue), nil
+		return noPlanScope(issue), true, nil
 	}
 	if s, ok := pullRequestScopeOn(issue, stored, pr); ok {
-		return s, nil
+		return s, true, nil
 	}
 	return mergingScopeOn(issue, stored)
 }
@@ -328,11 +340,11 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 	if err != nil || issue == nil {
 		return TaskScope{}, false, err
 	}
-	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
-	if err == nil && s.Task() == "" {
+	s, ok, err := e.pullRequestScope(ctx, tx, *issue, pr)
+	if err == nil && !ok {
 		e.logUnheldPullRequest(ctx, *issue, pr.Branch, pr.Number)
 	}
-	return s, err == nil && s.Task() != "", err
+	return s, ok, err
 }
 
 func (e *Engine) logNoTask(ctx context.Context, issue record.Issue, reason string) {
@@ -407,11 +419,12 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 // record.StandsAt: the copy of a held or stopped task stands held), since a stopped task's step is
 // no running step. Where role runs no step of the plan and stands at no held or stopped one, the
 // fact is read on the task that stands where the issue stands (standingScopeOn, on the plan read
-// here), whose phase the role works or not. A run with no plan rows is its issue.
-func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
+// here), whose phase the role works or not. A run with no plan rows is its issue. ok is false where
+// none of these reaches a task while several tasks merge.
+func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
-		return noPlanScope(issue), err
+		return noPlanScope(issue), err == nil, err
 	}
 	for _, step := range issue.Running {
 		if step.Role == role {
@@ -419,7 +432,7 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		}
 	}
 	if s, ok := heldOrStoppedOf(issue, stored, role); ok {
-		return s, nil
+		return s, true, nil
 	}
 	return standingScopeOn(issue, stored)
 }
@@ -440,9 +453,9 @@ func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.R
 // scopeOrStanding is the scope of task of stored, the plan of issue's run, which the caller read
 // and which is not nil (scopeOn), else, where the plan holds no such task, the scope of the task
 // that stands where issue stands (standingScopeOn).
-func scopeOrStanding(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, error) {
+func scopeOrStanding(issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, bool, error) {
 	if s, ok := scopeOn(issue, stored, task); ok {
-		return s, nil
+		return s, true, nil
 	}
 	return standingScopeOn(issue, stored)
 }
@@ -600,25 +613,25 @@ func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (
 // it names or the one task there (actScopeWith); a phase worker's on the task its route names
 // (intake.BackwardMove.Task), else the task of its claim's running step, else the merge fallback
 // (mergingScopeOn). An owner who names no task while none stands at accepting also takes that
-// fallback. A run with no plan rows is its issue; a move that names a task there is refused
-// (intake.TaskOfNoPlan).
-func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
+// fallback. ok is false where the fallback reaches no task while several tasks merge. A run with
+// no plan rows is its issue; a move that names a task there is refused (intake.TaskOfNoPlan).
+func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, bool, *intake.Refusal, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	switch {
 	case err != nil:
-		return TaskScope{}, nil, err
+		return TaskScope{}, false, nil, err
 	case stored == nil && fact.Task != "":
-		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, fact.Task), nil
+		return TaskScope{}, false, intake.TaskOfNoPlan(issue.Key, fact.Task), nil
 	case stored == nil:
-		return noPlanScope(issue), nil, nil
+		return noPlanScope(issue), true, nil, nil
 	}
 	if fact.Requester == claim.RoleArchitect {
 		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
 		if refusal != nil || ok {
-			return s, refusal, nil
+			return s, ok, refusal, nil
 		}
-		s, err = mergingScopeOn(issue, stored)
-		return s, nil, err
+		s, ok, err = mergingScopeOn(issue, stored)
+		return s, ok, nil, err
 	}
 	task := fact.Task
 	if task == "" {
@@ -628,11 +641,11 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	if task != "" {
 		if s, ok := scopeOn(issue, stored, task); ok {
-			return s, nil, nil
+			return s, true, nil, nil
 		}
 	}
-	s, err := mergingScopeOn(issue, stored)
-	return s, nil, err
+	s, ok, err := mergingScopeOn(issue, stored)
+	return s, ok, nil, err
 }
 
 // heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
@@ -751,24 +764,24 @@ func (s TaskScope) pullRequestTask() string {
 // startMidPhaseMembers): the scope of the task whose step role works among the steps that take
 // work (OpenStepsOf, the first in task id order), else the merge fallback (mergingScopeOn).
 // The promotion starts the role (StartPromotedWorker) on the scope, and admission's slot repair
-// resends an owed entry (SendOwedEntry) on it. Neither starts a role if the scope names no task.
-// A run with no plan rows is its issue.
-func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
+// resends an owed entry (SendOwedEntry) on it. ok is false where the role's step reaches no task
+// while several tasks merge, and neither starts the role then. A run with no plan rows is its issue.
+func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
-		return noPlanScope(issue), err
+		return noPlanScope(issue), err == nil, err
 	}
 	open := OpenStepsOf(issue)
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
 		if s, ok := scopeOn(issue, stored, open[at].Task); ok {
-			return s, nil
+			return s, true, nil
 		}
 	}
-	s, err := mergingScopeOn(issue, stored)
-	if err == nil && s.Task() == "" {
+	s, ok, err := mergingScopeOn(issue, stored)
+	if err == nil && !ok {
 		e.logOnCommit(ctx, "workflow: no task for the promoted role", "issue", issue.Key, "generation", issue.Generation, "role", role)
 	}
-	return s, err
+	return s, ok, err
 }
 
 // putScope is the one writer of the issue a step handler acts on: it writes the issue s's copy

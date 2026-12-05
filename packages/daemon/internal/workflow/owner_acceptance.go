@@ -132,8 +132,8 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !record.InWorkflow(issue) {
 		return owedStep{}, false, nil
 	}
-	s, err := e.standingScope(ctx, tx, issue)
-	if err != nil {
+	s, ok, err := e.standingScope(ctx, tx, issue)
+	if err != nil || !ok {
 		return owedStep{}, false, err
 	}
 	w := s.walk
@@ -431,9 +431,12 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if stoppedAtAcceptance(issue) {
 		return ownerStopped, nil
 	}
-	s, err := e.standingScope(ctx, tx, issue)
+	s, ok, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return ownerLeft, err
+	}
+	if !ok {
+		return ownerElsewhere, nil
 	}
 	if _, ok := ownersAcceptance(s.walk, issue); !ok {
 		return ownerElsewhere, nil
@@ -535,9 +538,12 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if !record.InWorkflow(issue) {
 			continue
 		}
-		s, err := e.standingScope(ctx, tx, issue)
+		s, ok, err := e.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
+		}
+		if !ok {
+			continue
 		}
 		step, ok := ownersAcceptance(s.walk, issue)
 		if !ok {
@@ -620,8 +626,8 @@ func (e *Engine) forgetOwnerTold(ctx context.Context, tx pgx.Tx, issue record.Is
 	if issue.Phase != phase.Accepting {
 		return nil
 	}
-	s, err := e.standingScope(ctx, tx, issue)
-	if err != nil {
+	s, ok, err := e.standingScope(ctx, tx, issue)
+	if err != nil || !ok {
 		return err
 	}
 	step, ok := ownersAcceptance(s.walk, issue)

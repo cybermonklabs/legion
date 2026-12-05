@@ -133,8 +133,8 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if newest.RetroHad() && (newest.Generation != issue.Generation || issue.Phase != phase.Retro) {
 		return retroClosePlan{}, nil
 	}
-	rs, err := e.retroScope(ctx, tx, issue, newest.Generation)
-	if err != nil || rs.Task() == "" {
+	rs, ok, err := e.retroScope(ctx, tx, issue, newest.Generation)
+	if err != nil || !ok {
 		return retroClosePlan{}, err
 	}
 	role := e.retroAgentRole(issue)
@@ -193,12 +193,10 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	var rs TaskScope
 	if plan.handsTask() {
+		var ok bool
 		var err error
-		if rs, err = e.retroScope(ctx, tx, issue, plan.run); err != nil {
+		if rs, ok, err = e.retroScope(ctx, tx, issue, plan.run); err != nil || !ok {
 			return err
-		}
-		if rs.Task() == "" {
-			return nil
 		}
 	}
 	stood, w := rs.issue, rs.walk
@@ -290,23 +288,23 @@ func retroWalk(w Walk) Walk {
 
 // retroScope reads the sole task that merges in the retro's run, including left
 // tasks and any recorded merge of that run. No plan uses today's walk. A plan with
-// zero or several merge slots gives no scope, so a close opens no retro.
-func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64) (TaskScope, error) {
+// zero or several merge slots gives no scope: ok is false, and a close opens no retro.
+func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64) (TaskScope, bool, error) {
 	stood := retroStood(issue, run)
 	stored, err := e.store.Plan(ctx, tx, issue.Key, run)
 	if err != nil || stored == nil {
-		return noPlanScope(stood), err
+		return noPlanScope(stood), err == nil, err
 	}
 	merging, err := e.mergeSlotsAsStood(ctx, tx, issue, stored)
 	if err != nil {
-		return TaskScope{}, err
+		return TaskScope{}, false, err
 	}
 	if len(merging) != 1 {
 		e.logNoTask(ctx, stood, "no single task for the retro after a close")
-		return TaskScope{}, nil
+		return TaskScope{}, false, nil
 	}
 	row, _ := stored.TaskOf(merging[0])
-	return TaskScope{issue: stood, walk: walkOfTask(issue.Key, stored, row, merging), plan: stored}, nil
+	return TaskScope{issue: stood, walk: walkOfTask(issue.Key, stored, row, merging), plan: stored}, true, nil
 }
 
 // rootArchitectTopic is the Envoy role topic of the architect of issue's tree root: the role topic
@@ -410,7 +408,7 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 		result.Unspent = true
 		return result, nil
 	}
-	rs, err := e.nameRetroEnd(ctx, tx, *issue, run.Generation, StepEnd{Result: ResultPassed})
+	rs, rated, err := e.nameRetroEnd(ctx, tx, *issue, run.Generation, StepEnd{Result: ResultPassed})
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -418,8 +416,10 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.rateRetro(ctx, tx, rs, fact.PlanRating); err != nil {
-		return intake.Result{}, err
+	if rated {
+		if err := e.rateRetro(ctx, tx, rs, fact.PlanRating); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	// The report is a completion, which marks the issue moved as handoff's does.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
@@ -456,7 +456,7 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if _, err := e.nameRetroEnd(ctx, tx, *issue, run.Generation, stepStopped); err != nil {
+	if _, _, err := e.nameRetroEnd(ctx, tx, *issue, run.Generation, stepStopped); err != nil {
 		return intake.Result{}, err
 	}
 	ended, _, err := e.store.EndRetroAfterClose(ctx, tx, fact.Issue, fact.Generation, e.now(), record.RetroOutcomeStopped, record.RetroEndBound)
@@ -490,7 +490,7 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || open == nil {
 		return err
 	}
-	if _, err := e.nameRetroEnd(ctx, tx, issue, open.Generation, stepStopped); err != nil {
+	if _, _, err := e.nameRetroEnd(ctx, tx, issue, open.Generation, stepStopped); err != nil {
 		return err
 	}
 	ended, ok, err := e.store.EndRetroAfterClose(ctx, tx, issue.Key, open.Generation, e.now(), record.RetroOutcomeStopped, record.RetroEndTodo)
@@ -501,17 +501,18 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return e.finishRetroAfterClose(ctx, tx, issue, ended)
 }
 
-// nameRetroEnd names the end of the retro's own step row for the fact's settle
-// (runOver), and returns its scope for the report's rating.
-func (e *Engine) nameRetroEnd(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64, end StepEnd) (TaskScope, error) {
-	rs, err := e.retroScope(ctx, tx, issue, run)
-	if err != nil {
-		return TaskScope{}, err
+// nameRetroEnd names the end of the retro's own step row for the fact's settle (runOver), and
+// returns its scope for the report's rating: ok is false where the run's retro reaches no task
+// (retroScope), which names no end and rates nothing.
+func (e *Engine) nameRetroEnd(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64, end StepEnd) (TaskScope, bool, error) {
+	rs, ok, err := e.retroScope(ctx, tx, issue, run)
+	if err != nil || !ok {
+		return TaskScope{}, false, err
 	}
 	if step, ok := retroStep(rs.walk, rs.issue); ok {
-		return rs, e.nameEnd(ctx, rs.issue, step, end)
+		return rs, true, e.nameEnd(ctx, rs.issue, step, end)
 	}
-	return rs, nil
+	return rs, true, nil
 }
 
 // finishRetroAfterClose is the one path of every end of the retro after issue's close, ended the

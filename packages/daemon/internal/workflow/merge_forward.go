@@ -610,11 +610,10 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // hold decision every start makes (holdOf): where the claim of the worker held is role's own, one
 // agent on both steps, nobody is held (holdStartedWorker), and the clause says the merge is that
 // agent's own to make. The pull request is that of the task whose running step role's own agent
-// holds (agentTask, on the plan of s, the scope the failure is read on), not that of the task that
-// merges.
-func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (string, error) {
-	issue := s.issue
-	task, err := agentTask(ctx, e.store, tx, issue, s.plan, role, "", nil)
+// holds (agentTask, on stored, the plan of the run of issue, the copy the failure is read on or
+// the issue itself where the failure reaches no task), not that of the task that merges.
+func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role) (string, error) {
+	task, err := agentTask(ctx, e.store, tx, issue, stored, role, "", nil)
 	if err != nil {
 		return "", err
 	}

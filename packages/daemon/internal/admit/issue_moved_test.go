@@ -664,7 +664,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		now = started
 		inTx(t, pool, func(tx pgx.Tx) {
 			fact := engine.OpenFact(ctx)
-			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
+			s, _, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
 			if err != nil {
 				t.Fatalf("read the scope of %s's implementer: %v", issueKey, err)
 			}

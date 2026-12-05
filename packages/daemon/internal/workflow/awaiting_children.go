@@ -570,12 +570,9 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	// undelivered start, the retirement, the stopped worker's claim and the phase-ended message
 	// each name. The first step that runs at the issue's phase (record.Issue.WorkerAt, over
 	// record.Issue.RunningAt) can be another task's, held, which the scope passes over.
-	s, err := e.standingScope(ctx, tx, issue)
-	if err != nil {
+	s, ok, err := e.standingScope(ctx, tx, issue)
+	if err != nil || !ok {
 		return false, err
-	}
-	if s.Task() == "" {
-		return false, nil
 	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
 	if err != nil {
@@ -899,11 +896,11 @@ func (e *Engine) waitingStarts(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return nil, err
 	}
 	if !stored.HoldsStarts() {
-		s, err := standingScopeOn(issue, stored)
+		s, ok, err := standingScopeOn(issue, stored)
 		if err != nil {
 			return nil, err
 		}
-		if s.Task() == "" {
+		if !ok {
 			e.logNoTask(ctx, issue, "no task holds the start to return from awaiting_children")
 			return nil, nil
 		}

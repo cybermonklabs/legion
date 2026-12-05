@@ -59,9 +59,11 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // wake is only how the open is logged: a lingering tree's member has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
-// Each generation keeps one check per merge. Other checks of this generation stay open;
-// earlier runs' open checks close as not run and keep their rows. The opening is truncated
-// to Postgres's microsecond precision. If that microsecond is occupied, take the next free one.
+// Each generation keeps one check per merge: a check that stands for the merge (checkStands) is
+// passed over, and a close that waits on the production term passes over only a check the term
+// counts. Other checks of this generation stay open; earlier runs' open checks close as not run
+// and keep their rows. The opening is truncated to Postgres's microsecond precision. If that
+// microsecond is occupied, take the next free one.
 func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, merge record.Merge, wake bool) error {
 	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -78,7 +80,7 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, m
 	}
 	for i := range checks {
 		existing := &checks[i]
-		if e.checkOfMerge(*existing, issue.Generation, merge) {
+		if e.checkStands(issue, *existing, merge) {
 			state := "open"
 			if !existing.Open() {
 				state = "closed as " + string(existing.Outcome)
@@ -175,8 +177,24 @@ func (e *Engine) checksMerge(check record.ProductionCheck, merge record.Merge) b
 		(check.MergeSHA == "" || merge.SHA == "" || check.MergeSHA == merge.SHA)
 }
 
-// checkOfMerge also recognizes checks predating Generation. Where a hand-over carried
-// the run, Generation identifies that run and OpenedGeneration still records its origin.
+// checkStands says whether check stands for merge, so an opening of issue's check on that merge
+// passes over it (openCheck, openCheckAtRead) and a leave reads that merge's check as had (podFree).
+// Where issue waits in verifying, its close waits on the production term, and only a check the term
+// counts stands (record.ProductionCheck.CountsFor): the open test and the term must agree, or the
+// close waits for an opening nothing makes. Where no close waits on the term, as for an issue a
+// leave took out of the workflow, a check of the merge an older release opened with no generation of
+// this release stands too (checkOfMerge), so a done child set done again opens no second check.
+func (e *Engine) checkStands(issue record.Issue, check record.ProductionCheck, merge record.Merge) bool {
+	if check.CountsFor(issue.Generation, merge) {
+		return true
+	}
+	return issue.Phase != phase.Verifying && e.checkOfMerge(check, issue.Generation, merge)
+}
+
+// checkOfMerge is the check of merge on run generation as a check predating Generation is read
+// too: where a hand-over carried the run, Generation identifies that run and OpenedGeneration still
+// records its origin. closeEarlierChecks keeps open such a check of a replacement merge, and an
+// issue no close waits on reads it as standing for that merge (checkStands).
 func (e *Engine) checkOfMerge(check record.ProductionCheck, generation uint64, merge record.Merge) bool {
 	opened := checkGeneration(check)
 	return (opened == 0 || opened == generation) && e.checksMerge(check, merge)

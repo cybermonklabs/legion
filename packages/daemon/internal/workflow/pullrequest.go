@@ -200,11 +200,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
 		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: record.PullRequestOpen}
-	s, err := pullRequestScopeIn(*issue, stored, pr)
+	s, ok, err := pullRequestScopeIn(*issue, stored, pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if s.Task() == "" {
+	if !ok {
 		e.logUnheldPullRequest(ctx, *issue, fact.Branch, fact.Number)
 		return intake.Result{}, nil
 	}
@@ -566,11 +566,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	s, err := e.pullRequestScope(ctx, tx, *issue, *pr)
+	s, ok, err := e.pullRequestScope(ctx, tx, *issue, *pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if s.Task() != "" {
+	if ok {
 		issue = &s.issue
 	}
 	if pr.MergedIntoIssueBase {
@@ -587,7 +587,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
-	if s.Task() == "" {
+	if !ok {
 		e.logUnheldPullRequest(ctx, *issue, pr.Branch, pr.Number)
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
@@ -1025,7 +1025,9 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, n
 }
 
 // taskMergingAt says why the pull request's task is not running at its merge, or returns an
-// empty reason while it runs there.
+// empty reason while it runs there. A merge its issue's hold holds (record.Issue.HoldsStep: a
+// hold the release before wrote on the issue alone from merging, beside the running task) is not
+// running there either, as a run with no plan rows held from merging is not in merging.
 func taskMergingAt(issue record.Issue, stored *record.StoredPlan, pr *record.PullRequest, number int) string {
 	if pr != nil {
 		if task, ok := stored.TaskOf(pr.Task); ok {
@@ -1036,6 +1038,10 @@ func taskMergingAt(issue record.Issue, stored *record.StoredPlan, pr *record.Pul
 				return fmt.Sprintf("task %s is %s at its merge", task.Task, task.State)
 			case task.StepWait == record.StepWaitAgent || record.StartHeldByChildren(issue, stored, task.Task, phase.Merging):
 				return fmt.Sprintf("task %s is waiting for its merger", task.Task)
+			case slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
+				return step.Task == task.Task && step.Phase == phase.Merging && issue.HoldsStep(step)
+			}):
+				return fmt.Sprintf("task %s is held at its merge with %s", task.Task, issue.Key)
 			}
 			return ""
 		}

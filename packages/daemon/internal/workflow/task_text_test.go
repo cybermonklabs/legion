@@ -734,7 +734,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
 				var work string
 				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					s, err := engine.standingScope(ctx, tx, issue)
+					s, _, err := engine.standingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
@@ -766,7 +766,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					}
 					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
 					pr := &record.PullRequest{State: record.PullRequestMerged}
-					s, err := engine.standingScope(ctx, tx, issue)
+					s, _, err := engine.standingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
@@ -857,7 +857,7 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	var twice, sent, unplanned string
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		held := record.ChildrenWait{Start: phase.Implementing, Task: start, Children: []string{cwChild}}
-		s, err := engine.standingScope(ctx, tx, issue)
+		s, _, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}

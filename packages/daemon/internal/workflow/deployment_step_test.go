@@ -218,7 +218,7 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	}
 	var got claim.Token
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		s, err := engine.standingScope(ctx, tx, issue)
+		s, _, err := engine.standingScope(ctx, tx, issue)
 		if err != nil {
 			return err
 		}

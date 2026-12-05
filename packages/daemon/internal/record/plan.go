@@ -747,7 +747,9 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 // of which more than one task merges, it reads the task whose pull request the issue's merge
 // snapshot names too (StoredPlan.MergedTask), at the issue's own generation alone, whose pull
 // request rows the record holds (a clear deletes the rows of the generation it leaves); a plan of
-// which one task merges or none reads nothing more.
+// which one task merges or none reads nothing more. The row is matched by the issue and the number
+// alone, as the snapshot's writer matches it (PutMergeSnapshot): under a configured rename the
+// snapshot names the repository's new spelling while the row holds the old one.
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {
 	describe := fmt.Sprintf("read the plan of %s at generation %d", issue, generation)
 	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+` from issue_plans
@@ -787,7 +789,6 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		var branch string
 		err := tx.QueryRow(ctx, `select p.branch from issues i join pull_requests p on p.issue = i.key and p.number = i.merge_number
 			where i.key = $1 and i.generation = $2 and p.state = 'merged' and not p.merged_into_issue_base
-				and (i.merge_repo is null or lower(p.repo) = lower(i.merge_repo))
 			order by p.branch limit 1`, issue, int64(generation)).Scan(&branch)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):

@@ -469,7 +469,7 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
 		}
-		s, err := engine.standingScope(ctx, tx, *issue)
+		s, _, err := engine.standingScope(ctx, tx, *issue)
 		if err != nil {
 			return err
 		}

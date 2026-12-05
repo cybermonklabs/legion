@@ -72,7 +72,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestALastMergeWaitsForAnAdmittedChildThatStillRunsItsMerge"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "PhaseHolds"}: {calls: 1, tests: []string{
-		"TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted"}},
+		"TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted", "TestHoldsStartHoldsNoStartOfThePhaseAHoldIsFrom"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}: {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
 		"TestAnIssueReadsEachOfItsRunningSteps", "TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},
@@ -111,6 +111,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// and a retry of its hold starts again, whatever other task works a step of the same phase.
 	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
 		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
+	// The running step at its merge of the task whose pull request a queue removal or a merge
+	// state's read names, which a hold of its issue from merging holds (MergingAt, Issue.HoldsStep).
+	{file: "internal/workflow/pullrequest.go", fn: "taskMergingAt"}: {calls: 1, tests: []string{
+		"TestAMergeHeldWithItsIssueIsNoMergeTheWorkflowWorks", "TestAQueueRemovalOfOneTasksPullRequestReachesItsMerger"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
 	// The running steps of the task whose branch the settled pull request is on, where its copy

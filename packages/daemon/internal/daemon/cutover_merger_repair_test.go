@@ -789,7 +789,7 @@ func (r *cutoverRig) startOrOweMark(t *testing.T) bool {
 	if err := r.records.PutIssue(ctx, tx, control); err != nil {
 		t.Fatalf("record the control issue: %v", err)
 	}
-	s, err := r.engine.PromotedScope(ctx, tx, control, claim.RoleMerger)
+	s, _, err := r.engine.PromotedScope(ctx, tx, control, claim.RoleMerger)
 	if err != nil {
 		t.Fatalf("read the control issue's scope for its merger: %v", err)
 	}
