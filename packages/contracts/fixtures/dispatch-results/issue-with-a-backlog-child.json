@@ -4,6 +4,7 @@
   "artifacts": [
     {
       "approval": {
+        "carried_from_version": null,
         "latest_version": 1,
         "state": "draft"
       },
@@ -13,6 +14,7 @@
         "kind": "user",
         "proven": true
       },
+      "fragment": "00000000-0000-4000-8000-000000000001",
       "id": "00000000-0000-4000-8000-000000000001",
       "issue_key": "ACME-1",
       "kind": "doc",
@@ -20,6 +22,7 @@
       "primary": true,
       "project": "ACME",
       "ref_key": "ACME-1/spec",
+      "room": "00000000-0000-4000-8000-000000000002",
       "session_id": null,
       "slug": "spec",
       "versions": [
@@ -41,6 +44,7 @@
     },
     {
       "approval": {
+        "carried_from_version": null,
         "latest_version": 1,
         "state": "draft"
       },
@@ -50,7 +54,8 @@
         "kind": "user",
         "proven": true
       },
-      "id": "00000000-0000-4000-8000-000000000002",
+      "fragment": "00000000-0000-4000-8000-000000000003",
+      "id": "00000000-0000-4000-8000-000000000003",
       "issue_key": "ACME-1",
       "kind": "doc",
       "name": "verification.md",
@@ -58,6 +63,7 @@
       "project": "ACME",
       "ref_key": "ACME-1/verification-md",
       "role": "verification",
+      "room": "00000000-0000-4000-8000-000000000002",
       "session_id": null,
       "slug": "verification-md",
       "versions": [
@@ -110,12 +116,15 @@
   "decisions_artifact_id": "",
   "design_gates": [],
   "due_date": null,
+  "duplicate_of": null,
   "external_links": [],
+  "filed_from": null,
   "holder_state": null,
   "key": "ACME-1",
   "labels": [],
   "last_seen": null,
-  "last_seq": 3,
+  "last_seq": 6,
+  "needs": [],
   "number": 1,
   "open_asks": [],
   "parent": null,
@@ -131,6 +140,37 @@
     "tasks": null
   },
   "project": "ACME",
+  "queries": [
+    {
+      "artifact_id": "00000000-0000-4000-8000-000000000001",
+      "query": "spec",
+      "subtree": "issue:ACME-1",
+      "takes": [
+        "callout",
+        "criterion",
+        "requirement"
+      ]
+    },
+    {
+      "artifact_id": "00000000-0000-4000-8000-000000000003",
+      "query": "verification",
+      "subtree": "issue:ACME-1",
+      "takes": [
+        "check",
+        "result"
+      ]
+    },
+    {
+      "artifact_id": "00000000-0000-4000-8000-000000000004",
+      "query": "decisions",
+      "subtree": "issue:ACME-1",
+      "takes": [
+        "ask",
+        "decision",
+        "reading"
+      ]
+    }
+  ],
   "rank": "U",
   "referenced_by_count": 3,
   "repo": null,
@@ -144,5 +184,5 @@
   "takeable_at": null,
   "title": "A parent",
   "updated_at": "2026-01-01T00:00:04Z",
-  "verification_artifact_id": "00000000-0000-4000-8000-000000000002"
+  "verification_artifact_id": "00000000-0000-4000-8000-000000000003"
 }
