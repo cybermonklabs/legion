@@ -66,7 +66,6 @@ describe("ask census since #1671", () => {
     expect(stderr).toBe("");
     expect(exitCode).toBe(0);
     const flagged = stdout.slice(stdout.indexOf("Approval rounds above the human-turn budget"));
-    // No ask opened in the window, two arrivals (the hand-backs), no human turn.
     expect(flagged).toMatch(/│ TEST-1\s*│ artifact-1\s*│ 0\s*│ 2\s*│ 0\s*│ true\s*│/);
   });
   test("refuses while only the OpenCode-era user file is there, naming the move and sending nothing", async () => {
