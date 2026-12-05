@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -432,16 +432,23 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "HIDDEN", model.ProjectPrivate, by); err != nil {
 		t.Fatalf("make HIDDEN private: %v", err)
 	}
-	// No route reserves a node for its author yet, so the store's own writer does, as a route that
-	// asked for it would (graphstoretest.VisibilityFor, as the node visibility test writes one).
-	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(by))
-	if err != nil {
+	// The store's writers take no comment reserved for its author
+	// (graphstore.ErrVisibilityNotAdmitted), since not every read of a comment binds the visibility
+	// predicate; the record read's resolution of its items does (refs.TargetNodes, whose comment
+	// loader binds the comment predicate through visibleStoredKind), so the comment's node is moved
+	// to visibility author on a credential that proves its author (graphstore.VisibilityFor) as such
+	// a write would store it (graphseedtest.SeedAuthorOnly), as seedHiddenComment reserves one.
+	node, found, err := graphstore.ReadNode(ctx, tx, graphstore.KindComment, private.ID)
+	if err != nil || !found {
+		t.Fatalf("read the node of alice's comment %s (found %t): %v", private.ID, found, err)
+	}
+	if node.MadeBy.Kind != by.Kind || node.MadeBy.ID != by.ID {
+		t.Fatalf("the node of alice's comment %s was made by %+v, not by %+v", private.ID, node.MadeBy, by)
+	}
+	if _, err := graphstore.VisibilityFor(graphstore.VisibilityAuthor, node.MadeBy); err != nil {
 		t.Fatalf("reserve the comment for its author: %v", err)
 	}
-	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
-		Visibility: visibility, State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
-	}}, nil); err != nil {
+	if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
 		t.Fatalf("keep alice's comment to herself: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
