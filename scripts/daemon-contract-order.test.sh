@@ -36,7 +36,6 @@ readonly Y=20261105000000 Z=20261106000000
 readonly origin="${temporary_dir}/origin"
 git init -q -b main "$origin"
 
-# commit <message> <file>...: writes each file under the api directory and commits them.
 commit() {
   local message=$1 file
   shift
@@ -48,15 +47,12 @@ commit() {
   git -C "$origin" commit -q --allow-empty -m "$message"
 }
 
-# A file of the directory that is no entry, beside each entry: the package's own source, an
-# entry's `_test.go` rows, and names an entry's pattern must not take.
 commit 'the package' contracts.go contract_shapes_test.go
 root=$(git -C "$origin" rev-parse HEAD)
 commit 'entry B' "contract_${B}_bravo.go" "contract_${B}_bravo_test.go"
 git -C "$origin" branch feature
 commit 'entry A' "contract_${A}_alpha.go" contract_20261101_short.go contract_2026110100000x_alpha.go
 
-# The branch: C, then main forward-merged into it.
 git -C "$origin" checkout -q feature
 commit 'entry C' "contract_${C}_charlie.go"
 git -C "$origin" merge -q --no-ff -m 'merge main into feature' main
@@ -67,7 +63,6 @@ git -C "$origin" checkout -q -b merge-group main
 commit 'entry D' "contract_${D}_delta.go"
 commit 'entry C, squashed' "contract_${C}_charlie.go"
 
-# Two entries one commit adds.
 git -C "$origin" checkout -q -b two-in-one main
 commit 'entries Y and Z' "contract_${Z}_yankee.go" "contract_${Y}_zulu.go"
 git -C "$origin" checkout -q main
@@ -81,13 +76,10 @@ status=0
 output=''
 errors=''
 
-# run <argument>...: the script over the clone, run from its root.
 run() {
   run_in "$clone" "$@"
 }
 
-# run_in <directory> <argument>...: the script run from the directory, its exit status, standard
-# output and error.
 run_in() {
   local directory=$1
   shift
@@ -105,7 +97,6 @@ fail() {
   failures=$((failures + 1))
 }
 
-# expect <list>: the case printed exactly these lines and exited 0.
 expect() {
   local want
   want="$(printf '%s\n' "$@")"
@@ -146,20 +137,14 @@ case_name='--stamp of a commit of no entry prints v1: alone'
 run --stamp "$root"
 expect 'v1:'
 
-# The clone's checkout is main, which holds B and A. Every path the script reads is the
-# repository's, so the directory it runs from changes nothing it prints.
 case_name='--stamp HEAD run from packages/daemon prints the list the root prints'
 run_in "$clone/packages/daemon" --stamp HEAD
 expect "v1:$B,$A"
 
-# With the branch named as main, its own first-parent line is the history read: C, which the
-# branch added, comes before A, which its merge of main added.
 case_name='--main names the ref whose first-parent line is read as main'
 run --main refs/remotes/origin/feature origin/feature
 expect "$B" "$C" "$A"
 
-# A clone of main whose merge group line is fetched one commit deep: it holds the group's newest
-# commit, which adds C, and lacks the one before it, which adds D.
 case_name="a clone that holds main's history and not the merge group's fails, naming the commit it lacks"
 readonly lacking="${temporary_dir}/lacking"
 git clone -q --no-local --single-branch --branch main "$origin" "$lacking"

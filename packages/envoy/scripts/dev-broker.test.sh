@@ -46,16 +46,22 @@
 # (BROKER_POD_REGISTRARS), without which the broker refuses the one registration the script
 # makes, and exits on, 403 POD_REGISTRAR_NOT_LISTED; (k) each instance writes a profiles file
 # that declares the one kind github, api.github.test for GET and HEAD with the token in
-# Authorization by the way mint, and names every github-app secret of its store, the copy of
-# DEMO_GITHUB_APP its store tags proxy=github the source of the two proxied profiles, which are
-# behind that kind by that tag alone, and DEMO_GITHUB_APP itself untagged, so its own profile is
-# released as its value; and starts its broker with that file and with a proxy named by a front
+# Authorization by the way mint, and the namespace demo, and names every uppercase github-app
+# secret of its store, the copy of DEMO_GITHUB_APP its store tags proxy=github the source of the
+# two proxied profiles, which are behind that kind by that tag alone, and DEMO_GITHUB_APP itself
+# untagged, so its own profile is released as its value. The file also names the one profile
+# github.demo.app (value: app) of github.demo, a dotted App the service owns, which its store tags
+# proxy=github. The instance tells its broker api.github.test as the GitHub API host, where the
+# App's own token may go. It starts its broker with that file and with a proxy named by a front
 # it bound first, pointed at the port the broker logged, signing with the stands' authority and
 # outside any cluster although the run was started as a pod's, and stops that front on exit; (l)
 # DEV_BROKER_PROXIED_GITHUB_IP puts the proxied GitHub on that address's port 443 and points the
 # proxy at it, and DEV_BROKER_GITHUB_PERMISSIONS reaches the stands one owner at a time; (m)
-# DEV_BROKER_BROKER_BIN is the broker started, and no broker is built; (n) each of those two
-# settings, malformed, is refused with exit 2 before anything is created; and (o) lib/pg-url.sh
+# DEV_BROKER_BROKER_BIN is the broker started, and no broker is built, and
+# DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
+# without github.demo.app; (n) a DEV_BROKER_PROXIED_GITHUB_IP outside loopback and a
+# DEV_BROKER_BROKER_BIN that is no executable file are each refused with exit 2 before anything is
+# created; and (o) lib/pg-url.sh
 # gives psql a URL without its password and the password, decoded, in PGPASSWORD, so a
 # DEV_BROKER_POSTGRES_URL run's password is in no argument of any call it makes and no line it
 # prints.
@@ -328,6 +334,7 @@ echo "fake broker: sign-in issuer=${BROKER_SIGNIN_ISSUER:-} client=${BROKER_SIGN
 echo "fake broker: metrics-listen=${BROKER_METRICS_LISTEN_ADDR:-} public-url=${BROKER_PUBLIC_URL:-}" >&2
 echo "fake broker: store=${BROKER_SECRETS_STORE:-} prefix=${BROKER_SECRETS_PREFIX:-} key-arn=${BROKER_SECRETS_KMS_KEY_ARN:-} key-name=${BROKER_SECRETS_KMS_KEY_NAME:-} memory-secrets=${BROKER_MEMORY_SECRETS_FILE:-}" >&2
 echo "fake broker airlock: profiles=${BROKER_PROFILES_FILE:-} listen=${BROKER_AIRLOCK_LISTEN_ADDR:-} proxy_url=${BROKER_AIRLOCK_PROXY_URL:-} ca_cert=${BROKER_AIRLOCK_CA_CERT_FILE:-} ca_key=${BROKER_AIRLOCK_CA_KEY_FILE:-} upstream_ca=${BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE:-} resolve=[${BROKER_AIRLOCK_TEST_RESOLVE:-}] dial_allow=[${BROKER_AIRLOCK_TEST_DIAL_ALLOW:-}] kubernetes_service_host=[${KUBERNETES_SERVICE_HOST-unset}]" >&2
+echo "fake broker: App token host=${BROKER_AIRLOCK_TEST_GITHUB_API_HOST:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 if [[ -n "${BROKER_PROFILES_FILE:-}" ]] && jq -e '(.kinds // []) != [] or any(.profiles[]; .proxy | type == "object" and .kind == "dpop")' "$BROKER_PROFILES_FILE" >/dev/null 2>&1; then
   printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2
@@ -787,19 +794,18 @@ assert_instance_isolated() {
     exit 1
   fi
   printf 'PASS: %s lists %s as the one registrar of %s'"'"'s pods (BROKER_POD_REGISTRARS)\n' "$label" "$registrar" "$pod_account"
-  # The stand-in GitHub and the four github-app secrets it mints: the stands are started for the
-  # three installations the case pair needs, the broker is pointed at that stand's own address,
-  # and the fake store holds all four with the type, the tier, the owner, the github-owners tag
-  # and the proxy tags each one's release rests on - the three the registered service owns, which
-  # a pod session of it gets without asking, one of them DEMO_GITHUB_APP's copy and the only one
-  # tagged proxy=github, and the approver's own human-tier one, whose release a person decides.
+  # The stand-in GitHub and the five github-app secrets it mints, including the service's
+  # github.demo and the uppercase App copy, both tagged proxy=github. The broker mints at the
+  # plain stand and uses the TLS stand's host for the App's own token. The human-tier App is
+  # the only one the approver owns. The other four are owned by the registered service.
   # No secret is tagged proxy-narrowed. The App key is the file the stands reported, so a report
   # that named another file would leave the store holding something else.
   local stands_url stands_owners
   stands_url="$(grep -o 'github stand: *http://127\.0\.0\.1:[0-9]\+' "$log_file" | head -n1 | grep -o 'http://.*' || true)"
   stands_owners="$(grep -o 'fake stands: dir=[^ ]* owners=\[[^]]*\]' "$log_file" | head -n1 | sed -E 's/.*owners=\[(.*)\]$/\1/' || true)"
   if [[ "$stands_owners" != "acme-org=7 ada=8 Ada=9" ]] || [[ -z "$stands_url" ]] \
-    || ! grep -qF "github=${stands_url}" "$log_file"; then
+    || ! grep -qF "github=${stands_url}" "$log_file" \
+    || ! grep -qxF "fake broker: App token host=api.github.test" "$log_file"; then
     cat "$log_file" >&2
     echo "FAIL: $label's broker does not mint github-app secrets at its own stand-in (owners '${stands_owners:-none}', stand ${stands_url:-none})" >&2
     exit 1
@@ -813,15 +819,16 @@ assert_instance_isolated() {
   want_tags="${want_tags}; example/agent-secrets/demo-github-app-case-pair github-app agent legion-daemon ada - - 123456"
   want_tags="${want_tags}; example/agent-secrets/demo-github-app-human github-app human ada@example.com acme-org - - 123456"
   want_tags="${want_tags}; example/agent-secrets/demo-github-app-proxied github-app agent legion-daemon acme-org github - 123456"
+  want_tags="${want_tags}; example/agent-secrets/github_demo github-app agent legion-daemon acme-org github - 123456"
   if [[ "$tags" != "$want_tags" ]]; then
-    echo "FAIL: $label's memory store holds no such four github-app secrets: ${tags:-none}" >&2
+    echo "FAIL: $label's memory store does not hold the five GitHub Apps with the expected tags: ${tags:-none}" >&2
     exit 1
   fi
   keyed="$(jq -r --arg prefix "example/agent-secrets/" '
-    [.secrets[] | select(.name == ($prefix + "demo-github-app") or .name == ($prefix + "demo-github-app-proxied"))
+    [.secrets[] | select(.name == ($prefix + "demo-github-app") or .name == ($prefix + "demo-github-app-proxied") or .name == ($prefix + "github_demo"))
      | select(.value | fromjson | .private_key | contains("-----BEGIN " + "PRIVATE KEY-----"))] | length' "${workdir}/memory-secrets.json" 2>/dev/null || true)"
-  if [[ "$keyed" != 2 ]]; then
-    echo "FAIL: $label's DEMO_GITHUB_APP and its copy do not each hold an App key from the stands' report (${keyed:-none} do)" >&2
+  if [[ "$keyed" != 3 ]]; then
+    echo "FAIL: $label's DEMO_GITHUB_APP, its copy and github.demo must each hold an App key from the stand (${keyed:-none} do)" >&2
     exit 1
   fi
   # The banner exports the name of each github-app secret, the approver's own beside the two the
@@ -833,26 +840,27 @@ assert_instance_isolated() {
     echo "FAIL: $label's banner does not export the name of each of its three github-app secrets" >&2
     exit 1
   fi
-  printf 'PASS: %s starts a stand-in GitHub for three installations, mints against it, holds its four github-app secrets, the copy of DEMO_GITHUB_APP alone tagged proxy=github, and exports each name\n' "$label"
+  printf 'PASS: %s starts a GitHub stand for three installations, points the broker at it and stores five Apps with the expected tags\n' "$label"
   # The profiles file the broker is given, each profile read as the broker reads it: the kind its
   # source's proxy tag names in the store (or, for a source with no tag, its own proxy string), and
   # that kind's hosts, headers, ways and allow. It declares one kind, github, the github-tls
   # stand's name for GET and HEAD alone with the token in Authorization, by the way mint a
-  # github-app source's credential takes. Each github-app secret but the tagged copy is a profile
-  # of its own name, behind no kind, so DEMO_GITHUB_APP is released as its value; the copy is the
-  # source of the two proxied ones, each the one account's bare token behind github by the copy's
-  # tag, with no allow of its own (the kind's is theirs) and no proxy-narrowed tag on its source,
-  # and no profile holds a proxy block. Every github-app secret of the store is a profile's, since
-  # the broker refuses one no profile names (github-app-no-profile), and the stands' certificate
-  # for github-tls carries the kind's host. With no DEV_BROKER_PROXIED_GITHUB_IP the github-tls
+  # github-app source's credential takes. It also declares the demo namespace. DEMO_GITHUB_APP
+  # is released as its value. Its tagged copy supplies two installation-token profiles.
+  # github.demo supplies an App token profile. Each takes the kind's allow. An uppercase App
+  # needs a profile (github-app-by-name). With no DEV_BROKER_PROXIED_GITHUB_IP the github-tls
   # stand keeps a port the system picks and the broker is told of no address for that name, and
   # with no DEV_BROKER_GITHUB_PERMISSIONS the stands are given no map, so each installation holds
   # the stand's own.
-  local kinds profiles want_profiles unnamed
+  local kinds namespaces profiles want_profiles unnamed
   kinds="$(jq -r '[(.kinds // [])[].name] | join(",")' "${workdir}/profiles.json" 2>/dev/null || true)"
+  namespaces="$(jq -r '.namespaces | join(",")' "${workdir}/profiles.json" 2>/dev/null || true)"
   profiles="$(jq -rn --slurpfile store "${workdir}/memory-secrets.json" --slurpfile file "${workdir}/profiles.json" '
     def words: if length == 0 then "-" else join(",") end;
-    ([$store[0].secrets[] | {key: (.name | sub("^example/agent-secrets/"; "") | ascii_upcase | gsub("-"; "_")), value: .tags}] | from_entries) as $tags
+    def secret_name:
+      sub("^example/agent-secrets/"; "") |
+      if contains("_") then gsub("_"; ".") else ascii_upcase | gsub("-"; "_") end;
+    ([$store[0].secrets[] | {key: (.name | secret_name), value: .tags}] | from_entries) as $tags
     | ([($file[0].kinds // [])[] | {key: .name, value: .}] | from_entries) as $kinds
     | [$file[0].profiles[]
        | (.source // .name) as $source
@@ -872,11 +880,13 @@ assert_instance_isolated() {
   want_profiles="${want_profiles}; DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_PROXIED token github api.github.test authorization mint GET/,HEAD/ - - -"
   want_profiles="${want_profiles}; DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_CASE_PAIR installations - - - - - - - -"
   want_profiles="${want_profiles}; DEMO_GITHUB_APP_HUMAN DEMO_GITHUB_APP_HUMAN installations - - - - - - - -"
+  want_profiles="${want_profiles}; github.demo.app github.demo app github api.github.test authorization mint GET/,HEAD/ - - -"
   unnamed="$(jq -rn --slurpfile store "${workdir}/memory-secrets.json" --slurpfile file "${workdir}/profiles.json" '
     ([$file[0].profiles[] | (.source // .name)]) as $named
-    | [$store[0].secrets[] | select(.tags.type == "github-app") | .name | sub("^example/agent-secrets/"; "") | ascii_upcase | gsub("-"; "_")
+    | [$store[0].secrets[] | select(.tags.type == "github-app") | .name | sub("^example/agent-secrets/"; "")
+       | select(contains("_") | not) | ascii_upcase | gsub("-"; "_")
        | select(. as $n | $named | index($n) | not)] | join(" ")' 2>/dev/null || echo unread)"
-  if [[ "$kinds" != github ]] || [[ "$profiles" != "$want_profiles" ]] || [[ -n "$unnamed" ]] \
+  if [[ "$kinds" != github || "$namespaces" != demo || "$profiles" != "$want_profiles" || -n "$unnamed" ]] \
     || ! grep -qF "fake stands: dir=${workdir}/stands owners=[acme-org=7 ada=8 Ada=9] hosts=[github-tls=api.github.test] addresses=[] held=[]" "$log_file" \
     || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${workdir}/profiles.json" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_READ_PROFILE=DEMO_GITHUB_READ" "$log_file" \
@@ -884,10 +894,10 @@ assert_instance_isolated() {
     || ! grep -qF "export DEV_BROKER_GITHUB_PROXIED_URL=https://api.github.test" "$log_file" \
     || ! grep -qF "export DEV_BROKER_GITHUB_COMMIT=5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9" "$log_file"; then
     cat "$log_file" >&2
-    echo "FAIL: $label's profiles file declares the kinds [${kinds:-none}], want [github], and serves [${profiles:-unread}], want [$want_profiles]; github-app secrets no profile names: [${unnamed}]" >&2
+    echo "FAIL: $label's profiles file declares kinds [${kinds:-none}], want [github], and namespaces [${namespaces:-none}], want [demo]. It serves [${profiles:-unread}], want [$want_profiles]. Uppercase Apps with no profile: [${unnamed}]" >&2
     exit 1
   fi
-  printf 'PASS: %s writes a profiles file of the one kind github, naming every github-app secret, with the two proxied profiles behind github by the tag on DEMO_GITHUB_APP'"'"'s copy, and exports their names\n' "$label"
+  printf 'PASS: %s writes a profiles file with kind github, namespace demo, two proxied installation-token profiles and one App token profile\n' "$label"
   # The broker's proxy, which a profiles file that declares a kind needs: the file, a port the
   # kernel picks, the URL of the front this run bound before the broker, the stands' authority to
   # sign with and trust upstream, no address for the proxied GitHub (none was asked for), and
@@ -1127,6 +1137,7 @@ if ! grep -qF "fake broker: store=gcp-secret-manager prefix=${gcp_prefix} key-ar
   || grep -qE 'fake broker: metrics-listen=[^ ]* public-url=[^ ]*:0$' "$log1" \
   || ! grep -qE 'fake broker airlock: .* upstream_ca= resolve=\[\] dial_allow=\[\]' "$log1" \
   || ! grep -qE 'fake broker: .* github= *$' "$log1" \
+  || ! grep -qxF 'fake broker: App token host=' "$log1" \
   || ! grep -qF "  secret store:        gcp-secret-manager under ${gcp_prefix}, key ${gcp_key}" "$log1"; then
   cat "$log1" >&2
   echo "FAIL: a DEV_BROKER_GCP_* run does not start its broker on Secret Manager under that prefix and key, with no memory secrets file and a profiles file naming none, and say so" >&2
@@ -1222,6 +1233,31 @@ kill -TERM "${instance_pid[1]}"
 wait "${instance_pid[1]}" 2>/dev/null || true
 instance_pid[1]=""
 printf 'PASS: DEV_BROKER_BROKER_BIN is the broker the stack starts, and the other five are built as before\n'
+
+# --- DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes the profiles file without the namespaces list and
+# without github.demo.app, the two things a broker from before the namespaces list cannot read,
+# and with every other profile as every run above writes it. The banner names that file, as it
+# names the one of a run without the switch. ---
+DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 run_instance 1 "$log1" "$docker_calls1" "$curl_calls1"
+if ! wait_for_ready "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: a DEV_BROKER_PROFILES_WITHOUT_NAMESPACES run never reached ready" >&2
+  exit 1
+fi
+without_workdir="$(grep -o 'dev-broker: workdir [^ ]*' "$log1" | head -n1 | cut -d' ' -f3 || true)"
+without_file="${without_workdir}/profiles.json"
+without_names="$(jq -r '[.profiles[].name] | join(" ")' "$without_file" 2>/dev/null || true)"
+if ! jq -e 'has("namespaces") | not' "$without_file" >/dev/null 2>&1 \
+  || [[ "$without_names" != "DEMO_GITHUB_APP DEMO_GITHUB_READ DEMO_GITHUB_ADMIN_READ DEMO_GITHUB_APP_CASE_PAIR DEMO_GITHUB_APP_HUMAN" ]] \
+  || ! grep -qF "export DEV_BROKER_PROFILES_FILE=${without_file}" "$log1"; then
+  cat "$log1" >&2
+  echo "FAIL: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES did not write a profiles file without the namespaces list and without github.demo.app (profiles: ${without_names:-unread})" >&2
+  exit 1
+fi
+kill -TERM "${instance_pid[1]}"
+wait "${instance_pid[1]}" 2>/dev/null || true
+instance_pid[1]=""
+printf 'PASS: DEV_BROKER_PROFILES_WITHOUT_NAMESPACES writes a profiles file without the namespaces list and without github.demo.app\n'
 
 # --- A DEV_BROKER_PROXIED_GITHUB_IP outside loopback, and a DEV_BROKER_BROKER_BIN that is no
 # executable file, are each refused with exit 2 before anything is created. ---
