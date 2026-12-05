@@ -38,7 +38,7 @@ func TestRateReadingLogsConflictingAnswer(t *testing.T) {
 						return installations
 					})
 				}}
-				client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.clock().now)))
+				client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(clock.clock().Now)))
 				var written logtest.Buffer
 				lines := readPasses(t, client, &written, clock)
 				if len(lines) != 2 {

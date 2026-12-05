@@ -45,6 +45,8 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 		request("-o/r", sha),
 		request("o/-r", sha),
 		request("o/.r", sha),
+		request("acme/.github", sha),
+		request("acme/-widgets", sha),
 		request("o/r", "--upload-pack=bad"),
 		request("o/r", sha[:12]),
 		request("o/r", strings.ToUpper(sha)),
@@ -115,6 +117,23 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("livez status=%d", res.StatusCode)
+	}
+}
+
+func TestWorkerAcceptsManagedUserRepository(t *testing.T) {
+	t.Parallel()
+	const repo = "mona-cat_octo/widgets"
+	sha := strings.Repeat("a", 40)
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "file:///unreadable", 1))
+	defer server.Close()
+	response, err := server.Client().Post(server.URL+"/v1/conflicts", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"repo":%q,"base":%q,"questions":[]}`, repo, sha)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("worker refused repository %q: %s", repo, response.Status)
 	}
 }
 

@@ -13,7 +13,17 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -125,13 +135,19 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
 // No `source` here or on the reasoning below: why a session's own turn is no record is the
 // reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
 const MarkdownText: TextMessagePartComponent = ({ text }) => (
-  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" surface="agent-turn-text" />
+  <MarkdownBody
+    markdown={useFrameCoalesced(text)}
+    preservePaintedNodes
+    softBreaks="line"
+    surface="agent-turn-text"
+  />
 );
 
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
   <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
     <MarkdownBody
       markdown={useFrameCoalesced(text)}
+      preservePaintedNodes
       softBreaks="line"
       surface="agent-turn-reasoning"
     />
@@ -171,6 +187,33 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
   );
 }
 
+export interface SendAgainControl {
+  readonly pending: ReadonlySet<string>;
+  readonly press: (body: string, turn: string) => void;
+}
+
+const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | null>(null);
+
+function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNode {
+  const sendAgain = useContext(SendAgainContext);
+  return (
+    <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
+      <span>Not run</span>
+      {sendAgain === null || body === "" ? null : (
+        <RefusableButton
+          busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
+          held={sendAgain.held}
+          look="secondary-compact"
+          onPress={() => sendAgain.press(body, turn)}
+          refusal={null}
+        >
+          Send again
+        </RefusableButton>
+      )}
+    </div>
+  );
+}
+
 function UserMessage(): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
   // (AgentRuntimeThread names them): it sits on the session's side of the thread with its author,
@@ -187,28 +230,31 @@ function UserMessage(): ReactNode {
   );
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
-  if (actor !== undefined) {
-    return (
-      <div
-        className={`mt-4 max-w-[80%] rounded-xl border px-3 py-2 text-sm ${borderDefault} ${textPrimaryOnCanvas}`}
-        data-message-id={turn}
-        data-testid="agent-message-other"
-      >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-          <AgentName actor={actor} inline />
-          {issue === undefined ? null : ` · ${issue}`}
-          <EditedMark at={edited} deleted={deleted} />
-        </p>
-        <CorrectedParts deleted={deleted} />
-      </div>
-    );
-  }
+  const withdrawnBody = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
+  );
+  const withdrawn =
+    withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
+  // Attribution can arrive or disappear after the row is painted. Keep the body in the same
+  // subtree, and change only the alignment, bubble style and byline.
   return (
-    <div className="mt-4 flex justify-end" data-message-id={turn} data-testid="agent-message-user">
+    <div
+      className={actor === undefined ? "mt-4 flex justify-end" : "mt-4"}
+      data-message-id={turn}
+      data-testid={actor === undefined ? "agent-message-user" : "agent-message-other"}
+    >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
+        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}`}
       >
+        {actor === undefined ? null : (
+          <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
+            <AgentName actor={actor} inline />
+            {issue === undefined ? null : ` · ${issue}`}
+            <EditedMark at={edited} deleted={deleted} />
+          </p>
+        )}
         <CorrectedParts deleted={deleted} />
+        {withdrawn}
       </div>
     </div>
   );
@@ -448,8 +494,9 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
         ? "terminal only"
         : undefined;
   return (
-    // Below `xl` every button is `inline-flex` with centred items (styles.css's touch rule), so
-    // the two lines stack explicitly and each stretches to the row's width.
+    // Below 1280 px, where a pointer of the device is coarse, the touch rule in `styles.css`
+    // makes the button `inline-flex` with centred items. The two lines stack explicitly and
+    // each stretches to the row's width.
     <ComposerPrimitive.Unstable_TriggerPopoverItem
       className={`flex min-h-11 w-full flex-col rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
         highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
@@ -559,6 +606,13 @@ function SlashCommands({
   );
 }
 
+export interface StopPresentation {
+  readonly control: { readonly busy: boolean; readonly press: () => void } | undefined;
+  /** A previous press's outcome can still be visible when the next turn offers Stop. */
+  readonly outcome: string | undefined;
+  readonly unavailable: string | undefined;
+}
+
 /**
  * `resetKey` clears a caught error when the viewer moves to another session.
  *
@@ -583,8 +637,10 @@ export function AgentThread({
   placeholder,
   replayCount,
   resetKey,
+  sendAgain,
   sends,
   sessionId,
+  stop,
 }: {
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
@@ -597,8 +653,8 @@ export function AgentThread({
    *  the one in front is laid out over the page rather than in it, so its own geometry is the
    *  shell's doing and never the reader moving (`useLiveFollow`). */
   front: boolean;
-  /** Whether a model or thinking switch is pending on this session: Send is disabled, still
-   *  reading "Send", until it ends, and `placeholder` is what says why. */
+  /** Whether a model or thinking switch is pending on this session: Send is held (`busy` in
+   *  `RefusableButton`), still reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
   /** Where this session's reader was when its view last reported, which the view's entry in
    *  `live-views.ts` holds while the view sleeps, or `null` for one that was following. */
@@ -620,11 +676,13 @@ export function AgentThread({
   /** Bumped once per rebuild of the whole transcript from the session's replay. */
   replayCount: number;
   resetKey: string;
+  sendAgain?: SendAgainControl;
   /** Every message to the session Dispatch has not yet made, in press order, each a turn of its
    *  own at the transcript's end, and what acts on them. */
   sends: SessionSends;
   /** The session being read: what an upload from this composer belongs to. */
   sessionId: string;
+  stop?: StopPresentation;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
@@ -647,8 +705,8 @@ export function AgentThread({
   // turn on the same commit.
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
   // An empty box is the one thing that refuses Send (INFRA-442): a message still out, late or
-  // refused is a turn of its own, and the next message goes out behind it. A pending switch
-  // disables Send and names why instead. A turn still streaming does not refuse: the session
+  // refused is a turn of its own, and the next message goes out behind it. A pending switch holds
+  // Send and names why instead. A turn still streaming does not refuse: the session
   // decides what a message does mid-turn by its delivery mode, as at its terminal.
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const refusal = boxEmpty && !held ? "Type a message first." : null;
@@ -757,7 +815,11 @@ export function AgentThread({
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
-              <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+              <SendAgainContext.Provider
+                value={sendAgain === undefined ? null : { ...sendAgain, held }}
+              >
+                <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+              </SendAgainContext.Provider>
               {pending.map((send) => (
                 <PendingSendTurn held={send} key={send.id} sends={sends} />
               ))}
@@ -857,6 +919,18 @@ export function AgentThread({
             >
               Send
             </RefusableButton>
+            {stop?.control === undefined ? null : (
+              <RefusableButton
+                busy={stop.control.busy ? "Stopping…" : undefined}
+                className="min-h-11 shrink-0"
+                look="secondary"
+                onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                onPress={stop.control.press}
+                refusal={null}
+              >
+                Stop
+              </RefusableButton>
+            )}
           </div>
           {/* An upload still out, and the reason one was refused with its Retry, under the box
               the file was dropped into. */}
@@ -873,6 +947,20 @@ export function AgentThread({
           >
             {held ? placeholder : shownRefusal}
           </p>
+          {stop?.outcome === undefined ? null : (
+            <p
+              className={`text-xs ${textMutedOnCanvas}`}
+              data-testid="agent-stop-outcome"
+              role="status"
+            >
+              {stop.outcome}
+            </p>
+          )}
+          {stop?.unavailable === undefined ? null : (
+            <p className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-stop-unavailable">
+              {stop.unavailable}
+            </p>
+          )}
         </ComposerPrimitive.Root>
       </ComposerPrimitive.Unstable_TriggerPopoverRoot>
     </ThreadPrimitive.Root>

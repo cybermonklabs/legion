@@ -241,6 +241,7 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
         gone,
         ...(reading === undefined ? {} : { reading }),
         ref: reference,
+        ...(target?.status === undefined ? {} : { status: target.status }),
       };
       chips.set(reference, chip);
       return chip;
@@ -298,6 +299,7 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
   edited: new Set(),
   gone: new Set(),
   readings: new Map(),
+  statuses: new Map(),
   unnamed: new Set(),
 };
 
@@ -305,7 +307,8 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  * How the page names each target the batched reference read answered, by the chip naming it
  * (`targetNaming`), under the chip's own reference (`NodeChip.ref`). Each reference is in one of
  * the four - `readings`, `ambiguous`, `gone`, `unnamed` - read from its chip in one walk, so the
- * four cannot disagree, and the marks of a named post are read in the same walk.
+ * four cannot disagree, and the marks of a named post and the status of a named issue are read
+ * in the same walk.
  *
  * - **`readings`**: how each target that something answers to now is named, by its address: the
  *   reading of a chip naming it (`NodeChip.reading`), which the store projects.
@@ -328,6 +331,8 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  *   line. A row's words draw that line in the deleted line's italic and name its actor as the
  *   page names an author, where the published name holds the actor as no registry knows it
  *   (`RowText.tsx`, INFRA-1196's decision 342); every other link draws the published name.
+ * - **`statuses`**: each named issue's status as the read answered it, by its address, from its
+ *   chip (`NodeChip.status`), which the mark beside a reference to it draws.
  *
  * Every reference in `edited` and in `deleted` is in `readings`: a target with no name takes no
  * mark, and a block of a deleted post is gone. None is in both `edited` and `deleted`: a deleted
@@ -340,6 +345,7 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
   const gone = new Set<string>();
   const unnamed = new Set<string>();
   const readings = new Map<string, ReferenceNameReading>();
+  const statuses = new Map<string, string>();
   for (const chip of chips) {
     if (chip.ambiguous === true) ambiguous.add(chip.ref);
     else if (chip.gone) gone.add(chip.ref);
@@ -349,9 +355,10 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
       if (chip.editedAt !== undefined) edited.add(chip.ref);
       const deletion = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
       if (deletion !== null) deleted.set(chip.ref, deletion);
+      if (chip.status !== undefined) statuses.set(chip.ref, chip.status);
     }
   }
-  return { ambiguous, deleted, edited, gone, readings, unnamed };
+  return { ambiguous, deleted, edited, gone, readings, statuses, unnamed };
 }
 
 /**

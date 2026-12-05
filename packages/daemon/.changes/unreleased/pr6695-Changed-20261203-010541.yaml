@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The worker image''s test Postgres (`legion-testpg`) allows 1015 connections, up from 1007, because a Dispatch server now opens up to 124 connections (one more for the merge window evaluator''s lease) and a Dispatch test suite runs up to eight servers against one Postgres.'
+time: 2026-12-03T01:05:41Z
+custom:
+    Issue: pr6695
