@@ -2,6 +2,7 @@ import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { type RoleDocuments, roleDocument } from "../../api/issue-cache";
 import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
 import type {
   AskApprovalDocument,
@@ -56,11 +57,10 @@ import { EVENT_FRESH } from "../refs/reference-target";
  * item. No read of this `main` gives one, so the hook hands none.
  */
 
-/** The fields of the issue read the rule reads. */
-export type WaitingIssue = Pick<
-  IssueDetails,
-  "artifacts" | "key" | "primary_artifact_id" | "project" | "verification_artifact_id"
->;
+/** The fields of the issue read the rule reads: its documents, its spec, and its Verification
+ *  document as its queries name it (`roleDocument`). */
+export type WaitingIssue = RoleDocuments &
+  Pick<IssueDetails, "key" | "primary_artifact_id" | "project">;
 
 /** A node's state as a read that gives one names the node: by its id, and by its block's id for
  *  a block (`GET /api/v1/issues/{key}/tree`'s nodes, dispatch://INFRA-1253). */
@@ -203,7 +203,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   );
   const documents = issue?.artifacts ?? [];
   const stale: WaitingItem[] = [
-    ...new Set([issue?.primary_artifact_id, issue?.verification_artifact_id]),
+    ...new Set([issue?.primary_artifact_id, roleDocument(issue, "verification")?.id]),
   ].flatMap((id) => {
     const document = documents.find((one) => id !== "" && one.id === id);
     const approval = document?.approval;

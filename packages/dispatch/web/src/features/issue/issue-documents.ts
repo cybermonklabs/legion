@@ -1,4 +1,9 @@
-import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
+import {
+  artifactAtAddress,
+  primarySpec,
+  type RoleDocuments,
+  roleDocument,
+} from "../../api/issue-cache";
 import type { Artifact, IssueDetails } from "../../api/types";
 import {
   type IssueRoute,
@@ -23,17 +28,16 @@ export interface IssueDocuments {
   drawn: Record<DocumentTab, Artifact | undefined>;
 }
 
+/** The fields of the issue read the page's choice of documents reads: its documents, its spec's
+ *  id, and its queries, which name its plan and its Verification document (`roleDocument`). */
+export type IssueDocumentFields = RoleDocuments & Pick<IssueDetails, "primary_artifact_id">;
+
 /** The one choice of which document the issue page draws on each tab: `IssuePage.tsx` draws each
  *  tab's panel from it, and the dashboard's pages file (`dashboard-pages-file.ts`) reads from it
  *  which pages draw a document, so the pages file cannot name a page that draws another one. */
 export function issueDocuments(
   route: IssueRoute,
-  issue:
-    | Pick<
-        IssueDetails,
-        "artifacts" | "primary_artifact_id" | "verification_artifact_id" | "plan_artifact_id"
-      >
-    | undefined
+  issue: IssueDocumentFields | undefined
 ): IssueDocuments {
   const primaryArtifact = primarySpec(issue);
   // A page opened at a document's current name, which a reference may write where its slug kept

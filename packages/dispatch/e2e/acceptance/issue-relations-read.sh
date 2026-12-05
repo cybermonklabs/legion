@@ -39,10 +39,14 @@
 #   R8 It searches packages/dispatch/web/src, packages/envoy-client/src and packages/daemon for a
 #      reader of either field, after finding a reader it plants in a scratch copy of one file and a
 #      reader of each shape the search counts (a key or an index in single quotes, a renamed
-#      destructuring, one across lines, a parameter's, and a Go read of the daemon's wire field by
-#      its Go name), and finds none that is not marked `kept for one release: role-artifact-ids` on
-#      its line or the line above: the fallback each keeps for one release where an issue read
-#      carries no `queries`, as a Dispatch of the release before answers it.
+#      destructuring, one across lines, a parameter's, a Go json tag, and a Go read of the daemon's
+#      wire field by its Go name), and finds none that is not marked
+#      `kept for one release: role-artifact-ids` on its line or the line above: the fallback each
+#      keeps for one release where an issue read carries no `queries`, as a Dispatch of the release
+#      before answers it. The results read's own member of that name (GET
+#      /api/v1/issues/{key}/results, which answers {issue, verification_artifact_id, checks}) is no
+#      field of the issue read, and the search leaves it out, as a results struct it plants beside
+#      the Go json tag proves.
 #
 # Inputs: DATABASE_URL (the database the server serves, on this machine: the driver reads the store
 # through psql and stands R7's process row there), DISPATCH_URL (the server), DISPATCH_TOKEN or
@@ -225,18 +229,22 @@ issue_relations_read_reached() {
 # by its Go name (`.VerificationArtifactID`), the Go field a json tag of either name declares, in a
 # file of the package that declares it (issue_relations_read_go_fields). It leaves out a member that
 # writes a string to the field (a fixture's `plan_artifact_id: ""`) and the results read's own member
-# of that name (`results.verification_artifact_id`, GET /api/v1/issues/{key}/results). A reader
+# of that name (GET /api/v1/issues/{key}/results): in TypeScript its read off the results
+# (`results.verification_artifact_id`), and in Go the field that decodes it, of a struct that also
+# declares `checks` (issue_relations_read_results_members). A reader
 # whose line or the line above it carries the marker `kept for one release: role-artifact-ids`,
 # the id last on its line, is the fallback R8 keeps for one release for a Dispatch of the release
 # before, which answers no `queries` (root-deletes.txt lists the id), and is admitted, not printed:
 # the rule decisions-gone.sh's kept_comment_id reads a marker by.
 issue_relations_read_readers() {
-  local hit path rest number from marked written
+  local hit path rest number from marked written results
   written='^[^:]+:[0-9]+:[[:space:]]*"?(verification_artifact_id|plan_artifact_id)"?[[:space:]]*:[[:space:]]*("[^"]*"|'"'[^']*'"')[[:space:]]*,?[[:space:]]*$'
+  results="$(issue_relations_read_results_members "$@")"
   while IFS= read -r hit; do
     path="${hit%%:*}"
     rest="${hit#*:}"
     number="${rest%%:*}"
+    [[ $'\n'"$results"$'\n' != *$'\n'"$path:$number"$'\n'* ]] || continue
     from=$((number - 1))
     [[ "$from" -ge 1 ]] || from=1
     marked="$(sed -n "${from},${number}p" "$path" |
@@ -273,6 +281,26 @@ issue_relations_read_go_fields() {
     grep -HnE --exclude='*_test.go' "\\.$field\\b" "$(dirname "$path")"/*.go 2>/dev/null || true
   done < <(grep -rnE --include='*.go' --exclude='*_test.go' --exclude-dir=node_modules \
     '`json:"(verification_artifact_id|plan_artifact_id)[",]' "$@" 2>/dev/null)
+}
+
+# issue_relations_read_results_members DIR…: each Go struct field under DIR, as file:line, that
+# decodes the results read's own verification_artifact_id: a field whose json tag names it, in a
+# top-level struct that also declares `checks`. That is the shape GET /api/v1/issues/{key}/results
+# answers, {issue, verification_artifact_id, checks} (Dispatch's issueCheckResults, which the
+# daemon's dispatch.IssueResults decodes), and the issue read answers no `checks`, so no field that
+# decodes the issue read is left out. A results decode of another form, such as a struct declared
+# inside a function, is no top-level struct, and the search counts it.
+issue_relations_read_results_members() {
+  local path
+  while IFS= read -r path; do
+    awk -v path="$path" '
+      /^type [A-Za-z0-9_]+ struct [{]/ { inside = 1; checks = 0; count = 0; next }
+      inside && /^[}]/ { if (checks) for (i = 1; i <= count; i++) print path ":" fields[i]; inside = 0; next }
+      inside && /`json:"checks[",]/ { checks = 1 }
+      inside && /`json:"verification_artifact_id[",]/ { fields[++count] = NR }
+    ' "$path"
+  done < <(grep -rlE --include='*.go' --exclude='*_test.go' --exclude-dir=node_modules \
+    '`json:"verification_artifact_id[",]' "$@" 2>/dev/null)
 }
 
 # --- R1: the issues, the items and the relations of the create -------------------------------------
@@ -583,8 +611,10 @@ planted="$(issue_relations_read_readers "$work/planted")"
 pass R8 "the search finds the reader planted in a scratch copy of $planted_from"
 # Every shape of reader the search counts, each planted unmarked in a scratch copy, each tagged
 # `planted: <shape>` on its own line: a key in single quotes, an index in single quotes, a renamed
-# destructuring, a destructuring across lines, a parameter's destructuring, and a read in Go of the
-# daemon's wire field by its Go name, in a scratch copy of the file that declares it.
+# destructuring, a destructuring across lines, a parameter's destructuring, a Go json tag of a
+# struct that declares no `checks`, and a read in Go of the daemon's wire field by its Go name, in
+# a scratch copy of the file that declares it. Beside them a struct of the results read's shape,
+# which declares `checks`, holds the results read's own member, which the search leaves out.
 mkdir "$work/shapes" "$work/shapes-go"
 readonly shapes_go_from="$repo_root/packages/daemon/internal/dispatch/wire.go"
 [[ -r "$shapes_go_from" ]] || fail R8 "read the file a Go reader is planted in" "$shapes_go_from cannot be read"
@@ -607,13 +637,27 @@ export const plantedSpread = (issue: IssueDetails) => {
 export const plantedParameter = ({ plan_artifact_id }: IssueDetails) => plan_artifact_id; // planted: a parameter's destructuring
 SHAPES
 printf '\nfunc (r issueResponse) plantedVerification() string { return r.VerificationArtifactID } // planted: a Go read by the Go name\n' >>"$work/shapes-go/wire.go"
+cat >>"$work/shapes-go/wire.go" <<'SHAPES_GO'
+
+type plantedIssueRead struct {
+	VerificationArtifactID string `json:"verification_artifact_id"` // planted: a Go json tag
+}
+
+type plantedResults struct {
+	Checks                 []string `json:"checks"`
+	VerificationArtifactID string   `json:"verification_artifact_id"` // planted: the results read's own member
+}
+SHAPES_GO
 shapes="$(issue_relations_read_readers "$work/shapes" "$work/shapes-go")"
 for shape in "a key in single quotes" "an index in single quotes" "a renamed destructuring" "a destructuring across lines" \
-  "a parameter's destructuring" "a Go read by the Go name"; do
+  "a parameter's destructuring" "a Go json tag" "a Go read by the Go name"; do
   [[ "$shapes" == *"planted: $shape"* ]] ||
     fail R8 "the search finds the reader planted as $shape in a scratch copy of $planted_from or $shapes_go_from" "it finds '$shapes'"
 done
-pass R8 "the search finds a reader planted as each shape it counts: a key or an index in single quotes, a renamed destructuring, one across lines, a parameter's, and a Go read by the Go name"
+pass R8 "the search finds a reader planted as each shape it counts: a key or an index in single quotes, a renamed destructuring, one across lines, a parameter's, a Go json tag, and a Go read by the Go name"
+[[ "$shapes" != *"planted: the results read's own member"* ]] ||
+  fail R8 "the search leaves out the results read's own verification_artifact_id, planted in a struct that declares checks in a scratch copy of $shapes_go_from" "it finds '$shapes'"
+pass R8 "the search leaves out the results read's own verification_artifact_id (GET /api/v1/issues/{key}/results), planted in a struct that declares checks"
 searched=()
 for tree in packages/dispatch/web/src packages/envoy-client/src packages/daemon; do
   [[ -d "$repo_root/$tree" ]] || fail R8 "search $tree" "$repo_root/$tree is no directory"

@@ -23,9 +23,9 @@
  * so a tab added to `ISSUE_TABS` whose page names something in text fails that test until the
  * file is written again, and the contracts' `check:go` fails until the copy is.
  */
-import type { Artifact, DocumentRole, IssueDetails } from "../../api/types";
+import type { Artifact, DocumentRole } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
-import { issueDocuments } from "../issue/issue-documents";
+import { type IssueDocumentFields, issueDocuments } from "../issue/issue-documents";
 import {
   buildProjectPath,
   ISSUE_DOCUMENT_SEGMENTS,
@@ -59,18 +59,31 @@ const documents = [
   { id: "a-notes", slug: "notes-md", kind: "issue" },
 ] as const;
 
-/** The issue that holds them, as the issue page reads its details. */
-const issue = {
+/** The issue that holds them, as the issue page reads its details: its queries name its
+ *  Verification document and its plan, and the two ids beside them name the same documents, as
+ *  the issue read of this release answers them. */
+const issue: IssueDocumentFields = {
   artifacts: documents.map(
     ({ id, slug, kind }) => ({ id, slug, kind: "doc", primary: kind === "primary" }) as Artifact
   ),
   primary_artifact_id: "a-spec",
+  queries: [
+    {
+      query: "verification",
+      artifact_id: "a-verification",
+      takes: ["check", "result"],
+      subtree: `issue:${key}`,
+    },
+    {
+      query: "plan",
+      artifact_id: "a-plan",
+      takes: ["plan_task", "plan_role"],
+      subtree: `issue:${key}`,
+    },
+  ],
   verification_artifact_id: "a-verification",
   plan_artifact_id: "a-plan",
-} as Pick<
-  IssueDetails,
-  "artifacts" | "primary_artifact_id" | "verification_artifact_id" | "plan_artifact_id"
->;
+};
 
 /** The document the issue page draws at route: the active tab's document, by the page's own
  *  choice (`issueDocuments`, which `IssuePage.tsx` draws each tab from); a tab with no document

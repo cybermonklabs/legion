@@ -10,7 +10,9 @@ export function primarySpec(
   return issue?.artifacts?.find((artifact) => artifact.id === issue.primary_artifact_id);
 }
 
-type RoleDocuments = Pick<
+/** The fields of the issue read that `roleDocument` names a document by: its documents and its
+ *  queries, and the two ids a server of the release before answers in their place. */
+export type RoleDocuments = Pick<
   IssueDetails,
   // kept for one release: role-artifact-ids
   "artifacts" | "plan_artifact_id" | "queries" | "verification_artifact_id"
