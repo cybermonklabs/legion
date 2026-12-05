@@ -1,7 +1,6 @@
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 
 import { pageComposer, pageComposerControl } from "../../theme/classes";
-import { keepFocusOnPress } from "./held-composer";
 
 /** The line above the box's line on the issue page that names its target - the entry a reply
  *  answers, the statement a comment is on, the comment an edit changes (`OutlineLook.target`) -
@@ -10,11 +9,13 @@ import { keepFocusOnPress } from "./held-composer";
 export function OutlineTargetLine({
   children,
   clearLabel,
+  keepFocusOnPress,
   mark,
   onClear,
 }: {
   readonly children: ReactNode;
   readonly clearLabel: string;
+  readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
   readonly mark: string;
   readonly onClear: () => void;
 }): ReactNode {

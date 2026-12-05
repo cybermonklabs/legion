@@ -1,4 +1,4 @@
-import type { KeyboardEvent, MouseEvent } from "react";
+import type { KeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 
@@ -26,18 +26,6 @@ export function heldFromBrowser(event: KeyboardEvent): boolean {
   if (key === "Enter" || key === "Escape") return true;
   if (event.ctrlKey || event.metaKey) return key.toLowerCase() === "k";
   return key.length === 1 || key === "Backspace" || key === "Delete";
-}
-
-/** A press on a control of the issue page's box leaves the focus where it is, as a row's own
- *  controls do: on a phone the box's line takes its form from whether the box holds the focus
- *  (`pageComposer`'s `group-focus-within:`), so a press that moved the focus into the box would
- *  lay the line out again under the pointer and its click would land on nothing. The keyboard
- *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
- *  the document, whose events React hands to the control's own parents - is the dialog's. */
-export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
-  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
-    event.preventDefault();
-  }
 }
 
 /** Enter on the line of the issue page's box sends, as the prototype's does, and Shift+Enter

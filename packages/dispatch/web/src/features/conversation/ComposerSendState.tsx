@@ -1,9 +1,8 @@
-import type { ReactElement, ReactNode } from "react";
+import type { MouseEvent, ReactElement, ReactNode } from "react";
 
 import { pageComposerControl, pageFailedText } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { awayKey } from "./ComposerKeptDrafts";
-import { keepFocusOnPress } from "./held-composer";
 import { type KeptReplyWords, keptAwayLine } from "./KeptReply";
 import type { AwayDraft } from "./unsent-drafts";
 import type { DraftHomes } from "./useDraftHomes";
@@ -11,6 +10,7 @@ import type { DraftHomes } from "./useDraftHomes";
 interface SendStateProps {
   readonly discardLabel: string | undefined;
   readonly footId: string;
+  readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
   readonly keptReplyWords: KeptReplyWords | undefined;
   readonly keptWithLine: readonly AwayDraft[];
   readonly landedElsewhere: DraftHomes["landedElsewhere"];
@@ -61,10 +61,14 @@ export function ComposerOutlineUploadStatus({
 
 function ComposerRefusalRow({
   discardLabel,
+  keepFocusOnPress,
   onDiscard,
   outline,
   sendRefusal,
-}: Pick<SendStateProps, "discardLabel" | "onDiscard" | "outline" | "sendRefusal">): ReactNode {
+}: Pick<
+  SendStateProps,
+  "discardLabel" | "keepFocusOnPress" | "onDiscard" | "outline" | "sendRefusal"
+>): ReactNode {
   if (sendRefusal === null) return null;
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -88,6 +92,7 @@ function ComposerRefusalRow({
 export function ComposerSendState({
   discardLabel,
   footId,
+  keepFocusOnPress,
   keptReplyWords,
   keptWithLine,
   landedElsewhere,
@@ -131,6 +136,7 @@ export function ComposerSendState({
       )}
       <ComposerRefusalRow
         discardLabel={discardLabel}
+        keepFocusOnPress={keepFocusOnPress}
         onDiscard={onDiscard}
         outline={outline}
         sendRefusal={sendRefusal}

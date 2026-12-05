@@ -7,6 +7,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -132,7 +133,7 @@ import {
 } from "./composer-send-reason";
 import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
-import { keepFocusOnPress, sendOnEnter } from "./held-composer";
+import { sendOnEnter } from "./held-composer";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
@@ -501,7 +502,17 @@ export interface OutlineLook {
   readonly target?: ReactNode;
 }
 
-export { keepFocusOnPress } from "./held-composer";
+/** A press on a control of the issue page's box leaves the focus where it is, as a row's own
+ *  controls do: on a phone the box's line takes its form from whether the box holds the focus
+ *  (`pageComposer`'s `group-focus-within:`), so a press that moved the focus into the box would
+ *  lay the line out again under the pointer and its click would land on nothing. The keyboard
+ *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
+ *  the document, whose events React hands to the control's own parents - is the dialog's. */
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+    event.preventDefault();
+  }
+}
 
 /** A refusal on the line of the issue page's box, of a send or of a file uploading into the
  *  draft, in the page's colour, as `QueryError` draws one on every other surface, and its Retry,
@@ -1393,6 +1404,7 @@ function ComposerSendStateSection({
         outline?.discardDraft
       )}
       footId={footId}
+      keepFocusOnPress={keepFocusOnPress}
       keptReplyWords={answers?.keptReply}
       keptWithLine={keptWithLine}
       landedElsewhere={homes.landedElsewhere}
@@ -1520,6 +1532,7 @@ function OutlineControls({
         // fieldset holds its control with every other draft control.
         <OutlineTargetLine
           clearLabel={outline.cancelReply}
+          keepFocusOnPress={keepFocusOnPress}
           mark={outline.endMark}
           onClear={endTarget}
         >
