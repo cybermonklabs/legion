@@ -144,6 +144,9 @@ variables:
   GITHUB_ACTIONS:
     class: prerequisite
     why: testprereq.Require, requireOrSkip, skipWithout and the gates written `skipIf(<missing> && !onActions)` skip off GitHub Actions and fail on it.
+  LEGIONFACTS_RECORD_MAIN_PASS:
+    class: opt-out
+    why: A person sets it to 1, in a copy of main's commit, to record main's pass again into testdata/main-6fe28d84-pass.json, and the two tests then write it and return before they compare; no job sets it, and envoy-go runs the comparison.
   LEGION_E2E:
     class: selector
     jobs: [claude-envoy, envoy-client, pi-envoy]

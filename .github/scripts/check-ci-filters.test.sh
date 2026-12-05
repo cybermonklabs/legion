@@ -544,6 +544,47 @@ check "the generate mode exits 0" "$(is "$status" 0)"
 check "selects the library's directory, its test file excluded, and drops the test's read" \
   "$(is "$(filter_of app | tr '\n' ' ')" 'go.work .github/ci-gates/app.py .github/workflows/ci.yaml mod/* mod/cmd/** mod/lib/** !**/*_test.go ')"
 
+# A vet (or build) run whose sound file superset is already among the gate's declared reads skips
+# `go list -deps` and leaves the computed filter unchanged; leaving one file of the module out of
+# the declared reads runs the listing so that file still lands in the filter (control).
+echo "case: a vet run whose module files are all declared skips go list -deps, and leaving one file out runs it"
+root=$(fixture skip-declared-listing)
+: > "$root/mod/go.sum"
+cat > "$root/.github/ci-gates/app.py" <<'PY'
+GATE = gate("app", "app", runs=[
+    run("mod", ["./..."], at("app", "Test the app") + ": go vet ./...", step="Test the app",
+        text="go vet ./...", mode="vet"),
+], reads=[
+    Read(".github/workflows/ci.yaml", "a job reads its own definition"),
+    Read("go.work", "the workspace file"),
+    Read("mod/**", "the whole module is declared"),
+])
+PY
+replace "$root/.github/workflows/ci.yaml" "run: go test ./cmd/app ./lib" "run: go vet ./..."
+run_check "$root"
+check "exits 0 when the vet listing is skipped" "$(is "$status" 0)"
+check "the report names the skipped listing" \
+  "$(contains "$out" '^report: app: skipped go list -deps for .*: go vet \./\.\.\.: every file its listing can yield is among the gate'\''s declared reads$')"
+check "and prefetches no go command for it" \
+  "$(contains "$out" '^report: go commands: 0 answers prefetched for 0 commands,')"
+run_generate "$root"
+check "generate exits 0 when skipped" "$(is "$status" 0)"
+skipped_filter=$(filter_of app | tr '\n' ' ')
+check "and computes the gate's filter" \
+  "$(is "$skipped_filter" 'mod/** go.work .github/ci-gates/app.py .github/workflows/ci.yaml ')"
+
+replace "$root/.github/ci-gates/app.py" 'Read("mod/**", "the whole module is declared")' \
+  'Read("mod/**", "all of the module except lib.go", but=("mod/lib/lib.go",))'
+run_check "$root"
+check "control: exits 0 when one module file is left out of declared reads" "$(is "$status" 0)"
+check "control: does not skip the listing" "$(is "$(contains "$out" 'skipped go list -deps')" false)"
+check "control: prefetches the listing" \
+  "$(contains "$out" '^report: go commands: 2 answers prefetched for 1 commands,')"
+run_generate "$root"
+check "control: generate exits 0" "$(is "$status" 0)"
+check "control: the filter holds the omitted file" \
+  "$(is "$(filter_of app | tr '\n' ' ')" 'go.work .github/ci-gates/app.py .github/workflows/ci.yaml mod/** ')"
+
 echo "case: an annotation escapes an unsafe path in a message"
 root=$(fixture annotation-escape)
 cat >> "$root/.github/ci-gates/app.py" <<'PY'
@@ -7195,7 +7236,8 @@ READS = (
     ("dispatch_browser", "packages/contracts/fixtures/priority-ids.json",
      "`packages/dispatch/e2e/priorities.e2e.ts#idFixture`"),
     ("daemon_go_tests", "packages/contracts/fixtures/dispatch-results/code-pass.json",
-     "`packages/daemon/internal/dispatch/client_results_test.go#TestIssueResultsReadsEachCheckState`, through its //ci:reads line"),
+     "`packages/daemon/internal/dispatch/client_results_test.go#TestIssueResultsReadsEachCheckState`, through its //ci:reads line, "
+     "and `packages/daemon/internal/record/close_wait_test.go`, which reads the same captured answers"),
 )
 
 # Every JSON file a test of one of these packages imports from outside the package by a

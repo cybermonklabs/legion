@@ -2049,7 +2049,7 @@ func TestRealTmuxOMPGetsTheConfiguredDispatchURLAndTokenFile(t *testing.T) {
 // A Go pane's bash tool must run this daemon's `legion`, not whichever `legion` the operator's PATH
 // holds (a TypeScript CLI has no `handoff complete`): the launcher directory leads the pane's PATH.
 // Its gh is the launcher directory's too, the `legion gh` wrapper, which runs the real gh the pane
-// is told (LEGION_GH_PATH) with GH_CONFIG_DIR at the gh directory of the owner a command names:
+// is told (LEGION_GH_PATH). The relay's hosts.yml links to the owner directory a command names:
 // sjawhar's for `gh api repos/sjawhar/…`, the issue owner's default for a command naming none.
 func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	ctx := testwait.Context(t)
@@ -2058,7 +2058,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	// real gh's help of that command, gh's own for none, saved beside the wrapper's own tests; the
 	// shared public leak check's own read of a repository's visibility — the one call `legion gh`
 	// hands gh unchecked, and the read the guard makes for every write that names a destination —
-	// with a visibility; and every other run with the GH_CONFIG_DIR it was given. It tells that
+	// with a visibility; and every other run with the routed credential directory. It tells that
 	// read by its argv, `api --hostname github.com repos/<slug> [--include] --jq .visibility`, as
 	// the real gh would have to: `legion gh` runs gh from an allowlist of its caller's environment,
 	// which holds no Legion variable naming the read. It reports `public` because that is the
@@ -2074,7 +2074,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
 		"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n" +
 		"case \" $* \" in\n\\ api\\ --hostname\\ github.com\\ *\\ --jq\\ .visibility\\ )\n  echo public\n  exit 0;;\nesac\n" +
-		"printf 'real gh %s\\n' \"$GH_CONFIG_DIR\"\n"
+		"printf 'real gh %s\\n' \"$LEGION_GH_ROUTED_DIR\"\n"
 	if err := os.WriteFile(realGH, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}

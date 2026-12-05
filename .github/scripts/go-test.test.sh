@@ -21,6 +21,7 @@
 # race_memory.py over its limit with every test passing, and no retry on a pull_request event or
 # where a step turns it off. Beside each, where the retry or the read decides it, a copy of the
 # script with that part taken out runs the same case and must fail it.
+# Then pooled go tests name each jsonfile after its pool entry, which a copy deaf to it does not.
 # Then the split of the command's words: a flag's value is no package, `go -C <dir>` runs from
 # that directory, and what the script refuses.
 # Then the trace (GO_TEST_TRACE=on; every other case runs with it off, as a harness whose fixture
@@ -95,16 +96,16 @@ tracer_available() {
 }
 
 # run_case <case> <event> <command...>: runs the command from the fixture module on a
-# GITHUB_EVENT_NAME of <event> and a GITHUB_JOB of <case>, with GO_TEST_RETRY and GO_TEST_JSONFILE
-# unset, GO_TEST_TRACE off (a traced case passes `env GO_TEST_TRACE=on` in its command), the
-# case's own attempt counters and its own events directory (GO_TEST_EVENTS_DIR), and leaves its
-# merged output in $out and its status in $status.
+# GITHUB_EVENT_NAME of <event> and a GITHUB_JOB of <case>, with GO_TEST_RETRY, GO_TEST_JSONFILE and
+# HARNESS_POOL_NAME unset, GO_TEST_TRACE off (a traced case passes `env GO_TEST_TRACE=on` in its
+# command), the case's own attempt counters and its own events directory (GO_TEST_EVENTS_DIR), and
+# leaves its merged output in $out and its status in $status.
 run_case() {
   local name=$1 event=$2
   shift 2
   mkdir -p "$work/state/$name"
   status=0
-  out=$(cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_JSONFILE GO_TEST_TRACE=off \
+  out=$(cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_JSONFILE -u HARNESS_POOL_NAME GO_TEST_TRACE=off \
     GITHUB_EVENT_NAME="$event" GITHUB_JOB="$name" \
     GO_TEST_FIXTURE_STATE="$work/state/$name" GO_TEST_EVENTS_DIR="$work/reports/$name" "$@" 2>&1) || status=$?
 }
@@ -173,6 +174,61 @@ echo "case: a second go test of the same job takes the next jsonfile"
 run_case once merge_group "$go_test" go test -count=1 ./once/
 check "leaves the first job's file and writes once-2.jsonl beside it" \
   "$([ -s "$work/reports/once/once-1.jsonl" ] && [ -s "$work/reports/once/once-2.jsonl" ] && echo true || echo false)"
+
+# at_once <case> <script>: four runs of <script> on ./once/, started together under one GITHUB_JOB
+# and one events directory with no HARNESS_POOL_NAME, so each takes a <job>-<n>.jsonl; waits for
+# all four.
+at_once() {
+  mkdir -p "$work/state/$1"
+  for _ in 1 2 3 4; do
+    (cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_JSONFILE -u HARNESS_POOL_NAME GO_TEST_TRACE=off \
+      GITHUB_EVENT_NAME=pull_request GITHUB_JOB="$1" GO_TEST_FIXTURE_STATE="$work/state/$1" \
+      GO_TEST_EVENTS_DIR="$work/reports/$1" "$2" go test -count=1 ./once/ >/dev/null 2>&1) &
+  done
+  wait
+}
+# jsonfiles <case>: how many of the case's jsonfiles hold events.
+jsonfiles() { find "$work/reports/$1" -name "$1-*.jsonl" -size +0 | wc -l | tr -d ' '; }
+
+echo "case: go tests of one job that start at once each take a jsonfile of their own"
+at_once together "$go_test"
+check "four runs write four jsonfiles" "$(is "$(jsonfiles together)" 4)"
+variant unclaimed go-test.sh 's/\(set -C; : > ("\$jsonfile")\)/[ ! -e \1 ]/' \
+  "that looks for a free name without creating it"
+at_once together-unclaimed "$work/variants/unclaimed/go-test.sh"
+check "a copy that looks for a free name without creating it writes fewer than four" \
+  "$([ "$(jsonfiles together-unclaimed)" -lt 4 ] && echo true || echo false)"
+
+# pooled <case> <script>: two runs of <script> on ./once/ queued through the real harness-pool.sh
+# under the names of two of race-impossible's entries, in at_once's environment but for the
+# HARNESS_POOL_NAME the pool gives each, with a pool directory of the case's own, then the pool's
+# wait. The case reads the jsonfiles, not the wait's status: on a pull_request event the fixture's
+# test that fails once fails a run.
+pooled() {
+  local name
+  mkdir -p "$work/state/$1"
+  for name in race-impossible-internal-bus race-impossible-internal-dispatch-api-pg-stat; do
+    (cd "$module" && env -u GO_TEST_RETRY -u GO_TEST_JSONFILE GO_TEST_TRACE=off \
+      GITHUB_EVENT_NAME=pull_request GITHUB_JOB="$1" GO_TEST_FIXTURE_STATE="$work/state/$1" \
+      GO_TEST_EVENTS_DIR="$work/reports/$1" HARNESS_POOL_DIR="$work/pools/$1" \
+      "$script_dir/harness-pool.sh" start "$name" "$2" go test -count=1 ./once/ >/dev/null 2>&1) || true
+  done
+  HARNESS_POOL_DIR="$work/pools/$1" "$script_dir/harness-pool.sh" wait >/dev/null 2>&1 || true
+}
+
+echo "case: a go test the harness pool starts names its jsonfile after its pool entry"
+pooled pooled "$go_test"
+check "the bus entry's run writes race-impossible-internal-bus.jsonl, with events in it" \
+  "$([ -s "$work/reports/pooled/race-impossible-internal-bus.jsonl" ] && echo true || echo false)"
+check "the pg-stat entry's run writes race-impossible-internal-dispatch-api-pg-stat.jsonl, with events in it" \
+  "$([ -s "$work/reports/pooled/race-impossible-internal-dispatch-api-pg-stat.jsonl" ] && echo true || echo false)"
+check "and neither writes a jsonfile under the job's name" \
+  "$(compgen -G "$work/reports/pooled/pooled-*.jsonl" >/dev/null && echo false || echo true)"
+variant poolless go-test.sh 's/\[\[ \$\{HARNESS_POOL_NAME:-\} =~/[[ "" =~/' "that ignores HARNESS_POOL_NAME"
+pooled pooled-poolless "$work/variants/poolless/go-test.sh"
+check "a copy that ignores HARNESS_POOL_NAME writes no race-impossible-internal-bus.jsonl" \
+  "$([ ! -e "$work/reports/pooled-poolless/race-impossible-internal-bus.jsonl" ] && echo true || echo false)"
+check "its two runs taking the job's names instead" "$(is "$(jsonfiles pooled-poolless)" 2)"
 
 echo "case: on a pull_request event a test that fails once fails its step"
 run_case once-pull-request pull_request "$go_test" go test -count=1 ./once/

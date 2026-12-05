@@ -20,7 +20,9 @@
 #     runs under `timeout` for that long from its own start (exit 124, or 137 when it ignored the
 #     TERM and took the KILL 30 s later; the wait names either as the bound), and sees
 #     HARNESS_POOL_DEADLINE_MS, its start plus the bound less 30 s in epoch milliseconds, for a
-#     harness whose waits give up at a deadline and name what they waited for.
+#     harness whose waits give up at a deadline and name what they waited for. With --minutes or
+#     without, the command sees HARNESS_POOL_NAME, the entry's <name>, from which
+#     .github/scripts/go-test.sh names its run's jsonfile, as the job's other records name the run.
 #   harness-pool.sh wait [--allow-none] [--now]
 #     Waits until every harness queued has ended and its recorder has written its status.
 #     Prints each one's log in a group of its own, in the order they were queued, headed by its
@@ -288,8 +290,9 @@ start() {
   # --wait keeps setsid's own pid, the one recorded below, alive until the recorder ends, whether
   # or not setsid had to fork. Every descriptor goes to a file: a background process holding the
   # step's output open would keep the step from ending. The recorder's own output, its errors,
-  # goes to the entry's recorder log, which the wait prints when it holds anything.
-  setsid --wait "${BASH_SOURCE[0]}" run "$base" "$minutes" "$@" > "$base.recorder.log" 2>&1 < /dev/null {lock}>&- &
+  # goes to the entry's recorder log, which the wait prints when it holds anything. The entry's
+  # name reaches the harness through the recorder's environment.
+  HARNESS_POOL_NAME=$name setsid --wait "${BASH_SOURCE[0]}" run "$base" "$minutes" "$@" > "$base.recorder.log" 2>&1 < /dev/null {lock}>&- &
   # The pid and its start time before the name: an entry is counted from its name, and read for
   # its pid. A recorder already gone has no start time, and its entry is judged by its status.
   proc_start "$!" || pstart=gone

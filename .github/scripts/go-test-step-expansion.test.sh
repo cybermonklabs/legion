@@ -117,6 +117,25 @@ line="GO_TEST_RETRY=off go test -run '^(TestOne|TestTwo)\$' ./pkg"
 check "the text keeps the quotes the line wrote" \
   "$(is "$(text_of "$line")" "go test -run '^(TestOne|TestTwo)\$' ./pkg")"
 
+echo "case: a harness pool start reads as the command it queues"
+pool=../../.github/scripts/harness-pool.sh
+line="GODEBUG=checkfinalizers=1 $pool start docs ../../.github/scripts/go-test.sh go test -count=1 ./pkg"
+check "a variable, the pool's start and its name and the wrapper are dropped" \
+  "$(is "$(command_of "$line")" "go test -count=1 ./pkg")"
+check "the optional minutes and a quoted name are dropped" \
+  "$(is "$(command_of "$pool start --minutes 15 'plain tests' go test ./pkg")" "go test ./pkg")"
+check "a queued command that is no go command is what the line runs" \
+  "$(is "$(command_of "$pool start check printf ok")" "printf ok")"
+check "a start with --minutes and no number is left whole" \
+  "$(is "$(command_of "$pool start --minutes plain go test ./pkg")" "$pool start --minutes plain go test ./pkg")"
+
+echo "case: a pooled step yields its go tests and passes over the wait"
+check "the two queued go tests are read, and the wait, with or without exec, runs no test" \
+  "$(is "$(steps_read "$pool start plain go test ./pkg/
+GODEBUG=checkfinalizers=1 $pool start docs ../../.github/scripts/go-test.sh go test -count=1 ./docs/
+$pool wait --allow-none
+exec $pool wait")" "./pkg/; ./docs/")"
+
 echo "case: what it leaves for the caller to refuse"
 check "a value needing the shell is left in place" \
   "$(is "$(command_of 'GOFLAGS=$EXTRA go test ./pkg')" 'GOFLAGS=$EXTRA go test ./pkg')"

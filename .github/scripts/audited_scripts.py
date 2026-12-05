@@ -213,7 +213,7 @@ AUDITED_SCRIPTS = {
                                    "  go test -count=1 -timeout 25m -tags natslive -run \"$pattern\" \"$pkg\"\n"
                                    "done",
         },
-        sha256="7d94df4705dc8bfb4773490fb56191d7b4209ccbd1440754a0a3f0232ed08fc1",
+        sha256="c39b195ea12b79bd008305f1cc6da950acacf27d8f6b36a0c8b65f3cf3b5ba4f",
     ),
     # It moves into the module its -C names, from the caller's directory (packages/envoy without
     # one), builds a hooked copy of nats-server, and runs one `go test -tags odatrace -race
