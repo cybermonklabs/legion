@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -215,16 +216,11 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	if _, err := builds.database.Pool.Exec(ctx, `update priority_members_fill set cursor = '', done = false, completed_at = null`); err != nil {
 		t.Fatalf("set the fill's record back to its start: %v", err)
 	}
-	emptied, err := graphcensus.CensusPriorityMembers(ctx, builds.database)
-	if err != nil {
-		t.Fatalf("take the census of the emptied priority_members: %v", err)
+	equal, emptied := takeCensus(t, builds, "the emptied priority_members", graphcensus.CensusPriorityMembers)
+	if equal {
+		t.Fatalf("the emptied priority_members already equals the walk, so the fill has nothing to write:\n%s", emptied)
 	}
-	var emptiedLines strings.Builder
-	emptied.Write(&emptiedLines)
-	if emptied.Equal() {
-		t.Fatalf("the emptied priority_members already equals the walk, so the fill has nothing to write:\n%s", emptiedLines.String())
-	}
-	t.Logf("before the fill:\n%s", emptiedLines.String())
+	t.Logf("before the fill:\n%s", emptied)
 
 	cycle := []sourceWrite{
 		stateAdvances(a, first, second),
@@ -419,22 +415,47 @@ func olderTransaction(t *testing.T, builds *twoBuilds) (pgx.Tx, string) {
 	return tx, id
 }
 
-// requirePriorityMembersEqualTheWalk takes the census of priority_members against the walk over
-// its sources (graphcensus.CensusPriorityMembers) and fails the test with the census's lines unless
-// it reads zero differences.
-func requirePriorityMembersEqualTheWalk(t *testing.T, builds *twoBuilds, after string) {
+// censusReport is a census of a stored projection against the walk over its sources, as
+// graphcensus answers it (graphcensus.PriorityMembersReport, graphcensus.IssueResolvedReport).
+type censusReport interface {
+	Equal() bool
+	Write(io.Writer)
+}
+
+// takeCensus takes census over builds' database and answers whether the table equals its walk,
+// and the census's lines. what names the table, for a failure to take it.
+func takeCensus[P censusReport](t *testing.T, builds *twoBuilds, what string, census func(context.Context, *store.Store) (P, error)) (bool, string) {
 	t.Helper()
-	report, err := graphcensus.CensusPriorityMembers(context.Background(), builds.database)
+	report, err := census(context.Background(), builds.database)
 	if err != nil {
-		t.Fatalf("take the census of priority_members after %s: %v", after, err)
+		t.Fatalf("take the census of %s: %v", what, err)
 	}
 	var lines strings.Builder
 	report.Write(&lines)
-	if !report.Equal() {
-		t.Fatalf("after %s, priority_members is not the walk over its sources:\n%s", after, lines.String())
-	}
-	t.Logf("after %s:\n%s", after, lines.String())
+	return report.Equal(), lines.String()
 }
+
+// requireCensusEqualTheWalk answers a helper that takes census, the census of table against the
+// walk over its sources, and fails the test with the census's lines unless it reads zero
+// differences.
+func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, *store.Store) (P, error)) func(*testing.T, *twoBuilds, string) {
+	return func(t *testing.T, builds *twoBuilds, after string) {
+		t.Helper()
+		equal, lines := takeCensus(t, builds, table+" after "+after, census)
+		if !equal {
+			t.Fatalf("after %s, %s is not the walk over its sources:\n%s", after, table, lines)
+		}
+		t.Logf("after %s:\n%s", after, lines)
+	}
+}
+
+// requirePriorityMembersEqualTheWalk holds priority_members to its walk
+// (graphcensus.CensusPriorityMembers), and requireIssueResolvedEqualTheWalk issue_resolved to its
+// walks (graphcensus.CensusIssueResolved).
+var (
+	requirePriorityMembersEqualTheWalk = requireCensusEqualTheWalk("priority_members", graphcensus.CensusPriorityMembers)
+	requireIssueResolvedEqualTheWalk   = requireCensusEqualTheWalk("issue_resolved", graphcensus.CensusIssueResolved)
+)
 
 // requirePriorityMemberRows fails the test unless priority_members holds exactly want of the
 // priorities (member), in any order.

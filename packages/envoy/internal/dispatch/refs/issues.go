@@ -379,7 +379,12 @@ func IssueChainTerm(chain, from string) string {
 // row per issue: a key that is no issue has no chain and no row, which the columns below read as
 // the default alone.
 const IssueRepoJoin = `left join repo on repo.key = i.key
-	left join projects repo_default on repo_default.key = i.project_key`
+	` + IssueRepoDefaultJoin
+
+// IssueRepoDefaultJoin attaches the project row of the issue aliased `i`, aliased repo_default,
+// whose default repository IssueRepoResolved falls back to: the second half of IssueRepoJoin, and
+// what api's stored repository read joins beside its own row (issueResolvedJoin).
+const IssueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
 
 // IssueRepoResolved is the repository an issue resolves to, over IssueRepoJoin: the nearest one
 // its chain names, else its project's default repository, else null. A statement that holds an

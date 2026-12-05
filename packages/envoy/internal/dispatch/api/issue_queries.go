@@ -233,10 +233,12 @@ func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueLis
 // production's counts of 2026-11-28 (2,060 rows, a walk of 6,478; build Job
 // infra-5609-r4-cuts-2b-6vfbd).
 //
-// The resolved texts (listingResolved) climb no chain at all: each row's repository, priority
-// and component owner are its row of issue_resolved, which the same walks' rules wrote (migration
-// 20261205103100), and its `advances` are read from priority_members, as the stored texts read
-// them. On seedListCorpus at production's counts, in one build Job (infra-5609-cutbc-t1-llgqb),
+// The resolved texts (listingResolved) climb no listed row's chain: each row's repository,
+// priority and component owner are its row of issue_resolved, which the same walks' rules wrote
+// (migration 20261205103100), and its `advances` are read from priority_members, as the stored
+// texts read them; only the priority filter keeps its own walk from its candidates
+// (issuePriorityFilterTerms), as in every text.
+// On seedListCorpus at production's counts, in one build Job (infra-5609-cutbc-t1-llgqb),
 // under EXPLAIN ANALYZE, a priority's whole list (2,977 rows) took a median of 70.8 ms on the plan
 // made for its arguments and 77.9 ms on the generic plan against 92.6 and 100.5 ms in main's
 // stored text, and its open list (1,286 rows) 44.9 and 50.1 ms against 62.1 and 67.0 ms.
@@ -285,8 +287,9 @@ const (
 	// listingResolved reads as listingStored does, and takes each row's component owner,
 	// repository and priority from issue_resolved (issueComponentsTermsResolved,
 	// listingValuesResolved), which the walks' own rules wrote, in place of the walk up its chain:
-	// the text climbs no chain at all. issue_resolved holds what each issue resolves now, so no
-	// text reads it at a cut either.
+	// the text climbs no listed row's chain, and only the priority filter keeps its own walk from
+	// its candidates (issuePriorityFilterTerms), as in every text. issue_resolved holds what each
+	// issue resolves now, so no text reads it at a cut either.
 	listingResolved
 )
 
@@ -325,7 +328,7 @@ var listingValuesResolved = listingValues{
 // issueResolvedJoin attaches the issue aliased `i`'s row of issue_resolved, and its project's row
 // for its default repository, as refs.IssueRepoJoin attaches the project's.
 const issueResolvedJoin = `left join issue_resolved res on res.issue_key = i.key
-	left join projects repo_default on repo_default.key = i.project_key`
+	` + refs.IssueRepoDefaultJoin
 
 // issueListingQuery is issueSummaryQuery over filters, the where clause of `matched`, which
 // binds parameters $1 to $parameters, and priorityTerms, the priority filter's terms over the same
@@ -379,21 +382,19 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	)`, issueListOrder, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
-	// terms are the terms the values of the rows read: over one walk up their chains, which the
-	// walk starts from seed, or from issue_resolved, which needs no walk.
-	var terms string
-	if source == listingResolved {
-		terms = issueComponentsTermsResolved
-		if readAdvances {
-			terms = advancesTerms + `, ` + terms
-		}
-	} else {
-		terms = componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
-		if readAdvances {
-			terms = advancesTerms + `, ` + terms
-		}
-		terms = refs.IssueChainTerm(chain, seed) + `, ` + terms
+	// valueTerms are the terms the values of the rows read: from issue_resolved, which needs no
+	// walk, or over one walk up their chains, which the walk starts from seed and which the
+	// `advances` terms read too.
+	valueTerms, walk := issueComponentsTermsResolved, ""
+	if source != listingResolved {
+		valueTerms = componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+		walk = refs.IssueChainTerm(chain, seed) + `, `
 	}
+	terms := valueTerms
+	if readAdvances {
+		terms = advancesTerms + `, ` + terms
+	}
+	terms = walk + terms
 	return `with recursive ` + filterTerms + `, ` + priorityTerms + `, ` + filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + terms + `

@@ -26,19 +26,31 @@ import (
 
 var priorityMembersActor = model.Actor{Kind: "user", ID: "alice"}
 
-func requirePriorityMembersEqual(t *testing.T, database *store.Store, stage string) *PriorityMembersReport {
-	t.Helper()
-	report, err := CensusPriorityMembers(context.Background(), database)
-	if err != nil {
-		t.Fatalf("%s: census priority_members: %v", stage, err)
+// requireCensusEqual answers a helper that takes census, the census of one stored projection, over
+// a database, fails the test with the census's lines unless the table equals its walk, and answers
+// the report. stage names the write before it.
+func requireCensusEqual[R tableWalkRow](census func(context.Context, *store.Store) (*tableWalkReport[R], error)) func(*testing.T, *store.Store, string) *tableWalkReport[R] {
+	return func(t *testing.T, database *store.Store, stage string) *tableWalkReport[R] {
+		t.Helper()
+		report, err := census(context.Background(), database)
+		if err != nil {
+			t.Fatalf("%s: take the census: %v", stage, err)
+		}
+		if !report.Equal() {
+			var buf bytes.Buffer
+			report.Write(&buf)
+			t.Fatalf("%s: %s disagrees with the walk:\n%s", stage, report.table, buf.String())
+		}
+		return report
 	}
-	if !report.Equal() {
-		var buf bytes.Buffer
-		report.Write(&buf)
-		t.Fatalf("%s: priority_members disagrees with the walk:\n%s", stage, buf.String())
-	}
-	return report
 }
+
+// requirePriorityMembersEqual holds priority_members to its walk (CensusPriorityMembers), and
+// requireIssueResolvedEqual issue_resolved to its walks (CensusIssueResolved).
+var (
+	requirePriorityMembersEqual = requireCensusEqual(CensusPriorityMembers)
+	requireIssueResolvedEqual   = requireCensusEqual(CensusIssueResolved)
+)
 
 func seedPriorityProject(t *testing.T, database *store.Store, project string) {
 	t.Helper()
@@ -319,7 +331,7 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	// with the largest priority, p-01, holding 3,617 issues, verified by census.
 	t.Run("production counts corpus", func(t *testing.T) {
 		t.Parallel()
-		corpusDB := openBeforePriorityMembers(t)
+		corpusDB := openBefore(t, firstPriorityMembersMigration, "openBeforePriorityMembers")
 		seedProductionCountsCorpus(t, corpusDB)
 		if _, err := corpusDB.FillPriorityMembers(ctx); err != nil {
 			t.Fatalf("fill production counts corpus: %v", err)
@@ -338,7 +350,7 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 
 // seedProductionCountsCorpus writes 17,646 issues in 1,524 trees, 14 live priorities and 899
 // asserted `advances` tuples, matching production's counts, on database, which is at the schema
-// before the stored priority membership (openBeforePriorityMembers), and then applies the
+// before the stored priority membership (openBefore), and then applies the
 // membership's migrations. The largest priority, p-01, holds 3,617 issues: PROD-1's tree of 2,977
 // and the trees of its 64 other relations.
 func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
@@ -415,10 +427,10 @@ const firstPriorityMembersMigration = 20261203101732
 // same name.
 const priorityMembersFillWaitingLine = "dispatch: the priority_members fill is waiting for transactions older than the migration"
 
-// versionBeforePriorityMembers is the version of the migration that sorts right before the
-// membership's three, read from the store package's migration files as the store package's
-// migrationBefore reads them: the schema of a release that does not carry the three.
-func versionBeforePriorityMembers(t *testing.T) int {
+// versionBefore is the version of the migration that sorts right before first, read from the
+// store package's migration files as the store package's migrationBefore reads them: the schema of
+// a release that does not carry the migrations from first on.
+func versionBefore(t *testing.T, first int) int {
 	t.Helper()
 	entries, err := os.ReadDir("../store/migrations")
 	if err != nil {
@@ -431,24 +443,24 @@ func versionBeforePriorityMembers(t *testing.T) int {
 		if err != nil {
 			t.Fatalf("%s: %v", entry.Name(), err)
 		}
-		if number < firstPriorityMembersMigration && number > before {
+		if number < first && number > before {
 			before = number
 		}
 	}
 	if before == 0 {
-		t.Fatalf("no migration sorts before %d", firstPriorityMembersMigration)
+		t.Fatalf("no migration sorts before %d", first)
 	}
 	return before
 }
 
-// openBeforePriorityMembers is a store this tree's runner migrated through the version before the
-// stored priority membership's three migrations (versionBeforePriorityMembers) and no further, so
-// a test can write rows the priority_members triggers never saw, as a deployment holds them before
-// this release, and then apply the migrations with database.Migrate.
-func openBeforePriorityMembers(t *testing.T) *store.Store {
+// openBefore is a store this tree's runner migrated through the version before first
+// (versionBefore) and no further, so a test can write rows the triggers of the migrations from
+// first on never saw, as a deployment holds them before that release, and then apply the
+// migrations with database.Migrate. label names the template the store is a copy of.
+func openBefore(t *testing.T, first int, label string) *store.Store {
 	t.Helper()
-	before := versionBeforePriorityMembers(t)
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforePriorityMembers)", before), func(databaseURL string) error {
+	before := versionBefore(t, first)
+	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (%s)", before, label), func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -587,7 +599,7 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 // `PriorityMembersFillDone = true while pre-migration tx was still open, want false`.
 func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
 	ctx := context.Background()
-	database := openBeforePriorityMembers(t)
+	database := openBefore(t, firstPriorityMembersMigration, "openBeforePriorityMembers")
 
 	seedPriorityProject(t, database, "FILL")
 	createPriorityNode(t, database, "fill-p1")

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -8,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -421,6 +424,92 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 	// takes it as a reason, as the issue tools do.
 	if accepted := patchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "\uFEFF"}); accepted.Code != http.StatusOK {
 		t.Fatalf("none with a U+FEFF reason: status=%d body=%s", accepted.Code, accepted.Body.String())
+	}
+}
+
+// TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft holds writeIssueComponents, which writes an
+// edit that keeps a row as an upsert of it, to leaving the rows the writer before it left with a
+// delete and an insert. Two issues of CORE take each edit in turn, inherit to explicit, explicit to
+// explicit with other ids, explicit to none, and none to inherit, in one transaction per edit: one
+// through writeIssueComponents, the other through the earlier writer's statements. One
+// transaction's now() stamps both, so the two issues' rows, created_at and updated_at among them,
+// and their members must read the same, byte for byte, after every edit.
+func TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft(t *testing.T) {
+	t.Parallel()
+	fake := &fakeGitHubApp{
+		installations: map[string]string{"legion/arch": "read"},
+		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: componentTreeFiles()}},
+	}
+	handler, database := newArchitectureSourceServer(t, fake)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	syncComponentTree(t, handler, "legion/arch")
+	upserted := createComponentIssue(t, handler, "Written by the upsert", nil, nil).Key
+	replaced := createComponentIssue(t, handler, "Written by a delete and an insert", nil, nil).Key
+
+	ctx := context.Background()
+	// deleteAndInsert is the writer this one replaced, statement for statement.
+	deleteAndInsert := func(tx pgx.Tx, input componentsInput) error {
+		if _, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, replaced); err != nil {
+			return err
+		}
+		if input.Mode == "inherit" {
+			return nil
+		}
+		var reason any
+		if input.Mode == "none" {
+			reason = input.Reason
+		}
+		if _, err := tx.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, $2, $3)`, replaced, input.Mode, reason); err != nil {
+			return err
+		}
+		if input.Mode == "explicit" {
+			_, err := tx.Exec(ctx, `insert into issue_component_members (issue_key, project_key, component_id) select $1, $2, unnest($3::text[])`,
+				replaced, "CORE", input.IDs)
+			return err
+		}
+		return nil
+	}
+	// rows is the issue's attachment row and its members, as text.
+	rows := func(key string) string {
+		var row, members string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce((select row(c.mode, c.reason, c.created_at, c.updated_at)::text from issue_components c where c.issue_key = $1), 'no row'),
+			       coalesce((select array_agg(row(m.project_key, m.component_id)::text order by m.component_id) from issue_component_members m where m.issue_key = $1)::text, '{}')
+		`, key).Scan(&row, &members); err != nil {
+			t.Fatalf("read %s's attachment: %v", key, err)
+		}
+		return row + " " + members
+	}
+	for _, edit := range []struct {
+		name  string
+		input componentsInput
+	}{
+		{"inherit to explicit", componentsInput{Mode: "explicit", IDs: []string{"daemon", "envoy"}}},
+		{"explicit to explicit with other ids", componentsInput{Mode: "explicit", IDs: []string{"listener", "workspace", "server"}}},
+		{"explicit to none", componentsInput{Mode: "none", Reason: "Not architectural"}},
+		{"none to inherit", componentsInput{Mode: "inherit"}},
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin: %v", edit.name, err)
+		}
+		if err := writeIssueComponents(ctx, tx, upserted, "CORE", edit.input); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: writeIssueComponents: %v", edit.name, err)
+		}
+		if err := deleteAndInsert(tx, edit.input); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: the earlier writer's statements: %v", edit.name, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: commit: %v", edit.name, err)
+		}
+		got, want := rows(upserted), rows(replaced)
+		if got != want {
+			t.Fatalf("%s: writeIssueComponents left %s, and a delete and an insert %s", edit.name, got, want)
+		}
+		t.Logf("%s: both writers left %s", edit.name, got)
 	}
 }
 

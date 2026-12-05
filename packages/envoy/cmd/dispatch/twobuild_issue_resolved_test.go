@@ -192,16 +192,11 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	if _, err := builds.database.Pool.Exec(ctx, `update issue_resolved_fill set cursor = '', done = false, completed_at = null`); err != nil {
 		t.Fatalf("set the issue_resolved fill's record back to its start: %v", err)
 	}
-	emptied, err := graphcensus.CensusIssueResolved(ctx, builds.database)
-	if err != nil {
-		t.Fatalf("take the census of the emptied issue_resolved: %v", err)
+	equal, emptied := takeCensus(t, builds, "the emptied issue_resolved", graphcensus.CensusIssueResolved)
+	if equal {
+		t.Fatalf("the emptied issue_resolved already equals the walks, so the fill has nothing to write:\n%s", emptied)
 	}
-	var emptiedLines strings.Builder
-	emptied.Write(&emptiedLines)
-	if emptied.Equal() {
-		t.Fatalf("the emptied issue_resolved already equals the walks, so the fill has nothing to write:\n%s", emptiedLines.String())
-	}
-	t.Logf("before the fill:\n%s", emptiedLines.String())
+	t.Logf("before the fill:\n%s", emptied)
 
 	cycle := []sourceWrite{
 		patchIssue(a, map[string]any{"priority": 1}),
@@ -307,23 +302,6 @@ func issueResolvedFillDone(t *testing.T, builds *twoBuilds) bool {
 		t.Fatalf("read the fill of issue_resolved: %v", err)
 	}
 	return done
-}
-
-// requireIssueResolvedEqualTheWalk takes the census of issue_resolved against the walks over its
-// sources (graphcensus.CensusIssueResolved) and fails the test with the census's lines unless it
-// reads zero differences.
-func requireIssueResolvedEqualTheWalk(t *testing.T, builds *twoBuilds, after string) {
-	t.Helper()
-	report, err := graphcensus.CensusIssueResolved(context.Background(), builds.database)
-	if err != nil {
-		t.Fatalf("take the census of issue_resolved after %s: %v", after, err)
-	}
-	var lines strings.Builder
-	report.Write(&lines)
-	if !report.Equal() {
-		t.Fatalf("after %s, issue_resolved is not the walks over its sources:\n%s", after, lines.String())
-	}
-	t.Logf("after %s:\n%s", after, lines.String())
 }
 
 // requirePreviousListingAnswers fails the test unless the previous build's listing of path answers

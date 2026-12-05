@@ -19,11 +19,12 @@ import (
 
 // The harness the listing's tests share: the request that reads back the listing statement it
 // sent, a server whose one connection runs every statement under a forced plan, and that
-// statement's plan and counts on that connection. Its readers are the eight tests
+// statement's plan and counts on that connection. Its readers are the nine tests
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
+// TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns,
 // TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.

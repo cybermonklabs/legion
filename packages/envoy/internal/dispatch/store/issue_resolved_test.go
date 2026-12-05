@@ -3,15 +3,12 @@ package store
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,30 +20,21 @@ const (
 )
 
 // issueResolvedMigrationFiles are the three migrations of issue_resolved, in the order a runner
-// applies them, with the existing tables each locks above ACCESS SHARE and the modes it takes
-// there: each trigger migration takes SHARE ROW EXCLUSIVE on its one table, and the fill's progress
-// row locks no existing table.
-var issueResolvedMigrationFiles = []struct {
-	file                 string
-	wantAboveAccessShare map[string][]string
-}{
-	{"20261205103100_issue_resolved.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}},
-	{"20261205103101_issue_resolved_components.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}}},
-	{"20261205103102_issue_resolved_fill.up.sql", map[string][]string{}},
+// applies them: each trigger migration takes SHARE ROW EXCLUSIVE on its one table and names that
+// table alone, and the fill's progress row locks no existing table.
+var issueResolvedMigrationFiles = []migrationLockSpec{
+	{"20261205103100_issue_resolved.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
+		"set and create table and create function and create trigger", []string{"issues"}},
+	{"20261205103101_issue_resolved_components.up.sql", map[string][]string{"issue_components": {"ShareRowExclusiveLock"}},
+		"set and create function and create trigger", []string{"issue_components"}},
+	{"20261205103102_issue_resolved_fill.up.sql", map[string][]string{}, "", []string{"issue_resolved_fill"}},
 }
 
 // TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables proves that applying the
 // three issue_resolved migrations waits for no reader and takes no ACCESS EXCLUSIVE lock on an
 // existing table, and that each takes SHARE ROW EXCLUSIVE on one existing table at most, as
-// TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves of priority_members':
-// by reading pg_locks while a reader holds the tables each migration touches, and by pgmigrate's
-// own census under a 1-byte table limit.
-//
-// For each migration in turn, a second session opens a transaction that reads each existing table
-// the migration touches (pgmigrate.TouchedTables), so it holds ACCESS SHARE on each, as a long
-// read does. The migration then runs in a transaction on a connection of its own, and the test
-// reads that session's relation locks once it holds a lock that is not granted or once its
-// statements have returned, with its transaction still open.
+// TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves of priority_members'
+// (requireMigrationsTakeNoAccessExclusiveLock says how).
 //
 // Negative controls: an `alter table issues add column zz int;` added to 20261205103100 asks ACCESS
 // EXCLUSIVE on issues, which the reader holds, and the test fails naming issues and
@@ -54,200 +42,7 @@ var issueResolvedMigrationFiles = []struct {
 // removes its catalog-only exemption and fails the 1-byte census check.
 func TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	beforeVersion := migrationBefore(t, issueResolvedTableVersion)
-
-	// Part 1: read the migration session's locks while a reader holds the tables it touches.
-	db := openMigratedTestStore(t, beforeVersion)
-	rows, err := db.Pool.Query(ctx, `
-		select relname from pg_class
-		where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')
-	`)
-	if err != nil {
-		t.Fatalf("list tables before issue_resolved migrations: %v", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read existing tables: %v", err)
-	}
-	existingTables := make(map[string]bool, len(names))
-	for _, name := range names {
-		existingTables[name] = true
-	}
-
-	runner, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect migration runner connection: %v", err)
-	}
-	t.Cleanup(func() { runner.Close(context.Background()) })
-	runnerPID := runner.PgConn().PID()
-	reader, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect reader connection: %v", err)
-	}
-	t.Cleanup(func() { reader.Close(context.Background()) })
-
-	for _, spec := range issueResolvedMigrationFiles {
-		sqlBytes, err := migrationFiles.ReadFile("migrations/" + spec.file)
-		if err != nil {
-			t.Fatalf("read %s: %v", spec.file, err)
-		}
-		text := string(sqlBytes)
-
-		readerTx, err := reader.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the reader beside %s: %v", spec.file, err)
-		}
-		var held []string
-		for _, table := range pgmigrate.TouchedTables(text) {
-			if !existingTables[table] {
-				continue
-			}
-			if _, err := readerTx.Exec(ctx, `select from `+pgx.Identifier{table}.Sanitize()+` limit 0`); err != nil {
-				t.Fatalf("read %s beside %s: %v", table, spec.file, err)
-			}
-			held = append(held, table)
-		}
-		t.Logf("%s: the reader holds ACCESS SHARE on %v", spec.file, held)
-
-		tx, err := runner.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin %s: %v", spec.file, err)
-		}
-		applied := make(chan error, 1)
-		go func() {
-			_, err := tx.Exec(ctx, text)
-			applied <- err
-		}()
-		ended := testwait.Until(t, spec.file+" to end its statements or wait for a lock", func() (bool, bool) {
-			if len(applied) == 1 {
-				return true, true
-			}
-			var waiting bool
-			if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks where pid = $1 and not granted)`, runnerPID).Scan(&waiting); err != nil {
-				t.Fatalf("read whether %s waits for a lock: %v", spec.file, err)
-			}
-			return false, waiting
-		})
-
-		lockRows, err := db.Pool.Query(ctx, `
-			select l.locktype, coalesce(c.relname, ''), l.mode, l.granted
-			from pg_locks l
-			left join pg_class c on c.oid = l.relation
-			where l.pid = $1
-			  and (not l.granted
-			       or (l.locktype = 'relation'
-			           and l.database = (select oid from pg_database where datname = current_database())
-			           and c.relnamespace = current_schema()::regnamespace))
-			order by 2, 3
-		`, runnerPID)
-		if err != nil {
-			t.Fatalf("read pg_locks during %s: %v", spec.file, err)
-		}
-		aboveAccessShare := map[string][]string{}
-		for lockRows.Next() {
-			var locktype, rel, mode string
-			var granted bool
-			if err := lockRows.Scan(&locktype, &rel, &mode, &granted); err != nil {
-				lockRows.Close()
-				t.Fatalf("scan lock row during %s: %v", spec.file, err)
-			}
-			if !granted {
-				t.Errorf("%s waits for %s on %s %s, which it was not granted while the reader held ACCESS SHARE on %v", spec.file, mode, locktype, rel, held)
-			}
-			if locktype != "relation" || !existingTables[rel] {
-				continue
-			}
-			t.Logf("%s lock on existing table %s: %s (granted %t)", spec.file, rel, mode, granted)
-			if mode == "AccessExclusiveLock" {
-				t.Errorf("%s takes AccessExclusiveLock on %s, an existing table that long reads hold", spec.file, rel)
-			}
-			if mode != "AccessShareLock" {
-				aboveAccessShare[rel] = append(aboveAccessShare[rel], mode)
-			}
-		}
-		if err := lockRows.Err(); err != nil {
-			t.Fatalf("iterate lock rows during %s: %v", spec.file, err)
-		}
-		for rel, modes := range aboveAccessShare {
-			if want := spec.wantAboveAccessShare[rel]; !slices.Equal(modes, want) {
-				t.Errorf("%s locked existing table %s with %v, want %v", spec.file, rel, modes, want)
-			}
-		}
-		for rel, want := range spec.wantAboveAccessShare {
-			if got, locked := aboveAccessShare[rel]; !locked {
-				t.Errorf("%s locked existing table %s with %v, want %v", spec.file, rel, got, want)
-			}
-		}
-
-		// The reader ends before the migration is waited for, so a migration that waits for it
-		// goes on and its statements return.
-		if err := readerTx.Rollback(ctx); err != nil {
-			t.Fatalf("end the reader beside %s: %v", spec.file, err)
-		}
-		var applyErr error
-		if ended {
-			applyErr = <-applied
-		} else {
-			applyErr = testwait.Receive(t, spec.file+"'s statements to return once the reader ended", applied)
-		}
-		if applyErr != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatalf("apply %s beside the reader: %v", spec.file, applyErr)
-		}
-		if t.Failed() {
-			_ = tx.Rollback(ctx)
-			t.FailNow()
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit %s: %v", spec.file, err)
-		}
-	}
-
-	// Part 2: pgmigrate's pre-deploy census with a 1-byte table limit exempts both trigger
-	// migrations as catalog-only and passes the fill's progress row with zero refusals.
-	censusDB := openMigratedTestStore(t, beforeVersion)
-	report, err := census(ctx, censusDB.Pool.Config().ConnString(),
-		migrationsThrough(t, issueResolvedFillVersion), pgmigrate.CensusOptions{TableLimit: 1})
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	if report.Refused() {
-		t.Fatalf("issue_resolved migrations refused by 1-byte census: %v\n%s", refusals(report), reportText(report))
-	}
-	if len(report.Pending) != len(issueResolvedMigrationFiles) {
-		t.Fatalf("pending = %d, want %d (%v)", len(report.Pending), len(issueResolvedMigrationFiles), report.Pending)
-	}
-	for at, want := range []string{
-		"set and create table and create function and create trigger",
-		"set and create function and create trigger",
-	} {
-		if got := report.Pending[at].TableSizeExemption; got != want {
-			t.Errorf("%s TableSizeExemption = %q, want %q", issueResolvedMigrationFiles[at].file, got, want)
-		}
-	}
-	for _, tbl := range report.Pending[2].Tables {
-		if tbl.Exists {
-			t.Errorf("%s touched existing table %s, want only new table issue_resolved_fill", issueResolvedMigrationFiles[2].file, tbl.Name)
-		}
-	}
-
-	// Part 3: the tables each migration's statements lock above ACCESS SHARE, as the census reads
-	// them: each trigger migration names one source table.
-	for at, want := range [][]string{
-		{"issues"},
-		{"issue_components"},
-		{"issue_resolved_fill"},
-	} {
-		file := issueResolvedMigrationFiles[at].file
-		sqlBytes, err := migrationFiles.ReadFile("migrations/" + file)
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
-		}
-		if got := pgmigrate.TouchedTables(string(sqlBytes)); !slices.Equal(got, want) {
-			t.Errorf("%s TouchedTables = %v, want %v", file, got, want)
-		}
-	}
+	requireMigrationsTakeNoAccessExclusiveLock(t, issueResolvedTableVersion, issueResolvedFillVersion, issueResolvedMigrationFiles)
 }
 
 // TestIssueResolvedRecomputeRefusesAFixedSnapshot holds issue_resolved_recompute, the table's one
@@ -270,20 +65,6 @@ func TestIssueResolvedRecomputeRefusesAFixedSnapshot(t *testing.T) {
 			t.Errorf("issue_resolved_recompute under %s: refused %t (%v), want refused %t", isolation, refused, err, want)
 		}
 	}
-}
-
-func setIssueResolvedFillBatchSize(t *testing.T, size int) {
-	t.Helper()
-	prev := issueResolvedBatchSize
-	t.Cleanup(func() { issueResolvedBatchSize = prev })
-	issueResolvedBatchSize = size
-}
-
-func setIssueResolvedFillProgressEvery(t *testing.T, every time.Duration) {
-	t.Helper()
-	prev := issueResolvedProgressEvery
-	t.Cleanup(func() { issueResolvedProgressEvery = prev })
-	issueResolvedProgressEvery = every
 }
 
 // TestTheIssueResolvedFillLogsItsStartItsProgressAndItsFinish verifies that FillIssueResolved
@@ -314,8 +95,7 @@ func TestTheIssueResolvedFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 		t.Fatalf("clear issue_resolved: %v", err)
 	}
 
-	setIssueResolvedFillBatchSize(t, 4)
-	setIssueResolvedFillProgressEvery(t, 0)
+	setCursorFillPace(t, &issueResolvedFill, 4, 0)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 

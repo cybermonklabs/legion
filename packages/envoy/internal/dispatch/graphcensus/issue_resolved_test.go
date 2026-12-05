@@ -1,12 +1,9 @@
 package graphcensus
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,22 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// requireIssueResolvedEqual fails the test, with the census's lines, unless issue_resolved equals
-// the walks over its sources, and answers the report.
-func requireIssueResolvedEqual(t *testing.T, database *store.Store, stage string) *IssueResolvedReport {
-	t.Helper()
-	report, err := CensusIssueResolved(context.Background(), database)
-	if err != nil {
-		t.Fatalf("%s: census issue_resolved: %v", stage, err)
-	}
-	if !report.Equal() {
-		var buf bytes.Buffer
-		report.Write(&buf)
-		t.Fatalf("%s: issue_resolved disagrees with the walks:\n%s", stage, buf.String())
-	}
-	return report
-}
 
 // resolvedRow is one issue's row of issue_resolved, a null read as the empty string.
 type resolvedRow struct {
@@ -345,41 +326,6 @@ const firstIssueResolvedMigration = 20261205103100
 // name.
 const issueResolvedFillWaitingLine = "dispatch: the issue_resolved fill is waiting for transactions older than the migration"
 
-// openBeforeIssueResolved is a store this tree's runner migrated through the version right before
-// issue_resolved's three migrations and no further, so a test can write rows the triggers never
-// saw, as a deployment holds them before this release, and then apply the migrations with
-// database.Migrate.
-func openBeforeIssueResolved(t *testing.T) *store.Store {
-	t.Helper()
-	entries, err := os.ReadDir("../store/migrations")
-	if err != nil {
-		t.Fatalf("read the migrations directory: %v", err)
-	}
-	before := 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
-		}
-		if number < firstIssueResolvedMigration && number > before {
-			before = number
-		}
-	}
-	if before == 0 {
-		t.Fatalf("no migration sorts before %d", firstIssueResolvedMigration)
-	}
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforeIssueResolved)", before), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
-	})
-}
-
 // TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue seeds a database before
 // issue_resolved's migrations exist (1,200 issues in trees four deep, with priorities, repositories
 // and component attachments, more than two batches), holds an older transaction open across the
@@ -397,7 +343,7 @@ func openBeforeIssueResolved(t *testing.T) *store.Store {
 // `IssueResolvedFillDone = true while the pre-migration transaction was still open`.
 func TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
 	ctx := context.Background()
-	database := openBeforeIssueResolved(t)
+	database := openBefore(t, firstIssueResolvedMigration, "openBeforeIssueResolved")
 	seedPriorityProject(t, database, "RFIL")
 	execResolved(t, database, "seed 1200 pre-migration issues", `
 		insert into issues (key, project_key, number, title, parent_key, priority, repo, created_by, rank)

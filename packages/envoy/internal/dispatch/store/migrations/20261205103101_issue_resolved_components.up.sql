@@ -8,7 +8,9 @@
 -- the commit of the writer's transaction and under the lock every writer of the table takes
 -- (20261205103100 says why it is deferred and locked). A write of a row's `mode` or `reason`, or of
 -- its members (`issue_component_members`), moves no owner: a reader reads those by the owner's key,
--- so no trigger follows them.
+-- so no trigger follows them. The writer keeps to that too: api's writeIssueComponents updates the
+-- row in place for an edit to `explicit` or `none` (an upsert on `issue_key`), so only an edit that
+-- adds the issue's row or takes it away, to or from `inherit`, recomputes the subtree.
 --
 -- Locks and pre-deploy census: every statement here is a `set`, `create function` or
 -- `create trigger`, so the pre-deploy census exempts this migration from

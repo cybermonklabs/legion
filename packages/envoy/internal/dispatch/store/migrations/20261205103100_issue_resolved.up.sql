@@ -11,9 +11,10 @@
 -- chain with an `issue_components` row (api's issueComponentsTerms, `comp_owner.owner_key`).
 -- What a reader reads of a row by its key is kept out of the table: the project's default
 -- repository (`projects.default_repo`), the owner's mode and reason (`issue_components`) and its
--- members (`issue_component_members`, `components`). The stored listing texts read it once the fill
--- below has recorded itself done (api's listingResolved); the walking texts and the texts at a cut
--- keep the walk, since the table holds the present alone.
+-- members (`issue_component_members`, `components`). The resolved listing texts read it once its
+-- fill (20261205103102, store.FillIssueResolved) has recorded itself done (api's listingResolved);
+-- the walking and stored texts and the texts at a cut keep the walk, since the table holds the
+-- present alone.
 --
 -- One row per issue, the table's primary key, written by `issue_resolved_recompute` with the walks'
 -- own rules, read as each rule stands:
@@ -42,7 +43,9 @@
 --     changes one of them, the issue and its subtree. An event append's update of `issues`
 --     (events/broker.go) names none of the four, so the hot write path fires no trigger.
 --   - `issue_components` (20261205103101): after insert, delete, and an update of `issue_key`, the
---     issue the row is of and its subtree.
+--     issue the row is of and its subtree. A write of a row's mode or reason, or of its members,
+--     moves no owner and fires none; api's writeIssueComponents writes an edit between two modes it
+--     keeps a row in as an update of that row, so such an edit recomputes nothing.
 --
 -- Concurrency: two transactions can each change a source the other's recompute reads (a reparent
 -- of Y under X beside a repository set on X). The triggers therefore run as deferred constraint
@@ -142,7 +145,11 @@ begin
   -- carried one link up (refs.IssueParentInProject, issueRowNoRepo, issueRowNoPriority). Each
   -- answer reads the rows its flag keeps, as refs.IssueRepoTermsOn, refs.IssuePriorityTermsOn and
   -- api's issueComponentsTermsOn read them; one row per depth per target, so the nearest owner is
-  -- the one of least depth.
+  -- the one of least depth. A row's flags are each the row below's flag and its step, and repo_open
+  -- implies in_project, so a parent can hold a flag only where its child is in_project or is
+  -- priority_open with no priority of its own: the climb stops above any other row, whose parents
+  -- would hold no flag and so feed no answer. refs.IssueChainTerm climbs on, since the listing's
+  -- `advances` read every issue above.
   with recursive resolved_chain (start, key, parent_key, project_key, priority, repo, in_project, repo_open, priority_open, depth) as (
     select i.key, i.key, i.parent_key, i.project_key, i.priority, i.repo, true, true, true, 0
     from public.issues i
@@ -155,7 +162,7 @@ begin
            c.depth + 1
     from resolved_chain c
     join public.issues p on p.key = c.parent_key
-    where c.depth < 32
+    where c.depth < 32 and (c.in_project or (c.priority_open and c.priority is null))
   ),
   owners as (
     select distinct on (c.start) c.start, c.key as owner_key
@@ -190,15 +197,12 @@ begin
          excluded.priority_source, excluded.component_owner);
 end $$;
 
-create or replace function issues_issue_resolved_insert() returns trigger language plpgsql as $$
+-- issues_issue_resolved recomputes the written issue alone after an insert, since every issue a
+-- transaction inserts is recomputed at its commit by its own row's trigger and an issue moved under
+-- a new one fires the update trigger, and the issue and its subtree after an update.
+create or replace function issues_issue_resolved() returns trigger language plpgsql as $$
 begin
-  perform public.issue_resolved_recompute(array[new.key], false);
-  return null;
-end $$;
-
-create or replace function issues_issue_resolved_update() returns trigger language plpgsql as $$
-begin
-  perform public.issue_resolved_recompute(array[new.key], true);
+  perform public.issue_resolved_recompute(array[new.key], tg_op = 'UPDATE');
   return null;
 end $$;
 
@@ -206,7 +210,7 @@ create constraint trigger issues_issue_resolved_insert
   after insert on issues
   deferrable initially deferred
   for each row
-  execute function issues_issue_resolved_insert();
+  execute function issues_issue_resolved();
 
 create constraint trigger issues_issue_resolved_update
   after update of parent_key, project_key, priority, repo on issues
@@ -216,4 +220,4 @@ create constraint trigger issues_issue_resolved_update
      or old.project_key is distinct from new.project_key
      or old.priority is distinct from new.priority
      or old.repo is distinct from new.repo)
-  execute function issues_issue_resolved_update();
+  execute function issues_issue_resolved();

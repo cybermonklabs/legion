@@ -22,17 +22,27 @@ const (
 	priorityMembersFillVersion  = 20261203101734
 )
 
-// priorityMembersMigrationFiles are the three migrations of the stored priority membership, in the
-// order a runner applies them, with the existing tables each locks above ACCESS SHARE and the modes
-// it takes there: each trigger migration takes SHARE ROW EXCLUSIVE on its one table, and the fill's
-// progress row locks no existing table.
-var priorityMembersMigrationFiles = []struct {
+// migrationLockSpec is one migration of a projection's set, as
+// requireMigrationsTakeNoAccessExclusiveLock holds it: its file, the existing tables it locks above
+// ACCESS SHARE with the modes it takes there, the census's TableSizeExemption it earns ("" for one
+// that earns none and touches only tables it creates), and the tables pgmigrate.TouchedTables
+// reads of it.
+type migrationLockSpec struct {
 	file                 string
 	wantAboveAccessShare map[string][]string
-}{
-	{"20261203101732_priority_members.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}},
-	{"20261203101733_priority_members_tuples.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}},
-	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}},
+	exemption            string
+	touched              []string
+}
+
+// priorityMembersMigrationFiles are the three migrations of the stored priority membership, in the
+// order a runner applies them: each trigger migration takes SHARE ROW EXCLUSIVE on its one table,
+// and the fill's progress row locks no existing table.
+var priorityMembersMigrationFiles = []migrationLockSpec{
+	{"20261203101732_priority_members.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}},
+		"set and create table and create index and create function and create trigger", []string{"issues", "priority_members"}},
+	{"20261203101733_priority_members_tuples.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}},
+		"set and create function and create trigger", []string{"priority_tuples"}},
+	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}, "", []string{"priority_members_fill"}},
 }
 
 // TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves that applying the three
@@ -56,8 +66,25 @@ var priorityMembersMigrationFiles = []struct {
 // removes its catalog-only exemption and fails the 1-byte census check.
 func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersFillVersion, priorityMembersMigrationFiles)
+}
+
+// requireMigrationsTakeNoAccessExclusiveLock holds specs, the migrations first to last of one
+// projection in the order a runner applies them, to taking no lock a reader waits behind: for each
+// in turn, a second session opens a transaction that reads each existing table the migration
+// touches (pgmigrate.TouchedTables), so it holds ACCESS SHARE on each, as a long read does, and the
+// migration then runs in a transaction on a connection of its own. Once the migration holds a lock
+// that is not granted, or once its statements have returned with its transaction still open, the
+// test reads that session's relation locks. It fails naming each lock the session was not granted,
+// with its table and mode, and each ACCESS EXCLUSIVE lock on an existing table, and it holds the
+// modes above ACCESS SHARE on each existing table to the spec's exact set. Then pgmigrate's own
+// census under a 1-byte table limit must refuse none of them, each spec's exemption must be the
+// census's, a migration that earns none must touch no existing table, and pgmigrate.TouchedTables
+// must read each spec's tables.
+func requireMigrationsTakeNoAccessExclusiveLock(t *testing.T, first, last int, specs []migrationLockSpec) {
+	t.Helper()
 	ctx := context.Background()
-	beforeVersion := migrationBefore(t, priorityMembersTableVersion)
+	beforeVersion := migrationBefore(t, first)
 
 	// Part 1: read the migration session's locks while a reader holds the tables it touches.
 	db := openMigratedTestStore(t, beforeVersion)
@@ -66,7 +93,7 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 		where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')
 	`)
 	if err != nil {
-		t.Fatalf("list tables before priority_members migrations: %v", err)
+		t.Fatalf("list tables before the migrations from %d: %v", first, err)
 	}
 	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
@@ -89,7 +116,7 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 	}
 	t.Cleanup(func() { reader.Close(context.Background()) })
 
-	for _, spec := range priorityMembersMigrationFiles {
+	for _, spec := range specs {
 		sqlBytes, err := migrationFiles.ReadFile("migrations/" + spec.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", spec.file, err)
@@ -209,48 +236,42 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 		}
 	}
 
-	// Part 2: pgmigrate pre-deploy census with a 1-byte table limit exempts both trigger migrations
-	// as catalog-only and passes the fill's progress row with zero refusals.
+	// Part 2: pgmigrate's pre-deploy census with a 1-byte table limit exempts each trigger
+	// migration as catalog-only and passes each that touches only tables it creates.
 	censusDB := openMigratedTestStore(t, beforeVersion)
-	report, err := census(ctx, censusDB.Pool.Config().ConnString(),
-		migrationsThrough(t, priorityMembersFillVersion), pgmigrate.CensusOptions{TableLimit: 1})
+	report, err := census(ctx, censusDB.Pool.Config().ConnString(), migrationsThrough(t, last), pgmigrate.CensusOptions{TableLimit: 1})
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
 	if report.Refused() {
-		t.Fatalf("priority_members migrations refused by 1-byte census: %v\n%s", refusals(report), reportText(report))
+		t.Fatalf("the migrations %d to %d were refused by the 1-byte census: %v\n%s", first, last, refusals(report), reportText(report))
 	}
-	if len(report.Pending) != len(priorityMembersMigrationFiles) {
-		t.Fatalf("pending = %d, want %d (%v)", len(report.Pending), len(priorityMembersMigrationFiles), report.Pending)
+	if len(report.Pending) != len(specs) {
+		t.Fatalf("pending = %d, want %d (%v)", len(report.Pending), len(specs), report.Pending)
 	}
-	for at, want := range []string{
-		"set and create table and create index and create function and create trigger",
-		"set and create function and create trigger",
-	} {
-		if got := report.Pending[at].TableSizeExemption; got != want {
-			t.Errorf("%s TableSizeExemption = %q, want %q", priorityMembersMigrationFiles[at].file, got, want)
+	for at, spec := range specs {
+		if spec.exemption == "" {
+			for _, tbl := range report.Pending[at].Tables {
+				if tbl.Exists {
+					t.Errorf("%s touched existing table %s, want only tables it creates", spec.file, tbl.Name)
+				}
+			}
+			continue
 		}
-	}
-	for _, tbl := range report.Pending[2].Tables {
-		if tbl.Exists {
-			t.Errorf("%s touched existing table %s, want only new table priority_members_fill", priorityMembersMigrationFiles[2].file, tbl.Name)
+		if got := report.Pending[at].TableSizeExemption; got != spec.exemption {
+			t.Errorf("%s TableSizeExemption = %q, want %q", spec.file, got, spec.exemption)
 		}
 	}
 
 	// Part 3: the tables each migration's statements lock above ACCESS SHARE, as the census reads
-	// them: each trigger migration names one source table.
-	for at, want := range [][]string{
-		{"issues", "priority_members"},
-		{"priority_tuples"},
-		{"priority_members_fill"},
-	} {
-		file := priorityMembersMigrationFiles[at].file
-		sqlBytes, err := migrationFiles.ReadFile("migrations/" + file)
+	// them.
+	for _, spec := range specs {
+		sqlBytes, err := migrationFiles.ReadFile("migrations/" + spec.file)
 		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+			t.Fatalf("read %s: %v", spec.file, err)
 		}
-		if got := pgmigrate.TouchedTables(string(sqlBytes)); !slices.Equal(got, want) {
-			t.Errorf("%s TouchedTables = %v, want %v", file, got, want)
+		if got := pgmigrate.TouchedTables(string(sqlBytes)); !slices.Equal(got, spec.touched) {
+			t.Errorf("%s TouchedTables = %v, want %v", spec.file, got, spec.touched)
 		}
 	}
 }

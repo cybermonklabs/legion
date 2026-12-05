@@ -3,13 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
-	"fmt"
-	"log/slog"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -17,59 +12,14 @@ import (
 // one error and exits when issue_resolved_fill has no row, rather than retrying forever.
 func TestRunIssueResolvedFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
-	issueResolvedFillStopsWhenProgressGone(t, "delete from issue_resolved_fill")
+	fillStopsWhenProgressGone(t, "delete from issue_resolved_fill", "RunIssueResolvedFill", runIssueResolvedFillOn)
 }
 
 // TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone verifies the same stop when the
 // issue_resolved_fill table itself is absent (SQLSTATE 42P01).
 func TestRunIssueResolvedFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunIssueResolvedFill writes its error lines to.
-	issueResolvedFillStopsWhenProgressGone(t, "drop table issue_resolved_fill")
-}
-
-func issueResolvedFillStopsWhenProgressGone(t *testing.T, gone string) {
-	t.Helper()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, gone); err != nil {
-		t.Fatalf("remove progress with %q: %v", gone, err)
-	}
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-
-	fake := clocktest.New(fillClockStart)
-	fillCtx, stopFill := context.WithCancel(ctx)
-	defer stopFill()
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		runIssueResolvedFillOn(fillCtx, fake, database)
-	}()
-
-	errorLines := func() []string {
-		var failures []string
-		for _, record := range records.Records() {
-			if record.Level >= slog.LevelError {
-				failures = append(failures, record.Message)
-			}
-		}
-		return failures
-	}
-	stopped := testwait.Until(t, fmt.Sprintf("RunIssueResolvedFill to return after %q", gone), func() (bool, bool) {
-		select {
-		case <-returned:
-			return true, true
-		default:
-			return false, len(fake.Armed()) > 0
-		}
-	})
-	if !stopped {
-		t.Fatalf("RunIssueResolvedFill armed a retry at %v after %q instead of stopping; errors=%v",
-			fake.Armed(), gone, errorLines())
-	}
-	if failures := errorLines(); len(failures) != 1 {
-		t.Errorf("logged %d errors after %q, want 1: %v", len(failures), gone, failures)
-	}
+	fillStopsWhenProgressGone(t, "drop table issue_resolved_fill", "RunIssueResolvedFill", runIssueResolvedFillOn)
 }
 
 // TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns holds a priority's whole list to one
@@ -79,8 +29,8 @@ func issueResolvedFillStopsWhenProgressGone(t *testing.T, gone string) {
 // back to its start, which is what this release's migrations leave over issues stored before the
 // triggers. The server then sends the stored text, which walks each row's chain, and keeps sending
 // it while the fill runs in the background in batches, every answer the same bytes as the first;
-// once the record reads done, and the server has read it again (at most an issueResolvedReread
-// later), it sends the resolved text, which answers those bytes still.
+// once the record reads done, and the server has read it again (at most a fillRecordReread later),
+// it sends the resolved text, which answers those bytes still.
 func TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

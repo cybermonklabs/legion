@@ -86,6 +86,15 @@ func parseIssueComponents(raw json.RawMessage) (*componentsInput, bool, error) {
 // writeIssueComponents replaces the issue's own attachment row inside tx. For mode explicit
 // every id must be a component of the issue's project that is not external; the 400 names each
 // id that is unknown (never imported, or retired by a re-import) and each that is external.
+//
+// Mode inherit deletes the row, whose members go with it (on delete cascade). Modes explicit and
+// none write the row as one statement: it clears the old members and upserts the row on its key,
+// setting created_at and updated_at to the statement's now() as a fresh insert's defaults do, so
+// the row and its members are what a delete and an insert would leave
+// (TestAComponentsEditLeavesTheRowsADeleteAndInsertLeft). An update of the row fires none of
+// issue_resolved's triggers (20261205103101), so an edit that keeps a row, explicit or none to
+// either, recomputes no subtree, where a delete and an insert recomputed it twice for no change of
+// owner.
 func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, input componentsInput) error {
 	if input.Mode == "explicit" {
 		rows, err := tx.Query(ctx, `select id, external from components where project_key = $1 and id = any($2)`, project, input.IDs)
@@ -122,17 +131,20 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 			return errorf(apicode.ComponentsInput, "external components cannot be attached: %s", strings.Join(external, ", "))
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, key); err != nil {
-		return err
-	}
 	if input.Mode == "inherit" {
-		return nil
+		_, err := tx.Exec(ctx, `delete from issue_components where issue_key = $1`, key)
+		return err
 	}
 	var reason any
 	if input.Mode == "none" {
 		reason = input.Reason
 	}
-	if _, err := tx.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, $2, $3)`, key, input.Mode, reason); err != nil {
+	if _, err := tx.Exec(ctx, `
+		with cleared as (delete from issue_component_members where issue_key = $1)
+		insert into issue_components (issue_key, mode, reason) values ($1, $2, $3)
+		on conflict (issue_key) do update set mode = excluded.mode, reason = excluded.reason,
+			created_at = excluded.created_at, updated_at = excluded.updated_at
+	`, key, input.Mode, reason); err != nil {
 		return err
 	}
 	if input.Mode == "explicit" {
@@ -228,7 +240,7 @@ const issueComponentsMembersByOwner = `, comp_members as (
 	)`
 
 // issueComponentsTermsResolved are issueComponentsTermsOn read from issue_resolved rather than
-// climbed, for the stored listing texts once the fill of issue_resolved is done (listingResolved):
+// climbed, for the resolved listing texts once the fill of issue_resolved is done (listingResolved):
 // comp_owner takes each subject's owner, the nearest issue of its own project on its chain with
 // an issue_components row, from the subject's stored row (component_owner), which the walk's rule
 // wrote (migration 20261205103100), and the owner's mode and reason from that issue_components row

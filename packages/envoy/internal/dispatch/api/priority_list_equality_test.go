@@ -46,7 +46,7 @@ import (
 // three from it and whose issue one link deeper takes none, as main's walk answers.
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
-	listAnswersAsTheMergeBaseAnswers(t, afterTheListingFills)
+	listAnswersAsTheMergeBaseAnswers(t, listingResolved)
 }
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill is the same comparison over a
@@ -56,7 +56,7 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 // listing must answer the same bytes on either side of the second fill.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill(t *testing.T) {
 	t.Parallel()
-	listAnswersAsTheMergeBaseAnswers(t, beforeTheResolvedFill)
+	listAnswersAsTheMergeBaseAnswers(t, listingStored)
 }
 
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill is the same comparison over a
@@ -64,63 +64,53 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill(t *testi
 // the listing must answer the same bytes on either side of the fills.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 	t.Parallel()
-	listAnswersAsTheMergeBaseAnswers(t, beforeTheListingFills)
+	listAnswersAsTheMergeBaseAnswers(t, listingWalk)
 }
 
-// listingFills is how far a deployment's two fills that the listing reads have got: neither
-// recorded done, priority_members' alone, or both. The listing sends the walking, the stored or
-// the resolved texts for a request that names an `advances` key at each (server.listingSource).
-type listingFills int
-
-const (
-	beforeTheListingFills listingFills = iota
-	beforeTheResolvedFill
-	afterTheListingFills
-)
-
 // listAnswersAsTheMergeBaseAnswers is the comparison of all three, with the fills' records written
-// to fills before the server's first read. It holds the statement the server sends to a text only
-// for the requests it checks explicitly: of those that name an `advances` key, to the text of
-// fills' source, and of those that name none, to the walking text at every state of the fills.
-// The comparison loop's requests take whichever of the texts the server sends, and are held to the
-// answer of main's text on it (compareWithMergeBase).
-func listAnswersAsTheMergeBaseAnswers(t *testing.T, fills listingFills) {
+// before the server's first read as a deployment's stand where a request that names an `advances`
+// key sends source's texts (server.listingSource): neither fill done for the walking texts,
+// priority_members' alone for the stored ones, and both for the resolved ones. It holds the
+// statement the server sends to a text only for the requests it checks explicitly: of those that
+// name an `advances` key, to source's text, and of those that name none, to the walking text at
+// every state of the fills. The comparison loop's requests take whichever of the texts the server
+// sends, and are held to the answer of main's text on it (compareWithMergeBase).
+func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 	t.Helper()
 	corpus := seedListCorpus(t)
 	ctx := context.Background()
-	if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, fills != beforeTheListingFills); err != nil {
-		t.Fatalf("write the fill of priority_members done = %t: %v", fills != beforeTheListingFills, err)
+	membersDone, resolvedDone := source != listingWalk, source == listingResolved
+	if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, membersDone); err != nil {
+		t.Fatalf("write the fill of priority_members done = %t: %v", membersDone, err)
 	}
-	if _, err := corpus.database.Pool.Exec(ctx, `update issue_resolved_fill set done = $1`, fills == afterTheListingFills); err != nil {
-		t.Fatalf("write the fill of issue_resolved done = %t: %v", fills == afterTheListingFills, err)
+	if _, err := corpus.database.Pool.Exec(ctx, `update issue_resolved_fill set done = $1`, resolvedDone); err != nil {
+		t.Fatalf("write the fill of issue_resolved done = %t: %v", resolvedDone, err)
 	}
 	attachListCorpusComponents(t, corpus)
 	t.Log(corpus.String())
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
-	if got := served.priorityMembersFilled(ctx); got != (fills != beforeTheListingFills) {
-		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, fills != beforeTheListingFills)
+	if got := served.priorityMembersFilled(ctx); got != membersDone {
+		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, membersDone)
 	}
-	if got := served.issueResolvedFilled(ctx); got != (fills == afterTheListingFills) {
-		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, fills == afterTheListingFills)
+	if got := served.issueResolvedFilled(ctx); got != resolvedDone {
+		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
-	path, wantText, wantPagedText, wantPagedTextV2 := "walking", listIssuesQuery, listIssuesPageQuery, listIssuesV2PageQuery
-	switch fills {
-	case beforeTheResolvedFill:
-		path, wantText, wantPagedText, wantPagedTextV2 = "stored", listIssuesStoredQuery, listIssuesPageStoredQuery, listIssuesV2PageStoredQuery
-	case afterTheListingFills:
-		path, wantText, wantPagedText, wantPagedTextV2 = "resolved", listIssuesResolvedQuery, listIssuesPageResolvedQuery, listIssuesV2PageResolvedQuery
-	}
-	for _, check := range []struct{ target, path, text string }{
-		{"/api/v1/issues?advances=" + corpus.priorities[0], path, wantText},
-		{"/api/v1/issues?advances=" + corpus.priorities[0] + "&limit=50", path, wantPagedText},
+	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
+	for _, check := range []struct {
+		target string
+		source issueListingSource
+		text   string
+	}{
+		{"/api/v1/issues?advances=" + corpus.priorities[0], source, listingTextsV1.selectText(false, false, source)},
+		{"/api/v1/issues?advances=" + corpus.priorities[0] + "&limit=50", source, listingTextsV1.selectText(false, true, source)},
 		// A request that names no `advances` key, `own=true` alone among them, filters nothing by
 		// the membership, so it sends the walking text at every state of the fills.
-		{"/api/v1/issues?limit=50", "walking", listIssuesPageQuery},
-		{"/api/v1/issues?own=true&limit=50", "walking", listIssuesPageQuery},
+		{"/api/v1/issues?limit=50", listingWalk, listingTextsV1.selectText(false, true, listingWalk)},
+		{"/api/v1/issues?own=true&limit=50", listingWalk, listingTextsV1.selectText(false, true, listingWalk)},
 	} {
 		if _, sent := listingRequest(t, handler, trace, check.target); sent.sql != check.text {
-			t.Fatalf("%s sent a statement that is not the %s text it must send at fills state %d", check.target, check.path, fills)
+			t.Fatalf("%s sent a statement that is not the text of source %d it must send where a request that names an `advances` key sends source %d's", check.target, check.source, source)
 		}
 	}
 	mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
@@ -206,7 +196,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, fills listingFills) {
 	} {
 		_, sent := listingRequest(t, handler, trace, target)
 		if sent.sql != wantPagedTextV2 {
-			t.Fatalf("%s sent a statement that is not the %s /api/v2 text it must send at fills state %d", target, path, fills)
+			t.Fatalf("%s sent a statement that is not the /api/v2 text of source %d it must send", target, source)
 		}
 		page := &issuePage{}
 		walked := listStatementAnswer(t, mergeBase, listIssuesV2PageQuery, sent.arguments, page)
