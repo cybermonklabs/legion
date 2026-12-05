@@ -28,7 +28,13 @@ import { useTooltips } from "./tooltips";
  *  `copiedMark` has the button confirm a copy in its own box, for a host whose line has no room
  *  for the word beside it (an ask header): for the 1.5 s its icon is a check mark, and "Copied"
  *  is the live region's words for a screen reader alone, so the press moves nothing beside the
- *  button. Without it the word stands beside the button. */
+ *  button. Without it the word stands beside the button.
+ *
+ *  `statusIn` is where a host draws the copy's status, copied or failed, while the button
+ *  itself is out of the reader's sight: an ask card's "⋯" menu is drawn closed as hidden, and
+ *  `y` copies through its Copy reference, so the card draws the status beside the menu's
+ *  control instead (`AskFrameHead`'s `AskMoreMenu`). It is drawn there through a portal, so it
+ *  stays this button's own status. */
 export function CopyButton({
   children,
   className,
@@ -36,6 +42,7 @@ export function CopyButton({
   failureIn,
   label,
   look = "value",
+  statusIn,
   value,
   what,
 }: {
@@ -44,6 +51,7 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
+  statusIn?: Element | null;
   /** What the button's own words are. `value` (the default, `main`'s) draws them as the value
    *  they are: a monospace 12 px run in the link's colour, for a button that shows the text it
    *  copies - a session's tmux target. `row` draws them as a row of the menu they stand in:
@@ -105,6 +113,7 @@ export function CopyButton({
   // for a screen reader alone (`sr-only`), and the check mark the box draws in place of its icon
   // says it on the screen.
   const failureHost = typeof status === "object" && failureIn ? failureIn : null;
+  const statusHost = status !== "idle" && statusIn ? statusIn : failureHost;
   const marked = copiedMark && status === "copied";
   const tone =
     status === "copied"
@@ -119,7 +128,7 @@ export function CopyButton({
       <span
         aria-live="polite"
         className={
-          marked ? "sr-only" : `${failureHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
+          marked ? "sr-only" : `${statusHost === null ? "ml-1 " : ""}text-xs font-medium ${tone}`
         }
         data-copy-status={status === "copied" ? "copied" : "failed"}
       >
@@ -202,7 +211,7 @@ export function CopyButton({
           )}
         </svg>
       </button>
-      {failureHost === null ? statusNote : createPortal(statusNote, failureHost)}
+      {statusHost === null ? statusNote : createPortal(statusNote, statusHost)}
     </>
   );
 }

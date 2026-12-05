@@ -8,7 +8,14 @@ import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { dsCardHead, dsOrangeText, dsRedText, pageHairBorder, pageMenu } from "../../theme/classes";
+import {
+  dsCardHead,
+  dsOrangeText,
+  dsRedText,
+  pageHairBorder,
+  pageMenu,
+  pagePaperBg,
+} from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS, ASK_KIND_WORDS } from "../ask-body/ask-body-words";
 import { issuePriority } from "../issue/issue-priority";
@@ -300,6 +307,11 @@ export function AskMoreMenu({
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const box = useRef<HTMLSpanElement>(null);
+  // Where Copy reference says "Copied" while the menu is shut: `y` copies through the control
+  // inside the hidden menu, so its status is drawn here, under "⋯", where the reader sees it and
+  // a screen reader hears it. It stands over the card rather than beside the control, so no
+  // control moves for the 1.5 s it shows; with the menu open the status stays in its row.
+  const [statusHost, setStatusHost] = useState<HTMLSpanElement | null>(null);
   // Inside `NoTooltips` (the new issue page) the control sets no `title`: its `aria-label`
   // names it, and the page says in words what a tooltip would.
   const tooltips = useTooltips();
@@ -366,7 +378,7 @@ export function AskMoreMenu({
         {reference === undefined ? null : (
           <span className="flex items-center justify-between gap-2 px-2">
             Copy reference
-            <CopyRefButton route={reference} />
+            <CopyRefButton route={reference} statusIn={open ? undefined : statusHost} />
           </span>
         )}
         {sessionAuthor === undefined ? null : (
@@ -391,6 +403,12 @@ export function AskMoreMenu({
           </span>
         )}
       </span>
+      <span
+        className={`pointer-events-none absolute top-full right-0 z-30 mt-1 rounded-md border px-2 py-1 whitespace-nowrap empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+        data-ask-copy-status=""
+        ref={setStatusHost}
+        role="status"
+      />
     </span>
   );
 }

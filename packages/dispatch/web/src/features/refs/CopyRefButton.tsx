@@ -12,21 +12,24 @@ const MODIFIER =
 /** The one copy control for a node's `dispatch://` reference, shown wherever the node is. A click
  *  copies the reference. When the surface has a shorter identifier worth keeping one click away
  *  — the issue header's key — `primary` names it: a click copies `primary.value` and a
- *  Ctrl/Cmd-click copies the reference, and the button's name says so. `copiedMark` and
- *  `failureIn` are `CopyButton`'s own: a copy confirmed in the button's box, and where the host
- *  draws a failed copy's words. */
+ *  Ctrl/Cmd-click copies the reference, and the button's name says so. `copiedMark`,
+ *  `failureIn` and `statusIn` are `CopyButton`'s own: a copy confirmed in the button's box, where
+ *  the host draws a failed copy's words, and where it draws the status while the button is out
+ *  of sight. */
 export function CopyRefButton({
   className,
   copiedMark,
   failureIn,
   primary,
   route,
+  statusIn,
 }: {
   className?: string;
   copiedMark?: boolean;
   failureIn?: Element | null;
   primary?: { label: string; value: string };
   route: DispatchReferenceRoute;
+  statusIn?: Element | null;
 }): ReactNode {
   const reference = buildDispatchReference(route);
   return (
@@ -40,6 +43,7 @@ export function CopyRefButton({
             ? undefined
             : `Copy ${primary.label} · ${MODIFIER}-click copies the reference`
         }
+        statusIn={statusIn}
         value={
           primary === undefined
             ? reference
