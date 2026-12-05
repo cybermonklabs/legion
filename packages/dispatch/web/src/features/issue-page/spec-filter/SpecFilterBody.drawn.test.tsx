@@ -2188,7 +2188,7 @@ test("Enter on a statement puts the caret in its words through the outline's edi
     expect(onEditing).toHaveBeenCalledWith(
       "artifact-spec",
       expect.objectContaining({ constructed: expect.any(Function), handle: expect.any(Function) }),
-      "r1"
+      { blockId: "r1", tableKey: "row:spec#b-r1" }
     );
     const editor = words?.querySelector<HTMLElement>("[data-test-spec-editor]");
     expect(editor).toBeInTheDocument();
@@ -2244,7 +2244,7 @@ test("a press on a statement's words puts the caret in them, and a press on a li
           constructed: expect.any(Function),
           handle: expect.any(Function),
         }),
-        "r1"
+        { blockId: "r1", tableKey: "row:spec#b-r1" }
       )
     );
     expect(words.querySelector("[data-test-spec-editor]")).toBeInTheDocument();

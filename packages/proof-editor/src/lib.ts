@@ -146,6 +146,7 @@ import {
   asHostLoad,
   dispatchingHostLoads,
   FROZEN_FRAME,
+  selectionIsElsewhere,
   shownTop,
   tableFrameNodeViews,
   tableFramePlugin,
@@ -351,9 +352,14 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   ): RemarkOutcome;
   /** Starts a comment on the current selection exactly as the selection bar's Comment button
    *  does, `onMarkAction` included, and answers whether it did: false for an empty selection,
-   *  while the document is read-only and takes no comments, where the bar offers no Comment, and
-   *  in an editor built with `proofMarks: false`, which has no bar. */
+   *  while the document is read-only and takes no comments, where the bar offers no Comment, in
+   *  an editor built with `proofMarks: false`, which has no bar, and while the page's selection
+   *  stands elsewhere (`selectionIsElsewhere`). */
   commentOnSelection(): boolean;
+  /** Whether the page's selection stands in a frozen table's copied rows or its bar
+   *  (`./table-frame-view.ts`), where the editor reads none of it: the editor's own selection is
+   *  then not the one the reader sees, and a command on it does nothing. */
+  selectionIsElsewhere(): boolean;
   /** Scrolls a mark's anchor into view and pulses it. Works for both the
    *  unified marks system and dispatchAsk marks: both render `data-id`. */
   focusMark(markId: string): void;
@@ -887,8 +893,11 @@ async function theConstruction(
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
     },
     commentOnSelection(): boolean {
-      if (view.isDestroyed) return false;
+      if (view.isDestroyed || selectionIsElsewhere(view)) return false;
       return commentOnSelection(view);
+    },
+    selectionIsElsewhere(): boolean {
+      return !view.isDestroyed && selectionIsElsewhere(view);
     },
     focusMark(markId: string): void {
       const escaped = cssEscapeAttrValue(markId);

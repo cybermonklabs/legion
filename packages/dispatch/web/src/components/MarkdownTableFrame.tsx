@@ -26,7 +26,7 @@ import { ControlRow } from "./ControlRow";
 import { controlPadding } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { columnFilterChips, filterChips } from "./filter-chips";
-import { ARM_ON_PRESS, focusLost, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import type { ParsedMarkdownTable } from "./markdown-table-cells";
 import type { MarkdownTableFrameHost } from "./markdown-table-frame-host";
 import { nextSort, useMarkdownTableModel } from "./markdown-table-model";
@@ -204,12 +204,33 @@ function useColumnWidths(
   const measured = useRef<Measured | null>(null);
   const [, remeasured] = useReducer((count: number) => count + 1, 0);
   const drag = useRef<{
+    readonly edge: HTMLSpanElement;
+    readonly frame: HTMLElement;
     readonly index: number;
     readonly pointerId: number;
     readonly startWidth: number;
     readonly startX: number;
   } | null>(null);
   const [resizing, setResizing] = useState<number | null>(null);
+
+  // End a drag whose host replaced its frame or dropped capture on the edge: a repaint that took
+  // the edge off the page drops pointer capture in the browser, so a release elsewhere would never
+  // reach `onPointerUp`.
+  useLayoutEffect(() => {
+    const held = drag.current;
+    if (held === null) return;
+    if (
+      held.frame !== host.frame ||
+      !held.edge.isConnected ||
+      !held.edge.hasPointerCapture(held.pointerId)
+    ) {
+      if (held.edge.hasPointerCapture(held.pointerId)) {
+        held.edge.releasePointerCapture(held.pointerId);
+      }
+      drag.current = null;
+      setResizing(null);
+    }
+  }, [host]);
 
   const measure = useCallback((): Measured => {
     const known = measured.current;
@@ -303,6 +324,8 @@ function useColumnWidths(
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
         drag.current = {
+          edge: event.currentTarget,
+          frame: host.frame,
           index,
           pointerId: event.pointerId,
           startWidth: bounds(index, measure()).current,
@@ -313,6 +336,10 @@ function useColumnWidths(
       onPointerMove: (event) => {
         const held = drag.current;
         if (held?.pointerId !== event.pointerId) return;
+        if (event.buttons === 0) {
+          endDrag(event);
+          return;
+        }
         setWidth(held.index, held.startWidth + event.clientX - held.startX);
       },
       onPointerUp: endDrag,
@@ -394,10 +421,8 @@ function useTableReading(host: MarkdownTableFrameHost): ParsedMarkdownTable {
  * Open, it draws the shared control row in the line above the table and a filter in each header,
  * right of its sort control.
  *
- * A post painted again hands the frame a new host, whose bar and headers the part draws its
- * controls into anew. What the reader was doing in them stays: the column filter that was open
- * is open in its new header, and the search box that held the focus as the paint took it away
- * holds it again in the new bar, with the caret and the selection it had (`searchBox`).
+ * A post painted again keeps the same bar and header slots (`useRenderedMarkdown`), so the
+ * controls stay mounted across repaints with their state and focus intact.
  */
 function MarkdownTableModelParts({
   active,
@@ -423,45 +448,6 @@ function MarkdownTableModelParts({
   const search = useRef<HTMLInputElement | null>(null);
   /** The key of the column whose filter is open. */
   const [openFilter, setOpenFilter] = useState<string | null>(null);
-  /** The search box that holds the focus, kept after a paint took it away with the focus in it
-   *  until the box drawn into the new paint is drawn (`searchBox`). */
-  const focusedSearch = useRef<HTMLInputElement | null>(null);
-  /**
-   * The search box's ref. A box drawn while the box before it has left the page with the focus in
-   * it - a post painted again - and nothing has taken the focus since takes the focus, with the
-   * caret and the selection the box before had. A box the reader left holds no focus to give
-   * back: Chromium fires a `blur` at a box taken away while it is still in the page, so a box
-   * still in the page a microtask after its `blur` is one the reader left.
-   */
-  const searchBox = useCallback((box: HTMLInputElement | null) => {
-    search.current = box;
-    if (box === null) return;
-    const before = focusedSearch.current;
-    focusedSearch.current = null;
-    if (before !== null && !before.isConnected && focusLost()) {
-      box.focus({ preventScroll: true });
-      box.setSelectionRange(
-        before.selectionStart,
-        before.selectionEnd,
-        before.selectionDirection ?? undefined
-      );
-    }
-    const held = () => {
-      focusedSearch.current = box;
-    };
-    const left = () =>
-      queueMicrotask(() => {
-        if (box.isConnected && focusedSearch.current === box) focusedSearch.current = null;
-      });
-    if (box.ownerDocument.activeElement === box) held();
-    box.addEventListener("focus", held);
-    box.addEventListener("blur", left);
-    return () => {
-      box.removeEventListener("focus", held);
-      box.removeEventListener("blur", left);
-      search.current = null;
-    };
-  }, []);
 
   const shown = active ? model.order : null;
   /** The host this part last drew its rows with. */
@@ -508,7 +494,7 @@ function MarkdownTableModelParts({
               search={{
                 label: "Search this table",
                 onChange: (text) => update((current) => ({ ...current, search: text })),
-                ref: searchBox,
+                ref: search,
                 value: view.search,
               }}
               size="compact"

@@ -15,7 +15,8 @@
  * changes no text, and passes - and an undo or a redo that would fall through to y-prosemirror's
  * undo manager - which writes the shared document before ProseMirror hears of it - is consumed
  * before it runs. A key pressed while the page's caret stands in its copied rows or its bar
- * reaches none of the editor's key handlers, which would act at the editor's own selection.
+ * reaches none of the editor's key handlers, which would act at the editor's own selection, and a
+ * host's command on that selection does nothing then (`selectionIsElsewhere`).
  */
 
 import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
@@ -634,6 +635,16 @@ export function tableFrameNodeViews(view: EditorView): TableFrameNodeViews {
     throw new Error("tableFrameNodeViews: this editor was not created with the tableFrame option");
   }
   return frames.nodeViews;
+}
+
+/**
+ * Whether the page's selection stands in a frozen table's copied rows or its bar, where the editor
+ * reads none of it (`outsideRows`): the editor's own selection then stays where it was, outside the
+ * frame, and is not the one the reader sees. A command that acts on the editor's selection does
+ * nothing while this holds. False for an editor made without `tableFrame`.
+ */
+export function selectionIsElsewhere(view: EditorView): boolean {
+  return registries.get(view)?.outsideRows(view) ?? false;
 }
 
 /** Marks `tr` as a host's whole load (`setMarkdown`, `setDocumentJSON`): a frozen table's filter

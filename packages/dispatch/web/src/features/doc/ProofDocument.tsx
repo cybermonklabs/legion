@@ -604,8 +604,12 @@ export function ProofDocument({
     [blockAsks]
   );
 
+  // The block of the editor's selection, while the page's selection is that one: with the page's
+  // caret in a frozen table's copied rows or bar, the editor's stays where it was, elsewhere
+  // (`selectionIsElsewhere`), and no link is copied.
   const copyBlockLink = useCallback(async (): Promise<boolean> => {
-    const blockId = editorRef.current?.blockIdAtSelection();
+    const editor = editorRef.current;
+    const blockId = editor?.selectionIsElsewhere() === false ? editor.blockIdAtSelection() : null;
     if (blockId === null || blockId === undefined) {
       return false;
     }
@@ -705,12 +709,14 @@ export function ProofDocument({
     return () => window.removeEventListener("hashchange", follow);
   }, [followBlockHash, page, routedHash]);
   // Google Docs' chord for the selection bar's Comment button, on the button's own path. It is
-  // offered while this editor has focus, holds a selection and takes edits; anywhere else - a
-  // comment composer, an ask card's field, a read-only or historical document, which cannot hold
-  // focus - the chord does nothing. `inEditable` because the editor is where it is pressed. A
-  // document is its own scope, since the issue page and a project's document page both render
-  // one. A pane pushes no scope and registers no binding: the scope stack belongs to the page the
-  // reader is on, and a pane's editor takes no edits, so it would never offer Comment.
+  // offered while this editor has focus, holds a selection and takes edits, and while that
+  // selection is the page's: with the page's caret in a frozen table's copied rows or bar, the
+  // editor's own stays where it was, elsewhere (`selectionIsElsewhere`). Anywhere else - a comment
+  // composer, an ask card's field, a read-only or historical document, which cannot hold focus -
+  // the chord does nothing. `inEditable` because the editor is where it is pressed. A document is
+  // its own scope, since the issue page and a project's document page both render one. A pane
+  // pushes no scope and registers no binding: the scope stack belongs to the page the reader is
+  // on, and a pane's editor takes no edits, so it would never offer Comment.
   useKeymapScope(page ? "document" : null);
   useKeymap(
     "document",
@@ -724,8 +730,14 @@ export function ProofDocument({
             label: "Comment on selection",
             run: () => editorRef.current?.commentOnSelection(),
             when: () => {
-              const view = editorRef.current?.view;
-              return view?.editable === true && view.hasFocus() && !view.state.selection.empty;
+              const editor = editorRef.current;
+              const view = editor?.view;
+              return (
+                view?.editable === true &&
+                view.hasFocus() &&
+                !view.state.selection.empty &&
+                !editor?.selectionIsElsewhere()
+              );
             },
           },
         ]

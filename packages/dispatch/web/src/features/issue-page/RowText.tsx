@@ -154,8 +154,8 @@ export function RowText({
 
 /** The key of the tables a row's text draws (`MarkdownBody`'s `tableKey`): the record the text is
  *  and the row it is drawn in, `row` being a node's id. The editor of a row of the new issue page
- *  keeps the tables of the row's block under it too (`StagedDocument.tsx`'s `rowTablesOf`), so a
- *  table keeps one view in the row's words and in its editor. */
+ *  keeps the tables of the row's block under it too (`useNodeEditing.ts`'s `edit`), so a table
+ *  keeps one view in the row's words and in its editor. */
 export function rowTableKey(row: string, source: TextSource | undefined): string {
   return `${source === undefined ? "row" : sourceTableKey(source)}:${row}`;
 }

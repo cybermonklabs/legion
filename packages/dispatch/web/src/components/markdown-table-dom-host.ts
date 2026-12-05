@@ -155,6 +155,37 @@ function partOf<E extends Element>(frame: HTMLElement, selector: string): E {
 }
 
 /**
+ * Moves the portal containers a previous paint's `previous` host held - its bar and each header's
+ * controls and resize slots - into a freshly framed `frame` in place of the empty ones
+ * `frameTableElement` built, where each old slot has left the page (not still held in a frame
+ * kept by a preserving paint). So every `createPortal` in `MarkdownTableFrame` keeps its
+ * container across a repaint, and nothing mounts again. Records each `replaced → kept` swap in
+ * `swapped` when given, so a preserving paint's outlet map stays current.
+ */
+export function keepFrameControls(
+  frame: HTMLElement,
+  previous: MarkdownTableFrameHost,
+  swapped?: Map<HTMLElement, HTMLElement>
+): void {
+  const carry = (fresh: HTMLElement, kept: HTMLElement): void => {
+    if (kept === fresh || kept.isConnected) return;
+    fresh.replaceWith(kept);
+    swapped?.set(fresh, kept);
+  };
+  carry(partOf<HTMLElement>(frame, `[${TABLE_FRAME_MARKS.bar}]`), previous.bar);
+  const content = partOf<HTMLTableSectionElement>(frame, `tbody[${TABLE_FRAME_MARKS.content}]`);
+  const [header] = childrenNamed<HTMLTableRowElement>(content, "tr");
+  const cells = childrenNamed<HTMLTableCellElement>(header, "th", "td");
+  for (let index = 0; index < cells.length && index < previous.headers.length; index += 1) {
+    const cell = cells[index];
+    const prior = previous.headers[index];
+    if (cell === undefined || prior === undefined) continue;
+    carry(partOf<HTMLElement>(cell, `[${TABLE_FRAME_MARKS.headerControls}]`), prior.controls);
+    carry(partOf<HTMLElement>(cell, `[${TABLE_FRAME_MARKS.headerResize}]`), prior.resize);
+  }
+}
+
+/**
  * The frame host of a painted table that `frameTableElement` framed, with the columns its node
  * gives (`readTableColumns`), never read from the painted header: a worded Dispatch link is
  * painted with no `href`, so the words drawn are not what the model keys its column by.

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
@@ -7,12 +7,9 @@ import type { EditorHandle } from "../doc/editor";
 import type { EditorRowTables } from "../doc/editor-table-frames";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { textSourceOf } from "../refs/text-references";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
-import { rowTableKey } from "./RowText";
-import { blockNodeId } from "./statement-rules";
 
 /**
  * One document's editor, on that document's own stage (`document-stage.tsx`).
@@ -45,19 +42,16 @@ import { blockNodeId } from "./statement-rules";
  */
 export function StagedDocument({
   artifact,
-  editedBlock,
   isClosed,
   issueKey,
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
   onVersionChange,
+  rowTables,
   showDiff,
 }: {
   artifact: Artifact;
-  /** The block of the document the row holding the editor is: each table inside it keeps the
-   *  view the row's words keep it under (`rowTablesOf`). */
-  editedBlock?: string;
   isClosed: boolean;
   issueKey: string;
   /** Takes the document's editor as it is constructed, before its build draws a block
@@ -67,21 +61,15 @@ export function StagedDocument({
   onEditorHandle?: (handle: EditorHandle | undefined) => void;
   onToolbarChange: (toolbar: DocumentToolbar | undefined) => void;
   onVersionChange: (version: number | null) => void;
+  /** The block and table-view key of the row holding the editor, taken from the node the row
+   *  draws (`useNodeEditing.ts`): each table inside it keeps the view the row's words keep it
+   *  under. */
+  rowTables?: EditorRowTables;
   showDiff: boolean;
 }): ReactNode {
   const user = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const reportAdmission = useReportAdmission();
   const box = useRef<HTMLDivElement>(null);
-  // One object while the row's block stays, so a read that answers the artifact in a new object
-  // draws the frames no more.
-  const { id: artifactId, slug } = artifact;
-  const rowTables = useMemo(
-    () =>
-      editedBlock === undefined
-        ? undefined
-        : rowTablesOf({ id: artifactId, slug }, issueKey, editedBlock),
-    [artifactId, editedBlock, issueKey, slug]
-  );
   // Whether the editor is made, and so the room has answered: `ProofDocument` hands it over as it
   // is made and takes it back as it is torn down.
   const editorMade = useRef(false);
@@ -138,25 +126,6 @@ export function StagedDocument({
       </EditorBox>
     </DocumentStage>
   );
-}
-
-/** What the editor of the row that is the block `blockId` of `artifact` keeps the block's tables
- *  under (`ProofDocument`'s `rowTables`): the key that row's words keep them under, its node being
- *  the block (`statement-rules.ts`'s `blockNodeId`) and its words the document's
- *  (`tree-drafts.ts`'s `addDocumentBlocks`), so a table keeps one view in the row's words and in
- *  its editor. */
-export function rowTablesOf(
-  artifact: Pick<Artifact, "id" | "slug">,
-  issueKey: string,
-  blockId: string
-): EditorRowTables {
-  return {
-    blockId,
-    tableKey: rowTableKey(
-      blockNodeId(artifact.slug, blockId),
-      textSourceOf("artifact", artifact.id, issueKey)
-    ),
-  };
 }
 
 /**

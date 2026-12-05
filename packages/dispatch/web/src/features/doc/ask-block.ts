@@ -416,8 +416,7 @@ export interface TypedBlockTables {
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
  * right after it is created.
  *
- * With `tables`, the views of each table's frame and header cells join the same map, and
- * ProseMirror leaves alone a copy the page has already written.
+ * With `tables`, the views of each table's frame and header cells join the same map.
  *
  * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
  * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
@@ -497,25 +496,10 @@ export function installTypedBlocks(
         );
     }
   }
-  const plugins = [...(view.props.plugins ?? []), askBlockEditingPlugin];
-  if (tables !== undefined) {
-    // The page's copy of framed tables (`useRenderedMarkdown`'s `copyShownTables`) writes, in the
-    // capture phase, the copy or the cut of a selection that covers a frozen table - the rows that
-    // show, in their order - before ProseMirror hears it. ProseMirror's own copy, which writes the
-    // table in the order of the document, and its cut, which then deletes the selection, honour
-    // `defaultPrevented` only where a plugin handles that event.
-    plugins.push(
-      new Plugin({
-        props: {
-          handleDOMEvents: {
-            copy: (_view, event) => event.defaultPrevented,
-            cut: (_view, event) => event.defaultPrevented,
-          },
-        },
-      })
-    );
-  }
-  view.setProps({ nodeViews, plugins });
+  view.setProps({
+    nodeViews,
+    plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin],
+  });
   // A transaction filter is a state plugin's, so the refusal joins the state's plugins.
   if (askStateOf !== undefined) {
     view.updateState(

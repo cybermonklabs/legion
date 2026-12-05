@@ -6,7 +6,7 @@ import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { DocumentJSON } from "../src/document-json";
-import { type EditorTableFrame, tableFrameNodeViews } from "../src/lib";
+import { type EditorTableFrame, type MarkAction, tableFrameNodeViews } from "../src/lib";
 import { findRecordMark, removeRecordMark, retypeMark } from "../src/record-mark-retype";
 import { withMarksEditor } from "./marks-editor";
 import { cellPositions, pastePlainText, placeCaret, withDomGlobals } from "./paste";
@@ -389,7 +389,7 @@ test("Enter in a body cell of a frozen table changes nothing, and exits the tabl
       expect(handle.getMarkdown()).toBe(frozenMarkdown);
       expect(updates).toBe(0);
 
-      // Unfrozen, the same key exits the table as before: the empty paragraph after it.
+      // Unfrozen, the same key exits the table: the empty paragraph after it.
       table.setActive(false);
       placeCaret(view, cell.to);
       dispatchKeydown(target, { key: "Enter", keyCode: 13 });
@@ -749,14 +749,13 @@ test("frozen table refuses local undo but accepts sync", async () => {
   );
 });
 
-// The cause is Chromium's: on the release of a press inside the page's selection it collapses the
-// selection to the press only where the press is editable, and on the frozen frame's copied rows
-// or its bar it drops the selection, so the next key puts a caret at the editor's start. happy-dom
-// has no selection controller (a press never moves the selection), so it cannot show that; this
-// row holds what the frame does about it before the browser reads the press: collapsing into
-// `projected` (selectable, non-editable) rather than into `bar` (which carries `user-select: none`,
-// where Chromium on `mouseup` would canonicalize a collapsed selection back out to the start of
-// the editable host).
+// Chromium, on the release of a press inside the page's selection, collapses the selection to the
+// press only where the press is editable: on a frozen frame's copied rows or its bar it drops the
+// selection, and the next key puts a caret at the editor's start. happy-dom has no selection
+// controller (a press never moves the selection), so this row reads what the frame does before
+// the browser reads the press: it collapses the range into `projected` (selectable, not editable),
+// never into `bar`, which carries `user-select: none` and where Chromium on `mouseup` would move a
+// collapsed selection out to the start of the editable host.
 test("a press on a frozen table's copied rows or bar collapses a range of the page into projected", async () => {
   let reported: readonly EditorTableFrame[] = [];
 
@@ -833,8 +832,8 @@ test("a press on a frozen table's copied rows or bar collapses a range of the pa
 // `ignoreMutation`), so a press there leaves the editor's own selection where it was, outside the
 // table. A key command (Enter, Backspace, Delete) prevents its keydown's default, so no
 // `beforeinput` follows that the hold could refuse, and ProseMirror's keypress handler inserts a
-// typed letter itself over a selection that spans blocks: each acted at that selection, outside
-// the table, where the filter let it through.
+// typed letter itself over a selection that spans blocks. So no key pressed from the copied rows
+// reaches the editor's key handlers, which would act at that selection, outside the table.
 test("keys pressed from a frozen table's copied rows reach none of the editor's key handlers", async () => {
   let reported: readonly EditorTableFrame[] = [];
 
@@ -949,6 +948,68 @@ test("keys pressed from a frozen table's copied rows reach none of the editor's 
       expect(stopErrors()).toEqual([]);
     },
     { tableFrame: { onTablesChange: (tables) => (reported = tables) } }
+  );
+});
+
+// A press in a frozen table's copied rows puts the page's caret there and leaves the editor's own
+// selection where it was, over words the reader no longer sees selected. A comment on the editor's
+// selection, the path of the page's Comment chord (`commentOnSelection`), is refused while the
+// page's caret stands there: no mark is written, and no action reaches the host, which would open
+// its composer on those words.
+test("a comment on the editor's selection is refused while the page's caret stands in a frozen table's copied rows", async () => {
+  let reported: readonly EditorTableFrame[] = [];
+  const actions: MarkAction[] = [];
+
+  await withMarksEditor(
+    `First words\n\n${TWO_ROW_TABLE}`,
+    ({ handle, view }) => {
+      expect(reported).toHaveLength(1);
+      const table = reported[0];
+      const doc = view.dom.ownerDocument;
+      const selection = doc.getSelection();
+      if (selection === null) throw new Error("Expected the page's selection");
+      const comments = (): number => {
+        let count = 0;
+        view.state.doc.descendants((node) => {
+          count += node.marks.filter((mark) => mark.type.name === "proofComment").length;
+        });
+        return count;
+      };
+
+      // The reader's words selected, then the table frozen and the page's caret in a copied row.
+      const words = findText(view.state.doc, "First words");
+      view.dispatch(
+        view.state.tr.setSelection(TextSelection.create(view.state.doc, words.from, words.to))
+      );
+      table.setActive(true);
+      table.projected.replaceChildren(projectedRow(doc, ["a", "1"]), projectedRow(doc, ["b", "2"]));
+      const copiedWords = table.projected.querySelector("td p")?.firstChild;
+      if (copiedWords === null || copiedWords === undefined) throw new Error("No copied row");
+      selection.collapse(copiedWords, 0);
+
+      expect(handle.selectionIsElsewhere()).toBe(true);
+      expect(handle.commentOnSelection()).toBe(false);
+      expect(actions).toEqual([]);
+      expect(comments()).toBe(0);
+      expect([view.state.selection.from, view.state.selection.to]).toEqual([words.from, words.to]);
+
+      // The control: the page's selection back on the words, the comment is written there.
+      const text = [...view.dom.querySelectorAll("p")].find(
+        (paragraph) => paragraph.textContent === "First words"
+      )?.firstChild;
+      if (text === null || text === undefined) throw new Error("No words before the table");
+      selection.setBaseAndExtent(text, 0, text, "First words".length);
+      expect(handle.selectionIsElsewhere()).toBe(false);
+      expect(handle.commentOnSelection()).toBe(true);
+      expect(actions).toMatchObject([{ kind: "comment", quote: "First words" }]);
+      expect(comments()).toBe(1);
+    },
+    {
+      onMarkAction: (action) => {
+        actions.push(action);
+      },
+      tableFrame: { onTablesChange: (tables) => (reported = tables) },
+    }
   );
 });
 

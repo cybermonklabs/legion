@@ -179,9 +179,9 @@ test("removeRecordMark removes a provisional comment the unified marks system ca
   });
 });
 
-// A filter of the editor's transactions can refuse a record-mark write: a frozen table's refused
-// every change to it, the marks with it, while the margin read the retype and the re-mark as
-// written and the removal as done.
+// A filter of the editor's transactions can refuse a record-mark write. A retype and a re-mark it
+// refuses are answered as refused, a removal it refuses as not done, and the old mark stays where
+// it was.
 test("a record-mark write the editor refuses is answered as refused, with the old mark where it was", async () => {
   await withMarksEditor(SENTENCE, ({ view }) => {
     const start = comment(view, "quick brown", BY, "", RANGE);

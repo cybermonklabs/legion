@@ -11,12 +11,14 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
+import { focusLost } from "../../components/focus-place";
 import { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
 import { readMarkdownTable, readTableColumns } from "../../components/markdown-table-cells";
 import { copyFramedTables, type FramedTableCopy } from "../../components/markdown-table-copy";
 import {
   domTableFrameHost,
   frameControlParts,
+  keepFrameControls,
   tableNodesOf,
 } from "../../components/markdown-table-dom-host";
 import type { MarkdownTableFrameHost } from "../../components/markdown-table-frame-host";
@@ -78,6 +80,52 @@ interface PaintedTables {
 /** The same, for a paint that framed no table. */
 const NO_TABLES: PaintedTables = { copies: [], hosts: [] };
 
+/** The element inside one of `hosts`'s portal containers that holds the focus now, or null:
+ *  a repaint that replaces the body takes those containers off the page for the length of the
+ *  paint before putting them into the new frames (`keepFrameControls`), and the browser drops
+ *  focus from an element that leaves the page. */
+function focusedFrameControl(hosts: readonly MarkdownTableFrameHost[]): HTMLElement | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return null;
+  for (const host of hosts) {
+    if (
+      host.bar.contains(active) ||
+      host.headers.some(({ controls }) => controls.contains(active))
+    ) {
+      return active;
+    }
+  }
+  return null;
+}
+
+/** Gives `control` its focus back (with its text selection where it is a field) once a paint has
+ *  put its container back in `element`, and nothing else took the focus meanwhile. */
+function restoreFrameFocus(control: HTMLElement | null, element: HTMLElement): void {
+  if (control === null || !control.isConnected || !element.contains(control) || !focusLost()) {
+    return;
+  }
+  const text =
+    control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement
+      ? {
+          direction: control.selectionDirection ?? undefined,
+          end: control.selectionEnd,
+          start: control.selectionStart,
+        }
+      : null;
+  control.focus({ preventScroll: true });
+  if (text !== null && text.start !== null && text.end !== null) {
+    try {
+      (control as HTMLInputElement | HTMLTextAreaElement).setSelectionRange(
+        text.start,
+        text.end,
+        text.direction
+      );
+    } catch {
+      // Input types that do not support selection ranges throw InvalidStateError.
+    }
+  }
+}
+
 /**
  * The tables `paint` framed under `element` (`MarkdownBody`'s `finishBlock`), each paired with
  * the table node of the parsed document its frame names (`TABLE_FRAME_MARKS.node`, which the paint
@@ -86,20 +134,26 @@ const NO_TABLES: PaintedTables = { copies: [], hosts: [] };
  * from its node, and the box that scrolls it the frame's own tab stop except inside a row of the
  * new issue page. A frame that names no node of the document is reported and gets no host. A
  * paint that framed none - a one-line paint - gets none. Each host is the paint's (`revision`),
- * and its id is its view's key, so a repaint draws the controls into its own elements, under the
- * views their keys keep, with the frame that drew them into the paint before: what the reader is
- * doing in it - the focus in its search box, an open column filter - stays.
+ * and its id is its view's key. Where `previous` holds a host for the same view key whose portal
+ * containers left the page with the replaced paint, those containers move into the new frame
+ * (`keepFrameControls`), so no portal changes its container and nothing in the frame mounts again.
  */
 function collectTables(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   tableKey: string,
-  revision: number
+  revision: number,
+  previous: readonly MarkdownTableFrameHost[],
+  swapped?: Map<HTMLElement, HTMLElement>
 ): PaintedTables {
   const frames = element.querySelectorAll<HTMLElement>(`[${TABLE_FRAME_MARKS.frame}]`);
   if (frames.length === 0) {
     return NO_TABLES;
   }
+  const priorByKey =
+    previous.length === 0
+      ? undefined
+      : new Map(previous.map((prior) => [prior.stateKey, prior] as const));
   const nodes = tableNodesOf(parsed);
   const ownsScrollStop = element.closest(OUTLINE_ROW) === null;
   const hosts: MarkdownTableFrameHost[] = [];
@@ -116,6 +170,8 @@ function collectTables(
       continue;
     }
     const stateKey = `${tableKey}:${ordinal}`;
+    const prior = priorByKey?.get(stateKey);
+    if (prior !== undefined) keepFrameControls(frame, prior, swapped);
     hosts.push(
       domTableFrameHost(frame, {
         columns: readTableColumns(node),
@@ -760,6 +816,8 @@ export function useRenderedMarkdown(
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [tables, setTables] = useState<PaintedTables>(NO_TABLES);
+  /** The tables of the last complete paint, read when a repaint carries their containers over. */
+  const drawnTables = useRef<PaintedTables>(NO_TABLES);
   /** How many paints have landed here, which each table host's `revision` is. */
   const tablePaints = useRef(0);
   const [isFallback, setIsFallback] = useState(false);
@@ -838,6 +896,7 @@ export function useRenderedMarkdown(
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
+      drawnTables.current = NO_TABLES;
       setTables(NO_TABLES);
       setAnchors(portalAnchors(element, decorate, references, host));
     }
@@ -845,6 +904,7 @@ export function useRenderedMarkdown(
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
       drawing.current?.();
       drawing.current = undefined;
+      let focusedControl = focusedFrameControl(drawnTables.current.hosts);
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first = painted.current !== markdown;
@@ -890,16 +950,40 @@ export function useRenderedMarkdown(
           prepared?.asks ??
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
+        // Collect reference and picture anchors before moving carried-over React frame controls
+        // into the element, so the link pass and `decorate` never walk React's children in them.
+        const anchors = prepared ?? portalAnchors(element, decorate, references, host);
         // A host that is one control itself - a link, a button - holds no control of a frame's.
         // The frames are read off the element itself once the paint is in it, the frames a
         // preserving paint kept as well as those it put in.
         tablePaints.current += 1;
-        setTables(
+        const swapped = new Map<HTMLElement, HTMLElement>();
+        const nextTables =
           tableKey === undefined || !hostLinksReferences(host)
             ? NO_TABLES
-            : collectTables(element, parsed, tableKey, tablePaints.current)
-        );
-        setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
+            : collectTables(
+                element,
+                parsed,
+                tableKey,
+                tablePaints.current,
+                drawnTables.current.hosts,
+                swapped
+              );
+        if (swapped.size > 0 && blockPaint.current?.element === element) {
+          const outlets = new Map(blockPaint.current.outlets);
+          for (const [fresh, kept] of swapped) {
+            const outlet = outlets.get(fresh);
+            if (outlet !== undefined) {
+              outlets.delete(fresh);
+              outlets.set(kept, outlet);
+            }
+          }
+          blockPaint.current = { ...blockPaint.current, outlets };
+        }
+        restoreFrameFocus(focusedControl, element);
+        drawnTables.current = nextTables;
+        setTables(nextTables);
+        setAnchors(anchors);
         drawing.current = drawMermaidDiagrams(
           element,
           parsed,
@@ -975,6 +1059,7 @@ export function useRenderedMarkdown(
         // paint keeps keeps them, and its rows are compared and patched as any other node.
         for (const part of frameControlParts(draft)) outlets.set(part, { opaque: true });
         yield;
+        focusedControl = focusedFrameControl(drawnTables.current.hosts);
         reconciling = true;
         const kept = yield* reconcileMarkdown(
           element,

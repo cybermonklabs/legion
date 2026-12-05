@@ -6,7 +6,12 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
-import { EMPTY_TABLE_VIEW, updateTableView } from "../../components/markdown-table-state";
+import {
+  EMPTY_TABLE_VIEW,
+  readTableView,
+  updateTableView,
+} from "../../components/markdown-table-state";
+import { tableResizeActive } from "../../theme/classes";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -339,10 +344,9 @@ function barOf(container: HTMLElement): HTMLElement {
   return bar;
 }
 
-// A post painted again - its author's edit, an agent's turn as it streams - draws the frame's
-// controls into the new paint. The search box the reader is typing in keeps the focus, the caret
-// and the selection, with the `blur` Chromium fires at the box the paint takes away and without
-// it, and the reader types on; an open column filter stays open and filters.
+// A post painted again - its author's edit, an agent's turn as it streams - keeps each frame's
+// bar and header slots in place, so the search box keeps its element, focus, caret and selection
+// and the reader types on, and an open column filter stays mounted and filters.
 test("a repaint keeps the focus and the caret in the search box, and an open column filter", async () => {
   const user = userEvent.setup();
   const tableKey = `repainted-${crypto.randomUUID()}`;
@@ -368,17 +372,17 @@ test("a repaint keeps the focus and the caret in the search box, and an open col
     ).getByRole("button", { name: "Filter Kind" });
   try {
     await waitFor(() => expectFramed(view.container, [3]));
-    await user.click(
-      within(barOf(view.container)).getByRole("button", { name: "Search and filter" })
-    );
+    const firstBar = barOf(view.container);
+    await user.click(within(firstBar).getByRole("button", { name: "Search and filter" }));
     const typed = searchBox();
     await user.type(typed, "ana");
     typed.setSelectionRange(1, 2, "backward");
 
     view.rerender(body("A second lead."));
     expect(view.container.textContent).toContain("A second lead.");
+    expect(barOf(view.container)).toBe(firstBar);
     const kept = searchBox();
-    expect(kept).not.toBe(typed);
+    expect(kept).toBe(typed);
     expect(kept).toHaveFocus();
     expect(kept).toHaveValue("ana");
     expect([kept.selectionStart, kept.selectionEnd, kept.selectionDirection]).toEqual([
@@ -386,24 +390,139 @@ test("a repaint keeps the focus and the caret in the search box, and an open col
       2,
       "backward",
     ]);
-
-    kept.dispatchEvent(new FocusEvent("blur"));
-    view.rerender(body("A third lead."));
-    const again = searchBox();
-    expect(again).not.toBe(kept);
-    expect(again).toHaveFocus();
     await user.keyboard("x");
-    expect(again).toHaveValue("axa");
+    expect(kept).toHaveValue("axa");
 
-    await user.clear(again);
+    await user.clear(kept);
     await user.click(kindFilter());
     expect(screen.getByRole("option", { name: /^stone/ })).toBeInTheDocument();
     const trigger = kindFilter();
-    view.rerender(body("A fourth lead."));
-    expect(kindFilter()).not.toBe(trigger);
+    view.rerender(body("A third lead."));
+    expect(barOf(view.container)).toBe(firstBar);
+    expect(kindFilter()).toBe(trigger);
     await user.click(screen.getByRole("option", { name: /^stone/ }));
     const frame = view.container.querySelector<HTMLElement>("[data-markdown-table-frame]");
     expect(frame === null ? [] : shownFirstCells(frame)).toEqual(["cherry"]);
+  } finally {
+    view.unmount();
+    updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);
+  }
+});
+
+// Keeping the same bar and header containers across a repaint keeps every control mounted: an
+// open column filter keeps its typed search, its active option and its focus, and focus on any
+// control of the bar - such as the Columns menu trigger - stays on that same element.
+test("a repaint keeps an open list filter's search, active option and focus, focus on Columns, and the same bar element", async () => {
+  const user = userEvent.setup();
+  const tableKey = `controls-kept-${crypto.randomUUID()}`;
+  const table = [
+    "| Fruit | Kind |",
+    "| --- | --- |",
+    "| cherry | stone |",
+    "| apple | pome |",
+    "| cantaloupe | melon |",
+    "| banana | berry |",
+  ].join("\n");
+  const body = (lead: string) => (
+    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} />
+  );
+  const view = render(body("First paint."));
+  const kindFilter = () =>
+    within(
+      view.container.querySelectorAll<HTMLElement>("[data-markdown-table-header-controls]")[1] ??
+        view.container
+    ).getByRole("button", { name: "Filter Kind" });
+  try {
+    await waitFor(() => expectFramed(view.container, [4]));
+    const barBefore = barOf(view.container);
+    await user.click(within(barBefore).getByRole("button", { name: "Search and filter" }));
+    await user.click(kindFilter());
+    const filterSearch = screen.getByRole<HTMLInputElement>("combobox");
+    expect(filterSearch).toHaveFocus();
+    await user.type(filterSearch, "o");
+    const firstActive = filterSearch.getAttribute("aria-activedescendant");
+    expect(firstActive).not.toBeNull();
+    await user.keyboard("{ArrowDown}");
+    const movedActive = filterSearch.getAttribute("aria-activedescendant");
+    expect(movedActive).not.toBeNull();
+    expect(movedActive).not.toBe(firstActive);
+
+    view.rerender(body("Second paint."));
+    expect(view.container.textContent).toContain("Second paint.");
+    expect(barOf(view.container)).toBe(barBefore);
+    const filterSearchAfter = screen.getByRole<HTMLInputElement>("combobox");
+    expect(filterSearchAfter).toBe(filterSearch);
+    expect(filterSearchAfter).toHaveValue("o");
+    expect(filterSearchAfter.getAttribute("aria-activedescendant")).toBe(movedActive);
+    expect(filterSearchAfter).toHaveFocus();
+
+    // Second case: focus on the Columns menu trigger stays through a repaint.
+    await user.keyboard("{Escape}");
+    const columnsTrigger = within(barBefore).getByRole("button", { name: "Columns" });
+    act(() => columnsTrigger.focus());
+    expect(columnsTrigger).toHaveFocus();
+    view.rerender(body("Third paint."));
+    expect(view.container.textContent).toContain("Third paint.");
+    expect(barOf(view.container)).toBe(barBefore);
+    expect(within(barOf(view.container)).getByRole("button", { name: "Columns" })).toBe(
+      columnsTrigger
+    );
+    expect(columnsTrigger).toHaveFocus();
+  } finally {
+    view.unmount();
+    updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);
+  }
+});
+
+// A repaint that replaces the table's frame interrupts any in-progress column resize drag: the
+// browser drops pointer capture when the edge leaves the page, so releasing off the edge and
+// hovering back over it with no button down (`buttons: 0`) must neither stay active nor change
+// the column's width.
+test("a column drag interrupted by a repaint ends, and a hover with buttons 0 changes no width", async () => {
+  const tableKey = `drag-repaint-${crypto.randomUUID()}`;
+  const table = [
+    "| Fruit | Kind |",
+    "| --- | --- |",
+    "| cherry | stone |",
+    "| apple | pome |",
+  ].join("\n");
+  const body = (lead: string) => (
+    <MarkdownBody markdown={`${lead}\n\n${table}`} tableKey={tableKey} />
+  );
+  const view = render(body("First paint."));
+  const firstEdge = (): HTMLSpanElement => {
+    const edge = view.container.querySelector<HTMLSpanElement>(
+      "[data-markdown-table-header-resize] > span"
+    );
+    if (edge === null) throw new Error("the header has no resize edge");
+    return edge;
+  };
+  const pointer = (type: string, init: PointerEventInit) =>
+    new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "mouse", ...init });
+  try {
+    await waitFor(() => expectFramed(view.container, [2]));
+    const edge = firstEdge();
+    act(() => {
+      edge.dispatchEvent(
+        pointer("pointerdown", { button: 0, buttons: 1, clientX: 100, pointerId: 1 })
+      );
+      edge.dispatchEvent(pointer("pointermove", { buttons: 1, clientX: 140, pointerId: 1 }));
+    });
+    expect(readTableView(`${tableKey}:0`).widths.get("Fruit")).toBe(40);
+    expect(edge.className).toContain(tableResizeActive);
+
+    // Repaint mid-drag, release off the edge, then hover over the edge with no button down.
+    view.rerender(body("Second paint."));
+    expect(view.container.textContent).toContain("Second paint.");
+    const edgeAfter = firstEdge();
+    act(() => {
+      document.body.dispatchEvent(
+        pointer("pointerup", { button: 0, buttons: 0, clientX: 200, pointerId: 1 })
+      );
+      edgeAfter.dispatchEvent(pointer("pointermove", { buttons: 0, clientX: 260, pointerId: 1 }));
+    });
+    expect(readTableView(`${tableKey}:0`).widths.get("Fruit")).toBe(40);
+    expect(edgeAfter.className).not.toContain(tableResizeActive);
   } finally {
     view.unmount();
     updateTableView(`${tableKey}:0`, () => EMPTY_TABLE_VIEW);

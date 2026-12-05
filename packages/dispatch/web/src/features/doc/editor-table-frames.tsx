@@ -165,7 +165,7 @@ function createFramesStore(): FramesStore {
 
 /** One block of the document whose tables a reading elsewhere keeps under a key of its own: the
  *  block a row of the new issue page is, whose words draw the tables the editor of that row
- *  holds (`issue-page/StagedDocument.tsx`'s `rowTablesOf`). */
+ *  holds (`issue-page/useNodeEditing.ts`'s `edit`). */
 export interface EditorRowTables {
   readonly blockId: string;
   /** The key the reading keeps the block's tables under: the n-th table inside the block is

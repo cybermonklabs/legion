@@ -3,20 +3,25 @@ import { NodeSelection } from "@milkdown/kit/prose/state";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import * as Y from "yjs";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { answerRequests } from "../../__tests__/network";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import type { IssueReferenceSummary } from "../../api/types";
+import type { Artifact, IssueReferenceSummary } from "../../api/types";
 import { EMPTY_TABLE_VIEW, updateTableView } from "../../components/markdown-table-state";
-import { RowText } from "../issue-page/RowText";
-import { rowTablesOf } from "../issue-page/StagedDocument";
+import { node as treeNode } from "../issue-page/decisions-filter/decisions-fixtures";
+import type { TreeNode } from "../issue-page/issue-tree";
+import { NodeRow } from "../issue-page/NodeRow";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { authorKind, CONTROL_LABELS } from "../issue-page/page-words";
 import { blockNodeId } from "../issue-page/statement-rules";
+import { type NodeEditing, type OnEditing, useNodeEditing } from "../issue-page/useNodeEditing";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ReferenceNamesProvider } from "../refs/reference-names";
 import { textSourceOf } from "../refs/text-references";
 import { createEditor, type EditorHandle } from "./editor";
 import { type EditorRowTables, useEditorTableFrames } from "./editor-table-frames";
@@ -554,46 +559,196 @@ test("an editor table's header that is a worded Dispatch link sorts and filters 
   }
 });
 
-// The new issue page draws each note of a document as a row, from the note's words, and draws the
-// document's one editor in the row being edited (`issue-page/StagedDocument.tsx`): a table of that
-// row's block keeps one view in the row's words and in its editor, and a table of another row of
-// the same document keeps a view of its own.
-test("a row's words and its editor keep one view of a table of the row's block, and two rows of one document keep two", async () => {
+/** Runs `useNodeEditing` over `artifacts` and reports the `EditorRowTables` it hands the page
+ *  when a row starts editing, with `edit` exposed to the caller. */
+function OutlineEditingProbe({
+  artifact,
+  onEditRef,
+  onRowTables,
+}: {
+  readonly artifact: Artifact;
+  readonly onEditRef: (edit: NodeEditing["edit"]) => void;
+  readonly onRowTables: (rowTables: EditorRowTables | undefined) => void;
+}): ReactNode {
+  const container = useRef<HTMLDivElement>(null);
+  const artifacts = useMemo(() => new Map([[artifact.slug, artifact]]), [artifact]);
+  const onEditing = useCallback<OnEditing>(
+    (_artifactId, _handlers, rowTables) => {
+      if (rowTables !== undefined) {
+        usedKeys.push(`${rowTables.tableKey}:0`);
+        onRowTables(rowTables);
+      }
+    },
+    [onRowTables]
+  );
+  const { edit } = useNodeEditing({
+    artifacts,
+    container,
+    onEditing,
+    onOwnEdit: () => {},
+    onReport: () => {},
+  });
+  onEditRef(edit);
+  return <div ref={container} />;
+}
+
+// The new issue page draws each block of a document as a row (`NodeRow`), from the node's words,
+// and starts editing through `useNodeEditing`, which hands the editor the block and table-view
+// key from that same node: a block with an artifact source, a block with no source (before the
+// tree read arrives), and an ask block (source `ask:<id>`) each keep one view in the row's words
+// and in its editor, while other rows of the same document keep views of their own.
+test("a row's words and its editor keep one view of a table from the same node, with or without a source and in an ask block", async () => {
   const user = userEvent.setup();
-  const artifact = { id: crypto.randomUUID(), slug: "spec" };
   const issueKey = "CORE-1";
-  const notes = ["note-a", "note-b"] as const;
-  const wordsOf = (note: string) =>
-    [`:::callout{#${note} kind="note"}`, `The words of ${note}.`, "", FRUIT, ":::"].join("\n");
-  for (const note of notes) usedKeys.push(`${rowTablesOf(artifact, issueKey, note).tableKey}:0`);
-  // Each row as the outline draws a block of a document (`tree-drafts.ts`'s `addDocumentBlocks`).
-  const readings = renderWithQueries(
+  const artifact: Artifact = {
+    body: "",
+    created_at: "2026-01-01T00:00:00Z",
+    created_by: "alice",
+    id: crypto.randomUUID(),
+    issue_key: issueKey,
+    kind: "document",
+    slug: "spec",
+    title: "Spec",
+    updated_at: "2026-01-01T00:00:00Z",
+    version: 1,
+  };
+  const calloutWords = (blockId: string) =>
+    [`:::callout{#${blockId} kind="note"}`, `The words of ${blockId}.`, "", FRUIT, ":::"].join(
+      "\n"
+    );
+  const askWords = `Which fruit?\n\n${FRUIT}`;
+  const rows: readonly { readonly blockId: string; readonly node: TreeNode }[] = [
+    {
+      blockId: "note-a",
+      node: treeNode({
+        id: blockNodeId(artifact.slug, "note-a"),
+        source: textSourceOf("artifact", artifact.id, issueKey),
+        text: calloutWords("note-a"),
+        tree: displayTree(calloutWords("note-a")),
+        type: "callout",
+      }),
+    },
+    {
+      blockId: "note-b",
+      node: treeNode({
+        id: blockNodeId(artifact.slug, "note-b"),
+        text: calloutWords("note-b"),
+        type: "callout",
+      }),
+    },
+    {
+      blockId: "ask-1",
+      node: treeNode({
+        id: blockNodeId(artifact.slug, "ask-1"),
+        source: textSourceOf("ask", "ask-record-1", issueKey),
+        text: askWords,
+        tree: displayTree(askWords),
+        type: "ask",
+      }),
+    },
+  ];
+  const author = {
+    kind: authorKind(undefined),
+    name: CONTROL_LABELS.unknown_author,
+    reader: false,
+  };
+  let editNode: NodeEditing["edit"] = () => {
+    throw new Error("useNodeEditing did not mount");
+  };
+  let latestRowTables: EditorRowTables | undefined;
+  const outline = renderWithQueries(
     <MemoryRouter>
-      {notes.map((note) => (
-        <div data-reading={note} key={note}>
-          <RowText
-            markdown={wordsOf(note)}
-            row={blockNodeId(artifact.slug, note)}
-            source={textSourceOf("artifact", artifact.id, issueKey)}
-            tree={displayTree(wordsOf(note))}
+      <ReferenceNamesProvider>
+        <NoTooltips>
+          <OutlineEditingProbe
+            artifact={artifact}
+            onEditRef={(edit) => {
+              editNode = edit;
+            }}
+            onRowTables={(rowTables) => {
+              latestRowTables = rowTables;
+            }}
           />
-        </div>
-      ))}
+          {rows.map(({ blockId, node }) => (
+            <div data-reading={blockId} key={blockId}>
+              <NodeRow
+                author={author}
+                body
+                context={false}
+                focused={false}
+                isClosed={false}
+                level={1}
+                node={node}
+                onFocus={() => {}}
+                onPin={() => {}}
+                onToggle={() => {}}
+                ownAnswer={false}
+                pinned={false}
+                rowKey={blockId}
+                tabStop={false}
+              />
+            </div>
+          ))}
+        </NoTooltips>
+      </ReferenceNamesProvider>
     </MemoryRouter>
   );
-  const { done, drawFor, view } = await editorWith(
-    notes.map(wordsOf).join("\n\n"),
+  const editRow = async (index: number): Promise<EditorRowTables> => {
+    const entry = rows[index];
+    if (entry === undefined) throw new Error(`no row ${index}`);
+    latestRowTables = undefined;
+    await act(async () => {
+      editNode(entry.blockId, entry.node);
+      await settled();
+    });
+    if (latestRowTables === undefined) {
+      throw new Error(`useNodeEditing reported no rowTables for ${entry.blockId}`);
+    }
+    return latestRowTables;
+  };
+  const firstRowTables = await editRow(0);
+  const { done, drawFor, handle, view } = await editorWith(
+    [
+      calloutWords("note-a"),
+      calloutWords("note-b"),
+      ':::ask{#ask-1 urgency="high" multiple="false"}\nWhich fruit?\n:::',
+    ].join("\n\n"),
     new Y.Doc(),
-    rowTablesOf(artifact, issueKey, "note-a")
+    firstRowTables
   );
-  /** The frame of `note`'s table in its row's words, once its controls are drawn. */
-  const reading = (note: string) =>
+  // Put a real table node inside the ask block too (valid under `relaxAskContentCheck`), so the
+  // editor frames a table inside `<section data-block-id="ask-1">`.
+  await act(async () => {
+    const doc = handle.view.state.doc.toJSON() as {
+      type: string;
+      content?: Array<{
+        type: string;
+        attrs?: Record<string, unknown>;
+        content?: Array<{ type: string; attrs?: Record<string, unknown>; content?: unknown }>;
+      }>;
+    };
+    const sampleTable = doc.content
+      ?.flatMap((block) => block.content ?? [])
+      .find((child) => child.type === "table");
+    const ask = doc.content?.find(
+      (block) => block.type === "ask" && block.attrs?.blockId === "ask-1"
+    );
+    if (sampleTable === undefined || ask === undefined) throw new Error("missing table or ask");
+    ask.content = [
+      ...(ask.content ?? []),
+      { ...sampleTable, attrs: { ...sampleTable.attrs, blockId: "ask-tbl" } },
+    ];
+    handle.setDocumentJSON(doc);
+    await settled();
+  });
+  /** The frame of `blockId`'s table in its row's words, once its controls are drawn. */
+  const reading = (blockId: string) =>
     waitFor(() => {
-      const found = readings.container.querySelector<HTMLElement>(
-        `[data-reading="${note}"] [data-markdown-table-frame]`
+      const found = outline.container.querySelector<HTMLElement>(
+        `[data-reading="${blockId}"] [data-markdown-table-frame]`
       );
       if (found?.querySelector("[data-markdown-table-bar] button") == null) {
-        throw new Error(`the words of ${note} draw no frame yet`);
+        throw new Error(`the words of ${blockId} draw no frame yet`);
       }
       return found;
     });
@@ -601,16 +756,18 @@ test("a row's words and its editor keep one view of a table of the row's block, 
     frame?.querySelector("th")?.getAttribute("aria-sort") ?? null;
   try {
     const edited = [...view.container.querySelectorAll<HTMLElement>("[data-markdown-table-frame]")];
-    expect(edited, "the editor draws a table for each note").toHaveLength(2);
-    const [editedA, editedB] = edited;
-    const [readA, readB] = [await reading("note-a"), await reading("note-b")];
+    expect(edited, "the editor draws a table for each block").toHaveLength(3);
+    const [editedA, editedB, editedAsk] = edited;
+    const [readA, readB, readAsk] = [
+      await reading("note-a"),
+      await reading("note-b"),
+      await reading("ask-1"),
+    ];
 
-    // A sort in the words of note-a's row sorts its table in that row's editor, and no other.
+    // A sort in note-a's words (artifact source) sorts its table in the editor, and no other.
     await user.click(headerControl(readA, 0, "Sort by Fruit"));
     expect(sortOf(readA)).toBe("ascending");
-    expect(sortOf(editedA), "the row's editor draws the row's table under another view").toBe(
-      "ascending"
-    );
+    expect(sortOf(editedA), "note-a's editor draws another view").toBe("ascending");
     expect(editedA?.getAttribute("data-markdown-table-active")).toBe("true");
     expect(editedA === undefined ? [] : projected(editedA)).toEqual([
       "apple",
@@ -618,27 +775,47 @@ test("a row's words and its editor keep one view of a table of the row's block, 
       "cherry",
       "date",
     ]);
-    expect(sortOf(editedB), "the editor drew another row's table under this row's view").toBeNull();
-    expect(sortOf(readB), "another row's words drew this row's view").toBeNull();
+    expect(sortOf(editedB), "the editor drew note-b under note-a's view").toBeNull();
+    expect(sortOf(readB), "note-b's words drew note-a's view").toBeNull();
 
-    // The editor drawn for note-b's row: its table there takes the view of note-b's words, both
-    // ways, and note-a's table in the editor no longer takes the view of note-a's words.
+    // Switch to note-b (no source): its editor table takes note-b's view both ways.
+    const secondRowTables = await editRow(1);
     await act(async () => {
-      drawFor(rowTablesOf(artifact, issueKey, "note-b"));
+      drawFor(secondRowTables);
       await settled();
     });
-    expect(sortOf(editedA), "the editor kept the row it left").toBeNull();
+    expect(sortOf(editedA), "the editor kept note-a after switching").toBeNull();
     expect(sortOf(editedB)).toBeNull();
     if (editedB === undefined) throw new Error("the editor draws no table for note-b");
     await user.click(headerControl(editedB, 0, "Sort by Fruit"));
     expect(sortOf(editedB)).toBe("ascending");
-    expect(sortOf(readB), "the row's words draw the row's table under another view").toBe(
+    expect(sortOf(readB), "note-b's words (no source) draw another view than its editor").toBe(
       "ascending"
     );
-    expect(sortOf(readA), "a row's view went with its editor").toBe("ascending");
+    expect(sortOf(readA), "note-a's view went with its editor").toBe("ascending");
     expect(sortOf(editedA)).toBeNull();
+
+    // Switch to ask-1 (source `ask:<id>`): sorting in the ask's row sorts its table in the editor.
+    const askRowTables = await editRow(2);
+    await act(async () => {
+      drawFor(askRowTables);
+      await settled();
+    });
+    expect(sortOf(editedB), "the editor kept note-b after switching").toBeNull();
+    expect(sortOf(editedAsk)).toBeNull();
+    await user.click(headerControl(readAsk, 0, "Sort by Fruit"));
+    expect(sortOf(readAsk)).toBe("ascending");
+    expect(sortOf(editedAsk), "ask-1's editor draws another view than its row's words").toBe(
+      "ascending"
+    );
+    expect(editedAsk === undefined ? [] : projected(editedAsk)).toEqual([
+      "apple",
+      "banana",
+      "cherry",
+      "date",
+    ]);
   } finally {
-    readings.unmount();
+    outline.unmount();
     await done();
   }
 });
