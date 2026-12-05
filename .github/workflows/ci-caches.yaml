@@ -1,7 +1,5 @@
 name: CI caches
 
-# Fills, on each push to main, the Actions caches ci.yaml's jobs restore. Each `# why:` line names
-# the section of .github/ci-notes/ci-caches.md that holds the derivation of what it stands beside.
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 

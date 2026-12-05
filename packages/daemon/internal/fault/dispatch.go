@@ -212,6 +212,8 @@ var (
 	}
 )
 
+// A rule without code or codeFrom records Dispatch's code, not rule.input;
+// if Dispatch names none, it uses the HTTP status for reach or outage answers and UnknownCode otherwise.
 var dispatchRows = [...]ruleRow[dispatchInput]{
 	{DispatchStatus, Architect, dispatchWriteRules},
 	{DispatchStatusAt, Log, []rule[dispatchInput]{
@@ -302,10 +304,7 @@ func Dispatch(op Op, err error) *Error {
 	if err == nil {
 		return &Error{Boundary: DispatchBoundary, Op: op}
 	}
-	if op == DispatchTransport {
-		return classifyRules(DispatchBoundary, op, err, dispatchRows[:], dispatchInput{tls: dispatchTLSFailure(err)})
-	}
-	input := dispatchInput{tls: op == DispatchReach && dispatchTLSFailure(err)}
+	input := dispatchInput{tls: (op == DispatchReach || op == DispatchTransport) && dispatchTLSFailure(err)}
 	if !input.tls {
 		var noAnswer dispatchNoAnswer
 		var answer dispatchAnswer
@@ -319,7 +318,7 @@ func Dispatch(op Op, err error) *Error {
 	}
 	r := matchRule(op, dispatchRows[:], input)
 	if r == nil {
-		r = &dispatchOther
+		return Unknown(DispatchBoundary, op, err)
 	}
 	code := r.code
 	if r.codeFrom != nil {

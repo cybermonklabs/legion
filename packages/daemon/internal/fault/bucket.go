@@ -48,10 +48,7 @@ func bucketClass(op Op, input bucketInput) Class {
 	if r := matchRule(op, bucketRows[:], input); r != nil {
 		return r.class
 	}
-	if bucketOK.matches(input) {
-		return bucketOK.class
-	}
-	return bucketRefusal.class
+	return Transient
 }
 
 var (

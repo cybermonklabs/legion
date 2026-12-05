@@ -467,10 +467,12 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 }
 
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
-// daemon's contract, which each pod it makes records, and the floor and first floor of
-// internal/api's version.go (dispatch://INFRA-4754 R5).
+// daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
+// version.go (dispatch://INFRA-4754 R5), and the number of the entry from which a pod's shim adopts
+// a task's own branch (api.DaemonAPITaskBranchAdoption).
 func sandboxContracts() sandbox.Contracts {
-	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
+		TaskBranch: api.DaemonAPITaskBranchAdoption()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the
@@ -961,6 +963,7 @@ func volumeMissing(missing []shimwire.LauncherVolumeMissing) []record.VolumeMiss
 // provision, its gh credential refresh and its repository cache Secret), so the repository a
 // configured rename moved to another owner is turned here, once, into the name whose installation
 // holds it now (serving): nothing under runtime/sandbox knows of a rename.
+// It returns a mint refusal without reporting it: refresh and cache callers try again.
 //
 // Only the token follows the rename. Every address those three sites build — the pod's clone and
 // the repository cache's volume and Service — stays the repository the record names, which a
@@ -986,7 +989,6 @@ func (t *implementTokens) Token(ctx context.Context, repo ghrepo.Repository) (st
 	}
 	lease, err := t.apps.ReadToken(ctx, appauth.Implement, repo.Owner())
 	if err != nil {
-		appauth.TellStopped(ctx, err)
 		return "", err
 	}
 	return lease.Token, nil

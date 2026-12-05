@@ -39,10 +39,7 @@ func Broker(op Op, status int, code, message string) Class {
 	if r := matchRule(op, brokerRows[:], input); r != nil {
 		return r.class
 	}
-	if brokerOK.matches(input) {
-		return brokerOK.class
-	}
-	return brokerRefusal.class
+	return Transient
 }
 
 var (
@@ -131,19 +128,16 @@ func BrokerEnrollUnknownField(status int, code, message string) bool {
 func BrokerTrade(err error) *Error {
 	var refused *cipherclient.RefusedError
 	if errors.As(err, &refused) {
-		if r := matchRule(BrokerTradeOp, brokerTradeRows[:], error(refused)); r != nil {
+		if r := matchRule(BrokerTradeOp, brokerTradeRows[:], refused); r != nil {
 			return &Error{BrokerBoundary, BrokerTradeOp, r.class, refused.Code, err}
 		}
 	}
 	return Unknown(BrokerBoundary, BrokerTradeOp, err)
 }
 
-var brokerTradeRows = [...]ruleRow[error]{
-	{BrokerTradeOp, Controller, []rule[error]{
-		{input: "exchange client reports a permanent refusal", class: Permanent, matches: func(err error) bool {
-			refused, ok := err.(*cipherclient.RefusedError)
-			return ok && refused.Permanent()
-		}},
+var brokerTradeRows = [...]ruleRow[*cipherclient.RefusedError]{
+	{BrokerTradeOp, Controller, []rule[*cipherclient.RefusedError]{
+		{input: "exchange client reports a permanent refusal", class: Permanent, matches: (*cipherclient.RefusedError).Permanent},
 	}},
 }
 

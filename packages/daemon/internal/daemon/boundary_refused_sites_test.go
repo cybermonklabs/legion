@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -130,7 +131,7 @@ func TestAnIssuePodProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
-	for _, name := range []string{"issue workspace", "review clone"} {
+	for _, name := range []string{"issue workspace", "supervise provision", "review clone"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -139,7 +140,7 @@ func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			run := workspace.NewRunner(workspace.CommandTimeout, map[string]string{"git": git})
+			run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git})
 			r := &outbox{
 				log: quietLogger(), stateDir: t.TempDir(),
 				tokens:     struct{ appauth.Tokens }{refusingImplementMint(t, pool)},
@@ -152,8 +153,14 @@ func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 				},
 			}
 			repo := ghrepo.MustParse("acme/widgets")
-			provision := func() error { return r.provisionIn(ctx, issue, repo, "main", false) }
-			if name == "review clone" {
+			var provision func() error
+			switch name {
+			case "issue workspace":
+				provision = func() error { return r.ensureWorkspace(ctx, issue, repo, "main") }
+			case "supervise provision":
+				recorded := record.Issue{Key: issue, Repo: repo.String(), DefaultBranch: "main"}
+				provision = func() error { return r.provisionWorkspace(ctx, recorded) }
+			case "review clone":
 				located, err := workspace.Location(r.stateDir, repo, issue)
 				if err != nil {
 					t.Fatal(err)
@@ -172,16 +179,63 @@ func TestAHostProvisionMintRefusalTellsTheControllerOnce(t *testing.T) {
 					t.Fatalf("%s provision = %v, want the refused provisioning mint", name, err)
 				}
 			}
+			if name == "supervise provision" {
+				if got := outboxRowsOfKind(t, pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+					t.Fatalf("supervise provision wrote %d controller notices, want 0", got)
+				}
+				return
+			}
 			checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
+		})
+	}
+}
+
+func TestSandboxCredentialRefreshRefusalsDoNotTellTheController(t *testing.T) {
+	t.Parallel()
+	repo := ghrepo.MustParse("acme/widgets")
+	for _, name := range []string{"provisioning token", "bundle mint", "bundle installation listing"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool := t.Context(), isolatedOutboxPool(t)
+			var apps *appauth.Manager
+			if name == "bundle installation listing" {
+				apps = appWithControllerRefusals(t, pool, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) {
+					http.Error(w, `{"message":"App cannot list installations"}`, http.StatusForbidden)
+				}, nil)
+			} else {
+				apps = refusingImplementMint(t, pool)
+			}
+			if name == "provisioning token" {
+				tokens := newImplementTokens(apps, nil)
+				for range 2 {
+					_, err := tokens.Token(ctx, repo)
+					var refused *appauth.AnswerError
+					if !errors.As(err, &refused) || refused.Answer.Status != http.StatusForbidden {
+						t.Fatalf("refresh provisioning token = %v, want the refused mint", err)
+					}
+				}
+			} else {
+				newBundles := appauth.GitHubBundles(apps, func(r ghrepo.Repository) bool { return r == repo },
+					ghrepo.Renames{}, nil, nil, nil, quietLogger())
+				for range 2 {
+					// Refresh takes a new memo each tick, including after a refusal.
+					_, err := newBundles().Bundle(ctx, claim.RoleImplementer, repo)
+					var refused *appauth.AnswerError
+					if !errors.As(err, &refused) || refused.Answer.Status != http.StatusForbidden {
+						t.Fatalf("refresh bundle = %v, want an App refusal", err)
+					}
+				}
+			}
+			if got := outboxRowsOfKind(t, pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+				t.Fatalf("refresh wrote %d controller notices, want 0", got)
+			}
 		})
 	}
 }
 
 func refusingImplementMint(t *testing.T, pool *store.Pool) *appauth.Manager {
 	t.Helper()
-	refusals := newProjectRefusals("LEGION", quietLogger())
-	refusals.open(pool)
-	apps, github, _ := appStandIn(t, func(w http.ResponseWriter, _ *http.Request, app string, _ int) {
+	return appWithControllerRefusals(t, pool, func(w http.ResponseWriter, _ *http.Request, app string, _ int) {
 		if app != "1" {
 			t.Errorf("installation lookup used App %q, want the implement App", app)
 		}
@@ -193,6 +247,13 @@ func refusingImplementMint(t *testing.T, pool *store.Pool) *appauth.Manager {
 		http.Error(w, `{"message":"installation cannot mint a token"}`, http.StatusForbidden)
 		return true
 	})
+}
+
+func appWithControllerRefusals(t *testing.T, pool *store.Pool, discover func(http.ResponseWriter, *http.Request, string, int), answer func(http.ResponseWriter, *http.Request) bool) *appauth.Manager {
+	t.Helper()
+	refusals := newProjectRefusals("LEGION", quietLogger())
+	refusals.open(pool)
+	apps, github, _ := appStandIn(t, discover, answer)
 	return appauth.New(apps, appauth.Options{BaseURL: github.URL, HTTPClient: github.Client(), Log: quietLogger(), TellRefusal: refusals.tell})
 }
 
