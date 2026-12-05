@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetches apt.postgresql.org's signing key through ci-tools.sh's ci_tools_curl (120 s of new
 # attempts, 30 s per attempt; permanent 4xx stops after one request), verifies it against
-# packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256, and only then installs it into
+# `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, and only then installs it into
 # /etc/apt/keyrings/pgdg.asc. Uses ci_tools__seamed_url (CI_TOOLS_URL_BASE seam for tests).
 #
 # Run from the repository root: .github/scripts/install-pgdg-key.sh

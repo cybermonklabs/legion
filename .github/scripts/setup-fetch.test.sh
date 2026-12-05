@@ -3,10 +3,11 @@
 #   - install-omp.sh (500 for 60 s with real curl, 404 one request, wrong digest one download)
 #   - install-pgdg-key.sh (500 for 60 s with real curl, 404 one request, wrong digest one request
 #     and sudo install never runs)
-#   - the three push steps' own `run:` text (image-candidate.yaml#listener,
-#     release-envoy-listener.yaml#docker_push and #merge_window_push) with captured skopeo stderr
-#   - the two index steps' own `run:` text (release-envoy-listener.yaml#image_index and
-#     #merge_window_index) with captured buildx stderr
+#   - the three push steps' own `run:` text (`.github/workflows/image-candidate.yaml#listener`,
+#     `.github/workflows/release-envoy-listener.yaml#docker_push` and its `merge_window_push`)
+#     with captured skopeo stderr
+#   - the two index steps' own `run:` text (`.github/workflows/release-envoy-listener.yaml#image_index`
+#     and its `merge_window_index`) with captured buildx stderr
 #
 # The two 60-s real-curl cases (install-omp and the PostgreSQL key) run at the same time so the
 # harness completes in about 65 s rather than 130 s.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the Oh My Pi build .omp-pin pins (`github:<owner>/<repo>@<version>`), held to
-# packages/daemon/docker/worker.Dockerfile#ARG OMP_SHA256, and exports LEGION_TEST_OMP via
+# `packages/daemon/docker/worker.Dockerfile#ARG OMP_SHA256`, and exports LEGION_TEST_OMP via
 # $GITHUB_ENV. Fetches through ci-tools.sh's ci_tools_curl (120 s of new attempts, 60 s per
 # attempt; permanent 4xx stops after one request; wrong digest refuses after one download)
 # and ci_tools_github_url (CI_TOOLS_GITHUB_BASE seam for tests).
