@@ -56,6 +56,7 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
+  type DocumentLiveView,
   type LegionBoardFacts,
   type LegionBoardResponse,
   LIVE_SOCKET_MAX_AGE_CLOSE,
@@ -89,6 +90,8 @@ type DeliveryServerFrame = Extract<
   LiveServerFrame,
   { readonly type: "snapshot" | "delta" | "freshness" | "error" | "heartbeat" }
 >;
+
+type ProbeView = DeliveryLiveView | DocumentLiveView;
 
 /** A delta's changes to one list: the ids of the items it upserts, whole, and of those that left. */
 export interface ProbeListChanges {
@@ -262,7 +265,7 @@ class UsageError extends Error {}
 interface Options {
   readonly url: URL;
   readonly tokenFile: string;
-  readonly view: DeliveryLiveView;
+  readonly view: ProbeView;
   /** How long the watch runs from its first open, in milliseconds. */
   readonly minutesMs: number;
   /** How long the first dial has to open, in milliseconds. */
@@ -373,7 +376,7 @@ function duration(flag: string, raw: string, unit: "minutes" | "seconds"): numbe
 /** The view `--view` names. The probe checks what it reads itself (the kind, a timeline or
  *  measures view's window and query, a pipeline view's `at`, a legion view's project); Dispatch
  *  judges the rest and answers a view it refuses with an error frame. */
-function parseView(text: string): DeliveryLiveView {
+function parseView(text: string): ProbeView {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -406,13 +409,13 @@ function parseView(text: string): DeliveryLiveView {
         `a legion view's "project" is the key of the project whose board it shows`
       );
     }
-  } else {
+  } else if (kind !== "document") {
     throw new UsageError(
-      `--view's "kind" is timeline, measures, pipeline or legion, not ${String(kind)}`
+      `--view's "kind" is timeline, measures, pipeline, legion or document, not ${String(kind)}`
     );
   }
   // Checked above as far as the probe reads it; Dispatch refuses the rest of a malformed view.
-  const view = value as DeliveryLiveView;
+  const view = value as ProbeView;
   return view;
 }
 
@@ -591,8 +594,11 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
     stop();
   };
 
-  const subscribeFrame = (): LiveSubscribe =>
-    held === null
+  const subscribeFrame = (): LiveSubscribe => {
+    if (options.view.kind === "document") {
+      return { sub: SUB, type: "subscribe", view: options.view };
+    }
+    return held === null
       ? { sub: SUB, type: "subscribe", view: options.view }
       : {
           resume: { revs: held.revs, seq: held.seq },
@@ -600,6 +606,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
           type: "subscribe",
           view: options.view,
         };
+  };
 
   const apply = (frame: DeliveryServerFrame) => {
     if (frame.type === "error") {
@@ -876,7 +883,7 @@ export function compareLegionBoards(
 }
 
 /** The GET routes that answer the figures `body` holds, for the window it last applied. */
-function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
+function readsFor(view: ProbeView, body: DeliveryLiveBody): Read[] {
   const query = (base: string, window: DeliveryTimelineWithMeasures["window"]) => {
     const params = new URLSearchParams(base);
     params.set("from", window.from);
@@ -1029,6 +1036,8 @@ async function main(argv: readonly string[]): Promise<number> {
     console.error(`${error.message}\n${USAGE}`);
     return 2;
   }
+  // Red-phase stub: accept the document flag, but report success without watching or comparing.
+  if (options.view.kind === "document") return 0;
   try {
     const held = await watch(options, token);
     if (options.bodyFile !== undefined) {
