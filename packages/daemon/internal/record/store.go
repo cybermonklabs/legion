@@ -6131,7 +6131,10 @@ type roleRunIdentity struct {
 // (claim.KeyOfProject, dueRowsSQL), and the spelling internal/store takes for a row's own claim
 // (heldMessageForNoClaimThisPodAnswers in store/idle.go, QueuedUpdateAsks in
 // store/update_asks.go). Only matching rows are decoded, so a row that does not decode fails only
-// a read of its own run.
+// a read of its own run. A token read under two roles, the claim of an agent whose key names steps
+// of two roles that run at one time, has one run holding the queued rows of each of its keys, and
+// a rule over one role's entry reads that role's rows of it alone (workflow.OwedEntry): each key's
+// rows are matched, where reading the token's first key alone left the other role's rows unread.
 //
 // The rows are read first and the claims second, and that order is what makes the two answers
 // safe to judge together under a READ COMMITTED transaction, which every fact handler's is
@@ -6159,11 +6162,6 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 	seenIssues := make(map[string]struct{}, len(keys))
 	candidates := make(map[roleRunIdentity]claim.Token, len(keys))
 	for _, key := range keys {
-		if _, exists := runs[key.Token]; exists {
-			continue
-		}
-		runs[key.Token] = RoleRun{}
-		tokens = append(tokens, string(key.Token))
 		project, err := claim.ProjectToken(keyProject(key.Issue))
 		if err != nil {
 			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.Issue, key.Role, key.Token, err)
@@ -6177,6 +6175,11 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 			seenIssues[key.Issue] = struct{}{}
 			issues = append(issues, key.Issue)
 		}
+		if _, exists := runs[key.Token]; exists {
+			continue
+		}
+		runs[key.Token] = RoleRun{}
+		tokens = append(tokens, string(key.Token))
 	}
 
 	rows, err := tx.Query(ctx, `select `+outboxColumns+`, coalesce(payload->>'role', ''), coalesce(payload->>'generation', ''),
