@@ -1113,11 +1113,18 @@ process about to start; `plugin-refresh`, the relaunch of a session whose plugin
 earlier daemon contract, which the daemon replaces at that one wake and asks nothing of first;
 `catch-up`, the notice a start writes to an architect that is already running)
 and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the
-queues stand. A change to the queues or to the pace can move that moment earlier or later, so two
-reads can name two moments: for example, a wake ahead of it in its own queue that leaves moves it
-earlier, and a wake that joins and is let out ahead of it moves it later. The jitter alone, a
-random part of up to one interval for each turn, can make a wake with n wakes ahead of it run up
-to n intervals after its `dueAt`.
+queues stand. It counts each turn ahead at the pace the daemon really keeps, the interval plus the
+mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the jitter spreads a
+single wake around it, by about 4 intervals at 200 turns ahead. A change to the queues can move
+that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it
+in its own queue that leaves moves it earlier, and a wake that joins the first queue while it
+waits in the second moves it later. The daemon logs both: the wake's own line when it runs,
+`supervise: wake ran`, names the `dueAtJoin` it was first given, how much `laterThanDue` it ran,
+and the wakes that went ahead of it (`passedBy`) or left ahead of it (`leftAhead`) meanwhile.
+To see why one claim waits, read its lines in the daemon's log: `supervise: this launch waits for
+its turn in the wake pacing` when it joined, with the turns and both queues ahead of it, and
+`supervise: the launch waiting for its turn in the wake pacing was dropped` with the `cause`, where
+a decision took it off the pacing rather than run it.
 An empty array says the wave has
 gone out; the latest `dueAt` in it is the pacing's estimate of when the last of the wave goes.
 A claim on that list needs

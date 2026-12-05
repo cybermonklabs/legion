@@ -1083,9 +1083,13 @@ What each part is for:
   whose own process died; the second holds every other paced wake. At each turn the pacing lets
   out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. The daemon's line
-  `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`) and the
-  turns it waited (`turnsWaited`), and is a warning with `lateForMessage` for a message wake let
+  out in one turn, so the queues change the order of a wave and never its rate. A launch that
+  begins to wait writes `supervise: this launch waits for its turn in the wake pacing`, with its
+  queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
+  `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
+  turns it waited (`turnsWaited`), the due moment it was given at its join (`dueAtJoin`), how much
+  later it ran (`laterThanDue`), and the wakes that went ahead of it (`passedBy`) or left ahead of
+  it (`leftAhead`) meanwhile, and is a warning with `lateForMessage` for a message wake let
   out more than 45 minutes after the message that marked it. The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any
   minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
