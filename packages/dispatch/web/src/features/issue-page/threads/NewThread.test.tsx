@@ -92,9 +92,15 @@ const WORDS = "Start the copies after the checks.";
 const panel = () => document.querySelector<HTMLElement>("[data-new-thread]") ?? undefined;
 const inPanel = () => within(panel() ?? document.body);
 const box = () => document.querySelector<HTMLElement>('[data-thread-box="new"]') ?? document.body;
+/** The chooser's trigger, named by its label and then by what it shows. */
+const trigger = () =>
+  inPanel().getByRole("button", {
+    name: new RegExp(`^${THREADS_WORDS.chooser}( \\(optional\\))? `),
+  });
 const filterBox = () =>
-  inPanel().getByRole<HTMLInputElement>("combobox", { name: THREADS_WORDS.chooser_filter });
-const chooser = () => inPanel().getByRole("listbox");
+  screen.getByRole<HTMLInputElement>("combobox", { name: THREADS_WORDS.chooser_filter });
+/** The chooser's open list, portalled to the body; null while it is shut. */
+const chooser = () => screen.queryByRole("listbox", { name: `${THREADS_WORDS.chooser} options` });
 const messageField = () =>
   within(box()).getByRole<HTMLTextAreaElement>("textbox", { name: THREADS_WORDS.message_box });
 const postField = () =>
@@ -103,32 +109,50 @@ const sendButton = () =>
   within(box()).getByRole("button", {
     name: new RegExp(`^(${CONTROL_LABELS.send}|${ANSWER_LINES.sending})$`),
   });
-const option = (target: string) =>
-  panel()?.querySelector<HTMLElement>(`[data-agent-choice="${target}"]`) ?? undefined;
 
-/** The options the chooser offers, in its order. */
-function offered(): HTMLElement[] {
-  return within(chooser()).queryAllByRole("option");
+/** The address an option chooses, which its id ends with (`MultiSelect`'s `optionId`). */
+function targetOf(option: Element): string {
+  const at = option.id.lastIndexOf("-option-");
+  return decodeURIComponent(option.id.slice(at + "-option-".length));
 }
 
-/** The addresses the chooser offers, in its order. */
-function targetsOffered(): (string | null)[] {
-  return offered().map((one) => one.getAttribute("data-agent-choice"));
+/** The options the open list offers, in its order; none while it is shut. */
+function offered(): HTMLElement[] {
+  const list = chooser();
+  return list === null ? [] : within(list).queryAllByRole("option");
+}
+
+const option = (target: string) => offered().find((one) => targetOf(one) === target);
+
+/** The addresses the open list offers, in its order. */
+function targetsOffered(): string[] {
+  return offered().map(targetOf);
 }
 
 /** The address of each option marked chosen. */
-function chosenTargets(): (string | null)[] {
+function chosenTargets(): string[] {
   return offered()
     .filter((one) => one.getAttribute("aria-selected") === "true")
-    .map((one) => one.getAttribute("data-agent-choice"));
+    .map(targetOf);
 }
 
 /** The option the arrows mark, which the filter names as its active descendant. */
 function marked(): string | null {
   const id = filterBox().getAttribute("aria-activedescendant");
-  return id === null
-    ? null
-    : (document.getElementById(id)?.getAttribute("data-agent-choice") ?? null);
+  const shown = id === null ? null : document.getElementById(id);
+  return shown === null ? null : targetOf(shown);
+}
+
+/** Opens the chooser's list where it is shut, and waits for its options. */
+async function openList(user: UserEvent): Promise<void> {
+  if (chooser() === null) await user.click(trigger());
+  await waitFor(() => expect(offered().length).toBeGreaterThan(0));
+}
+
+/** Chooses `target` by a press on its option, opening the list where it is shut. */
+async function choose(user: UserEvent, target: string): Promise<void> {
+  await openList(user);
+  await user.click(option(target) as HTMLElement);
 }
 
 /**
@@ -218,8 +242,12 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
         expect(filterBox(), "New thread put no caret in the filter").toHaveFocus()
       );
       expect(filterBox()).toHaveAttribute("placeholder", THREADS_WORDS.chooser_filter);
-      expect(chooser()).toHaveAccessibleName(THREADS_WORDS.chooser);
-      expect(filterBox()).toHaveAttribute("aria-controls", chooser().id);
+      expect(filterBox()).toHaveAttribute("data-control", "search-box");
+      expect(trigger()).toHaveAccessibleName(
+        `${THREADS_WORDS.chooser} ${THREADS_WORDS.choose_agent}`
+      );
+      expect(trigger()).toHaveAttribute("aria-expanded", "true");
+      expect(filterBox()).toHaveAttribute("aria-controls", chooser()?.id);
       await waitFor(() => expect(offered().length).toBeGreaterThan(0));
       expect(at.agents).toHaveBeenCalledTimes(1);
       expect(at.reads, "New thread read what the @ picker does not").toEqual([
@@ -310,12 +338,15 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
       await user.type(filterBox(), "reviewer · ACME-1");
       expect(targetsOffered()).toEqual([ROLE_TARGET]);
       await user.keyboard("{ArrowDown}{Enter}");
-      expect(chosenTargets()).toEqual([ROLE_TARGET]);
-      expect(option(ROLE_TARGET)?.textContent, "the chosen option carries no mark").toContain("✓");
+      expect(chooser(), "the choice left the list open").toBeNull();
+      expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser} ${ROLE_HOLDER.title}`);
       await waitFor(() =>
-        expect(messageField(), "the pick left the caret in the filter").toHaveFocus()
+        expect(messageField(), "the pick left the caret out of the box").toHaveFocus()
       );
       expect(box().textContent).toContain(`${THREADS_WORDS.box.to} ${ROLE_HOLDER.title}`);
+      await openList(user);
+      expect(chosenTargets()).toEqual([ROLE_TARGET]);
+      expect(option(ROLE_TARGET)?.textContent, "the chosen option carries no mark").toContain("✓");
     } finally {
       at.done();
     }
@@ -326,10 +357,13 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
     const user = userEvent.setup();
     try {
       await openNewThread(user);
-      await user.click(option(NO_ROLE_TARGET) as HTMLElement);
-      expect(chosenTargets()).toEqual([NO_ROLE_TARGET]);
+      await choose(user, NO_ROLE_TARGET);
+      expect(chooser(), "the press left the list open").toBeNull();
+      expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser} ${NO_ROLE.title}`);
       await waitFor(() => expect(messageField()).toHaveFocus());
-      await user.click(option(STOPPED_TARGET) as HTMLElement);
+      await choose(user, STOPPED_TARGET);
+      expect(trigger()).toHaveAccessibleName(`${THREADS_WORDS.chooser} Reviewer`);
+      await openList(user);
       expect(chosenTargets()).toEqual([STOPPED_TARGET]);
       expect(option(STOPPED_TARGET)?.textContent).toContain("✓");
       expect(option(NO_ROLE_TARGET)?.textContent).not.toContain("✓");
@@ -346,8 +380,10 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
       await waitFor(() => expect(filterBox()).toHaveFocus());
       await user.tab();
       expect(messageField(), "Tab from the filter stopped short of the box").toHaveFocus();
+      expect(chooser(), "Tab left the list open").toBeNull();
       await toPost(user);
-      act(() => filterBox().focus());
+      await openList(user);
+      await waitFor(() => expect(filterBox()).toHaveFocus());
       await user.tab();
       expect(postField(), "Tab from the filter stopped short of the post's box").toHaveFocus();
     } finally {
@@ -367,7 +403,9 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
       await user.clear(filterBox());
       await user.type(filterBox(), "zebra");
       expect(targetsOffered()).toEqual([]);
-      expect(within(chooser()).getByText("No agent's name holds zebra.")).toBeInTheDocument();
+      expect(
+        within(chooser() ?? document.body).getByText("No agent's name holds zebra.")
+      ).toBeInTheDocument();
     } finally {
       at.done();
     }
@@ -381,11 +419,11 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
     try {
       await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
       await user.click(screen.getByRole("button", { name: THREADS_WORDS.new_thread }));
-      expect(await within(chooser()).findByText(THREADS_WORDS.loading_agents)).toBeInTheDocument();
+      expect(await screen.findByText(THREADS_WORDS.loading_agents)).toBeInTheDocument();
       expect(offered()).toEqual([]);
       await act(async () => answered.resolve([...REGISTRY]));
       await waitFor(() => expect(offered().length).toBe(EXPECTED_TARGETS.length));
-      expect(within(chooser()).queryByText(THREADS_WORDS.loading_agents)).toBeNull();
+      expect(screen.queryByText(THREADS_WORDS.loading_agents)).toBeNull();
     } finally {
       at.done();
     }
@@ -399,13 +437,13 @@ describe("New thread's chooser (spec R4, content NEW-4 to NEW-15)", () => {
       await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
       await user.click(screen.getByRole("button", { name: THREADS_WORDS.new_thread }));
       const failed = `${ANSWER_LINES.threads_agents_unreadable} ${ANSWER_LINES.threads_agents_retry}`;
-      expect(await inPanel().findByRole("alert")).toHaveTextContent(failed);
+      expect(await screen.findByRole("alert")).toHaveTextContent(failed);
       expect(failed).toBe("Could not load the agents. The list tries again every 15 seconds.");
-      expect(inPanel().queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
+      expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
       at.agents.mockResolvedValue([...REGISTRY]);
       await readRegistryAgain(at.drawn.client);
       await waitFor(() => expect(option(ROLE_TARGET)).toBeDefined());
-      expect(inPanel().queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
     } finally {
       at.done();
     }
@@ -421,7 +459,7 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
       expect(sendButton(), "Send is offered with no agent and no words").toBeDisabled();
       await user.type(messageField(), WORDS);
       expect(sendButton(), "Send is offered with no agent chosen").toBeDisabled();
-      await user.click(option(ROLE_TARGET) as HTMLElement);
+      await choose(user, ROLE_TARGET);
       expect(sendButton(), "Send is not offered once an agent and words are there").toBeEnabled();
       await user.clear(messageField());
       expect(sendButton(), "Send is offered with no words").toBeDisabled();
@@ -437,7 +475,7 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
     const user = userEvent.setup();
     try {
       await openNewThread(user);
-      await user.click(option("session:planner-session") as HTMLElement);
+      await choose(user, "session:planner-session");
       await user.type(messageField(), WORDS);
       expect(box().textContent).toContain(ANSWER_LINES.threads_no_delivery);
     } finally {
@@ -452,8 +490,8 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
     const create = spyOn(api, "createMessage").mockReturnValue(answered.promise);
     try {
       await openNewThread(user);
-      await user.click(option(NO_ROLE_TARGET) as HTMLElement);
-      await user.click(option(ROLE_TARGET) as HTMLElement);
+      await choose(user, NO_ROLE_TARGET);
+      await choose(user, ROLE_TARGET);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
@@ -476,7 +514,7 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
     const create = spyOn(api, "createMessage").mockResolvedValue(CREATED as never);
     try {
       await openNewThread(user);
-      await user.click(option(NO_ROLE_TARGET) as HTMLElement);
+      await choose(user, NO_ROLE_TARGET);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
@@ -497,7 +535,7 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
     const create = spyOn(api, "createMessage").mockRejectedValue(REFUSAL);
     try {
       await openNewThread(user);
-      await user.click(option(STOPPED_TARGET) as HTMLElement);
+      await choose(user, STOPPED_TARGET);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       await inPanel().findByText(REFUSAL.message);
@@ -531,7 +569,7 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
     );
     try {
       await openNewThread(user);
-      await user.click(option(STOPPED_TARGET) as HTMLElement);
+      await choose(user, STOPPED_TARGET);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       expect(await within(box()).findByRole("alert")).toHaveTextContent(
@@ -557,7 +595,7 @@ describe("New thread's message (content NEW-16 to NEW-19, R10, R11)", () => {
     ];
     try {
       await openNewThread(user);
-      await user.click(option(STOPPED_TARGET) as HTMLElement);
+      await choose(user, STOPPED_TARGET);
       await user.type(messageField(), WORDS);
       await user.click(sendButton());
       await waitFor(() =>
@@ -608,7 +646,9 @@ describe("New thread's post on the issue (content NEW-3, NEW-17, NEW-18)", () =>
         "aria-pressed",
         "true"
       );
-      expect(chooser()).toHaveAccessibleName(THREADS_WORDS.chooser_optional);
+      expect(trigger()).toHaveAccessibleName(
+        `${THREADS_WORDS.chooser_optional} ${THREADS_WORDS.choose_agent}`
+      );
       expect(inPanel().getByText(THREADS_WORDS.on_issue, { exact: true })).toBeInTheDocument();
       await user.click(postField());
       await user.paste(WORDS);
@@ -638,8 +678,8 @@ describe("New thread's post on the issue (content NEW-3, NEW-17, NEW-18)", () =>
     try {
       await openNewThread(user);
       await toPost(user);
-      await user.click(option(NO_ROLE_TARGET) as HTMLElement);
-      await user.click(option(ROLE_TARGET) as HTMLElement);
+      await choose(user, NO_ROLE_TARGET);
+      await choose(user, ROLE_TARGET);
       expect(panel()?.textContent).toContain(
         `${THREADS_WORDS.on_issue_naming} ${ROLE_HOLDER.title}`
       );
@@ -664,7 +704,7 @@ describe("New thread's post on the issue (content NEW-3, NEW-17, NEW-18)", () =>
     try {
       await openNewThread(user);
       await toPost(user);
-      await user.click(option(ROLE_TARGET) as HTMLElement);
+      await choose(user, ROLE_TARGET);
       await user.click(sendButton());
       expect(await within(box()).findByText("Write something first.")).toBeInTheDocument();
       expect(create).not.toHaveBeenCalled();

@@ -57,6 +57,7 @@ test("opening reads the registry again and keeps an unlisted pick under its last
 // --- The single choice New thread turns on (dispatch://INFRA-6935, spec R4) -----------------------
 
 const WORDS: AgentChoiceWords = {
+  choose: "Choose an agent",
   failed: "Could not load the agents. The list tries again every 15 seconds.",
   label: "Agent",
   loading: "Loading agents…",
@@ -140,7 +141,7 @@ function drawChoice(registry: readonly Agent[] = REGISTRY) {
         <AgentRecipientList
           choice={{
             chosen,
-            focusOnMount: true,
+            opened: true,
             issue: {
               claim: {
                 actor: { id: CLAIM.session_id, kind: "session" },
@@ -179,18 +180,26 @@ function drawChoice(registry: readonly Agent[] = REGISTRY) {
 }
 
 const filter = () => screen.getByRole<HTMLInputElement>("combobox", { name: WORDS.search });
-const options = () =>
-  within(screen.getByRole("listbox", { name: WORDS.label })).queryAllByRole("option");
-const targets = () => options().map((one) => one.getAttribute("data-agent-choice"));
+const trigger = () => screen.getByRole("button", { name: new RegExp(`^${WORDS.label} `) });
+const options = () => {
+  const list = screen.queryByRole("listbox", { name: `${WORDS.label} options` });
+  return list === null ? [] : within(list).queryAllByRole("option");
+};
+/** Each option's address, which its id ends with (`MultiSelect`'s `optionId`). */
+const targetOf = (option: Element) =>
+  decodeURIComponent(option.id.slice(option.id.lastIndexOf("-option-") + "-option-".length));
+const targets = () => options().map(targetOf);
 const selected = () =>
   options()
     .filter((one) => one.getAttribute("aria-selected") === "true")
-    .map((one) => one.getAttribute("data-agent-choice"));
+    .map(targetOf);
 
-test("the single choice's filter is the shared search box, holding the caret, over a listbox of one option per agent: the issue's own agents first, then every other agent by name", async () => {
+test("the single choice is a trigger reading its words under its label, whose list stands open with the caret in its filter, the shared search box, over one option per agent: the issue's own agents first, then every other agent by name", async () => {
   const drawn = drawChoice();
   try {
     await waitFor(() => expect(targets()).toEqual(ORDER));
+    expect(trigger()).toHaveAccessibleName("Agent Choose an agent");
+    expect(trigger()).toHaveAttribute("aria-expanded", "true");
     expect(filter()).toHaveAttribute("data-control", "search-box");
     expect(filter()).toHaveAttribute("type", "search");
     expect(filter()).toHaveFocus();
@@ -227,20 +236,24 @@ test("the registry read again with new last_seen times moves no row, and keeps t
   }
 });
 
-test("from the filter ArrowDown walks the rows and Enter chooses; a press on a row chooses it; the chosen row alone is selected and carries its mark", async () => {
+test("from the filter ArrowDown walks the options and Enter chooses; a press on an option chooses it; a choice shuts the list and names the agent on the trigger; the chosen option alone is selected and carries its mark", async () => {
   const drawn = drawChoice();
   const user = userEvent.setup();
   try {
     await waitFor(() => expect(targets()).toEqual(ORDER));
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     expect(drawn.picks).toEqual([{ name: "Zed", target: "session:author" }]);
+    expect(options(), "the choice left the list open").toEqual([]);
+    expect(trigger()).toHaveAccessibleName("Agent Zed");
+    await user.click(trigger());
     expect(selected()).toEqual(["session:author"]);
     expect(options()[2]?.textContent).toContain("✓");
     await user.click(options()[5] as HTMLElement);
     expect(drawn.picks.at(-1)).toEqual({ name: "Bravo", target: "session:b" });
+    expect(trigger()).toHaveAccessibleName("Agent Bravo");
+    await user.click(trigger());
     expect(selected()).toEqual(["session:b"]);
     expect(options()[2]?.textContent).not.toContain("✓");
-    expect(filter(), "a press took the caret out of the filter").toHaveFocus();
   } finally {
     drawn.done();
   }

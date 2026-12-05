@@ -39,15 +39,23 @@ const COLLAPSED_COMPOSER = "AskThreadDisclosure | AskThreadDisclosure <AskReplyC
 /** The same answer field, read where the card and its threads place it: the card hands the box
  *  to the thread, which draws it beside its newest reply (c-fixes row 12), so what the card and
  *  the thread do stands above that one mount. */
-const BOX_IN_CARD = `AskCard | ${ANSWER_MOUNT}`;
+const BOX_IN_CARD = `AskCardContent | ${ANSWER_MOUNT}`;
 const BOX_IN_THREAD = `AskThread | ${ANSWER_MOUNT}`;
 const BOX_IN_COLLAPSED = `AskThreadDisclosure | ${ANSWER_MOUNT}`;
 
 export const coverage: readonly CoverageEntry[] = [
   // The answer field, in its body, whose form the card holds.
   ...answers(
-    `AskCard | ${ANSWER_MOUNT} | address prop | useAskAnswerForm({ ask })`,
+    `${BOX_IN_CARD} | address prop | useAskAnswerForm({ ask })`,
     cells(`${ANSWER} · the card drawn for another ask, then back`, TYPED)
+  ),
+  // The card hands its content every prop it is given, the ask among them, so the content's
+  // answer field and its threads' composers are drawn for the ask the card names.
+  ...answers(
+    "AskCard | AskCardContent | address prop | <AskCardContent {...props}>",
+    cells(`${ANSWER} · the card drawn for another ask, then back`, TYPED),
+    cells(`${REPLY} · the card drawn for another ask, then back`, TYPED),
+    cells(`${COLLAPSED} · the card drawn for another ask, then back`, TYPED)
   ),
   ...answers(
     `${ANSWER_FIELD} | address prop | {...props}`,
@@ -114,45 +122,48 @@ export const coverage: readonly CoverageEntry[] = [
   ),
 
   // Where the card draws its inline thread: under its record, and above or below its body.
-  ...answers('AskCard | AskThread | conditional | !(thread === "collapsed") ? …', {
+  ...answers('AskCardContent | AskThread | conditional | !(thread === "collapsed") ? …', {
     reason: REASONS[2],
   }),
   ...answers(
-    "AskCard | AskThread | address prop | ask={currentAsk}",
+    "AskCardContent | AskThread | address prop | ask={currentAsk}",
     cells(`${REPLY} · the card drawn for another ask, then back`, TYPED)
   ),
-  ...answers("AskCard | AskThread | address prop | order={threadOrder}", { reason: REASONS[1] }),
-  ...answers("AskCard | AskThread | address prop | answerControls={controls}", {
+  ...answers("AskCardContent | AskThread | address prop | order={threadOrder}", {
+    reason: REASONS[1],
+  }),
+  ...answers("AskCardContent | AskThread | address prop | answerControls={controls}", {
     reason: REASONS[12],
   }),
-  ...answers("AskCard | AskThread | address prop | pinAnswer={documentPanel !== undefined}", {
-    reason: REASONS[13],
-  }),
-  ...answers("AskCard | AskThread | address prop | thread={threadQuery}", {
+  ...answers(
+    "AskCardContent | AskThread | address prop | pinAnswer={documentPanel !== undefined}",
+    { reason: REASONS[13] }
+  ),
+  ...answers("AskCardContent | AskThread | address prop | thread={threadQuery}", {
     reason: REASONS[6],
   }),
-  ...answers("AskCard | AskThread | address prop | unread={unreadReplies}", {
+  ...answers("AskCardContent | AskThread | address prop | unread={unreadReplies}", {
     reason: REASONS[8],
   }),
 
   // Where the card draws its collapsed thread: under its record, and above or below its body.
-  ...answers('AskCard | AskThreadDisclosure | conditional | (thread === "collapsed") ? …', {
+  ...answers('AskCardContent | AskThreadDisclosure | conditional | (thread === "collapsed") ? …', {
     reason: REASONS[2],
   }),
   ...answers(
-    "AskCard | AskThreadDisclosure | address prop | ask={currentAsk}",
+    "AskCardContent | AskThreadDisclosure | address prop | ask={currentAsk}",
     cells(`${COLLAPSED} · the card drawn for another ask, then back`, TYPED)
   ),
-  ...answers("AskCard | AskThreadDisclosure | address prop | order={threadOrder}", {
+  ...answers("AskCardContent | AskThreadDisclosure | address prop | order={threadOrder}", {
     reason: REASONS[1],
   }),
-  ...answers("AskCard | AskThreadDisclosure | address prop | thread={threadQuery}", {
+  ...answers("AskCardContent | AskThreadDisclosure | address prop | thread={threadQuery}", {
     reason: REASONS[6],
   }),
-  ...answers("AskCard | AskThreadDisclosure | address prop | unread={unreadReplies}", {
+  ...answers("AskCardContent | AskThreadDisclosure | address prop | unread={unreadReplies}", {
     reason: REASONS[8],
   }),
-  ...answers("AskCard | AskThreadDisclosure | address prop | answerControls={controls}", {
+  ...answers("AskCardContent | AskThreadDisclosure | address prop | answerControls={controls}", {
     reason: REASONS[12],
   }),
 
@@ -254,26 +265,29 @@ export const coverage: readonly CoverageEntry[] = [
 
   // Where the card and its body draw the thread that holds the reply composer: the card's
   // record, its frame and the box it hands over stand above it.
-  ...answers("AskCard | AskThread | conditional | if (completed !== null && inBlock)", {
+  ...answers("AskCardContent | AskThread | conditional | if (completed !== null && inBlock)", {
     reason: REASONS[7],
   }),
-  ...answers("AskCard | AskThread | early return | if (completed !== null && inBlock) return …", {
+  ...answers(
+    "AskCardContent | AskThread | early return | if (completed !== null && inBlock) return …",
+    { reason: REASONS[7] }
+  ),
+  ...answers("AskCardContent | AskThread | conditional | (completed !== null) ? …", {
     reason: REASONS[7],
   }),
-  ...answers("AskCard | AskThread | conditional | (completed !== null) ? …", {
+  ...answers("AskCardContent | AskThread | conditional | !(completed !== null) ? …", {
     reason: REASONS[7],
   }),
-  ...answers("AskCard | AskThread | conditional | !(completed !== null) ? …", {
-    reason: REASONS[7],
-  }),
-  ...answers("AskCard | AskThread | conditional | if (inBlock)", { reason: REASONS[3] }),
-  ...answers("AskCard | AskThread | early return | if (inBlock) return …", {
+  ...answers("AskCardContent | AskThread | conditional | if (inBlock)", { reason: REASONS[3] }),
+  ...answers("AskCardContent | AskThread | early return | if (inBlock) return …", {
     reason: REASONS[3],
   }),
-  ...answers("AskCard | AskThread | conditional | (completed === null) ? …", {
+  ...answers("AskCardContent | AskThread | conditional | (completed === null) ? …", {
     reason: REASONS[10],
   }),
-  ...answers("AskCard | AskThread | address prop | answerBox={box}", { reason: REASONS[10] }),
+  ...answers("AskCardContent | AskThread | address prop | answerBox={box}", {
+    reason: REASONS[10],
+  }),
   ...answers("AskBody | AskThread | conditional | !(threadWithBox === undefined) ? …", {
     reason: REASONS[10],
   }),
@@ -302,29 +316,30 @@ export const coverage: readonly CoverageEntry[] = [
   }),
 
   // The same places, above the collapsed thread the Conversation and a decision block draw.
-  ...answers("AskCard | AskThreadDisclosure | conditional | if (completed !== null && inBlock)", {
-    reason: REASONS[7],
-  }),
   ...answers(
-    "AskCard | AskThreadDisclosure | early return | if (completed !== null && inBlock) return …",
+    "AskCardContent | AskThreadDisclosure | conditional | if (completed !== null && inBlock)",
     { reason: REASONS[7] }
   ),
-  ...answers("AskCard | AskThreadDisclosure | conditional | (completed !== null) ? …", {
+  ...answers(
+    "AskCardContent | AskThreadDisclosure | early return | if (completed !== null && inBlock) return …",
+    { reason: REASONS[7] }
+  ),
+  ...answers("AskCardContent | AskThreadDisclosure | conditional | (completed !== null) ? …", {
     reason: REASONS[7],
   }),
-  ...answers("AskCard | AskThreadDisclosure | conditional | !(completed !== null) ? …", {
+  ...answers("AskCardContent | AskThreadDisclosure | conditional | !(completed !== null) ? …", {
     reason: REASONS[7],
   }),
-  ...answers("AskCard | AskThreadDisclosure | conditional | if (inBlock)", {
+  ...answers("AskCardContent | AskThreadDisclosure | conditional | if (inBlock)", {
     reason: REASONS[3],
   }),
-  ...answers("AskCard | AskThreadDisclosure | early return | if (inBlock) return …", {
+  ...answers("AskCardContent | AskThreadDisclosure | early return | if (inBlock) return …", {
     reason: REASONS[3],
   }),
-  ...answers("AskCard | AskThreadDisclosure | conditional | (completed === null) ? …", {
+  ...answers("AskCardContent | AskThreadDisclosure | conditional | (completed === null) ? …", {
     reason: REASONS[10],
   }),
-  ...answers("AskCard | AskThreadDisclosure | address prop | answerBox={box}", {
+  ...answers("AskCardContent | AskThreadDisclosure | address prop | answerBox={box}", {
     reason: REASONS[10],
   }),
   ...answers("AskBody | AskThreadDisclosure | conditional | !(threadWithBox === undefined) ? …", {

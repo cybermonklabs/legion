@@ -1,33 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  type KeyboardEvent,
-  type ReactNode,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { Actor, Agent, IssueCollaboratorAgent, IssueDetails } from "../../api/types";
-import { pageControlPadding } from "../../components/control-names";
 import { MultiSelect } from "../../components/MultiSelect";
-import { SearchBox } from "../../components/SearchBox";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  pageFailedText,
-  pageHairBorder,
-  pageMarkBg,
-  pagePaperBg,
-  pageRowHoverBg,
-} from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { AskAvatar } from "../ask-body/ask-agent";
 import { useAgents } from "../conversation/useAgents";
 import { type AgentText, useAgentText } from "../refs/AgentName";
@@ -48,10 +25,12 @@ type ChoiceState = "not-running" | "running" | "unresponsive";
 
 /** The single choice's words, which its host gives in its own words file. */
 export interface AgentChoiceWords {
+  /** The trigger's words while no agent is chosen: "Choose an agent". */
+  readonly choose: string;
   /** The line under the list where the registry's read failed, with no retry of its own: the
    *  shell's poller reads the registry again by itself. */
   readonly failed: string;
-  /** The list's visible label and name: "Agent". */
+  /** The visible label over the trigger, and the list's name: "Agent". */
   readonly label: string;
   /** The list's line while the registry and the issue's agents are read. */
   readonly loading: string;
@@ -69,14 +48,14 @@ export interface AgentChoiceWords {
 export interface AgentChoice {
   /** The agent picked now, absent while the host holds none. */
   readonly chosen: ChosenAgent | undefined;
-  /** The caret stands in the filter as the form mounts. */
-  readonly focusOnMount: boolean;
   /** The issue whose own agents the list offers first. */
   readonly issue: Pick<IssueDetails, "claim" | "key" | "route_holder">;
-  /** The list's label in place of `words.label`, as "Agent (optional)" in New thread's post mode,
-   *  where the pick may stay empty. */
+  /** The visible label and the start of the trigger's name in place of `words.label`, as "Agent
+   *  (optional)" in New thread's post mode, where the pick may stay empty. */
   readonly label?: string;
   readonly onChoose: (chosen: ChosenAgent) => void;
+  /** The list stands open as the form mounts, with the caret in its filter. */
+  readonly opened: boolean;
   readonly words: AgentChoiceWords;
 }
 
@@ -194,23 +173,23 @@ function keptInPlace(
   return next;
 }
 
-/** A row of the list, at the page's control height, its words wrapping (`MultiSelect`'s rows at
- *  the page's size draw the same). */
-const ROW = `flex w-full items-center gap-2 border-b text-left text-sm last:border-b-0 ${pageControlPadding} ${pageLineBorder} ${pageInkText}`;
-
 /**
- * The single choice of an agent (dispatch://INFRA-6935, spec R4, content NEW-5 and NEW-7 to
- * NEW-15). Its groups, in their order: the label ("Agent"); the filter, the shared `SearchBox`,
- * which holds the caret as the form mounts where its host asks; the list the filter narrows, each
- * row the agent's avatar (the ask card's `AskAvatar`), its name, its state and, on the chosen row,
- * its mark; and, where the registry's read failed, the failed line under the list.
+ * The single choice of an agent (dispatch://INFRA-6935, spec R4, content NEW-4 to NEW-15), as the
+ * pinned layouts draw it: its label ("Agent"), then the shared `MultiSelect` in single mode at the
+ * page's control height, with the options Threads turns on. Its trigger reads "Choose an agent",
+ * else the chosen agent's avatar and name, and ends in its chevron. Its panel stands at the
+ * trigger's width, at most 560 px, with its own scroll; it holds the filter, the shared
+ * `SearchBox` (`formFilter`), and the options: the agent's avatar (the ask card's `AskAvatar`), its
+ * name, its state at the right end, and on the chosen option its mark. The list stands open as the
+ * form mounts where its host asks, with the caret in the filter.
  *
- * The keys stay in the filter: ArrowDown and ArrowUp walk the rows, Enter chooses the one they
- * mark, and Tab leaves the filter for what follows the form, since no row is a tab stop. A press
- * on a row chooses it. The filter keeps a row whose name holds its words, in any case.
+ * The keys stay in the filter: ArrowDown and ArrowUp walk the options, Enter chooses the one they
+ * mark, and Tab closes the list and goes on to what follows the trigger. A press on an option
+ * chooses it. A choice closes the list. The filter keeps an option whose name holds its words, in
+ * any case.
  *
  * It reads the registry, kept fresh by the shell's poller while the form is mounted, and the
- * issue's agents, and draws its rows once both have answered (`agentChoices`), in places the
+ * issue's agents, and draws its options once both have answered (`agentChoices`), in places the
  * reads that follow keep (`keptInPlace`). Until then the list says it loads, a filter that names no
  * agent gets its own line, and a failed registry read its line, with no Retry: the poller reads
  * it again by itself.
@@ -220,14 +199,9 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
   const live = useAgents(true, true);
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issue.key), ...EVENT_FRESH });
   const text = useAgentText();
-  const id = useId();
-  const listId = `${id}-list`;
-  const labelId = `${id}-label`;
-  const rowId = (target: string) => `${id}-row-${encodeURIComponent(target)}`;
+  const [open, setOpen] = useState(choice.opened);
+  // The filter's words, which the list's line for no match says back.
   const [query, setQuery] = useState("");
-  // The row the arrows marked, undefined while they marked none.
-  const [marked, setMarked] = useState<string>();
-  const filter = useRef<HTMLInputElement>(null);
   const settled = !live.isPending && !collaborators.isPending;
   const route = issue.route_holder ?? undefined;
   const claim = issue.claim?.actor.kind === "session" ? issue.claim.actor.id : undefined;
@@ -238,7 +212,7 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
         : undefined,
     [claim, collaborators.data, live.agents, route, settled, text]
   );
-  // The rows in their places, kept from the first read on (`keptInPlace`).
+  // The options in their places, kept from the first read on (`keptInPlace`).
   const kept = useRef<{
     readonly from: readonly Choice[];
     readonly rows: ReadonlyMap<string, Choice>;
@@ -246,124 +220,58 @@ function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNod
   if (fresh !== undefined && kept.current?.from !== fresh) {
     kept.current = { from: fresh, rows: keptInPlace(kept.current?.rows ?? null, fresh) };
   }
-  const rows = kept.current === null ? [] : [...kept.current.rows.values()];
-  const needle = query.trim().toLocaleLowerCase();
-  const shown =
-    needle === "" ? rows : rows.filter((row) => row.name.toLocaleLowerCase().includes(needle));
-  const active =
-    shown.find((row) => row.target === marked) ??
-    (needle === "" ? shown.find((row) => row.target === chosen?.target) : undefined) ??
-    shown[0];
-
-  // The caret goes in as the form mounts, where its host asks, and only then.
-  const focusOnMount = useRef(choice.focusOnMount);
-  useEffect(() => {
-    if (focusOnMount.current) filter.current?.focus();
-  }, []);
-
-  const mark = (row: Choice) => {
-    setMarked(row.target);
-    document.getElementById(rowId(row.target))?.scrollIntoView({ block: "nearest" });
-  };
-  const keys = (event: KeyboardEvent<HTMLInputElement>) => {
-    // A key that ends or moves an input method's composition is the input method's.
-    if (inputMethodKey(event) || shown.length === 0) return;
-    const at = active === undefined ? -1 : shown.indexOf(active);
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      const next = shown[(at + 1) % shown.length];
-      if (next !== undefined) mark(next);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      const next = shown[(at - 1 + shown.length) % shown.length];
-      if (next !== undefined) mark(next);
-    } else if (event.key === "Enter" && active !== undefined) {
-      event.preventDefault();
-      choice.onChoose({ name: active.name, target: active.target });
-    }
-  };
-  const empty =
-    fresh === undefined && kept.current === null
-      ? words.loading
-      : shown.length > 0
-        ? undefined
-        : needle !== ""
-          ? words.noMatch(query.trim())
-          : live.isError
-            ? undefined
-            : words.none;
-
+  const rows = kept.current?.rows;
+  const byTarget = new Map([...(rows?.values() ?? [])].map((row) => [row.target, row]));
+  const searched = query.trim();
   return (
-    <div className="flex w-full max-w-[35rem] min-w-0 flex-col gap-2">
-      <span className={`text-sm font-medium ${pageInkText}`} id={labelId}>
-        {choice.label ?? words.label}
-      </span>
-      <SearchBox
-        className="w-full"
-        combobox={{
-          activeId: active === undefined ? undefined : rowId(active.target),
-          controls: listId,
-          expanded: true,
+    <div className="flex w-full max-w-[35rem] min-w-0 flex-col gap-1">
+      <span className={`text-sm font-medium ${pageInkText}`}>{choice.label ?? words.label}</span>
+      <MultiSelect
+        emptyMessage={
+          rows === undefined
+            ? words.loading
+            : searched !== ""
+              ? words.noMatch(searched)
+              : live.isError
+                ? ""
+                : words.none
+        }
+        error={live.isError ? words.failed : null}
+        formFilter
+        label={words.label}
+        mode="single"
+        onOpenChange={(next) => {
+          setOpen(next);
+          // The next open starts its own search (`MultiSelect`), with the character typed on the
+          // closed trigger, if one opened it, which `onQueryChange` hands over before the open.
+          if (!next) setQuery("");
         }}
-        label={words.search}
-        maxLength={null}
-        onChange={(value) => {
-          setQuery(value);
-          setMarked(undefined);
+        onPick={(target) => {
+          const picked = byTarget.get(target);
+          if (picked !== undefined) choice.onChoose({ name: picked.name, target: picked.target });
         }}
-        onKeyDown={keys}
-        placeholder={words.search}
-        ref={filter}
-        size="compact"
-        value={query}
-      />
-      <div
-        aria-labelledby={labelId}
-        className={`max-h-72 min-w-0 overflow-y-auto rounded-lg border ${pageHairBorder} ${pagePaperBg}`}
-        id={listId}
-        role="listbox"
-        // The list scrolls, and a browser makes a scrolling box a tab stop of its own where no
-        // tab stop is in it: here no row is one, and one Tab goes from the filter to what
-        // follows the form.
-        tabIndex={-1}
+        onQueryChange={setQuery}
+        open={open}
+        optionAvatar={(target) => {
+          const actor = byTarget.get(target)?.actor;
+          return actor === undefined ? null : <AskAvatar actor={actor} tone="page" />;
+        }}
+        optionDetail={(target) => {
+          const state = byTarget.get(target)?.state;
+          return state === undefined ? undefined : words.states[state];
+        }}
+        optionLabel={(target) =>
+          byTarget.get(target)?.name ?? (target === chosen?.target ? chosen.name : undefined)
+        }
+        options={[...byTarget.keys()]}
+        panelWidth={{ max: 560 }}
+        searchLabel={words.search}
+        size="page"
+        triggerAriaLabel={choice.label}
+        value={chosen?.target}
       >
-        {shown.map((row) => {
-          const picked = row.target === chosen?.target;
-          return (
-            <button
-              aria-label={`${row.name}, ${words.states[row.state]}`}
-              aria-selected={picked}
-              className={`${ROW} ${row === active ? pageMarkBg : pageRowHoverBg}`}
-              // The address the row chooses, which the host's checks find the row by.
-              data-agent-choice={row.target}
-              id={rowId(row.target)}
-              key={row.actor.id}
-              onClick={() => choice.onChoose({ name: row.name, target: row.target })}
-              // A press keeps the caret where it is, as `MultiSelect`'s rows do; the host moves
-              // it on as the press chooses.
-              onMouseDown={(event) => event.preventDefault()}
-              role="option"
-              tabIndex={-1}
-              type="button"
-            >
-              <AskAvatar actor={row.actor} tone="page" />
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{row.name}</span>
-              <span className={`shrink-0 text-xs ${pageMutedText}`}>{words.states[row.state]}</span>
-              <span aria-hidden="true" className="w-4 shrink-0 text-center">
-                {picked ? "✓" : ""}
-              </span>
-            </button>
-          );
-        })}
-        {empty === undefined ? null : (
-          <p className={`px-3 py-2 text-sm ${pageQuietText}`}>{empty}</p>
-        )}
-      </div>
-      {live.isError ? (
-        <p className={`text-sm ${pageFailedText}`} role="alert">
-          {words.failed}
-        </p>
-      ) : null}
+        {chosen === undefined ? words.choose : undefined}
+      </MultiSelect>
     </div>
   );
 }

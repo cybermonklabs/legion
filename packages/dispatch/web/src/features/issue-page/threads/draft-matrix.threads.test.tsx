@@ -15,6 +15,20 @@
  * | The thread New thread sent, then a page holds it          | -         | typed    | -     |
  * | An edit goes for a reply box, then opens again            | -         | -        | typed |
  * | The page reloaded, then back                              | -         | typed    | typed |
+ * | The thread order turns, then turns back                   | -         | typed    | -     |
+ * | The reader goes back to the list, then the record again   | -         | typed    | -     |
+ *
+ * New thread's post box (content NEW-3) keeps its words under its own send name, held by the box
+ * itself (`PostBox`'s `hostDraft`), whichever agent the chooser names:
+ *
+ * | Move                                                      | post box |
+ * | --------------------------------------------------------- | -------- |
+ * | The reader turns to the message, then to the post again   | typed    |
+ * | New thread leaves, then opens again                       | typed    |
+ * | Another agent is chosen                                   | typed    |
+ * | A record opens, then New thread again                     | typed    |
+ * | The reader discards the post, then New thread again       | typed    |
+ * | The page reloaded, then back                              | typed    |
  *
  * `draft-matrix.threads.coverage.ts` ties the census to these cells and its numbered reasons.
  */
@@ -331,3 +345,199 @@ for (const box of ["reply", "edit"] as const) {
     }
   });
 }
+
+test(`${HOST} · the thread order turns, then turns back · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt(REMARK_ID));
+  try {
+    await opened(REMARK_ID);
+    await write(user, field("foot"));
+    const order = () => screen.getByRole("button", { name: /^Thread order: / });
+    // The order the control names, which the press turns.
+    const named = () =>
+      screen.queryByRole("button", { name: "Thread order: Oldest first" }) === null
+        ? "newest"
+        : "oldest";
+    const before = named();
+    await user.click(order());
+    await waitFor(() => expect(named()).not.toBe(before));
+    expect(field("foot").value).toBe(BODY);
+    await user.click(order());
+    await waitFor(() => expect(named()).toBe(before));
+    expect(field("foot").value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test(`${HOST} · the reader goes back to the list, then opens the record again · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt(REMARK_ID));
+  try {
+    await opened(REMARK_ID);
+    await write(user, field("foot"));
+    drawn.go(threadsAt());
+    await waitFor(() => expect(document.querySelector("[data-thread-record]")).toBeNull());
+    drawn.go(threadsAt(REMARK_ID));
+    await opened(REMARK_ID);
+    expect(field("foot").value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+// --- New thread's post box (content NEW-3) ------------------------------------------------------
+
+const NEW_HOST = "Threads New thread";
+
+/** The post box's field, in New thread's box. */
+const postField = () =>
+  within(boxOf("new") ?? document.body).getByRole<HTMLTextAreaElement>("textbox", {
+    name: THREADS_WORDS.post_box,
+  });
+
+/** Opens New thread from the list and turns it to a post. */
+async function openPost(user: UserEvent): Promise<void> {
+  await user.click(await screen.findByRole("button", { name: THREADS_WORDS.new_thread }));
+  await user.click(await screen.findByRole("button", { name: THREADS_WORDS.write_post }));
+  await waitFor(() => expect(postField()).toBeTruthy());
+}
+
+/** Leaves New thread with the caret out of every box, as Escape does (R12). */
+async function leaveNewThread(user: UserEvent): Promise<void> {
+  act(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.querySelector("[data-new-thread]")).toBeNull());
+}
+
+test(`${NEW_HOST} · the reader turns to the message, then to the post again · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt());
+  try {
+    await openPost(user);
+    await write(user, postField());
+    await user.click(screen.getByRole("button", { name: THREADS_WORDS.write_message }));
+    expect(
+      within(boxOf("new") ?? document.body).queryByRole("textbox", { name: THREADS_WORDS.post_box })
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: THREADS_WORDS.write_post }));
+    expect(postField().value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test(`${NEW_HOST} · New thread leaves, then opens again · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt());
+  try {
+    await openPost(user);
+    await write(user, postField());
+    await leaveNewThread(user);
+    await openPost(user);
+    expect(postField().value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test(`${NEW_HOST} · another agent is chosen · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt());
+  const agents = spyOn(api, "listAgents").mockResolvedValue([
+    plannerAgent(),
+    plannerAgent({ roles: [], session_id: "builder-session", title: "Builder" }),
+  ]);
+  try {
+    await openPost(user);
+    await write(user, postField());
+    const trigger = () =>
+      within(document.querySelector<HTMLElement>("[data-new-thread]") ?? document.body).getByRole(
+        "button",
+        { name: /^Agent \(optional\) / }
+      );
+    for (const name of [/^Planner\b/, /^Builder\b/]) {
+      await user.click(trigger());
+      await user.click(await screen.findByRole("option", { name }));
+      expect(postField().value).toBe(BODY);
+    }
+  } finally {
+    agents.mockRestore();
+    drawn.done();
+    window.restore();
+  }
+});
+
+test(`${NEW_HOST} · a record opens, then New thread again · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt());
+  try {
+    await openPost(user);
+    await write(user, postField());
+    drawn.go(threadsAt(REMARK_ID));
+    await opened(REMARK_ID);
+    expect(document.querySelector("[data-new-thread]")).toBeNull();
+    await openPost(user);
+    expect(postField().value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test(`${NEW_HOST} · the reader discards the post, then New thread again · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  const drawn = drawThreads(threadsAt());
+  try {
+    await openPost(user);
+    await write(user, postField());
+    // Escape in the field over words the reader wrote asks before it drops them.
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(postField().value).toBe(""));
+    await leaveNewThread(user);
+    await openPost(user);
+    expect(postField().value).toBe("");
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});
+
+test(`${NEW_HOST} · the page reloaded, then back · typed`, async () => {
+  const window = stubWindow(1440);
+  answerThreads();
+  const user = userEvent.setup();
+  let drawn = drawThreads(threadsAt());
+  try {
+    await openPost(user);
+    await write(user, postField());
+    endAsAReload(() => drawn.done());
+    drawn = drawThreads(threadsAt(), { client: signedInAsReader(newQueryClient()) });
+    await openPost(user);
+    expect(postField().value).toBe(BODY);
+  } finally {
+    drawn.done();
+    window.restore();
+  }
+});

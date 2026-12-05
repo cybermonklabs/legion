@@ -170,11 +170,13 @@ export const THREADS_WORDS = freeze({
    *  (R8). A record that a reply with a quote begins links to the post that reply answers, which
    *  Conversation draws. */
   open_in_conversation: "Open in Conversation",
-  /** New thread's chooser of the agent (spec R4, content NEW-13 and NEW-17): its label, which
-   *  reads "Agent (optional)" in post mode, where a post may name no agent; the name and
-   *  placeholder of its filter; and the line its list draws while the agent registry is read. */
+  /** New thread's chooser of the agent (spec R4, content NEW-4, NEW-6, NEW-13 and NEW-17): its
+   *  label, which reads "Agent (optional)" in post mode, where a post may name no agent; the words
+   *  its trigger shows before a pick; the name and placeholder of its filter; and the line its
+   *  list draws while the agent registry is read. */
   chooser: "Agent",
   chooser_optional: "Agent (optional)",
+  choose_agent: "Choose an agent",
   chooser_filter: "Filter agents",
   loading_agents: "Loading agents…",
   /** New thread's two-way choice and the name of its group (content NEW-3): a message to the

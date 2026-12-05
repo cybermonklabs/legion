@@ -2563,3 +2563,80 @@ test("a host's avatars stand on each row and on a single pick's trigger before i
     many.unmount();
   }
 });
+
+// --- The filter of a form: Threads' New thread chooser (dispatch://INFRA-6935, spec R4) ---------
+
+/** A single pick of agents in a form, holding nothing, with a box after it, as New thread draws
+ *  one; `formFilter` as the host passes it. */
+function FormChooser({ formFilter }: { formFilter?: boolean }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState<string>();
+  return (
+    <>
+      <MultiSelect
+        emptyMessage="No agent matches."
+        formFilter={formFilter}
+        label="Agent"
+        mode="single"
+        onOpenChange={setOpen}
+        onPick={setValue}
+        open={open}
+        optionAvatar={avatar}
+        options={["planner", "tester"]}
+        searchLabel="Filter agents"
+        value={value}
+      />
+      <textarea aria-label="Message" />
+    </>
+  );
+}
+
+test("the filter of a form is the shared search box, Tab in it goes on to the control after the trigger, and the picked row draws its mark at its end", async () => {
+  const user = userEvent.setup();
+  const view = render(<FormChooser formFilter />);
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Agent") }));
+    const search = screen.getByRole("combobox", { name: "Filter agents" });
+    expect(search).toHaveAttribute("data-control", "search-box");
+    expect(search).toHaveFocus();
+    // The same keys: the arrows mark a row, Enter takes it and puts the focus on the trigger.
+    await user.keyboard("{ArrowDown}");
+    expect(search).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "tester" }).id
+    );
+    await user.keyboard("{Enter}");
+    const trigger = screen.getByRole("button", { name: "Agent tester" });
+    expect(trigger).toHaveFocus();
+    await user.click(trigger);
+    const picked = screen.getByRole("option", { name: "tester" });
+    expect(picked).toHaveAttribute("aria-selected", "true");
+    expect(picked.lastElementChild).toHaveTextContent("✓");
+    expect(screen.getByRole("option", { name: "planner" }).textContent).not.toContain("✓");
+    await user.tab();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("without the filter of a form, Tab in the list's own text box goes back to the trigger, and the picked row draws no mark beside its avatar", async () => {
+  const user = userEvent.setup();
+  const view = render(<FormChooser />);
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Agent") }));
+    const search = screen.getByRole("combobox", { name: "Filter agents" });
+    expect(search).not.toHaveAttribute("data-control");
+    expect(search).toHaveAttribute("aria-autocomplete", "list");
+    await user.keyboard("{ArrowDown}{Enter}");
+    const trigger = screen.getByRole("button", { name: "Agent tester" });
+    await user.click(trigger);
+    expect(screen.getByRole("option", { name: "tester" }).textContent).not.toContain("✓");
+    await user.tab();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(trigger).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});

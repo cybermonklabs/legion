@@ -141,17 +141,18 @@ export function RecordEntry({
       >
         {deleted !== null ? (
           <DeletedLine deleted={deleted} />
+        ) : edit !== undefined ? (
+          // The editor stands in the words' place while the reader edits them.
+          edit
         ) : (
-          (edit ?? (
-            <RowText
-              markdown={post.body}
-              pictureRuns="side-by-side"
-              referenceStyle="full"
-              source={textSourceOf(kind, post.id, post.issue_key)}
-              tabStops
-              tree={post.body_tree}
-            />
-          ))
+          <RowText
+            markdown={post.body}
+            pictureRuns="side-by-side"
+            referenceStyle="full"
+            source={textSourceOf(kind, post.id, post.issue_key)}
+            tabStops
+            tree={post.body_tree}
+          />
         )}
       </div>
     </li>

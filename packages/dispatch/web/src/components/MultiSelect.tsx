@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import {
   cardHoverBorder,
@@ -44,10 +45,25 @@ import {
   pageControlPadding,
 } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { focusLost } from "./focus-place";
+import { focusableIn, focusLost } from "./focus-place";
 import { heldPress } from "./held-press";
+import { SearchBox } from "./SearchBox";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
+
+/** The control that follows `anchor` in the page's Tab order (`formFilter`), or undefined where
+ *  none does. A panel portalled to the body is no part of the page there: neither the panel, nor
+ *  its own two Tab stops, which stand right under the body beside it (`AnchoredPanel`). */
+function nextAfter(anchor: HTMLElement | null): HTMLElement | undefined {
+  if (anchor === null) return undefined;
+  return focusableIn(document.body).find(
+    (control) =>
+      (anchor.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
+      !anchor.contains(control) &&
+      control.parentElement !== document.body &&
+      control.closest(`[${PANEL_ATTRIBUTE}]`) === null
+  );
+}
 
 function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
@@ -170,6 +186,13 @@ interface SharedProps {
    *  opens the list before its options have come passes `false`, and hands the focus in itself
    *  once they have. Read as the list opens. */
   readonly focusOnOpen?: boolean;
+  /** The list as the filter of a form it stands in, as Threads' New thread chooser draws it
+   *  (dispatch://INFRA-6935, spec R4): its text box is the shared `SearchBox`, holding the same
+   *  keys; Tab in it closes the list and hands the focus on to the control that follows the
+   *  trigger in the page, where the form goes on, in place of back to the trigger; and a single
+   *  pick that draws avatars draws its picked row's mark at the row's end. None by default: the
+   *  text box is the list's own, Tab goes back to the trigger, and avatars take the mark's place. */
+  readonly formFilter?: boolean;
   /** The concept the control picks from: the default trigger text, `Clear <label>`, the
    *  listbox's accessible name, and the start of a single pick's trigger's accessible name. */
   readonly label: string;
@@ -314,6 +337,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     emptyMessage,
     error = null,
     focusOnOpen = true,
+    formFilter = false,
     label,
     marks,
     onOpenChange,
@@ -762,8 +786,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     // close puts the focus back on the trigger before the browser's own Tab would run, which
     // would carry it on past the trigger: out of a filter panel altogether from its first
     // control, where a list inside the panel is to be left for its trigger (`useNestedPanels`).
+    // The filter of a form (`formFilter`) hands Tab on to the control that follows the trigger in
+    // the page instead, before the close, which then leaves that focus where it is.
     if (event.key === "Tab") {
       event.preventDefault();
+      if (formFilter && !event.shiftKey) nextAfter(triggerRef.current)?.focus();
       onOpenChange(false, "tab");
     }
   };
@@ -836,10 +863,38 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     : triggerText === triggerName
       ? nameId
       : `${nameId} ${shownId}`;
+  // A word typed in the text box moves the reader on from the option the list opened on, which is
+  // no longer kept shown (`letGo`), even once the search is back where it began, and the option it
+  // marks active is shown whole once its search is drawn (`awaiting`).
+  const typed = (value: string) => {
+    letGo(opening);
+    awaiting.current = { query: value };
+    setQuery(value);
+    setActiveValue(undefined);
+    onQueryChange?.(value);
+  };
   // The text box, at the page's control height (`size="page"`) or at its own 44 px. At the page's
   // height it stands in a `label` that carries its 44 px press square (`ds-control`), as a text
-  // box of the ask card takes it: a field draws no square of its own.
-  const searchField = (
+  // box of the ask card takes it: a field draws no square of its own. The filter of a form draws
+  // the shared `SearchBox` instead (`formFilter`).
+  const searchField = formFilter ? (
+    <SearchBox
+      className="w-full"
+      combobox={{
+        activeId: activeRow === undefined ? undefined : optionId(activeRow),
+        controls: listboxId,
+        expanded: true,
+      }}
+      label={searchLabel}
+      maxLength={null}
+      onChange={typed}
+      onKeyDown={handleKeyDown}
+      placeholder={searchPlaceholder}
+      ref={inputRef}
+      size="compact"
+      value={query}
+    />
+  ) : (
     <input
       aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
       aria-autocomplete="list"
@@ -856,16 +911,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       }
       disabled={disabled}
       id={atPageHeight ? searchId : undefined}
-      onChange={(event) => {
-        // A word typed moves the reader on from the option the list opened on, which is no
-        // longer kept shown (`letGo`), even once the search is back where it began, and the
-        // option it marks active is shown whole once its search is drawn (`awaiting`).
-        letGo(opening);
-        awaiting.current = { query: event.target.value };
-        setQuery(event.target.value);
-        setActiveValue(undefined);
-        onQueryChange?.(event.target.value);
-      }}
+      onChange={(event) => typed(event.target.value)}
       onKeyDown={handleKeyDown}
       placeholder={searchPlaceholder}
       ref={inputRef}
@@ -969,7 +1015,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
             ref={panelWidth === undefined ? headRef : sizeHead}
           >
-            {atPageHeight ? (
+            {atPageHeight && !formFilter ? (
               <label className="ds-control block" htmlFor={searchId}>
                 {searchField}
               </label>
@@ -1031,6 +1077,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                       {detail}
                     </span>
                   )}
+                  {formFilter && single && optionAvatar !== undefined ? (
+                    // The picked row's mark, at its end, where avatars took the mark column.
+                    <span aria-hidden="true" className="w-4 shrink-0 text-center">
+                      {isSelected ? "✓" : ""}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}

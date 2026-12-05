@@ -28,6 +28,7 @@ type Writes = "message" | "post";
 
 /** The chooser's words, in Threads' words file (content NEW-4 to NEW-15). */
 const CHOOSER_WORDS: AgentChoiceWords = {
+  choose: THREADS_WORDS.choose_agent,
   failed: `${ANSWER_LINES.threads_agents_unreadable} ${ANSWER_LINES.threads_agents_retry}`,
   label: THREADS_WORDS.chooser,
   loading: THREADS_WORDS.loading_agents,
@@ -52,10 +53,11 @@ const CHOOSER_WORDS: AgentChoiceWords = {
  *    agent.
  * 2. The chooser of the agent, labelled "Agent" ("Agent (optional)" in post mode, where a post may
  *    name no agent): the single choice of the one list of agents a page writes to
- *    (`AgentRecipientList`'s `choice`, spec R4), its filter the shared `SearchBox`, which holds the
- *    caret as New thread opens. A press on a row, or Enter on the row the arrows mark, chooses
- *    that agent, marks its row and puts the caret in the box; one Tab from the filter reaches the
- *    box too.
+ *    (`AgentRecipientList`'s `choice`, spec R4), a trigger reading "Choose an agent" whose list
+ *    stands open as New thread opens, with the caret in its filter, the shared `SearchBox`
+ *    (NEW-5). A press on an option, or Enter on the option the arrows mark, chooses that agent,
+ *    shuts the list, names the agent on the trigger and puts the caret in the box (NEW-11); one
+ *    Tab from the filter reaches the box too.
  * 3. The box: in message mode this part's own `MessageBox` ("Message", `threads-new-thread` in
  *    `DISPATCH_WRITING_BOXES`), whose "To ‹agent›" says where the message goes, so `@` offers
  *    nothing (R11); in post mode the comment box `PostBox` ("Post"), with its `@` (BOX-6). Each
@@ -109,7 +111,7 @@ export function NewThread({
       <AgentRecipientList
         choice={{
           chosen,
-          focusOnMount: true,
+          opened: true,
           issue,
           label: post ? THREADS_WORDS.chooser_optional : undefined,
           onChoose: (next) => {
