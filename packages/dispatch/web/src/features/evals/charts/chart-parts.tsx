@@ -2,7 +2,7 @@
 // plan-md, D10): the line over a mock-up that says whose it is, its hatched MOCK-UP over an SVG
 // plot or an HTML chart, the key of a chart's colours, the line in a plot's place where it has no
 // reading, the lines under it, and an edge's arrowhead; with the tick step of a value axis, its
-// ticks, a log scale and the cut of a long name.
+// ticks, a log and a linear scale, the DOM names of a drawn value and the cut of a long name.
 import type { ReactNode } from "react";
 
 import { chartPlot } from "../../../theme/classes";
@@ -76,9 +76,113 @@ export function logScale(
   };
 }
 
+/** A linear scale over `values` onto `range`: an end the spec declares is the axis's end, and an
+ *  end it does not reaches half a tick past the outermost value. With `zeroEnd` (a bar chart's
+ *  value axis), an outermost value of 0 is the end itself: a bar's baseline at 0 is an end of the
+ *  axis, not half a tick inside it. */
+export function linearScale(
+  values: readonly number[],
+  ends: { readonly min: number | null; readonly max: number | null },
+  range: readonly [number, number],
+  whole: boolean,
+  zeroEnd = false
+): Scale {
+  let low = Math.min(lowestOf(values), ends.min ?? Number.POSITIVE_INFINITY);
+  let high = Math.max(highestOf(values), ends.max ?? Number.NEGATIVE_INFINITY);
+  if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, 1];
+  if (low === high)
+    [low, high] = low === 0 ? [0, 1] : [low - Math.abs(low) / 2, high + Math.abs(high) / 2];
+  const step = niceStep(high - low, 5, whole);
+  const from = ends.min ?? (zeroEnd && low === 0 ? 0 : low - step / 2);
+  const to = ends.max ?? (zeroEnd && high === 0 ? 0 : high + step / 2);
+  const ticks = stepTicks(from, to, step);
+  return {
+    at: (value) => range[0] + ((value - from) / (to - from || 1)) * (range[1] - range[0]),
+    high: to,
+    log: false,
+    low: from,
+    ticks,
+  };
+}
+
+/** The DOM names of a value a chart draws, as the chart's table names it: its chart, range,
+ *  series, statistic and value, and its place on the x axis. */
+export function drawnValueNames(
+  chart: { readonly name: string },
+  series: { readonly name: string },
+  point: { readonly x: string },
+  statistic: string,
+  range: string,
+  value: number
+): Record<string, string> {
+  return {
+    "data-chart": chart.name,
+    "data-range": range,
+    "data-series": series.name,
+    "data-statistic": statistic,
+    "data-value": String(value),
+    "data-x": point.x,
+  };
+}
+
 /** `text`, cut to `chars` characters with an ellipsis where it is longer. */
 export function cut(text: string, chars: number): string {
   return text.length > chars ? `${text.slice(0, chars - 1)}\u2026` : text;
+}
+
+/** A plot's reference rule or band across it from `left` to `right`, placed on its value axis by
+ *  `yOf`: a rule at `y` in its state's colours (`classesOf`), dashed where it takes no state, its
+ *  label over its right end; or a band from `y` to `yEnd`, at least a pixel tall, its label in its
+ *  top left corner. */
+export function ReferenceMark<State>(props: {
+  readonly classesOf: (state: State) => { readonly stroke: string };
+  readonly left: number;
+  readonly reference:
+    | {
+        readonly type: "rule";
+        readonly y: number;
+        readonly label: string;
+        readonly state: State | null;
+      }
+    | { readonly type: "band"; readonly y: number; readonly yEnd: number; readonly label: string };
+  readonly right: number;
+  readonly yOf: (value: number) => number;
+}): ReactNode {
+  const { left, reference, right } = props;
+  if (reference.type === "rule") {
+    const y = props.yOf(reference.y);
+    const classes = reference.state === null ? null : props.classesOf(reference.state);
+    return (
+      <g data-reference="rule">
+        <line
+          className={classes?.stroke ?? chartPlot.rule}
+          strokeDasharray={reference.state === null ? "4 3" : undefined}
+          x1={left}
+          x2={right}
+          y1={y}
+          y2={y}
+        />
+        <text className={chartPlot.text} fontSize={10} textAnchor="end" x={right} y={y - 3}>
+          {reference.label}
+        </text>
+      </g>
+    );
+  }
+  const high = props.yOf(reference.yEnd);
+  return (
+    <g data-reference="band">
+      <rect
+        className={chartPlot.band}
+        height={Math.max(1, props.yOf(reference.y) - high)}
+        width={right - left}
+        x={left}
+        y={high}
+      />
+      <text className={chartPlot.text} fontSize={10} x={left + 3} y={high + 11}>
+        {reference.label}
+      </text>
+    </g>
+  );
 }
 
 /** The line over a chart that says it draws its owner's mock-up, where it draws one. */

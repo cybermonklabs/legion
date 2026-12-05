@@ -43,6 +43,8 @@ import {
   compareReadings,
   type DeclaredReading,
   type KeptRole,
+  mockupOf,
+  mockupReading,
   newestByCell,
 } from "./readings";
 
@@ -585,33 +587,17 @@ function mockReading(
   value: number | null,
   ciLevel: number | null
 ): DeclaredReading {
-  return {
-    absentReason: "",
-    attributes: {},
-    bound: null,
-    ciHigh: specNumber(point.ci_high),
-    ciLevel: specNumber(point.ci_high) === null ? null : ciLevel,
-    ciLow: specNumber(point.ci_low),
+  const group = specText(point.series) ?? "";
+  return mockupReading(point, ciLevel, {
     col: "",
     id: `mockup-${index}`,
-    links: [],
-    // A time `compareTimestamps` reads, the instant `measuredMs` names, as any reading's is.
-    measuredAt: new Date(0).toISOString(),
     measuredMs: 0,
-    n: specNumber(point.n),
-    nUnit: "",
     note: "mock-up",
-    range: "window",
-    recordedAt: "",
-    replaces: "",
-    row: specText(point.series) ?? "",
+    row: group,
     rowGroup: "",
-    rowKind: "mockup",
-    series: specText(point.series) ?? "",
-    source: "",
-    unit: "",
+    series: group,
     value,
-  };
+  });
 }
 
 /** A mock-up's points as the window's cells of the chart's one view. */
@@ -796,12 +782,12 @@ function cellValue(cell: Cell | undefined, id: string, compare: boolean): ChartV
   }
 }
 
-/** The change from the compare range's value to the window's, by statistic, each written in its
- *  statistic's unit (`unitOf`). */
-export function changeOf(
+/** The change from the compare range's value to the window's, by statistic, each written by
+ *  `write` (its statistic's id and the change), and `ABSENT` where either holds no value. */
+export function changesBy(
   values: Readonly<Record<string, ChartValue>>,
   compare: Readonly<Record<string, ChartValue>>,
-  unitOf: (id: string) => string
+  write: (id: string, change: number) => string
 ): Record<string, ChartValue> {
   return Object.fromEntries(
     Object.keys(values).map((id) => {
@@ -809,9 +795,20 @@ export function changeOf(
       const then = compare[id]?.value ?? null;
       if (now === null || then === null) return [id, ABSENT];
       const change = now - then;
-      const label = changeLabel(writerOf(unitOf(id), "value"), change);
-      return [id, { label, note: null, state: "plain", value: change }];
+      return [id, { label: write(id, change), note: null, state: "plain", value: change }];
     })
+  );
+}
+
+/** The change from the compare range's value to the window's, by statistic, each written in its
+ *  statistic's unit (`unitOf`). */
+export function changeOf(
+  values: Readonly<Record<string, ChartValue>>,
+  compare: Readonly<Record<string, ChartValue>>,
+  unitOf: (id: string) => string
+): Record<string, ChartValue> {
+  return changesBy(values, compare, (id, change) =>
+    changeLabel(writerOf(unitOf(id), "value"), change)
   );
 }
 
@@ -1165,8 +1162,7 @@ export function plotModel(kind: PlotKind, spec: DeclaredSpec, input: DeclaredInp
   );
 
   // A mock-up draws where none of the chart's y series holds a reading with a value.
-  const mockup = spec.mockup === undefined ? null : specObject(spec.mockup);
-  const mocked = mockup !== null && !measured.some((reading) => reading.value !== null);
+  const { mockup, mocked } = mockupOf(spec, measured);
   const shaped = mocked && (mockup.shape === "line" || mockup.shape === "bar");
   const shapeSteps =
     shaped && mockup.shape === "bar"

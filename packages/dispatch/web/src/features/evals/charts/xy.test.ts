@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
+import { chartLine, chartPlot } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/xy-readings.json";
@@ -404,7 +405,7 @@ test("the compare range draws over time as muted points on the window's axis, an
     "160",
   ]);
   expect(figure.querySelector('circle[data-range="compare"]')?.getAttribute("class")).toContain(
-    "fill-slate-300"
+    chartLine.comparePoint
   );
 
   cleanup();
@@ -423,5 +424,5 @@ test("the compare range draws over time as muted points on the window's axis, an
   const scatter = screen.getByRole("figure", { name: "By size" });
   const hollow = scatter.querySelector('circle[data-range="compare"]');
   expect(hollow?.getAttribute("data-value")).toBe("60");
-  expect(hollow?.getAttribute("class")).toContain("fill-white");
+  expect(hollow?.getAttribute("class")?.split(" ")).toContain(chartPlot.hollow);
 });

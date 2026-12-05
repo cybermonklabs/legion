@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { formatDuration, formatMinutes, pct } from "./format";
+import { formatMinutes, pct } from "./format";
 import {
   type Judge,
   judgeFigure,
@@ -393,7 +393,7 @@ test("judgeFigure: a toned figure takes the fewest more decimals that print it o
   const underFortyFive = minutes(["minutes.max", "minutes.median"]);
   expect(
     judgeFigure(underFortyFive, "minutes.max", "window", 44.6, (extra) =>
-      formatDuration(44.6, extra)
+      formatMinutes(44.6, extra)
     )
   ).toEqual({ met: true, text: "44.6m" });
   expect(
@@ -422,11 +422,11 @@ test("judgeFigure: a toned figure takes the fewest more decimals that print it o
   // print.
   expect(
     judgeFigure(underFortyFive, "minutes.p90", "window", 44.6, (extra) =>
-      formatDuration(44.6, extra)
+      formatMinutes(44.6, extra)
     )
   ).toEqual({ met: null, text: "45m" });
   expect(
-    judgeFigure(null, "minutes.max", "window", 44.6, (extra) => formatDuration(44.6, extra))
+    judgeFigure(null, "minutes.max", "window", 44.6, (extra) => formatMinutes(44.6, extra))
   ).toEqual({ met: null, text: "45m" });
 });
 

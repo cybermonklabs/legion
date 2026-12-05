@@ -1,3 +1,4 @@
+import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -31,13 +32,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import {
-  ownerRepoPattern,
-  settingsFieldLabel,
-  settingsMonoInput,
-  settingsSubmitButton,
-  wholeValue,
-} from "../settings/classes";
+import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "../settings/classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -74,10 +69,6 @@ function textOrNull(text: string): string | null {
   const trimmed = text.trim();
   return trimmed === "" ? null : trimmed;
 }
-
-/** The check a source's repository box makes before Save sends: `owner/name`. The server holds
- *  the name to GitHub's own grammar, which is stricter, and its refusal shows under the form. */
-const ownerRepo = wholeValue(ownerRepoPattern);
 
 /** The most deploy sources one project holds (the settings route's own bound). */
 const MAX_SOURCES = 50;
@@ -478,10 +469,11 @@ const NO_DEFAULT_REPOSITORY =
   "This project has no default repository: name this source's repository, or set the project's default repository in Settings → Projects.";
 
 /** Why Save refuses a draft with delivery on before it sends anything, or `null` when it sends:
- *  no deploy source; a repository that is not `owner/name`; a source naming no repository of a
- *  project with no default repository; two sources that read one repository (a source naming
- *  none reads the default); and a target that is neither a number nor `off`. The server holds
- *  the same rules, and the browser's own `required` checks hold every required field. */
+ *  no deploy source; a repository the server would refuse, by its own rule
+ *  (`parseGitHubRepository`), read trimmed as the server reads it; a source naming no repository
+ *  of a project with no default repository; two sources that read one repository (a source
+ *  naming none reads the default); and a target that is neither a number nor `off`. The server
+ *  holds the same rules, and the browser's own `required` checks hold every required field. */
 function refusalOf(draft: Draft, defaultRepo: string | null): Refusal | null {
   if (draft.sources.length === 0) {
     return { message: "Delivery on needs a deploy source: add one, or turn delivery off." };
@@ -492,7 +484,7 @@ function refusalOf(draft: Draft, defaultRepo: string | null): Refusal | null {
       continue;
     }
     const named = source.repo.trim();
-    if (named !== "" && !ownerRepo.test(named)) {
+    if (named !== "" && parseGitHubRepository(named) === undefined) {
       return {
         message: `Deploy source ${index + 1}: write its repository as owner/name.`,
         sources: [index],

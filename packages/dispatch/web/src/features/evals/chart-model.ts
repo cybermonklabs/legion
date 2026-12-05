@@ -244,9 +244,9 @@ const PER_DAY: ReadonlySet<string> = new Set(["per_day", "with_prs_per_day"]);
 /** How a value of `statistic`, of a series in `unit`, is written, with `extra` decimals past its
  *  usual ones where a toned figure takes them (`lib/target.ts`'s `judgeFigure`). A count is the
  *  whole number it is whatever its series' unit: a ratio series' `failed` counts deploys, not a
- *  share of them. Minutes as the measures panel writes a lead time ("45m", "3.5h", "2.1d"); hours
- *  with a space before the unit, so a figure in hours is never read back as minutes when its
- *  decimals are judged. */
+ *  share of them. Minutes by the one duration rule (`durationText`: "4.6m" under ten minutes,
+ *  "45m", "3.5h", "2.1d"); hours with a space before the unit, so a figure in hours is never read
+ *  back as minutes when its decimals are judged. */
 export function writerOf(unit: string, statistic: string): (value: number) => WriteFigure {
   if (PER_DAY.has(statistic)) return (value) => (extra) => `${value.toFixed(1 + extra)}/day`;
   if (COUNTS.has(statistic)) return (value) => () => `${value}`;
@@ -599,6 +599,18 @@ export interface ChartHead {
   readonly title: string;
 }
 
+/** Each of `series` an eval holds (`held`, its series' values), in `series`' order, with its
+ *  values; none it does not hold. */
+function heldSeries<V extends { readonly series: string }>(
+  held: readonly V[] | null | undefined,
+  series: readonly ChartSeriesSpec[]
+): { spec: SeriesSpec; values: V }[] {
+  return series.flatMap(({ name, spec }) => {
+    const values = held?.find((candidate) => candidate.series === name);
+    return values === undefined ? [] : [{ spec, values }];
+  });
+}
+
 /** A section's chart of `item`, one eval of `answer`, a day at a time: each of `series` the eval
  *  holds, judged by its verdict, over the answer's window and compare range; null where it holds
  *  none of them. With `days` off, each series is read without its days (`chartSeries`). */
@@ -616,10 +628,9 @@ export function dayChartModel(
     target: targetOf(item.verdict),
     window: answer.window,
   };
-  const drawn = series.flatMap(({ name, spec }) => {
-    const values = item.series?.find((candidate) => candidate.series === name);
-    return values === undefined ? [] : [chartSeries(values, spec, context, days)];
-  });
+  const drawn = heldSeries(item.series, series).map(({ spec, values }) =>
+    chartSeries(values, spec, context, days)
+  );
   if (drawn.length === 0) return null;
   return {
     axis: DAY_AXIS,
@@ -948,10 +959,7 @@ export function sizedDayChart(
     target: targetOf(item.verdict),
     window: answer.window,
   };
-  const drawn = series.flatMap(({ name, spec }) => {
-    const values = item.series?.find((candidate) => candidate.series === name);
-    return values === undefined ? [] : [{ spec, values }];
-  });
+  const drawn = heldSeries(item.series, series);
   if (drawn.length === 0) return null;
   return {
     comparable: true,

@@ -12,6 +12,7 @@ import { realClock } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { seedEvalsReads } from "../../__tests__/live-socket-harness";
 import { answerRequests } from "../../__tests__/network";
+import { rowsAsTyped } from "../../__tests__/repository-rows";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { keepPageSession } from "../../api/agent-session";
@@ -1402,6 +1403,43 @@ test("a repository that is not owner/name is refused before any request", async 
     put.mockRestore();
   }
 });
+
+// A source's repository box reads what is typed, trimmed, by the server's own rule
+// (`parseGitHubRepository`): each row of the shared table, typed into source 1's box, is refused
+// before any request with what was typed still in it, or sent as typed, trimmed. The empty row is
+// the box left empty, which reads the project's default repository and sends `null`.
+test.each(rowsAsTyped)(
+  "source 1's repository box reads $value by the server's rule",
+  async (row) => {
+    const user = userEvent.setup();
+    const get = spyOn(api, "getProjectDeliverySettings").mockResolvedValue(record);
+    const put = spyOn(api, "putProjectDeliverySettings").mockResolvedValue(record);
+
+    try {
+      renderSection();
+      await screen.findByRole("switch", { name: "Delivery" });
+      const repository = sourceField(1, "Repository");
+      if (row.value !== "") await fill(user, repository, row.value);
+      await user.click(screen.getByRole("button", { name: SAVE }));
+      if (row.repository === null) {
+        expect(screen.getByRole("alert").textContent).toBe(
+          "Deploy source 1: write its repository as owner/name."
+        );
+        expect(repository.value).toBe(row.value);
+        expect(put).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+      expect(sentBody(put)).toMatchObject({
+        sources: [{ kind: "github_workflow", repo: row.repository === "clear" ? null : row.typed }],
+      });
+    } finally {
+      cleanup();
+      get.mockRestore();
+      put.mockRestore();
+    }
+  }
+);
 
 test("two sources naming one repository are refused before any request", async () => {
   const user = userEvent.setup();

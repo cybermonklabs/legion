@@ -6,6 +6,7 @@ import { createElement } from "react";
 import { quietConsoleError } from "../../../__tests__/act-warnings";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
+import { chartLine, chartState } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/lanes-readings.json";
@@ -524,7 +525,7 @@ test("the chart draws each lane's states, marks, end and cells, the dated rules,
     ["rect", "context"],
   ]);
   expect(lane("mod-host").querySelector("rect[data-lane-span]")?.getAttribute("class")).toContain(
-    "fill-slate-400"
+    chartState.context.fill
   );
   expect(lane("sqlpage").querySelector('[data-lane-mark="ev1"]')?.textContent).toContain(
     "first reply"
@@ -535,7 +536,7 @@ test("the chart draws each lane's states, marks, end and cells, the dated rules,
   ]);
   expect(
     lane("sqlpage").querySelector('[data-lane-range="compare"] circle')?.getAttribute("class")
-  ).toContain("fill-slate-300");
+  ).toContain(chartLine.comparePoint);
   expect([...figure.querySelectorAll("[data-lane-end]")].map((end) => end.textContent)).toEqual([
     "proved in CI",
     "Waits on its maintainer",

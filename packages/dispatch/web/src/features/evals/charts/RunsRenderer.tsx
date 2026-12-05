@@ -14,7 +14,7 @@ import { LinkList } from "../../../components/LinkList";
 import { chartPlot, textPrimaryOnSurface } from "../../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { type ChartRendererProps, type ChartValue, highestOf, lowestOf } from "../chart-model";
-import { EvalTable } from "../EvalTable";
+import { EvalTable, TableValue } from "../EvalTable";
 import { KeyDot, KeyList, niceStep, stepTicks } from "./chart-parts";
 import { toneClasses } from "./kind";
 import {
@@ -30,7 +30,8 @@ const WIDTH = 640;
 const HEIGHT = 260;
 const MARGIN = { bottom: 36, left: 56, right: 12, top: 10 };
 
-/** One value of the run view, named in the DOM as the chart's table names it. */
+/** One value of the run view, named in the DOM as the chart's table names it (`TableValue`), muted
+ *  where it holds none. */
 function RunValue(props: {
   chart: string;
   series: string;
@@ -39,20 +40,8 @@ function RunValue(props: {
   range: Run["range"];
   value: ChartValue | undefined;
 }): ReactNode {
-  const { value } = props;
-  if (value === undefined) return null;
   return (
-    <span
-      className={value.state === "absent" ? textMutedOnSurface : ""}
-      data-chart={props.chart}
-      data-range={props.range}
-      data-series={props.series}
-      data-statistic={props.statistic}
-      data-value={value.value === null ? undefined : String(value.value)}
-      data-x={props.x}
-    >
-      {value.label}
-    </span>
+    <TableValue {...props} toneOf={(state) => (state === "absent" ? textMutedOnSurface : "")} />
   );
 }
 

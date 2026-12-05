@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { ChangeDecorations } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -1323,7 +1323,9 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     await act(async () => answer.resolve({} as Ask));
     await waitFor(() => expect(answered).toContain(ask.id));
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    // The refresh's read starts and lands before the stubs go, so none reaches the network.
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
     await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
     await waitFor(() => expect(client.isFetching()).toBe(0));
   } finally {

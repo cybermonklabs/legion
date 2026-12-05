@@ -191,6 +191,28 @@ test("the slowest-jobs table respects the floor", async () => {
   );
 });
 
+test("the timing chart and the slowest jobs write minutes in minutes and hours", async () => {
+  const socket = await renderSection([timed("pr-ci", { ...PR_CI, median: 5, p90: 120 })]);
+  expect(figure("PR CI", "median")).toBe("5.0m");
+  expect(figure("PR CI", "p90")).toBe("2.0h");
+
+  const slowest = await jobsView(socket, "median");
+  serve(socket, slowest, {
+    ...itemsPage([
+      itemRow("build / unit", "job", {
+        median_minutes: 93.1,
+        n: 50,
+        p90_minutes: 120,
+        success_rate: 1,
+      }),
+    ]),
+    min_n: 50,
+  });
+  await waitFor(() =>
+    expect(cells("PR CI: slowest jobs")).toEqual([["build / unit", "1.6h", "2.0h", "50", "100%"]])
+  );
+});
+
 test("the slowest jobs name the floor their answer ranked by: a floor of 30 draws as 30", async () => {
   const socket = await renderSection([timed("pr-ci", PR_CI)]);
   const slowest = await jobsView(socket, "median");

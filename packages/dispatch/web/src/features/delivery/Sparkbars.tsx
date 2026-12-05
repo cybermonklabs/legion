@@ -15,7 +15,7 @@
 // values a range draws are named together on the group that draws them (`valueList`), and the day
 // under the pointer is read from the chart's own points (`usePlaceUnderPointer`), its title written
 // as each bar's was.
-import { type PointerEvent, useState } from "react";
+import { type PointerEvent, type ReactNode, useState } from "react";
 
 import { chartBar } from "../../theme/classes";
 import { NO_DATA } from "../evals/chart-model";
@@ -173,6 +173,54 @@ export function usePlaceUnderPointer(count: number): {
   };
 }
 
+/** The svg of a chart of `count` places side by side, each `bar` wide, `height` tall and stretched
+ *  across its box (`className`), named `label`: the place under the pointer is its title
+ *  (`usePlaceUnderPointer`, written by `title`), and the dashed target line stands at `target` in
+ *  front of the bars (`children`). While `drawn` is off it holds none of them: the empty chart at
+ *  its size. */
+export function DayBarsChart(props: {
+  readonly bar: number;
+  readonly children: ReactNode;
+  readonly className: string;
+  readonly count: number;
+  readonly drawn: boolean;
+  readonly height: number;
+  readonly label: string;
+  readonly target: number | undefined;
+  readonly title: (place: number) => string;
+}): ReactNode {
+  const hover = usePlaceUnderPointer(props.count);
+  return (
+    <svg
+      viewBox={`0 0 ${props.count * props.bar} ${props.height}`}
+      preserveAspectRatio="none"
+      className={props.className}
+      role="img"
+      aria-label={props.label}
+      onPointerLeave={hover.onPointerLeave}
+      onPointerMove={hover.onPointerMove}
+    >
+      {!props.drawn ? null : (
+        <>
+          {hover.place === null ? null : <title>{props.title(hover.place)}</title>}
+          {props.children}
+          {props.target !== undefined && (
+            <line
+              x1={0}
+              x2={props.count * props.bar}
+              y1={props.target}
+              y2={props.target}
+              className={chartBar.targetLine}
+              strokeDasharray="3 2"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+        </>
+      )}
+    </svg>
+  );
+}
+
 interface Props {
   points: SparkbarPoint[];
   // Where an eval may judge the bars: its slug, the statistic each bar draws a day's value of, and
@@ -216,7 +264,6 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
     [...points.map((p) => p.value), ...(compare ?? [])],
     HEIGHT
   );
-  const hover = usePlaceUnderPointer(points.length);
   // Narrowed in front of a compare bar, so the muted bar behind it shows on both sides.
   const inset = compare === undefined ? 1 : 3;
   // Where no eval judges the chart (a null target), judgeFigure gives no verdict and writes the
@@ -254,60 +301,42 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
   // named nowhere either.
   const drawnCompare = compare?.slice(0, points.length);
   return (
-    <svg
-      viewBox={`0 0 ${points.length * BAR} ${HEIGHT}`}
-      preserveAspectRatio="none"
+    <DayBarsChart
+      bar={BAR}
       className="w-full h-7 block"
-      role="img"
-      aria-label="per-day trend"
-      onPointerLeave={hover.onPointerLeave}
-      onPointerMove={hover.onPointerMove}
+      count={points.length}
+      drawn={drawn}
+      height={HEIGHT}
+      label="per-day trend"
+      target={line === undefined ? undefined : y(line)}
+      title={titleOf}
     >
-      {!drawn ? null : (
-        <>
-          {hover.place === null ? null : <title>{titleOf(hover.place)}</title>}
-          {drawnCompare === undefined ? null : (
-            <g data-series-range="compare" {...valueList(marks, drawnCompare, "compare")}>
-              <path
-                className={chartBar.compare}
-                d={compareBarsPath(drawnCompare, y, BAR, HEIGHT)}
-              />
-            </g>
-          )}
-          <g
-            data-series-range="window"
-            {...valueList(
-              marks,
-              points.map((p) => p.value),
-              "window"
-            )}
-          >
-            {[...paths.values()].map(({ d, fill, partial }) => (
-              <path
-                className={chartBar[fill]}
-                d={d}
-                data-eval={fill === "empty" ? undefined : judged?.evalSlug}
-                data-span={fill === "empty" || judged === undefined ? undefined : "day"}
-                data-statistic={fill === "empty" ? undefined : judged?.statistic}
-                data-tone={fill}
-                key={`${fill}:${partial}`}
-                opacity={partial ? 0.4 : undefined}
-              />
-            ))}
-          </g>
-          {line !== undefined && (
-            <line
-              x1={0}
-              x2={points.length * BAR}
-              y1={y(line)}
-              y2={y(line)}
-              className={chartBar.targetLine}
-              strokeDasharray="3 2"
-              vectorEffect="non-scaling-stroke"
-            />
-          )}
-        </>
+      {drawnCompare === undefined ? null : (
+        <g data-series-range="compare" {...valueList(marks, drawnCompare, "compare")}>
+          <path className={chartBar.compare} d={compareBarsPath(drawnCompare, y, BAR, HEIGHT)} />
+        </g>
       )}
-    </svg>
+      <g
+        data-series-range="window"
+        {...valueList(
+          marks,
+          points.map((p) => p.value),
+          "window"
+        )}
+      >
+        {[...paths.values()].map(({ d, fill, partial }) => (
+          <path
+            className={chartBar[fill]}
+            d={d}
+            data-eval={fill === "empty" ? undefined : judged?.evalSlug}
+            data-span={fill === "empty" || judged === undefined ? undefined : "day"}
+            data-statistic={fill === "empty" ? undefined : judged?.statistic}
+            data-tone={fill}
+            key={`${fill}:${partial}`}
+            opacity={partial ? 0.4 : undefined}
+          />
+        ))}
+      </g>
+    </DayBarsChart>
   );
 }

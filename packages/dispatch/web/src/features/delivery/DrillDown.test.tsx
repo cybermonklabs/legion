@@ -225,6 +225,12 @@ function runAnswer(server: RecordServer): ProjectDeployRunView {
     id: deployRun.id,
     jobs: [
       {
+        completed_at: "2026-11-23T09:00:00Z",
+        conclusion: "success",
+        name: "build",
+        started_at: "2026-11-23T07:00:00Z",
+      },
+      {
         completed_at: "2026-11-23T09:08:00Z",
         conclusion: "success",
         name: "deploy",
@@ -321,7 +327,13 @@ test("the run is read under the tab's project from the repository its timeline r
   await record();
   expect(read.mock.calls).toEqual([["ACME", 41, "acme/deploys"]]);
   expect(screen.getByText("deploy")).toBeInTheDocument();
-  expect(screen.getByText("success (420s)")).toBeInTheDocument();
+});
+
+test("the deploy drill-down writes job durations in minutes and hours beside their conclusions", async () => {
+  renderDeploy({ deploy: DEPLOY, failures: [] });
+  await record();
+  expect(screen.getByText("success (7.0m)")).toBeInTheDocument();
+  expect(screen.getByText("success (2.0h)")).toBeInTheDocument();
 });
 
 test("a run with no deploy row offers no Flag", async () => {
@@ -594,4 +606,14 @@ test("the PR drill-down names the issue, its resolved P0, and its source as text
     within(dialog).queryByRole("link", { name: "ACME-1" }),
     "PR drill-down priority source is text"
   ).toBeNull();
+});
+
+// The list's Lead time cell and this row read one duration rule, so a PR reads the same in both.
+test("the drill-down writes the lead time as the PR list does", () => {
+  renderDrillDown([], { ...pr, deployed_at: "2024-06-01T03:00:00Z", deployed_status: "deployed" });
+  try {
+    expect(detail("Lead time (merge→prod)").textContent).toBe("2.0h");
+  } finally {
+    cleanup();
+  }
 });

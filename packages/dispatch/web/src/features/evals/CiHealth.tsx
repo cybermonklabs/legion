@@ -1,3 +1,4 @@
+import { ageText } from "@legion/contracts/elapsed-text";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useMemo } from "react";
@@ -5,8 +6,7 @@ import { type ReactNode, useEffect, useMemo } from "react";
 import { itemsViewQuery } from "../../api/queries";
 import type { EvalItemRow, EvalListItem, EvalListResponse } from "../../api/types";
 import { dangerText, linkText } from "../../theme/shell-classes";
-import { formatDuration, formatRate } from "../delivery/lib/format";
-import { formatAge } from "../delivery/lib/freshness";
+import { formatMinutes, formatRate } from "../delivery/lib/format";
 import { numberOf, textOf } from "./chart-model";
 import { Timing } from "./chart-renderers";
 import { EvalChart, TILE } from "./EvalChart";
@@ -36,7 +36,7 @@ const SLOWEST_COLUMNS: ColumnDef<EvalItemRow>[] = [
   },
   {
     accessorFn: (row) => numberOf(row, "median_minutes") ?? undefined,
-    cell: ({ row }) => formatDuration(numberOf(row.original, "median_minutes")),
+    cell: ({ row }) => formatMinutes(numberOf(row.original, "median_minutes")),
     enableColumnFilter: false,
     header: "Median",
     id: "median",
@@ -44,7 +44,7 @@ const SLOWEST_COLUMNS: ColumnDef<EvalItemRow>[] = [
   },
   {
     accessorFn: (row) => numberOf(row, "p90_minutes") ?? undefined,
-    cell: ({ row }) => formatDuration(numberOf(row.original, "p90_minutes")),
+    cell: ({ row }) => formatMinutes(numberOf(row.original, "p90_minutes")),
     enableColumnFilter: false,
     header: "p90",
     id: "p90",
@@ -125,7 +125,7 @@ function failedColumns(nowMs: number): ColumnDef<EvalItemRow>[] {
             rel="noreferrer"
             target="_blank"
           >
-            {at === "" ? "" : formatAge(Math.max(0, (nowMs - Date.parse(at)) / 1000))}
+            {at === "" ? "" : ageText(nowMs - Date.parse(at), "seconds")}
           </a>
         );
       },

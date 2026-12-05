@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { chartBar } from "../../theme/classes";
-import { formatDuration, pct } from "./lib/format";
+import { formatMinutes, pct } from "./lib/format";
 import type { Judge, Target, WriteFigure } from "./lib/target";
 import { type SparkbarPoint, Sparkbars } from "./Sparkbars";
 import { type SpreadBarDay, SpreadBars } from "./SpreadBars";
@@ -456,7 +456,7 @@ test("SpreadBars writes each toned bar's value in its title on its value's side 
         days={spread}
         judged={judged}
         noun="PRs"
-        write={(minutes) => (extra) => formatDuration(minutes, extra)}
+        write={(minutes) => (extra) => formatMinutes(minutes, extra)}
       />
     );
     const svg = screen.getByRole("img", { name: "per-day median and p90" });

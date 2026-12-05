@@ -1,7 +1,10 @@
-// The CI health section of the Evals tab (dispatch://INFRA-2918, R1, R15): the four CI evals'
-// timing charts and pr-ci's two job lists (`web/src/features/evals/CiHealth.tsx`), over the tab's
-// window, here the seven UTC days ending on the fixture's pinned day (`PIPELINE_AT`), and the two
-// lead-time target cards beside them (`TargetCards.tsx`).
+/** The CI health section of the Evals tab (dispatch://INFRA-2918, R1, R15): the four CI evals'
+ *  timing charts and pr-ci's two job lists (`web/src/features/evals/CiHealth.tsx`), over the
+ *  tab's window, here the seven UTC days ending on the fixture's pinned day (`PIPELINE_AT`), and
+ *  the two lead-time target cards beside them (`TargetCards.tsx`).
+ *
+ *  @stack real `sql`-seeded pipeline state the server aggregates, and the slowest jobs it ranks
+ *  by the min_n a person registers on pr-ci */
 import { DAY_MS } from "../web/src/features/delivery/lib/window";
 import { createProject, mintAgentToken, registerEval } from "./api";
 import { PIPELINE_AT, seedPipelineFixture } from "./delivery-seed";

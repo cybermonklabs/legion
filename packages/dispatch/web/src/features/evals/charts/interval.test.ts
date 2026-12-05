@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
+import { chartLine } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/interval-readings.json";
@@ -195,7 +196,7 @@ test("the compare range draws each category's newest point as a muted ghost besi
   render(createElement(EvalChart, { model: model(BY_ROW), renderer: intervalKind.renderer }));
   const figure = screen.getByRole("figure", { name: "Pass rate" });
   const ghost = figure.querySelector('circle[data-x="a"][data-range="compare"]');
-  expect(ghost?.getAttribute("class")).toContain("stroke-slate-300");
+  expect(ghost?.getAttribute("class")).toContain(chartLine.compareStroke);
   expect(ghost?.getAttribute("data-value")).toBe("0.55");
   expect(figure.querySelector('[data-change-label="a"]')?.textContent).toBe("+0.05");
   // A point with no interval says so beside it.

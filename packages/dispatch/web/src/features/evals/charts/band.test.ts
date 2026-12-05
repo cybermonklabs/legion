@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
+import { chartGroup } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/band-readings.json";
@@ -176,7 +177,7 @@ test("the window's spread is shaded in its group's colour, and the compare range
     .getByRole("figure", { name: "Latency" })
     .querySelector('[data-series-group="latency \u00b7 fast"]');
   const window = fast?.querySelector('path[data-band-range="window"]');
-  expect(window?.getAttribute("class")).toContain("fill-sky-700/20");
+  expect(window?.getAttribute("class")).toContain(chartGroup[0].band);
   const compare = fast?.querySelector('path[data-band-range="compare"]');
   expect(compare?.getAttribute("class")).toContain("fill-none");
   expect(compare?.getAttribute("stroke-dasharray")).toBe("4 3");

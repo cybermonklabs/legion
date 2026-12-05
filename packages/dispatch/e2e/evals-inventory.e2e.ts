@@ -1,9 +1,13 @@
-// The Evals tab's inventory rows (dispatch://INFRA-2918/artifact/plan-md, "Inventory tests"): each
-// names every member of a class the tab must hold, so a member the tab leaves out fails its row
-// rather than passing unseen. Each runs over `e2e/evals-seed.ts`'s project with every source live,
-// and reads the tab by the locators its components draw (`web/src/features/evals/`). Each is
-// tagged `@evals`, which the browser suite's Job selects them by (`bun run e2e -- --grep @evals`).
-//
+/** The Evals tab's inventory rows (dispatch://INFRA-2918/artifact/plan-md, "Inventory tests"):
+ *  each names every member of a class the tab must hold, so a member the tab leaves out fails its
+ *  row rather than passing unseen. Each runs over `e2e/evals-seed.ts`'s project with every source
+ *  live, and reads the tab by the locators its components draw (`web/src/features/evals/`).
+ *  Each is tagged `@evals`, which the browser suite's Job selects them by
+ *  (`bun run e2e -- --grep @evals`).
+ *
+ *  @stack real the Evals tab draws every number from the live hub's evals views over seeded
+ *  delivery rows, and each inventory reads what the server's views answer for them */
+
 // acme/widgets-shaped placeholders throughout (AGENTS.md: "This repository is public").
 import {
   chartFigure,

@@ -1,4 +1,5 @@
-/** The admission eval on the Evals tab, check rows k25 and k28 (dispatch://INFRA-2918/artifact/
+/** @stack real
+ *  The admission eval on the Evals tab, check rows k25 and k28 (dispatch://INFRA-2918/artifact/
  *  plan-md, D21 to D23), on the local stack with Dispatch's Legion intake: a stub daemon
  *  (e2e/legion-daemon-stub.ts) answers the project's state_url and a state lane fed over the
  *  stack's bus (e2e/legion-state-feed.ts) carries its states. The intake runs only on a server

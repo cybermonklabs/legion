@@ -2,7 +2,12 @@
  *  re-reads the stored settings, resolved default repositories and eval targets across tabs and
  *  reloads; turns delivery off and polls the server's recomputed deployment-wide pipeline count;
  *  and saves under the stack's agent bearer with no sign-in and asserts the stored writer session
- *  (dispatch://INFRA-978, R1, R2, R4 and k5). */
+ *  (dispatch://INFRA-978, R1, R2, R4 and k5).
+ *
+ *  @stack real each project's settings are what the server stores from the save, which proves
+ *  the fake GitHub App reads each source's repository, read back through the route and on the
+ *  reopened tab; the pipeline's count of a project turned off is the server's aggregation; the
+ *  agent bearer's save is the server's admission */
 
 // acme-shaped placeholders throughout (AGENTS.md: "This repository is public").
 import type { Page } from "@playwright/test";

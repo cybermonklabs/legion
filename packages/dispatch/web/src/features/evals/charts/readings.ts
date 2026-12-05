@@ -4,7 +4,7 @@
 // model reads `rowGroup` and `bound` rather than the readings write's `attributes`. Pure.
 import type { EvalItemRow, EvalLink } from "../../../api/types";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
-import { specNumber, specText } from "./kind";
+import { type DeclaredInput, type DeclaredSpec, specNumber, specObject, specText } from "./kind";
 
 /** A reading's bound: its value is at least (`>=`) or at most (`<=`) the true value's. */
 export type Bound = ">=" | "<=";
@@ -156,4 +156,74 @@ export function newestByCell(
     if (held === undefined || compareReadings(held, reading) <= 0) newest.set(cell, reading);
   }
   return newest;
+}
+
+/** A mock-up's point as a reading of a chart's y series, so the chart draws it as it draws one:
+ *  the point's interval, at the mock-up's `ciLevel`, and its count, with the place and the value
+ *  `placed` gives it. A read answers none of the rest: a mock-up's readings are the window's. */
+export function mockupReading(
+  point: DeclaredSpec,
+  ciLevel: number | null,
+  placed: Pick<
+    DeclaredReading,
+    "col" | "id" | "measuredMs" | "note" | "row" | "rowGroup" | "series" | "value"
+  >
+): DeclaredReading {
+  const ciHigh = specNumber(point.ci_high);
+  return {
+    ...placed,
+    absentReason: "",
+    attributes: {},
+    bound: null,
+    ciHigh,
+    ciLevel: ciHigh === null ? null : ciLevel,
+    ciLow: specNumber(point.ci_low),
+    links: [],
+    // A time `compareTimestamps` reads, the instant `measuredMs` names, as any reading's is.
+    measuredAt: new Date(placed.measuredMs).toISOString(),
+    n: specNumber(point.n),
+    nUnit: "",
+    range: "window",
+    recordedAt: "",
+    replaces: "",
+    rowKind: "mockup",
+    source: "",
+    unit: "",
+  };
+}
+
+/** The mock-up a chart's spec gives (`mockup`), and whether it stands for the chart's readings of
+ *  its y series (`mocked`): it does where none of them holds a value. */
+export type MockupStanding =
+  | { readonly mocked: true; readonly mockup: DeclaredSpec }
+  | { readonly mocked: false; readonly mockup: DeclaredSpec | null };
+
+/** Whether the mock-up `spec` gives stands for `measured`, the chart's readings of its y series. */
+export function mockupOf(spec: DeclaredSpec, measured: readonly DeclaredReading[]): MockupStanding {
+  const mockup = spec.mockup === undefined ? null : specObject(spec.mockup);
+  return mockup !== null && !measured.some((reading) => reading.value !== null)
+    ? { mocked: true, mockup }
+    : { mocked: false, mockup };
+}
+
+/** The readings a chart of one y series (`ySeries`) may draw (`drawable`): the window's, and the
+ *  compare range's while one is set (`comparing`), whatever the views still hold; and its y
+ *  series' among them (`readings`), or where none of those holds a value and the spec gives a
+ *  mock-up, the mock-up's points as readings (`mock`). */
+export function yReadingsOf(
+  spec: DeclaredSpec,
+  input: DeclaredInput,
+  ySeries: string,
+  mock: (mockup: DeclaredSpec, series: string) => DeclaredReading[]
+): MockupStanding & {
+  readonly comparing: boolean;
+  readonly drawable: DeclaredReading[];
+  readonly readings: DeclaredReading[];
+} {
+  const comparing = input.compare !== null;
+  const drawable = input.readings.filter((reading) => comparing || reading.range === "window");
+  const measured = drawable.filter((reading) => reading.series === ySeries);
+  const standing = mockupOf(spec, measured);
+  const readings = standing.mocked ? mock(standing.mockup, ySeries) : measured;
+  return { ...standing, comparing, drawable, readings };
 }

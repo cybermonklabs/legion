@@ -1,3 +1,4 @@
+import { ageText } from "@legion/contracts/elapsed-text";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
@@ -9,7 +10,7 @@ import {
   secondaryButtonCompact,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { type DeliveryFreshness, formatAge } from "../delivery/lib/freshness";
+import type { DeliveryFreshness } from "../delivery/lib/freshness";
 import { type CompareChoice, lastUtcDate, utcDate } from "../delivery/lib/window";
 import { FreshnessLine, SourceFreshness, useNowEachSecond } from "../delivery/SourceFreshness";
 import {
@@ -153,7 +154,7 @@ function daemonReadRow(
       text: "Daemon never read",
     };
   }
-  const age = formatAge(Math.max(0, (nowMs - Date.parse(read.read_at)) / 1000));
+  const age = ageText(nowMs - Date.parse(read.read_at), "seconds");
   const at = `Legion daemon: last read at ${read.read_at}`;
   if (!read.ok) {
     const failure = read.error ?? "no reason recorded";

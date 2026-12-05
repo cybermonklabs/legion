@@ -1,4 +1,5 @@
-/** The Evals tab's check rows k1 to k24 (dispatch://INFRA-2918/artifact/plan-md, "Checks: surface
+/** @stack real
+ *  The Evals tab's check rows k1 to k24 (dispatch://INFRA-2918/artifact/plan-md, "Checks: surface
  *  and command") over the projects `e2e/evals-seed.ts` writes: which sections the server's
  *  sources show a project, the first paint's views and the frames the live hub sends for each, the
  *  issues the items route names behind each group link, the method and links the eval detail and

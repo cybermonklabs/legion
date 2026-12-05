@@ -1,4 +1,5 @@
-/** Check row k21 on the four evals' own documents (dispatch://INFRA-2918/artifact/plan-md, D10,
+/** @stack real
+ *  Check row k21 on the four evals' own documents (dispatch://INFRA-2918/artifact/plan-md, D10,
  *  D21): each declared chart of the four evals the documents in EVALS_K21_DIR declare, drawn
  *  from the readings those documents hold, compared with the readings alone, and a step chart's
  *  readings bounded by the read rule. The documents are private and this public repository never

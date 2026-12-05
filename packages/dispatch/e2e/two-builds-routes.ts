@@ -57,8 +57,8 @@ export const lazyPieces = {
     "(features/evals/EveryEval.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
-    "and the document's Yjs stack: yjs, @hocuspocus/provider, pending-edits and pending-sync " +
-    "(features/doc/connection.ts)",
+    "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
+    "and the pending-edit store (features/doc/connection.ts)",
   "eval-panel":
     "the number's panel (features/evals/EvalPanelDialog.tsx), with the rows behind the number " +
     "(features/evals/EvalRows.tsx) and its links (components/LinkList.tsx), which the Evals tab " +

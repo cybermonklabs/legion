@@ -20,6 +20,9 @@
  *  Neither row drives a browser, and both stand on a named exemption in `e2e/no-browser-rows.ts`:
  *  what they read is what this suite's own fixture does between two of its rows, which no other
  *  layer runs.
+ *
+ *  @stack real its two rows read what the reset between two rows of this suite does to a table
+ *  nothing names, in the stack's own database, which no recording holds
  */
 
 import { sql } from "./psql";

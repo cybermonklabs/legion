@@ -21,6 +21,7 @@ import { type LayoutColumns, useTableLayout } from "../../components/table-layou
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import { focusVisibleRing, surfaceMutedBg } from "../../theme/shell-classes";
 import { ALL_ROWS } from "../project/issues-table-model";
+import type { ChartValue, ValueState } from "./chart-model";
 
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SORTING: SortingState = [];
@@ -124,6 +125,35 @@ function useEvalTableModel<Row>({
     viewKey: JSON.stringify(sorting),
     virtual: false,
   });
+}
+
+/** One value of a chart's table, named in the DOM as the graph names the value it draws (its
+ *  chart, range, series, statistic and place, and its value where it holds one), in the colour
+ *  `toneOf` gives its state; nothing where there is no value. */
+export function TableValue(props: {
+  readonly chart: string;
+  readonly range: string;
+  readonly series: string;
+  readonly statistic: string;
+  readonly toneOf: (state: ValueState) => string;
+  readonly value: ChartValue | undefined;
+  readonly x: string;
+}): ReactNode {
+  const { value } = props;
+  if (value === undefined) return null;
+  return (
+    <span
+      className={props.toneOf(value.state)}
+      data-chart={props.chart}
+      data-range={props.range}
+      data-series={props.series}
+      data-statistic={props.statistic}
+      data-value={value.value === null ? undefined : String(value.value)}
+      data-x={props.x}
+    >
+      {value.label}
+    </span>
+  );
 }
 
 /**

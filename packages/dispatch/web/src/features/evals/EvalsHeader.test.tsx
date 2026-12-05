@@ -67,8 +67,8 @@ function daemonLine(): Promise<HTMLElement> {
 }
 
 /** A moment `minutes` and ten seconds before now, as Dispatch writes a read's time: ten seconds
- *  past the minute boundary, so `formatAge` reads `<minutes> min ago` even against a `now` captured
- *  when the header mounted milliseconds earlier. */
+ *  past the minute boundary, so `ageText`'s `seconds` style reads `<minutes> min ago` even
+ *  against a `now` captured when the header mounted milliseconds earlier. */
 const minutesAgo = (minutes: number) =>
   new Date(Date.now() - (minutes * 60 + 10) * 1000).toISOString();
 

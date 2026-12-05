@@ -259,6 +259,20 @@ test("a window before data_since names that day", async () => {
   expect(figure("pr-open-to-merge", "median")).toBe("45m");
 });
 
+test("a lead-time card writes its median and p90 in minutes and hours", async () => {
+  renderCards([
+    view("delivery", [
+      evalItem(
+        "pr-open-to-merge",
+        "delivery",
+        series("minutes", "minutes", { window: { max: 120, median: 5, n: 2, p90: 120 } })
+      ),
+    ]),
+  ]);
+  expect(figure("pr-open-to-merge", "median")).toBe("5.0m");
+  expect(figure("pr-open-to-merge", "p90")).toBe("2.0h");
+});
+
 test("a value of 0 shows 0", async () => {
   renderCards([view("delivery", [unowned(0)])]);
   expect(figure("unowned-p0", "value")).toBe("0");

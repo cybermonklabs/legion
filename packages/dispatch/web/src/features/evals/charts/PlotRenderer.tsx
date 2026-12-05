@@ -27,17 +27,18 @@ import {
 import { DAY_MS } from "../../delivery/lib/window";
 import { type ChartRendererProps, type ChartValue, highestOf, lowestOf } from "../chart-model";
 import {
+  drawnValueNames,
   Hatch,
   KeyDot,
   KeyList,
+  linearScale,
   logScale,
   MockupCover,
   MockupLine,
-  niceStep,
   PlotEmpty,
   PlotNotes,
+  ReferenceMark,
   type Scale,
-  stepTicks,
 } from "./chart-parts";
 import { figureOf } from "./FigureText";
 import { type Tone, toneClasses } from "./kind";
@@ -60,32 +61,6 @@ const DIRECT_LABELS = 112;
 const SECOND_AXIS = 60;
 const MISSING_STRIP = 56;
 const POINT = 3;
-
-/** A linear scale over `values` onto [from, to]: an end the spec declares is the axis's end, and
- *  an end it does not reaches half a tick past the outermost value. */
-function linearScale(
-  values: readonly number[],
-  ends: { min: number | null; max: number | null },
-  range: [number, number],
-  whole: boolean
-): Scale {
-  let low = Math.min(lowestOf(values), ends.min ?? Number.POSITIVE_INFINITY);
-  let high = Math.max(highestOf(values), ends.max ?? Number.NEGATIVE_INFINITY);
-  if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, 1];
-  if (low === high)
-    [low, high] = low === 0 ? [0, 1] : [low - Math.abs(low) / 2, high + Math.abs(high) / 2];
-  const step = niceStep(high - low, 5, whole);
-  const from = ends.min ?? low - step / 2;
-  const to = ends.max ?? high + step / 2;
-  const ticks = stepTicks(from, to, step);
-  return {
-    at: (value) => range[0] + ((value - from) / (to - from || 1)) * (range[1] - range[0]),
-    high: to,
-    log: false,
-    low: from,
-    ticks,
-  };
-}
 
 /** A time scale: days, or with weekly ticks each Monday, about six ticks across. */
 function timeScale(
@@ -142,25 +117,6 @@ function xScaleOf(
 function tickLabel(value: number, time: boolean): string {
   if (time) return dayMonth(value);
   return value.toLocaleString("en-US", { maximumFractionDigits: 3 });
-}
-
-/** The DOM names of a drawn value, as the chart's table names it. */
-function valueNames(
-  model: PlotModel,
-  series: PlotSeries,
-  point: PlotPoint,
-  statistic: string,
-  range: "window" | "compare",
-  value: number
-): Record<string, string> {
-  return {
-    "data-chart": model.name,
-    "data-range": range,
-    "data-series": series.name,
-    "data-statistic": statistic,
-    "data-value": String(value),
-    "data-x": point.x,
-  };
 }
 
 /** What a point's tip says: its series, its place, its value and its interval. */
@@ -685,7 +641,7 @@ function ViewPlot(props: {
                     x2={x + 2.5}
                     y1={clampY(end)}
                     y2={clampY(end)}
-                    {...valueNames(model, one, point, statistic, range, end)}
+                    {...drawnValueNames(model, one, point, statistic, range, end)}
                   />
                 );
               })}
@@ -699,7 +655,7 @@ function ViewPlot(props: {
               x2={x + reach}
               y1={y}
               y2={y}
-              {...valueNames(model, one, point, "y", range, value)}
+              {...drawnValueNames(model, one, point, "y", range, value)}
             >
               <title>{tip(one, point, values, muted)}</title>
             </line>
@@ -709,7 +665,7 @@ function ViewPlot(props: {
               classes={classes}
               hollow={one.hollow || (muted && plot.kind === "xy" && plot.form !== "time")}
               median={median}
-              names={valueNames(model, one, point, "y", range, value)}
+              names={drawnValueNames(model, one, point, "y", range, value)}
               shown={dot}
               tint={one.role === "run"}
               title={tip(one, point, values, muted)}
@@ -822,40 +778,15 @@ function ViewPlot(props: {
 
   const referenceMark = (): ReactNode => {
     if (reference === null) return null;
-    if (reference.type === "rule") {
-      const y = clampY(reference.y);
-      const classes = reference.state === null ? null : tones(reference.state);
+    if (reference.type === "rule" || reference.type === "band") {
       return (
-        <g data-reference="rule">
-          <line
-            className={classes?.stroke ?? chartPlot.rule}
-            strokeDasharray={reference.state === null ? "4 3" : undefined}
-            x1={left}
-            x2={plotRight}
-            y1={y}
-            y2={y}
-          />
-          <text className={chartPlot.text} fontSize={10} textAnchor="end" x={plotRight} y={y - 3}>
-            {reference.label}
-          </text>
-        </g>
-      );
-    }
-    if (reference.type === "band") {
-      const high = clampY(reference.yEnd);
-      return (
-        <g data-reference="band">
-          <rect
-            className={chartPlot.band}
-            height={Math.max(1, clampY(reference.y) - high)}
-            width={plotRight - left}
-            x={left}
-            y={high}
-          />
-          <text className={chartPlot.text} fontSize={10} x={left + 3} y={high + 11}>
-            {reference.label}
-          </text>
-        </g>
+        <ReferenceMark
+          classesOf={tones}
+          left={left}
+          reference={reference}
+          right={plotRight}
+          yOf={clampY}
+        />
       );
     }
     if (reference.type === "diagonal") {

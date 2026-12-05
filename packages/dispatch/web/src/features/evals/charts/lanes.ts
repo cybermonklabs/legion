@@ -46,7 +46,7 @@ import {
 } from "./kind";
 import { LanesRenderer } from "./LanesRenderer";
 import { MEASURED_TIME, mockupLine, writeNumber } from "./plot";
-import { type DeclaredReading, newestByCell } from "./readings";
+import { type DeclaredReading, mockupReading, newestByCell, yReadingsOf } from "./readings";
 
 /** A lane chart draws at most this many lanes; the table holds the rest. */
 const MAX_LANES = 35;
@@ -161,34 +161,17 @@ function mockReadings(mockup: DeclaredSpec, series: string): DeclaredReading[] {
     const point = specObject(item);
     const at = timeOf(point.x);
     if (at === null) return [];
-    const ciHigh = specNumber(point.ci_high);
     return [
-      {
-        absentReason: "",
-        attributes: {},
-        bound: null,
-        ciHigh,
-        ciLevel: ciHigh === null ? null : ciLevel,
-        ciLow: specNumber(point.ci_low),
+      mockupReading(point, ciLevel, {
         col: "",
         id: `mockup-${String(index).padStart(3, "0")}`,
-        links: [],
-        measuredAt: new Date(at).toISOString(),
         measuredMs: at,
-        n: specNumber(point.n),
-        nUnit: "",
         note: "",
-        range: "window",
-        recordedAt: "",
-        replaces: "",
         row: specText(point.series) ?? "",
         rowGroup: "",
-        rowKind: "mockup",
         series,
-        source: "",
-        unit: "",
         value: specNumber(point.y),
-      },
+      }),
     ];
   });
 }
@@ -293,13 +276,12 @@ export function lanesModel(spec: DeclaredSpec, input: DeclaredInput): LanesModel
   const ySeries = specText(y.series) ?? "";
   const marksSeries = specText(spec.marks);
   const entries = valueStatesOf(spec);
-  const comparing = input.compare !== null;
-  // With no compare range the chart draws no compare reading, whatever the views still hold.
-  const drawable = input.readings.filter((reading) => comparing || reading.range === "window");
-  const measured = drawable.filter((reading) => reading.series === ySeries);
-  const mockup = spec.mockup === undefined ? null : specObject(spec.mockup);
-  const mocked = mockup !== null && !measured.some((reading) => reading.value !== null);
-  const readings = mocked ? mockReadings(mockup, ySeries) : measured;
+  const { comparing, drawable, mocked, mockup, readings } = yReadingsOf(
+    spec,
+    input,
+    ySeries,
+    mockReadings
+  );
   const shift =
     input.compare === null ? 0 : Date.parse(input.window.from) - Date.parse(input.compare.from);
   const notes: string[] = [];

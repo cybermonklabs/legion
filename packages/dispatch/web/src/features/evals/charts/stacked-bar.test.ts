@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
+import { chartBar } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/stacked-bar-readings.json";
@@ -151,7 +152,7 @@ test("over time: a bar per measured date, a segment per col in stack_order, the 
     '[data-ghost] rect[data-series="jobs \u00b7 pass"][data-x="2026-11-01"][data-range="compare"]'
   );
   expect(ghost?.getAttribute("data-value")).toBe("3");
-  expect(ghost?.getAttribute("class")).toContain("fill-slate-200");
+  expect(ghost?.getAttribute("class")).toContain(chartBar.compare);
 });
 
 test("over time by row group: a segment per row group", () => {

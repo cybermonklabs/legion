@@ -21,13 +21,12 @@ import {
   type ChartPoint,
   type ChartRenderer,
   type ChartSeries,
-  type ChartValue,
   compareLegend,
   seriesFigures,
   type ValueState,
 } from "./chart-model";
 import { EvalTitle } from "./EvalPanel";
-import { EvalTable } from "./EvalTable";
+import { EvalTable, TableValue } from "./EvalTable";
 import { useChartsDrawn } from "./sectionDraw";
 
 /** A drawn value's colour by its state: its own verdict, or muted where there is nothing to
@@ -157,32 +156,6 @@ interface TableRow {
 /** Which of a point's values a column holds: its own, the compare range's, or the change. */
 type Part = "values" | "compare" | "change";
 
-/** One value of the table, named in the DOM as the graph names the value it draws. */
-function TableValue(props: {
-  chart: string;
-  series: string;
-  statistic: string;
-  x: string;
-  part: Part;
-  value: ChartValue | undefined;
-}): ReactNode {
-  const { value } = props;
-  if (value === undefined) return null;
-  return (
-    <span
-      className={TONE[value.state]}
-      data-chart={props.chart}
-      data-range={props.part === "values" ? "window" : props.part}
-      data-series={props.series}
-      data-statistic={props.statistic}
-      data-value={value.value === null ? undefined : String(value.value)}
-      data-x={props.x}
-    >
-      {value.label}
-    </span>
-  );
-}
-
 /** What each row of a chart's table holds after its values, in a column of its own: a Legion
  *  day's or role's link to the issues it counts. */
 export interface RowLink {
@@ -217,9 +190,10 @@ function tableColumns(
         cell: ({ row }) => (
           <TableValue
             chart={model.name}
-            part={part}
+            range={part === "values" ? "window" : part}
             series={series.name}
             statistic={statistic.id}
+            toneOf={(state) => TONE[state]}
             value={row.original.points[index]?.[part]?.[statistic.id]}
             x={row.original.id}
           />

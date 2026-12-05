@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
-import { chartPlot } from "../../../theme/classes";
+import { chartLine, chartPlot, chartState } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/bar-readings.json";
@@ -378,7 +378,7 @@ test("a facet table: a row per row and a column per col, each cell's bar the sum
   expect(table?.textContent).toContain("to the proofs repository");
   // The bug part takes its state's colour.
   const bug = table?.querySelector('rect[data-statistic="part:bug"]');
-  expect(bug?.getAttribute("class")).toContain("fill-orange-700");
+  expect(bug?.getAttribute("class")).toContain(chartState.attention.fill);
 });
 
 test("a mock-up draws its points as the chart's categories where nothing is measured", () => {
@@ -475,7 +475,7 @@ test("the compare range draws each category's newest value as a tick across its 
   render(createElement(EvalChart, { model: model(BY_ROW), renderer: barKind.renderer }));
   const figure = screen.getByRole("figure", { name: "Tasks done" });
   const tick = figure.querySelector('line[data-x="beta"][data-range="compare"]');
-  expect(tick?.getAttribute("class")).toContain("stroke-slate-300");
+  expect(tick?.getAttribute("class")).toContain(chartLine.compareStroke);
   expect(tick?.getAttribute("data-value")).toBe("22");
   expect(figure.querySelector('[data-change-label="beta"]')?.textContent).toBe("\u22122");
   expect(figure.querySelector('[data-change-label="alpha"]')?.textContent).toBe("+4");

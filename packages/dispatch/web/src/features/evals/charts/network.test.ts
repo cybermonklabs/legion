@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
+import { chartGroup } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import architectureFixture from "./__fixtures__/architecture-readings.json";
@@ -306,7 +307,7 @@ test("the compare range draws a dashed ring of each node's size and colour there
     ["openssl", "20"],
   ]);
   // curl was partial in the compare range: its ring takes partial's colour, the palette's first.
-  expect(rings[0]?.getAttribute("class")).toContain("stroke-sky-700");
+  expect(rings[0]?.getAttribute("class")?.split(" ")).toContain(chartGroup[0].stroke);
   expect(rings[0]?.getAttribute("stroke-dasharray")).toBe("4 3");
   expect(within(figure).getByText("In the compare range only: brotli.")).toBeTruthy();
 
@@ -321,14 +322,14 @@ test("a reader colours the nodes by another attribute the selector names", async
   render(createElement(EvalChart, { model: model(null), renderer: networkKind.renderer }));
   const figure = screen.getByRole("figure", { name: "Dependencies" });
   const circle = (id: string) =>
-    figure.querySelector(`[data-network-node="${id}"] circle`)?.getAttribute("class");
+    figure.querySelector(`[data-network-node="${id}"] circle`)?.getAttribute("class")?.split(" ");
   // openssl is proved, the second value of the status: the palette's second colour.
-  expect(circle("openssl")).toContain("fill-amber-700");
+  expect(circle("openssl")).toContain(chartGroup[1].fill);
   expect(figure.querySelectorAll('[data-statistic="status"][data-range="window"]')).toHaveLength(5);
 
   await user.click(within(figure).getByRole("button", { name: "Team" }));
   // crypto, the first team.
-  expect(circle("openssl")).toContain("fill-sky-700");
+  expect(circle("openssl")).toContain(chartGroup[0].fill);
   expect(figure.querySelector('[data-statistic="status"]')).toBeNull();
   expect(figure.querySelectorAll('[data-statistic="team"][data-range="window"]')).toHaveLength(5);
   const key = within(figure).getByRole("list", { name: "Key" });
@@ -337,7 +338,7 @@ test("a reader colours the nodes by another attribute the selector names", async
   await user.click(within(figure).getByRole("button", { name: "Reviewed" }));
   // With no compare range, no node was "not reviewed": zlib's "true" is the third value of
   // reviewed, the palette's third colour.
-  expect(circle("zlib")).toContain("fill-green-700");
+  expect(circle("zlib")).toContain(chartGroup[2].fill);
 });
 
 test("a network with no node reading in the window says so, and its table holds no row", async () => {

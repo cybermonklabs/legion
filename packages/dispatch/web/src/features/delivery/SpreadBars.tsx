@@ -25,13 +25,7 @@ import {
   toneOf,
   type WriteFigure,
 } from "./lib/target";
-import {
-  compareBarsPath,
-  dayBarPath,
-  usePlaceUnderPointer,
-  type ValueMarks,
-  valueList,
-} from "./Sparkbars";
+import { compareBarsPath, DayBarsChart, dayBarPath, type ValueMarks, valueList } from "./Sparkbars";
 
 export interface SpreadBarDay {
   day: string; // YYYY-MM-DD, the tooltip's prefix
@@ -107,7 +101,6 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
     [...days.map((d) => d.p90_minutes), ...(compare ?? []).map((c) => c.p90 ?? c.median)],
     HEIGHT
   );
-  const hover = usePlaceUnderPointer(days.length);
   // Narrowed in front of the compare range's bars, so the muted bars behind show on both sides.
   const inset = compare === undefined ? 1 : 3;
   // A day's value of statistic as its title writes it, null where it has none: judgeFigure writes
@@ -220,50 +213,35 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
     </g>
   );
   return (
-    <svg
-      viewBox={`0 0 ${days.length * BAR} ${HEIGHT}`}
-      preserveAspectRatio="none"
+    <DayBarsChart
+      bar={BAR}
       className="block h-9 w-full"
-      role="img"
-      aria-label="per-day median and p90"
-      onPointerLeave={hover.onPointerLeave}
-      onPointerMove={hover.onPointerMove}
+      count={days.length}
+      drawn={drawn}
+      height={HEIGHT}
+      label="per-day median and p90"
+      target={line === undefined ? undefined : y(line)}
+      title={titleOf}
     >
-      {!drawn ? null : (
+      {compare === undefined ? null : (
         <>
-          {hover.place === null ? null : <title>{titleOf(hover.place)}</title>}
-          {compare === undefined ? null : (
-            <>
-              {compareGroup("p90", 0.6)}
-              {compareGroup("median")}
-            </>
-          )}
-          {windowGroup("p90")}
-          {windowGroup("median")}
-          {(["false", "true"] as const).map((partial) =>
-            empty[partial] === "" ? null : (
-              <path
-                className={chartBar.empty}
-                d={empty[partial]}
-                data-tone="empty"
-                key={partial}
-                opacity={partial === "true" ? 0.55 : undefined}
-              />
-            )
-          )}
-          {line !== undefined && (
-            <line
-              x1={0}
-              x2={days.length * BAR}
-              y1={y(line)}
-              y2={y(line)}
-              className={chartBar.targetLine}
-              strokeDasharray="3 2"
-              vectorEffect="non-scaling-stroke"
-            />
-          )}
+          {compareGroup("p90", 0.6)}
+          {compareGroup("median")}
         </>
       )}
-    </svg>
+      {windowGroup("p90")}
+      {windowGroup("median")}
+      {(["false", "true"] as const).map((partial) =>
+        empty[partial] === "" ? null : (
+          <path
+            className={chartBar.empty}
+            d={empty[partial]}
+            data-tone="empty"
+            key={partial}
+            opacity={partial === "true" ? 0.55 : undefined}
+          />
+        )
+      )}
+    </DayBarsChart>
   );
 }

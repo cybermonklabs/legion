@@ -1,4 +1,5 @@
-/** The Evals tab's declared charts, check row k21 (dispatch://INFRA-2918/artifact/plan-md, D10,
+/** @stack real
+ *  The Evals tab's declared charts, check row k21 (dispatch://INFRA-2918/artifact/plan-md, D10,
  *  D21), on readings of this file's own: what the eval register stores of each eval's declared
  *  charts and answer, version by version, and refuses of a spec the eval platform's rules refuse
  *  or of a credential of another project; and a declared chart of every kind the tab draws from

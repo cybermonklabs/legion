@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
+import { chartPlot } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/architecture-readings.json";
@@ -339,7 +340,7 @@ test("the diagram: shaded boxes, badges, the fault mark, places, bands and edges
   expect(box("parser")?.getAttribute("fill-opacity")).toBe("0.1");
   // A part of no value: a dashed white box with no number.
   expect(box("store")?.getAttribute("stroke-dasharray")).toBe("4 3");
-  expect(box("store")?.getAttribute("class")).toContain("fill-white");
+  expect(box("store")?.getAttribute("class")?.split(" ")).toContain(chartPlot.hollow);
   expect(figure.querySelector('[data-architecture-part="store"] [data-range="window"]')).toBeNull();
   expect(
     [...figure.querySelectorAll("[data-badge]")].map((badge) => [

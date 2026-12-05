@@ -44,8 +44,14 @@ import {
   specText,
   type ValueStateEntry,
 } from "./kind";
-import { mockupLine, notMeasuredValue, rangesLine, writeNumber } from "./plot";
-import { type Bound, type DeclaredReading, newestByCell } from "./readings";
+import { changesBy, mockupLine, notMeasuredValue, rangesLine, writeNumber } from "./plot";
+import {
+  type Bound,
+  type DeclaredReading,
+  mockupReading,
+  newestByCell,
+  yReadingsOf,
+} from "./readings";
 
 /** A chart's `value_states`: each entry that names a state and a label. */
 export function valueStatesOf(spec: DeclaredSpec): ValueStateEntry[] {
@@ -81,18 +87,7 @@ export function changeOf(
   compare: Readonly<Record<string, ChartValue>>,
   units: Readonly<Record<string, string>>
 ): Record<string, ChartValue> {
-  return Object.fromEntries(
-    Object.keys(values).map((id) => {
-      const now = values[id]?.value ?? null;
-      const then = compare[id]?.value ?? null;
-      if (now === null || then === null) return [id, ABSENT];
-      const change = now - then;
-      return [
-        id,
-        { label: changeText(change, units[id] ?? ""), note: null, state: "plain", value: change },
-      ];
-    })
-  );
+  return changesBy(values, compare, (id, change) => changeText(change, units[id] ?? ""));
 }
 
 /** More cells than this draw as squares with no text. */
@@ -193,33 +188,16 @@ function mockReadings(mockup: DeclaredSpec, series: string): DeclaredReading[] {
   const ciLevel = specNumber(mockup.ci_level);
   return specList(mockup.points).map((item, index) => {
     const point = specObject(item);
-    const ciHigh = specNumber(point.ci_high);
-    return {
-      absentReason: "",
-      attributes: {},
-      bound: null,
-      ciHigh,
-      ciLevel: ciHigh === null ? null : ciLevel,
-      ciLow: specNumber(point.ci_low),
+    return mockupReading(point, ciLevel, {
       col: specText(point.col) ?? "",
       id: `mockup-${String(index).padStart(3, "0")}`,
-      links: [],
-      measuredAt: new Date(measuredMs).toISOString(),
       measuredMs,
-      n: specNumber(point.n),
-      nUnit: "",
       note: "mock-up",
-      range: "window",
-      recordedAt: "",
-      replaces: "",
       row: specText(point.row) ?? "",
       rowGroup: "",
-      rowKind: "mockup",
       series,
-      source: "",
-      unit: "",
       value: specNumber(point.y),
-    };
+    });
   });
 }
 
@@ -380,13 +358,12 @@ export function gridModel(spec: DeclaredSpec, input: DeclaredInput): GridModel {
   const ySeries = specText(y.series) ?? "";
   const of = specText(spec.of);
   const entries = valueStatesOf(spec);
-  const comparing = input.compare !== null;
-  // With no compare range the chart draws no compare reading, whatever the views still hold.
-  const drawable = input.readings.filter((reading) => comparing || reading.range === "window");
-  const measured = drawable.filter((reading) => reading.series === ySeries);
-  const mockup = spec.mockup === undefined ? null : specObject(spec.mockup);
-  const mocked = mockup !== null && !measured.some((reading) => reading.value !== null);
-  const readings = mocked ? mockReadings(mockup, ySeries) : measured;
+  const { comparing, drawable, mocked, mockup, readings } = yReadingsOf(
+    spec,
+    input,
+    ySeries,
+    mockReadings
+  );
   const totals =
     of === null || of === "n" || mocked ? [] : drawable.filter((reading) => reading.series === of);
   const [window, compare] = (["window", "compare"] as const).map((range) =>

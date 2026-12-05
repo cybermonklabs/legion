@@ -34,16 +34,17 @@ import {
   isBarsModel,
 } from "./bars";
 import {
+  drawnValueNames,
   Hatch,
   KeyDot,
   KeyList,
+  linearScale,
   logScale,
   MockupCover,
   MockupLine,
-  niceStep,
   PlotEmpty,
   PlotNotes,
-  stepTicks,
+  ReferenceMark,
 } from "./chart-parts";
 import { type FigureRange, figureOf } from "./FigureText";
 import { type Tone, toneClasses } from "./kind";
@@ -54,36 +55,6 @@ const MARGIN = { bottom: 40, left: 60, right: 16, top: 14 };
 const DIRECT_LABELS = 112;
 const NOTE_TIER = 14;
 const POINT = 3.5;
-
-/** A scale from values to pixels, with its ticks. */
-interface Scale {
-  readonly at: (value: number) => number;
-  readonly ticks: readonly number[];
-}
-
-/** A linear scale over `values` onto [from, to]: an end the spec declares is the axis's end, and
- *  an end it does not reaches half a tick past the outermost value. */
-function linearScale(
-  values: readonly number[],
-  ends: { readonly min: number | null; readonly max: number | null },
-  range: readonly [number, number],
-  whole: boolean
-): Scale {
-  let low = Math.min(lowestOf(values), ends.min ?? Number.POSITIVE_INFINITY);
-  let high = Math.max(highestOf(values), ends.max ?? Number.NEGATIVE_INFINITY);
-  if (!Number.isFinite(low) || !Number.isFinite(high)) [low, high] = [0, 1];
-  if (low === high)
-    [low, high] = low === 0 ? [0, 1] : [low - Math.abs(low) / 2, high + Math.abs(high) / 2];
-  const step = niceStep(high - low, 5, whole);
-  // A bar's baseline at 0 is an end of the axis, not half a tick inside it.
-  const from = ends.min ?? (low === 0 ? 0 : low - step / 2);
-  const to = ends.max ?? (high === 0 ? 0 : high + step / 2);
-  const ticks = stepTicks(from, to, step);
-  return {
-    at: (value) => range[0] + ((value - from) / (to - from || 1)) * (range[1] - range[0]),
-    ticks,
-  };
-}
 
 function tickLabel(value: number, share: boolean): string {
   if (share) return `${Math.round(value * 100)}%`;
@@ -115,15 +86,7 @@ function valueNames(
   range: FigureRange
 ): Record<string, string> {
   const value = valueAt(point, statistic, range);
-  if (value === null) return {};
-  return {
-    "data-chart": model.name,
-    "data-range": range,
-    "data-series": series.name,
-    "data-statistic": statistic,
-    "data-value": String(value),
-    "data-x": point.x,
-  };
+  return value === null ? {} : drawnValueNames(model, series, point, statistic, range, value);
 }
 
 /** What a mark's tip says: its series, its place and its value, with its interval and its note. */
@@ -283,7 +246,7 @@ function ColumnsPlot(props: {
   const axis = bars.valueAxis;
   const yScale = axis.log
     ? logScale(values, axis, [bottom, top])
-    : linearScale(values, axis, [bottom, top], axis.whole);
+    : linearScale(values, axis, [bottom, top], axis.whole, true);
   const clampY = (value: number) => Math.min(bottom, Math.max(top, yScale.at(value)));
   const base = axis.log ? bottom : clampY(0);
   const drawable = (value: number | null): value is number =>
@@ -684,43 +647,16 @@ function ColumnsPlot(props: {
     );
   };
 
-  const referenceMark = (): ReactNode => {
-    if (reference === null) return null;
-    if (reference.type === "rule") {
-      const y = clampY(reference.y);
-      const classes = reference.state === null ? null : tones(reference.state);
-      return (
-        <g data-reference="rule">
-          <line
-            className={classes?.stroke ?? chartPlot.rule}
-            strokeDasharray={reference.state === null ? "4 3" : undefined}
-            x1={left}
-            x2={plotRight}
-            y1={y}
-            y2={y}
-          />
-          <text className={chartPlot.text} fontSize={10} textAnchor="end" x={plotRight} y={y - 3}>
-            {reference.label}
-          </text>
-        </g>
-      );
-    }
-    const high = clampY(reference.yEnd);
-    return (
-      <g data-reference="band">
-        <rect
-          className={chartPlot.band}
-          height={Math.max(1, clampY(reference.y) - high)}
-          width={plotRight - left}
-          x={left}
-          y={high}
-        />
-        <text className={chartPlot.text} fontSize={10} x={left + 3} y={high + 11}>
-          {reference.label}
-        </text>
-      </g>
+  const referenceMark = (): ReactNode =>
+    reference === null ? null : (
+      <ReferenceMark
+        classesOf={tones}
+        left={left}
+        reference={reference}
+        right={plotRight}
+        yOf={clampY}
+      />
     );
-  };
 
   // Each group named beside its newest segment, right of the last stack, with its newest value
   // over time; by row its name alone.
@@ -1003,10 +939,10 @@ function RowsPlot(props: {
     }
   }
   const scale = axis.share
-    ? linearScale(values, { max: 1, min: 0 }, [left, right], false)
+    ? linearScale(values, { max: 1, min: 0 }, [left, right], false, true)
     : axis.log
       ? logScale(values, axis, [left, right])
-      : linearScale(values, axis, [left, right], axis.whole);
+      : linearScale(values, axis, [left, right], axis.whole, true);
   const clampX = (value: number) => Math.min(right, Math.max(left, scale.at(value)));
   const base = axis.log || axis.share ? left : clampX(0);
   const drawable = (value: number | null): value is number =>

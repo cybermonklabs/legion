@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
+import { chartState } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/text-readings.json";
@@ -308,7 +309,7 @@ test("the drawing: widths, subtitles, states, a lead note, bars, dots, a spark a
   expect(days?.getAttribute("data-state")).toBe("attention");
   expect(days?.getAttribute("title")).toBe("stalled");
   expect(days?.querySelector('[aria-hidden="true"]')?.getAttribute("class")).toContain(
-    "bg-orange-700"
+    chartState.attention.swatch
   );
   expect(days?.textContent).toContain("Stalled: no proof in the last 7 days.");
   expect(days?.querySelector("[data-compared]")?.textContent).toBe("vs 8 (+7 days with no proof)");

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { drawnValueStrings as drawnValues } from "../../../__tests__/evals-fixture";
 import type { EvalItemRow } from "../../../api/types";
-import { chartStateAttentionText } from "../../../theme/classes";
+import { chartGroup, chartState, chartStateAttentionText } from "../../../theme/classes";
 import type { EvalRange } from "../chart-model";
 import { EvalChart } from "../EvalChart";
 import fixture from "./__fixtures__/number-readings.json";
@@ -461,12 +461,12 @@ test("the drawing: a tile's value in its state's colour, a count's dot in its ro
   expect(
     wait?.querySelector('[data-statistic="value"][data-range="window"]')?.getAttribute("class")
   ).toContain(chartStateAttentionText);
-  expect(wait?.querySelector('[class*="bg-orange"]')).toBeNull();
+  expect(wait?.querySelector(`[class*="${chartState.attention.swatch}"]`)).toBeNull();
   expect(
     figure
       .querySelector('[data-number-place="proved"] [data-statistic="value"][data-range="window"]')
       ?.getAttribute("class")
-  ).not.toContain("text-orange");
+  ).not.toContain(chartStateAttentionText);
   expect(wait?.textContent).toContain("from 90 tasks");
   expect(wait?.textContent).toContain("[30.0 h, 52.0 h] (lowest to highest task)");
   expect(figure.querySelector('[data-number-place="proved"]')?.textContent).toContain(
@@ -475,7 +475,7 @@ test("the drawing: a tile's value in its state's colour, a count's dot in its ro
   const sandbox = figure.querySelector(
     '[data-number-place="incidents-by-kind \u00b7 Sandbox failures"] [aria-hidden="true"]'
   );
-  expect(sandbox?.getAttribute("class")).toContain("bg-sky-700");
+  expect(sandbox?.getAttribute("class")?.split(" ")).toContain(chartGroup[0].swatch);
   const section = within(figure).getByRole("region", { name: "Grader incidents" });
   expect(section.getAttribute("data-after")).toBe("risk-diagram");
   expect(section.textContent).toContain("Each fault found in a grader, counted once.");

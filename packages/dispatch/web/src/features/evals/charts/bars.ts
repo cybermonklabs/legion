@@ -49,7 +49,13 @@ import {
   rangesLine,
   writeNumber,
 } from "./plot";
-import { type Bound, type DeclaredReading, newestByCell } from "./readings";
+import {
+  type Bound,
+  type DeclaredReading,
+  mockupOf,
+  mockupReading,
+  newestByCell,
+} from "./readings";
 
 export type BarsKind = "bar" | "interval" | "stacked-bar";
 
@@ -378,33 +384,16 @@ function mockReading(
   const at = form.overTime ? timeOf(x) : 0;
   if (at === null) return null;
   const category = typeof x === "number" ? String(x) : (specText(x) ?? "");
-  const ciHigh = specNumber(point.ci_high);
-  return {
-    absentReason: "",
-    attributes: {},
-    bound: null,
-    ciHigh,
-    ciLevel: ciHigh === null ? null : ciLevel,
-    ciLow: specNumber(point.ci_low),
+  return mockupReading(point, ciLevel, {
     col: form.byCol ? category : group,
     id: `mockup-${index}`,
-    links: [],
-    measuredAt: new Date(at).toISOString(),
     measuredMs: at,
-    n: specNumber(point.n),
-    nUnit: "",
     note: "mock-up",
-    range: "window",
-    recordedAt: "",
-    replaces: "",
     row: form.overTime ? "" : category,
     rowGroup: group,
-    rowKind: "mockup",
     series: ySeries,
-    source: "",
-    unit: "",
     value: specNumber(point.y),
-  };
+  });
 }
 
 function referenceOf(value: unknown): BarsReference | null {
@@ -677,8 +666,7 @@ export function barsModel(kind: BarsKind, spec: DeclaredSpec, input: DeclaredInp
   const measured = input.readings.filter((reading) => reading.series === ySeries);
 
   // A mock-up draws where the chart's y series holds no reading with a value.
-  const mockup = spec.mockup === undefined ? null : specObject(spec.mockup);
-  const mocked = mockup !== null && !measured.some((reading) => reading.value !== null);
+  const { mockup, mocked } = mockupOf(spec, measured);
   const shaped = mocked && mockup.shape !== undefined;
   const form = formOf(kind, spec, mocked, shaped);
   const parts = form.facet
