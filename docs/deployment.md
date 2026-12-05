@@ -332,13 +332,18 @@ A complete cached answer is at most 8 MiB, including its body, serialized header
 The body stays compressed where GitHub sends compressed bytes, and metadata has a separate 1 MiB limit within the answer bound.
 Stored entries together are limited to 256 MiB, with least-recently-used entries removed first when a store exceeds that limit.
 A larger answer still streams to gh in full and is not stored.
+A marker records that a cache write is in progress.
+After an interrupted write, the next store sees the marker, removes abandoned temporary files and recounts stored bytes under the cache lock.
 Cache read or write errors do not fail the GitHub call.
 
 `github_session_rest_budget` sets each session's positive hourly REST allowance, default 1,500 (see the setting below).
 Before a counted REST request, the process reserves one call under a directory-wide file lock.
 It keeps each session's hour and count in `$XDG_STATE_HOME/legion-gh/budget/<session>.json`, or under `$HOME/.local/state` when XDG_STATE_HOME is unset.
 Unreadable or unwritable budget state refuses the request rather than assuming free allowance.
-A 304 or a request with no answer returns that reservation; GET /rate_limit, GraphQL and other hosts do not reserve one.
+On a known 304 or no answer, the process refunds the reservation, even after cancellation if the lock is free.
+Lock waits end with the request's context.
+If a refund cannot take a contended lock before cancellation or the request's deadline, the process conservatively keeps the reservation and writes a diagnostic.
+GET /rate_limit, GraphQL and other hosts do not reserve one.
 Reservations and refunds use the UTC clock hour, and a late refund does not change the new hour's count.
 At the budget, no further REST request is sent, including a conditional read or a write.
 The refusal names the budget, count and renewal time on standard error and returns HTTP 429 with resource `legion-session` and no Retry-After.
@@ -346,8 +351,10 @@ The guard can still read visibility over GraphQL, and bundle-authenticated curl 
 A call with no agent session is not budgeted.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
-Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `role`, `issue`, optional `session`, `app_slug`, `owner`, `repository`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors`, `rest_paths`, `guard`, `guard_source`, `guard_rest`, `guard_graphql`, `seconds` and `unwritten`.
-Optional identity and guard fields are omitted when empty; `rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
+Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
+`session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.
+`guard_rest`, `guard_graphql` and `unwritten` are omitted when zero; `visibility_read` appears only when true, for a guard visibility-read call.
+`rest_paths` is omitted when no route has an outcome, and `status` appears only on the final line.
 `rest` counts gh's upstream REST attempts; `guard_rest` and `guard_graphql` count the guard's own visibility attempts.
 `charged` counts answered non-304 REST requests except GET /rate_limit; `revalidated` counts 304 answers; `refused` counts local budget refusals; `cache_errors` counts cache failures.
 These outcome totals and the routes include both caller and guard requests.

@@ -326,8 +326,7 @@ func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (
 // refuse counts a REST request that the local budget did not send upstream. In particular,
 // do not also observe the synthetic 429 as a GitHub answer.
 func (c *ghCallRecord) refuse(_ ghCallKind, request *http.Request) {
-	if !strings.EqualFold(request.URL.Hostname(), "api.github.com") || request.URL.Path == "/graphql" ||
-		(request.Method == http.MethodGet && request.URL.Path == "/rate_limit") {
+	if !ghBudgetCounts(request) {
 		return
 	}
 	c.mu.Lock()

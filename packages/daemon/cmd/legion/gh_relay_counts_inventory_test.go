@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,22 +176,7 @@ func TestAGuardCountsFileCarriesTheRelaysCountsAndReadsAnOlderOne(t *testing.T) 
 			if _, err := os.Stat(path); !os.IsNotExist(err) {
 				t.Errorf("reader did not remove the handed-over file: %v", err)
 			}
-			read, write, err := os.Pipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer read.Close()
-			record.sinkRead, record.sink = true, write
-			record.report(true, 0)
-			_ = write.Close()
-			data, err := io.ReadAll(read)
-			if err != nil {
-				t.Fatal(err)
-			}
-			lines := ghCallLines(t, string(data))
-			if len(lines) != 1 {
-				t.Fatalf("report wrote %q, want one line", data)
-			}
+			lines := []map[string]any{ghReportLine(t, record, true)}
 			ghRelayWantTotals(t, lines, row.charged, row.revalidated, row.refused)
 			if row.charged != 0 {
 				paths, _ := lines[0]["rest_paths"].(map[string]any)

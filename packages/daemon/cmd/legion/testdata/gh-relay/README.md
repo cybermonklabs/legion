@@ -50,7 +50,6 @@ The 304 deliberately changes its ETag and X-Fixture-Response header: callers mus
 `Close` closes the connection without an HTTP answer.
 `relayTake` returns methods, URIs and request headers without changing the older captureRequest contract.
 
-`state-boundaries.json` contains S1/S2 boundaries that need the cache's stored-time clock, a configurable total-size bound, or a budget clock.
-Those rows describe inputs and observable outcomes without choosing an unimplemented Go API or an on-disk encoding.
-The runnable tables cover rows expressible through today's command surface.
-The later cache/budget worker should feed these boundary rows to its injected clock and small-size fixture rather than sleeping or pinning a default.
+The runnable cache boundaries are in [gh_relay_cache_boundary_test.go](../../gh_relay_cache_boundary_test.go): expiry, authentication, storage failures, and complete-answer and total-size bounds.
+The budget boundaries are in [gh_budget_state_test.go](../../gh_budget_state_test.go), including UTC-hour rollover, late refunds, persisted-state failures and request exemptions.
+These tests use injected clocks and small configured bounds rather than waiting for expiry or pinning the default budget.

@@ -95,8 +95,6 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (
 			What: "the push", Why: "the gh relay's platform trust could not be set", Err: err,
 		})
 	}
-	ctx, stopHangup := hangupCancels(ctx)
-	defer stopHangup()
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
 	updates, err := leakguard.ParseUpdates(leakCheckStdin)

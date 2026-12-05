@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Linux's roots are loaded from explicit system paths, so no process setting needs changing.
@@ -22,9 +23,11 @@ var ghRelaySystemFilesLinux = []string{
 
 func ghRelaySystemRoots() (*x509.CertPool, error) {
 	roots := x509.NewCertPool()
+	var bundle string
 	for _, path := range ghRelaySystemFilesLinux {
 		if data, err := os.ReadFile(path); err == nil {
 			roots.AppendCertsFromPEM(data)
+			bundle = path
 			break
 		}
 	}
@@ -34,7 +37,17 @@ func ghRelaySystemRoots() (*x509.CertPool, error) {
 			continue
 		}
 		for _, file := range files {
-			if data, err := os.ReadFile(filepath.Join(dir, file.Name())); err == nil {
+			path := filepath.Join(dir, file.Name())
+			if path == bundle {
+				continue
+			}
+			// Like crypto/x509, skip aliases whose targets this directory also lists.
+			if file.Type()&os.ModeSymlink != 0 {
+				if target, err := os.Readlink(path); err == nil && !strings.ContainsRune(target, filepath.Separator) {
+					continue
+				}
+			}
+			if data, err := os.ReadFile(path); err == nil {
 				roots.AppendCertsFromPEM(data)
 			}
 		}
