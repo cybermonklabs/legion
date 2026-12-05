@@ -825,6 +825,12 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(err)
 	}
 	versioning := contentChanged && !st.latest.holds(markdown)
+	// PLANTED FAULT FE: undo a route edit by writing one more version with the pre-edit text in the settlement transaction before doc_settlements_pending is cleared
+	if raw, ok := s.plantedUndo.LoadAndDelete(room); ok {
+		undone := raw.(renderedTree)
+		st.versioned, markdown, offsets = undone.tree, undone.markdown, undone.offsets
+		versioning = true
+	}
 	settledVersion := st.latest.Number
 	if versioning {
 		settledVersion++
