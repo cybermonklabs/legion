@@ -103,6 +103,72 @@ func TestTheConnectionBudgetRendersBothSettingsCountingTerminatingPods(t *testin
 	}
 }
 
+func TestDispatchPreviewsEachRoleEntrysConnectionBudget(t *testing.T) {
+	for _, scenario := range []string{"fits exactly", "worker one short", "missing worker", "missing api", "worker named server"} {
+		t.Run(scenario, func(t *testing.T) {
+			args := dispatchRoleArgs()
+			args.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}
+			terms, total, err := gcp.DispatchRoleConnections(args)
+			require.NoError(t, err)
+			require.Len(t, terms, 2)
+			require.Equal(t, roleDispatchName, terms[0].Name)
+			require.Equal(t, roleDispatchWorker, terms[1].Name)
+			api, worker := terms[0], terms[1]
+			apiBudget := int(api.PodsAtOneTime) * api.ConnectionsPerPod
+			workerBudget := int(worker.PodsAtOneTime) * worker.ConnectionsPerPod
+			budget := &gcp.DispatchConnectionBudgetArgs{
+				MaxConnections: total + 3, // PostgreSQL reserves 3.
+				Roles:          map[string]int{"server": apiBudget, roleDispatchWorker: workerBudget},
+			}
+			args.ConnectionBudget = budget
+
+			var refusal []string
+			switch scenario {
+			case "worker one short":
+				budget.Roles[roleDispatchWorker]--
+				refusal = []string{
+					fmt.Sprintf("connectionBudget.roles.%s %d is under the %d connections role entry %q can hold with %d pods at one time",
+						worker.Name, workerBudget-1, workerBudget, worker.Name, worker.PodsAtOneTime),
+					fmt.Sprintf("%d pods × %d connections = %d against roles.%s %d",
+						worker.PodsAtOneTime, worker.ConnectionsPerPod, workerBudget, worker.Name, workerBudget-1),
+					fmt.Sprintf("on the instance, roles.server %d + roles.%s %d = %d", apiBudget, worker.Name, workerBudget-1, total-1),
+				}
+			case "missing worker":
+				delete(budget.Roles, roleDispatchWorker)
+				refusal = []string{fmt.Sprintf("connectionBudget.roles.%s is required for role entry %q", worker.Name, worker.Name)}
+			case "missing api":
+				delete(budget.Roles, "server")
+				refusal = []string{fmt.Sprintf("connectionBudget.roles.server is required for role entry %q", api.Name)}
+			case "worker named server":
+				args.Roles[1].Name = "server"
+				refusal = []string{`role entry "server" cannot use connectionBudget.roles.server: that key is reserved for the api entry "dispatch"`}
+			}
+
+			m := newMocks()
+			m.Preview = true
+			err = runDispatchOnMocks(t, m, args.Hostname, args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+			if len(refusal) > 0 {
+				for _, part := range refusal {
+					require.ErrorContains(t, err, part)
+				}
+				_, inputErr := gcp.ResolveDispatch(args)
+				requireInputError(t, inputErr, "connectionBudget.roles")
+				require.ElementsMatch(t, dispatchProvidersOnly, m.Types(), "nothing registered beyond the test's providers")
+				return
+			}
+			require.NoError(t, err)
+			for _, row := range []struct {
+				term   gcp.DispatchRoleConnectionTerm
+				budget int
+			}{{api, apiBudget}, {worker, workerBudget}} {
+				env := dispatchRoleEnv(t, m, row.term.Name)
+				require.Equal(t, strconv.Itoa(row.budget), env["DISPATCH_CONNECTION_BUDGET"], row.term.Name)
+				require.Equal(t, strconv.FormatUint(row.term.PodsAtOneTime, 10), env["DISPATCH_CONNECTION_PROCESSES"], row.term.Name)
+			}
+		})
+	}
+}
+
 // A roll whose pods pass roles.server only once the old pods in their grace period are counted is
 // refused at preview, and so is a block whose roles and other processes pass the instance's
 // budget. The first row is the control of the count: its roles.server holds the two new pods and

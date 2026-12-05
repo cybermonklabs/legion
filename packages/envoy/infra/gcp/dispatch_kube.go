@@ -308,10 +308,13 @@ func envVars(env []string) corev1.EnvVarArray {
 	return values
 }
 
-func dispatchRoleEnv(base corev1.EnvVarArray, entry dispatchRole) corev1.EnvVarArray {
+func dispatchRoleEnv(base corev1.EnvVarArray, entry dispatchRole, budget dispatchConnectionBudget) corev1.EnvVarArray {
 	capacity := len(base) + 1
 	if entry.poolSizes != nil {
 		capacity += len(dispatchPoolTable)
+	}
+	if budget.budget > 0 {
+		capacity += 2
 	}
 	env := make(corev1.EnvVarArray, len(base), capacity)
 	copy(env, base)
@@ -323,7 +326,16 @@ func dispatchRoleEnv(base corev1.EnvVarArray, entry dispatchRole) corev1.EnvVarA
 			}
 		}
 	}
-	return env
+	return budget.appendEnv(env)
+}
+
+// appendEnv adds the checked budget and peak pod count last, if a budget was given.
+func (b dispatchConnectionBudget) appendEnv(env corev1.EnvVarArray) corev1.EnvVarArray {
+	if b.budget == 0 {
+		return env
+	}
+	return append(env, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(b.budget)),
+		valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(b.processes)))
 }
 
 // The pod volumes of the two secrets the app's pod mounts through the CSI driver beside the NATS
@@ -1064,14 +1076,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// deployment that leaves it unset renders the pod it always had.
 		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
 	}
-	if s.connectionBudget.budget > 0 {
-		// The connection budget envoy-dispatch checks before it opens a pool: roles.server, and
-		// the most app pods that hold connections at one time (newDispatchConnectionBudget). It
-		// renders last, and only with connectionBudget, so a deployment that leaves the block
-		// unset renders the pod it always had.
-		appEnv = append(appEnv, valueEnv("DISPATCH_CONNECTION_BUDGET", strconv.Itoa(s.connectionBudget.budget)),
-			valueEnv("DISPATCH_CONNECTION_PROCESSES", strconv.Itoa(s.connectionBudget.processes)))
-	}
 	// cloud-sql-proxy serves its health endpoints on 9801 (--health-check): /startup once its
 	// listener is up, which gates envoy-dispatch's start, and /liveness while the process answers,
 	// so a hung proxy is restarted rather than leaving the pod unready for ever. The kubelet probes
@@ -1115,13 +1119,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
 	waitForAppGrants := pulumi.DependsOn(appGrants)
 	if len(s.roles) == 0 {
-		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, appEnv)
+		env := s.connectionBudgets[s.hostname].appendEnv(appEnv)
+		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, env)
 		if _, err := deployment(s.hostname, s.replicas, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 	}
 	for _, entry := range s.roles {
-		env := dispatchRoleEnv(appEnv, entry)
+		env := dispatchRoleEnv(appEnv, entry, s.connectionBudgets[entry.name])
 		workload, err := deployment(entry.name, entry.strategyReplicas, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, waitForAppGrants)
 		if err != nil {
 			return dispatchAccountUIDs{}, err

@@ -267,22 +267,40 @@ func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
 
 type dispatchRoleConnectionTerm struct {
 	Name              string
-	PodsAtOneTime     int
+	PodsAtOneTime     uint64
 	ConnectionsPerPod int
 }
 
-// dispatchRoleConnectionTerms counts new, surge and terminating pods during a roll. Recreate
-// (including under the writer hold) never overlaps old and new pods. An autoscaled Deployment
-// takes its strategy from its minimum and its connection budget from its maximum.
+// dispatchRolePods counts the replicas at their maximum and takes the update strategy from
+// their minimum. A rolling update can keep the terminating replicas and surge pods alive
+// beside the new replicas. Recreate (also under the writer hold) never overlaps old and new.
+func dispatchRolePods(minimum, maximum int, replaceUnderHold bool) dispatchPodCounts {
+	strategy := heldReplacementStrategy
+	if !replaceUnderHold {
+		strategy = dispatchStrategyFor(minimum)
+	}
+	return dispatchPodCounts{replicas: maximum, rolling: strategy.rollingUpdate}
+}
+
+type dispatchPodCounts struct {
+	replicas int
+	rolling  *dispatchRollingUpdate
+}
+
+func (p dispatchPodCounts) total() uint64 {
+	replicas := uint64(p.replicas)
+	if p.rolling == nil {
+		return replicas
+	}
+	// maxSurge is 1, so even twice the largest int plus the surge fits in uint64.
+	return 2*replicas + uint64(p.rolling.maxSurge)
+}
+
+// dispatchRoleConnectionTerms reports the peak pods and per-pod demand of each Deployment.
 func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnectionTerm] {
 	return func(yield func(dispatchRoleConnectionTerm) bool) {
-		peakPods := func(minimum, maximum int) int {
-			if !s.replaceUnderHold {
-				if rolling := dispatchStrategyFor(minimum).rollingUpdate; rolling != nil {
-					return 2*maximum + rolling.maxSurge
-				}
-			}
-			return maximum
+		peakPods := func(minimum, maximum int) uint64 {
+			return dispatchRolePods(minimum, maximum, s.replaceUnderHold).total()
 		}
 		if len(s.roles) == 0 {
 			yield(dispatchRoleConnectionTerm{s.hostname, peakPods(s.replicas, s.replicas), dispatchConnectionsPerPod})
@@ -298,12 +316,4 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 			}
 		}
 	}
-}
-
-func dispatchRoleConnections(s dispatchSettings) int {
-	var total int
-	for term := range dispatchRoleConnectionTerms(s) {
-		total += term.PodsAtOneTime * term.ConnectionsPerPod
-	}
-	return total
 }

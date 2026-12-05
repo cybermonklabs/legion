@@ -2043,13 +2043,13 @@ Two processes at their ceiling hold 250 when both run `all` at the default sizes
 Size the database's limit for every replica, including those that overlap during a rollout and whatever else uses that database.
 
 **The connection budget** (`DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES`, `cmd/dispatch/connection_budget.go`) is checked before the process opens any connection.
-`DISPATCH_CONNECTION_BUDGET` is the most connections every server process of the deployment may hold together, and `DISPATCH_CONNECTION_PROCESSES` the most of those processes that hold connections at one time: the new replicas, the surge pods and the old pods still in their grace period while a release rolls.
-The check multiplies the processes by `store.ConnectionsPerProcess`, the connection demand of `all` at the default pool sizes, not the demand of the selected roles or pool sizes.
+`DISPATCH_CONNECTION_BUDGET` is the most connections the processes of one role entry may hold together, and `DISPATCH_CONNECTION_PROCESSES` is the most of those processes that hold connections at one time: the new replicas, the surge pods and the old pods still in their grace period while a release rolls.
+The check multiplies that process count by `store.ConnectionsFor`, the connection demand of this process's roles at its configured pool sizes.
 It refuses to start when the product is above the budget, naming the budget, the processes, the connections per process and the product, and how to fix it.
 At or below the budget it starts and logs one INFO line, `msg="dispatch: connection budget"`, with `budget`, `processes`, `connections_per_process` and `connections`, the product.
 The two are set together: either alone, or a value that is not a positive integer, refuses startup, naming the setting.
 With neither set nothing is checked, and the server logs `msg="dispatch: no connection budget is set"` once.
-Under `envoy-infra`'s `gcp:Dispatch` the component's `connectionBudget` input sets both, counting the processes from the Deployment's update rule (`packages/envoy/infra/README.md`, "gcp:Dispatch").
+Under `envoy-infra`'s `gcp:Dispatch` the component's `connectionBudget` input sets both for each Deployment, using that Deployment's replica count and update rule (`packages/envoy/infra/README.md`, "gcp:Dispatch").
 The pools' use is on `/metrics` as the `dispatch_db_pool_*` series (Routes, below).
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):

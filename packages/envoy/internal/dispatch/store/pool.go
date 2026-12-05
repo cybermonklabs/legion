@@ -755,8 +755,8 @@ const ListenerConnections = int(poolKindCount - hubListener)
 
 // ConnectionsPerProcess is the connection budget for a process running all roles
 // at their default sizes. Use ConnectionsFor for other role sets or sizes.
-// The server's startup check multiplies this default by DISPATCH_CONNECTION_PROCESSES
-// and checks the product against DISPATCH_CONNECTION_BUDGET (resolveConnectionBudget).
+// The server's startup check uses ConnectionsFor with its resolved roles and sizes
+// to check DISPATCH_CONNECTION_PROCESSES against DISPATCH_CONNECTION_BUDGET.
 // The migration runner's lock watch (pgmigrate's Locking.watchExec) opens one connection
 // beside the migration's to read what the migration's backend waits for. The infra
 // component counts that connection separately, not as part of the server's budget.

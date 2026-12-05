@@ -143,9 +143,9 @@ type bootConfig struct {
 	Roles       dispatchroles.Set
 	PoolSizes   store.PoolSizes
 	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
-	// resolveConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
-	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
-	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	// resolveConnectionBudget read them: the budget holds the process count at this role set's
+	// pool sizes, or resolveBootConfig refuses before anything connects. The zero value is neither
+	// set: no budget. main logs it once (logConnectionBudget).
 	ConnectionBudget connectionBudget
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one.
@@ -459,9 +459,12 @@ func main() {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
-	if err := boot.PoolSizes.Check(boot.Roles); err != nil {
-		slog.Error("dispatch: check pool sizes", "error", err)
-		os.Exit(1)
+	if boot.ConnectionBudget.Budget == 0 {
+		// A configured connection budget already checked the sizes before using them.
+		if err := boot.PoolSizes.Check(boot.Roles); err != nil {
+			slog.Error("dispatch: check pool sizes", "error", err)
+			os.Exit(1)
+		}
 	}
 	runner := jobRunner{roles: boot.Roles}
 	leaseCallers := store.NewLeaseCallers(boot.Roles)
@@ -2146,7 +2149,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}
 	// Before anything connects: main opens no pool, listener or migration until this function has
 	// answered, so a budget the processes pass refuses the boot with no connection opened.
-	budget, err := resolveConnectionBudget(env)
+	budget, err := resolveConnectionBudget(env, boot.Roles, boot.PoolSizes)
 	if err != nil {
 		return bootConfig{}, err
 	}

@@ -216,6 +216,7 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		return DispatchSettings{}, err
 	}
 	strategy := dispatchStrategyFor(s.replicas)
+	budget := s.connectionBudgets[s.hostname]
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
 		DatabaseTier:           s.databaseTier,
@@ -237,8 +238,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
-		ConnectionBudget:       s.connectionBudget.budget,
-		ConnectionProcesses:    s.connectionBudget.processes,
+		ConnectionBudget:       budget.budget,
+		ConnectionProcesses:    budget.processes,
 	}
 	if rolling := strategy.rollingUpdate; rolling != nil {
 		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}
@@ -256,7 +257,12 @@ func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, 
 	if err != nil {
 		return nil, 0, err
 	}
-	return slices.Collect(dispatchRoleConnectionTerms(s)), dispatchRoleConnections(s), nil
+	terms := slices.Collect(dispatchRoleConnectionTerms(s))
+	var total int
+	for _, term := range terms {
+		total += int(term.PodsAtOneTime) * term.ConnectionsPerPod
+	}
+	return terms, total, nil
 }
 
 // DispatchPoolSetting exposes a configurable row to the pool rendering tests.
