@@ -92,7 +92,7 @@ type CIResults struct {
 	// control of the test that holds that rule sets it, and nothing else does.
 	ignoreCallerShape bool
 	// ignoreModelsJobs turns the rule for the report of a job whose checks are all models checks
-	// (aModelsJobsTest) off, so that every report holds the tests of its job's checks alone
+	// (modelsOfJob) off, so that every report holds the tests of its job's checks alone
 	// (aChecksTest): the negative control of the test that holds that rule sets it, and nothing
 	// else does.
 	ignoreModelsJobs bool
@@ -149,8 +149,8 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 //     (ARTIFACT_SHAPE_REFUSED); every test of the report is the test of a check of the files that
 //     names the job, or, where every check that names the job is a models check, a test of a model
 //     one of them names, whatever its property, or a test of a package of no model, which is the
-//     models command's copy of the go test of a model's Go comparison, as aModelsJobsTest reads
-//     them (CHECK_NOT_IN_FILES); and the workflow file the job ran, CIResultsPath at the commit of
+//     models command's copy of the go test of a model's Go comparison (modelsOfJob):
+//     CHECK_NOT_IN_FILES; and the workflow file the job ran, CIResultsPath at the commit of
 //     condition 3, shows the job's check run to be a run of the job each result's check names
 //     (specresults.Reads.JobOfCheckRun): CHECK_NOT_THIS_JOBS.
 //
@@ -571,17 +571,20 @@ func (r *judgedRun) readReport(ctx context.Context, id string, job FetchedJob) (
 		return nil, refusedAs(apicode.ArtifactShapeRefused, "%s of %s, the report of job %q, is no go test -json report: %v", specReportFile, what, job.Name, err), nil
 	}
 	planned := specreport.PlanReports(r.tree, id, ran)
+	models, modelsJob := modelsOfJob(r.tree, id)
+	modelsJob = modelsJob && !r.ci.ignoreModelsJobs
 	for _, outcome := range ran {
 		if aChecksTest(r.tree, id, outcome) {
 			continue
 		}
 		why := "whose test it is: a job's report holds the tests of the checks that the files at the run's commit hold"
-		if modelsJob, taken := aModelsJobsTest(r.tree, id, outcome); modelsJob && !r.ci.ignoreModelsJobs {
-			if taken {
+		if modelsJob {
+			modelID, ofAModel := strings.CutPrefix(outcome.Package, specgraph.ModelsPackagePrefix)
+			if !ofAModel || models[modelID] {
 				continue
 			}
 			why = fmt.Sprintf("of the model %q: the report of a job whose checks are all models checks holds the properties of the models they name and the go tests of those models' Go comparisons",
-				githubapp.ShownBody(strings.TrimPrefix(outcome.Package, modelsPackagePrefix)))
+				githubapp.ShownBody(modelID))
 		}
 		return nil, refusedAs(apicode.CheckNotInFiles,
 			"the report of job %q, %s, holds a run of the test %q of %q, and the spec files of %s at %s hold no check of job %q %s",
@@ -656,7 +659,7 @@ func (r *judgedRun) listedReport(ctx context.Context, id string, job FetchedJob)
 // check of tree that names the job: a go check whose selector picks it (specgraph.MatchTests).
 func aChecksTest(tree specgraph.Tree, id string, outcome specgraph.TestOutcome) bool {
 	return slices.ContainsFunc(tree.Checks, func(check specgraph.Check) bool {
-		if check.Procedure != specgraph.ProcedureProgram || check.Test == nil || check.Test.Job != id {
+		if !ofJob(check, id) {
 			return false
 		}
 		matched, err := specgraph.MatchTests(*check.Test, []specgraph.TestOutcome{outcome})
@@ -664,35 +667,41 @@ func aChecksTest(tree specgraph.Tree, id string, outcome specgraph.TestOutcome) 
 	})
 }
 
-// modelsPackagePrefix starts the package a models check's test is of in a job's report:
-// models:<model id>, as specgraph.MatchTests matches a models selector.
-const modelsPackagePrefix = "models:"
+// ofJob reports whether check is a program check whose test part names job id.
+func ofJob(check specgraph.Check, id string) bool {
+	return check.Procedure == specgraph.ProcedureProgram && check.Test != nil && check.Test.Job == id
+}
 
-// aModelsJobsTest reports whether job id is a models job, one whose every program check of tree
-// has the runner models, and whether the read takes outcome, one test of the job's report, as a
-// test of a models job. Such a job runs the models command (tools/models), whose report holds a
-// package models:<id> for each model it runs, with a test for each property of the model whether
-// or not a check names the property, and then the go test events of each model's Go comparison
-// under their own package and test names. So the read takes a test of a package models:<id> where
-// a check of the job names the model <id>, whatever its property, and a test of any other package
-// as the command's copy of a Go comparison, which no models check reads; neither gets a result
-// where no check's selector picks it (specreport.PlanReports). A test of a model that no check of
-// the job names is not taken: the job runs the models its checks name. A job with a check of
-// another runner, as go-checks with its go checks, is no models job: its report is go test's,
-// which holds the tests of its checks alone (aChecksTest).
-func aModelsJobsTest(tree specgraph.Tree, id string, outcome specgraph.TestOutcome) (modelsJob, taken bool) {
-	model, ofAModel := strings.CutPrefix(outcome.Package, modelsPackagePrefix)
+// modelsOfJob is the models that the program checks of tree naming job id name (a check whose
+// selector specgraph.ParseModelSelector refuses adds none), and whether job id is a models job,
+// one whose every program check has the runner models: nil and false at the first check of the
+// job with another runner, and false where no check names the job. A models job runs the models
+// command (tools/models), whose report holds a package models:<id> for each model it runs, with a
+// test for each property of the model whether or not a check names the property, and then the go
+// test events of each model's Go comparison under their own package and test names. So the read
+// takes a test of a package models:<id> where a check of the job names the model <id>, whatever
+// its property, and a test of any other package as the command's copy of a Go comparison, which
+// no models check reads; neither gets a result where no check's selector picks it
+// (specreport.PlanReports). A test of a model that no check of the job names is not taken: the
+// job runs the models its checks name. A job with a check of another runner, as go-checks with
+// its go checks, is no models job: its report is go test's, which holds the tests of its checks
+// alone (aChecksTest).
+func modelsOfJob(tree specgraph.Tree, id string) (models map[string]bool, modelsJob bool) {
 	for _, check := range tree.Checks {
-		if check.Procedure != specgraph.ProcedureProgram || check.Test == nil || check.Test.Job != id {
+		if !ofJob(check, id) {
 			continue
 		}
 		if check.Test.Runner != "models" {
-			return false, false
+			return nil, false
 		}
-		named, _, err := specgraph.ParseModelSelector(check.Test.Selector)
-		modelsJob, taken = true, taken || !ofAModel || (err == nil && named == model)
+		if !modelsJob {
+			models, modelsJob = map[string]bool{}, true
+		}
+		if modelID, _, err := specgraph.ParseModelSelector(check.Test.Selector); err == nil {
+			models[modelID] = true
+		}
 	}
-	return modelsJob, taken
+	return models, modelsJob
 }
 
 // valueOf is what s points at, and "" for nil: GitHub's event or branch, which a run read names as

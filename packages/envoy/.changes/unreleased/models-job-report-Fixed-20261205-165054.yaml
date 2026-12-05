@@ -7,8 +7,9 @@ body: |-
   events of each model's Go comparison under their own package and test names, so every run of
   the job `formal-models` was refused and no result of a model property was written. A
   `models:<id>` test of a model that a check of the job names, and a test of any other package,
-  now give no refusal and no result of their own; a `models:<id>` test of a model that no check
-  of the job names is still refused, and a job with a `go` check keeps the rule it had.
+  now give no refusal, and a result only where a check's selector picks them; a `models:<id>`
+  test of a model that no check of the job names is still refused, and a job with a check of any
+  runner other than `models` keeps the rule it had.
 time: 2026-12-05T16:50:54Z
 custom:
     Issue: models-job-report

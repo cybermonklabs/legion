@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -147,14 +148,7 @@ const ciResultsCall = `    permissions:
 func goTestReport(t *testing.T, tests ...[2]string) string {
 	t.Helper()
 	var report strings.Builder
-	line := func(event map[string]any) {
-		encoded, err := json.Marshal(event)
-		if err != nil {
-			t.Fatalf("encode a report event: %v", err)
-		}
-		report.Write(encoded)
-		report.WriteByte('\n')
-	}
+	line := func(event map[string]any) { report.WriteString(reportLines(t, event)) }
 	output := func(test, text string, frame bool) {
 		event := map[string]any{"Action": "output", "Package": ciResultsPackage, "Output": text}
 		if test != "" {
@@ -209,7 +203,7 @@ func reportLines(t *testing.T, events ...map[string]any) string {
 // package's line, which no frame marks where the model passes, and its end.
 func modelsPackage(t *testing.T, model string, properties ...[2]string) string {
 	t.Helper()
-	pkg := "models:" + model
+	pkg := specgraph.ModelsPackagePrefix + model
 	events := []map[string]any{{"Action": "start", "Package": pkg}}
 	for _, property := range properties {
 		name, verdict := property[0], property[1]
