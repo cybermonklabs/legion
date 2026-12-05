@@ -92,10 +92,7 @@ export interface WriterHost {
   readonly storeKeys: () => Promise<string[]>
 }
 
-/** One row this mod wrote into a turn, watched until a request reads it or the turn ends. */
 interface WatchedRow {
-  /** The turn the row was stored into, and undefined for a row stored while the prompt that
-   *  starts that turn was still in flight: the turn adopts it when it reports itself. */
   turnId?: string
   /** When the append answered, for the withdrawal note. */
   readonly at: number
@@ -129,8 +126,6 @@ function recordedWrite(value: unknown): RecordedWrite | undefined {
   return typeof uuid === "string" ? { uuid, as } : undefined
 }
 
-/** What the transport half gives the writer: the session, the event queue, the clock and the id
- *  the store's keys are scoped by. */
 export interface MessageWriterOptions {
   /**
    * The session now, or undefined before `session.start` and after the link gave up.
@@ -148,10 +143,7 @@ export interface MessageWriterOptions {
   readonly sessionId: () => string | undefined
 }
 
-/** The writes and the turn's own events, as the hooks drive them through the link. */
 export interface MessageWriter {
-  /** Write one message into the session as the session stands now: a row of the turn running,
-   *  or the prompt of a new turn. */
   readonly writeMessage: (
     engine: WriterHost,
     args: ModCallArguments["session.message"],
@@ -162,11 +154,7 @@ export interface MessageWriter {
     eventId: string,
     args: ModCallArguments["session.message"],
   ) => Promise<ModCallResults["session.message"]>
-  /** A turn started: it reads every row stored for it, including the ones stored while the
-   *  prompt that started it was still in flight. */
   readonly turnStarted: (turnId: string) => void
-  /** A turn ended: every row of this mod's that no request of it read is carried by one prompt
-   *  of its own (`unreadRowPrompt`). */
   readonly turnEnded: (
     turnId: string,
     reason: ModTurnReason,
@@ -175,8 +163,6 @@ export interface MessageWriter {
   /** A request of the turn is going out: a row stored before this moment is in this request,
    *  and one stored after it is in none. */
   readonly stepRequested: () => void
-  /** One row of the `prompt` door, claimed for the prompt of this mod's it is the row of, and
-   *  stamped with what that prompt wrote; undefined for a person's own prompt. */
   readonly claimRow: (content: readonly ModContentBlock[]) => "message" | "pointer" | undefined
   readonly turn: () => string | undefined
   readonly idle: () => boolean
@@ -207,7 +193,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   /** Bumped whenever a turn starts or this mod stops waiting for one, so the guard armed for
    *  one prompt never fires against a later one. */
   let promptEpoch = 0
-  /** Rows not yet read at the top of a model request, in their append order. */
   const watched = new Map<string, WatchedRow>()
   /** The prompts this mod submitted whose row has not arrived, oldest first. An entry leaves
    *  it when the row arrives, and `PROMPT_ROW_MS` after the engine took the prompt where no
@@ -316,7 +301,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (point) pointAtUnread((_, row) => row.turnId === undefined)
   }
 
-  /** Give the prompt the engine has just taken `TURN_START_MS` to start its turn. */
   const guardTurnStart = (): void => {
     const epoch = promptEpoch
     void (async () => {
@@ -402,8 +386,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     })
   }
 
-  /** Write one message into the session as the session stands now: a row of the turn running,
-   *  or the prompt of a new turn. */
   const writeMessage = async (
     engine: WriterHost,
     args: ModCallArguments["session.message"],
@@ -429,8 +411,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         args.message.kind === "person",
         "message",
       )
-      // A prompt the engine took is the write, with no row of its own; only one it dropped is
-      // a refusal (`./mod-protocol`, `ModCallResults["session.message"]`).
       if (sent.drop === undefined) return { as: "prompt" }
       // A card arriving while the host is stopped waits in the conversation instead of
       // starting a turn. Only a person's own Send may use terminal recovery.

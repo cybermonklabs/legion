@@ -2,6 +2,7 @@ package agentstream
 
 import (
 	"context"
+	"slices"
 	"sync"
 )
 
@@ -10,20 +11,24 @@ import (
 // instead. It is mounted only where Deps.TestHooksEnabled is set, and it holds a session's
 // frames no longer than the session's viewers are attached.
 type Memory struct {
-	mu        sync.Mutex
-	next      int
-	viewers   map[string]map[int]func(Frame)
-	replay    map[string]Frame
-	responder map[string]bool
-	watchSeen map[string]int
+	mu            sync.Mutex
+	next          int
+	viewers       map[string]map[int]func(Frame)
+	replay        map[string]Frame
+	responder     map[string]bool
+	watchSeen     map[string]int
+	interrupt     map[string]Frame
+	interruptSeen map[string][]string
 }
 
 func NewMemory() *Memory {
 	return &Memory{
-		replay:    make(map[string]Frame),
-		responder: make(map[string]bool),
-		viewers:   make(map[string]map[int]func(Frame)),
-		watchSeen: make(map[string]int),
+		replay:        make(map[string]Frame),
+		responder:     make(map[string]bool),
+		viewers:       make(map[string]map[int]func(Frame)),
+		watchSeen:     make(map[string]int),
+		interrupt:     make(map[string]Frame),
+		interruptSeen: make(map[string][]string),
 	}
 }
 
@@ -54,6 +59,34 @@ func (m *Memory) Replay(_ context.Context, sessionID string) (Frame, error) {
 		return nil, ErrNoResponder
 	}
 	return m.replay[sessionID], nil
+}
+
+func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (Frame, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
+	m.interruptSeen[sessionID] = append(m.interruptSeen[sessionID], turnID)
+	frame, ok := m.interrupt[sessionID]
+	if !ok {
+		return nil, ErrNoResponder
+	}
+	return frame, nil
+}
+
+// SetInterrupt supplies the next and subsequent interrupt answers for sessionID.
+func (m *Memory) SetInterrupt(sessionID string, frame Frame) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.interrupt[sessionID] = frame
+}
+
+// Interrupts reports which turn IDs were requested for sessionID, in order.
+func (m *Memory) Interrupts(sessionID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.interruptSeen[sessionID])
 }
 
 func (m *Memory) Watch(sessionID string) error {

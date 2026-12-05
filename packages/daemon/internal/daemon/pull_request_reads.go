@@ -89,14 +89,15 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 	return w.openRecord(ctx, pr)
 }
 
-// openRecord is pr's issue's pull request record as it stands now, which must still be pr's and
-// open. It is the row alone (record.Store.PullRequestRow): the per-issue read builds facts from it
-// and writes nothing of it.
+// openRecord is the record of pr's own row, the row of the branch it is on
+// (record.Store.PullRequestRowOnBranch), which is its task's (record.PullRequest.Task), as it
+// stands now, which must still be pr's and open. It is the row alone: the per-issue read builds
+// facts from it and writes nothing of it.
 func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest) (record.PullRequest, error) {
 	var current *record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		current, err = w.records.PullRequestRow(ctx, tx, pr.Issue)
+		current, err = w.records.PullRequestRowOnBranch(ctx, tx, pr.Issue, pr.Branch)
 		return err
 	}); err != nil {
 		return pr, fmt.Errorf("read the pull request record of %s: %w", pr.Issue, err)
@@ -117,8 +118,9 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // applies an intake.PullRequestMergeability fact: GitHub's lazily computed mergeability, its own
 // merge state for the head, the base it names - this read is the one that records the base, both
 // for a pull request whose record has none and as the answer to a push onto its base, which
-// GitHub recomputed the mergeability for and sent no event about - and the moment the answer was
-// in hand (intake.PullRequestMergeability.ReadAt).
+// GitHub recomputed the mergeability for and sent no event about - the base commit it names, which
+// the workflow logs with the read and records nowhere (intake.PullRequestMergeability.BaseSHA),
+// and the moment the answer was in hand (intake.PullRequestMergeability.ReadAt).
 //
 // A read GitHub answered `mergeable: false` (record.MergeabilityConflicting) also reads the base's
 // rules for its required status checks (readBaseRules), with github, the implement App's client
@@ -191,7 +193,7 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 		}
 	}
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
-	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, HeadSHA: pull.Head.SHA,
+	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, BaseSHA: pull.Base.SHA, HeadSHA: pull.Head.SHA,
 		Mergeable: mergeable, MergeState: state, ReviewsRequested: pull.reviewsRequested(), ReadAt: readAt}
 	if pull.batch != nil {
 		fact.HeadChecks = pull.batch.checks

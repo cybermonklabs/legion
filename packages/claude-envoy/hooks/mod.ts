@@ -106,7 +106,6 @@ function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
  *  is after Claude Code has run this mod's `session.start`, so the first probes normally miss. */
 const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000]
 
-/** The shortest gap between two snapshots of one `turn.step` while it streams. */
 const STEP_SNAPSHOT_MS = 100
 
 /** The shortest a poll pass may take when it answered nothing, so a server that answers at once
@@ -252,7 +251,6 @@ function createLink(): SessionLink {
   let socketPath: string | undefined
   /** True while the last probe or post succeeded. */
   let connected = false
-  /** True once the link gave up for good, or decided never to start. */
   let finished = false
   let started = false
   let isInteractive = false
@@ -260,8 +258,6 @@ function createLink(): SessionLink {
   const personWrites = new Set<Promise<unknown>>()
   /** The id the socket is named for, which a `/clear` does not move. */
   let currentSessionId: string | undefined
-  /** The effort the server last asked for, put on every later `turn.step` that names an effort
-   *  of its own; null for none. */
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let flushing = false
@@ -295,8 +291,6 @@ function createLink(): SessionLink {
       if (response.status === MOD_STATUS_TAKEN) {
         finished = true
         connected = false
-        // Nothing will read these again: `send` refuses every later event and `flush` posts only
-        // while connected.
         queued.length = 0
         return undefined
       }
@@ -306,7 +300,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Whether a server of ours answers the socket now. */
   const probe = async (): Promise<boolean> => {
     const text = await fetch(MOD_ROUTE_HEALTH, undefined)
     if (text === undefined) return false
@@ -320,7 +313,6 @@ function createLink(): SessionLink {
     return body.link === MOD_HEALTH_MARKER
   }
 
-  /** Probe until a server answers or the backoff is spent; false means stop for good. */
   const connect = async (): Promise<boolean> => {
     for (const delay of CONNECT_DELAYS_MS) {
       if (await probe()) {
@@ -520,7 +512,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Make the call a request names and answer with its own value. */
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
       case "session.message": {
@@ -601,7 +592,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Run one request and post its result. A call that throws answers the throw, not nothing. */
   const answer = async (request: ModRequest): Promise<void> => {
     let result: ModResult
     try {
@@ -614,7 +604,6 @@ function createLink(): SessionLink {
     await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
   }
 
-  /** Connect, then poll for work until the server goes for good. */
   const pump = async (): Promise<void> => {
     while (!finished) {
       if (!connected && !(await connect())) {
@@ -646,7 +635,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Read the session's model and send it; a failure costs nothing. */
   const sendModel = async (engine: ModHost): Promise<void> => {
     try {
       send({ kind: "model", model: await engine.model() })
@@ -710,8 +698,6 @@ function createLink(): SessionLink {
     }
   }
 
-  /** A turn started: the writer takes it as the turn a message handed over now is a row of,
-   *  and the server is told. */
   const turnStarted = (turnId: string): void => {
     writer.turnStarted(turnId)
     send({ kind: "turn-start", turnId })
@@ -732,7 +718,6 @@ function createLink(): SessionLink {
     writer.pointAtTurnEnd(turnId)
   }
 
-  /** One row of the conversation, stamped where this mod wrote it. */
   const row = (arrived: {
     readonly uuid: string
     readonly door: ModAppendDoor
@@ -789,7 +774,6 @@ interface StepParts {
   readonly blocks: Map<number, number>
 }
 
-/** Add one text or thinking piece to the part its block is building, opening one if it is new. */
 function appendText(
   step: StepParts,
   index: number,
@@ -879,8 +863,6 @@ const appended: SessionAppendHook = async (_, e, next) => {
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
     const result = await next(e)
-    // The one place `$` is spelled: every call the link makes is a closure of its own, built
-    // here, so `$` itself never leaves this hook.
     await link.begin(
       {
         fetch: (url, init) => $.http.fetch(url, init),
@@ -993,7 +975,6 @@ export function register(on: On): void {
       result = undefined
     }
     if (result === undefined) {
-      // The step failed beneath: say it is over and leave the result to the chain.
       snapshot(true)
       return
     }

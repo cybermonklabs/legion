@@ -68,8 +68,6 @@ func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (
 	return scopeOf(ctx, q, &who, kind, id)
 }
 
-// scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time
-// resolver's read (Reader.Questions), which answers no reader.
 func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (string, error) {
 	id, ok := canonicalUUID(id)
 	if !ok {
@@ -101,10 +99,6 @@ func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) 
 	return scopeRow(q.QueryRow(ctx, query, args.values...))
 }
 
-// commentScope walks a comment's chain of parents up to the first comment that names a document
-// (commentOwnScope), or to the thread's root, whose issue's spec it then is. A comment who may
-// not see ends the walk as a comment no row holds does, and a document who may not see is
-// answered as none.
 func commentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (string, error) {
 	seen := map[string]struct{}{}
 	for {
@@ -153,11 +147,6 @@ func commentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id string
 	return own, parent, spec, nil
 }
 
-// scopeStep is the one rule a comment's scope follows, over what its row says (commentScopeRow):
-// the document it names itself, else its parent's scope, else its issue's spec, else none. A
-// comment that names no document and replies to one is not resolved here: next is the parent
-// whose scope it then is, which commentScope walks to and pendingScope reads from the stored
-// parent.
 func scopeStep(own, parent, spec *string) (scope, next string, resolved bool) {
 	switch {
 	case own != nil:
@@ -286,8 +275,6 @@ type PendingDocument struct {
 	read     bool
 }
 
-// NewPendingDocument is the document of a source of kind kind - "ask", "comment" or "message",
-// the kinds pendingScope answers for - whose row source says this transaction has queued.
 func NewPendingDocument(kind string, source PendingSource) *PendingDocument {
 	return &PendingDocument{kind: kind, source: source}
 }
@@ -410,10 +397,6 @@ const scopeSourcesQuery = `
 	) sources
 	order by kind, id`
 
-// ScopeSources is the inverse of ScopeOf: every reference source, by kind and id, whose text
-// belongs to the document doc, in kind then id order. A document that does not exist, or an id
-// that is not a uuid, has none; one written in another of uuid.Parse's spellings is read as the
-// canonical one (canonicalUUID).
 func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) {
 	doc, ok := canonicalUUID(doc)
 	if !ok {

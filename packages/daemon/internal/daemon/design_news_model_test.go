@@ -745,13 +745,13 @@ func (m *newsModel) storedClaims() ([]supervise.Claim, map[claim.Token]*supervis
 // toldRows is every told row of the tree as every reader reads it (record.Store.TreeTold), by its
 // issue, audience and agent: a record the record does not hold reads as the zero row. A check and a
 // trace line each read it once.
-func (m *newsModel) toldRows() map[toldKey]record.DesignTold {
+func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 	m.t.Helper()
-	rows := map[toldKey]record.DesignTold{}
+	rows := map[record.ToldKey]record.DesignTold{}
 	m.r.inTx(func(tx pgx.Tx) error {
 		told, err := m.r.records.TreeTold(m.r.ctx, tx, m.r.root)
 		for _, row := range told {
-			rows[toldKey{row.Issue, row.Audience, row.Agent}] = row
+			rows[record.ToldKey{Issue: row.Issue, Audience: row.Audience, Agent: row.Agent}] = row
 		}
 		return err
 	})
@@ -812,7 +812,7 @@ func (m *newsModel) markOpenings(rows ...*newsModelRow) {
 	told := m.toldRows()
 	for _, row := range rows {
 		for _, rec := range row.records {
-			rec.openSeq = told[toldKey{row.issue, row.audience, rec.agent}].Opening
+			rec.openSeq = told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}].Opening
 			rec.told[rec.openSeq] = true
 		}
 	}
@@ -910,7 +910,7 @@ func (m *newsModel) state() string {
 	parts := []string{fmt.Sprintf("approved %d", m.latest)}
 	for _, row := range m.rows() {
 		for _, rec := range row.records {
-			told := rows[toldKey{row.issue, row.audience, rec.agent}]
+			told := rows[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}]
 			took, known := told.Took(record.DesignStepSpec)
 			links, _ := m.standing(row, rec, stored)
 			parts = append(parts, fmt.Sprintf("%s took %s owed %t (opening %d); run %d written %t base %d final %v standing %v",

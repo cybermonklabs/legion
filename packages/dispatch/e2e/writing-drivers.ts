@@ -2,7 +2,7 @@ import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts";
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
-import { agentRow, issueOption } from "./agents";
+import { agentRow, type FakeSession, issueOption } from "./agents";
 import {
   answerAsk,
   createIssueArtifact,
@@ -20,6 +20,7 @@ import {
   openSpec,
   selectEditorText,
 } from "./editor";
+import { listTrigger } from "./filters";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
@@ -33,12 +34,15 @@ import {
   pickReference,
   refPicker,
 } from "./ref-picker";
+import { expectIssueReference } from "./reference-surfaces";
+import { sessionIds } from "./session-ids";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 import {
   ANCHOR,
   type BoxWorld,
   type BoxWorldOptions,
+  type CommentRecipients,
   coveredBoxes,
   DOOR_ROWS,
   expectDeliveryClaim,
@@ -80,18 +84,30 @@ async function expectRow(
   field: Locator,
   box: DispatchWritingBox,
   write: DispatchWriting,
-  send?: SendBox
+  send?: SendBox,
+  recipients?: CommentRecipients
 ): Promise<void> {
   await expectDescription(page, field, box, write);
   await expectOffIssuePerson(field);
-  await expectDeliveryClaim(field, box, write, send);
+  await expectDeliveryClaim(field, box, write, send, recipients);
 }
 
 /** How one box is reached and driven. `seed` runs before the browser opens. */
 interface Driver {
+  readonly extraSessions?: readonly FakeSession[];
   readonly seed?: (world: BoxWorld) => Promise<void>;
   readonly drive: (page: Page, world: BoxWorld) => Promise<void>;
 }
+
+/** The dialog's other recipient, whose title does not match the shared picker query. */
+const BROADCAST_RECIPIENT: FakeSession = {
+  capabilities: ["aside", "btw", "steer"],
+  dir: "/srv/checker",
+  machine_id: "box-checker",
+  roles: [],
+  session_id: sessionIds.tester,
+  title: "Checker",
+};
 
 /** Opens the margin's composer of `kind` over the spec's anchor paragraph. */
 async function marginComposer(page: Page, kind: "Comment" | "Suggest" | "Ask"): Promise<Locator> {
@@ -330,7 +346,35 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(field).toBeVisible();
       await walkBox(field, world);
       await expectRow(page, field, "broadcast", "broadcast");
+
+      await page.goto("/");
+      await page.getByRole("button", { exact: true, name: "New message" }).click();
+      const dialog = page.getByRole("dialog", { name: "New message" });
+      await listTrigger(dialog, "Recipients").click();
+      const recipients = page.getByRole("listbox", { name: "Recipients options" });
+      await recipients.getByRole("option", { exact: true, name: SESSION.title }).click();
+      await recipients
+        .getByRole("option", { exact: true, name: BROADCAST_RECIPIENT.title })
+        .click();
+      await page.keyboard.press("Escape");
+      await expect(recipients).toHaveCount(0);
+      await dialog.getByRole("button", { name: "Choose issue" }).click();
+      await issueOption(dialog, world.host).click();
+      const comment = dialog.getByRole("textbox", { name: "Broadcast message" });
+      await walkBox(comment, world);
+      // Both sessions take BTW, so `compositionDelivery` defaults to it and `sendIssueComment`
+      // chooses it for every mention.
+      await expect(listTrigger(dialog, "Delivery mode")).toHaveAccessibleName("Delivery mode BTW");
+      await expectRow(
+        page,
+        comment,
+        "broadcast",
+        "comment",
+        () => dialog.getByRole("button", { exact: true, name: "Send to 2" }).click(),
+        { mode: "btw", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
+      );
     },
+    extraSessions: [BROADCAST_RECIPIENT],
   },
   "conversation-composer": {
     drive: async (page, world) => {
@@ -447,8 +491,15 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect
         .poll(async () => (await getArtifactText(world.spec)).markdown, { timeout: 30_000 })
         .toContain(written);
-      // The other reader has it, drawn by the name of what it names.
-      await expect(documentEditor(other)).toContainText(`Ship after ${world.target} Zephyr`);
+      // The other reader has it, drawn as the status mark and the key of the issue it names, the
+      // issue's title in its accessible name.
+      await expect(documentEditor(other)).toContainText("Ship after");
+      await expectIssueReference(
+        documentEditor(other).locator(
+          `a.dispatch-reference[data-dispatch-href="dispatch://${world.target}"]`
+        ),
+        { key: world.target, status: "triage", title: "Zephyr rollout" }
+      );
 
       // A party picked with `@` is stored as the link that names it, not as the characters of
       // one: a document is read far outside this dashboard - `dispatch read`, an export, the Go
@@ -728,7 +779,11 @@ export async function driveWritingBox(
   if (driver === undefined) throw new Error(`no driver for ${box}`);
   expect(rowsOfBox(box).length, `${box} has no covered row`).toBeGreaterThan(0);
 
-  const seeded = await seedWritingBoxes(options);
+  const seeded = await seedWritingBoxes(
+    driver.extraSessions === undefined
+      ? options
+      : { ...options, extraSessions: driver.extraSessions }
+  );
   await driver.seed?.(seeded);
   const alice = await asUser(browser, "alice");
   startHolding();

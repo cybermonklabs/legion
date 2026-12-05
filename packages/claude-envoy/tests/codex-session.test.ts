@@ -1,7 +1,11 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
+import {
+  AGENT_STREAM_PROTOCOL,
+  agentStreamControlSubject,
+  IDEMPOTENCY_KEY_COMMITTED,
+} from "@legion/contracts"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
@@ -69,7 +73,6 @@ describe("the Codex session record", () => {
     expect(record.codex_started).not.toBeNull()
     expect(recordOfProcess(record, process.pid)).toBe(true)
     expect(recordOfProcess({ ...record, codex_started: "1" }, process.pid)).toBe(false)
-    // A record whose start was not read, or a process whose start cannot be read, is not taken.
     expect(recordOfProcess({ ...record, codex_started: null }, process.pid)).toBe(false)
     const exited = Bun.spawnSync(["true"]).pid
     expect(recordOfProcess(record, exited)).toBe(false)
@@ -167,11 +170,8 @@ describe("the Codex session record", () => {
   })
 })
 
-/** Whether this machine lists its processes under /proc, as Linux does. */
 const HAS_PROC = existsSync("/proc/self/cmdline")
 
-/** Whether the machine lists process `pid` as running `argv`: exactly, from /proc/<pid>/cmdline,
- *  or where there is no /proc, from the space-separated list `ps` prints. */
 function listedAs(pid: number, argv: readonly string[]): boolean {
   if (HAS_PROC) {
     try {
@@ -203,8 +203,6 @@ async function untilListedAs(child: Subprocess, argv: readonly string[]): Promis
   }
 }
 
-/** A connection that records what is published, the subjects subscribed and given up, and hands
- *  control messages to the stream. `closeForGood` closes it as nats.js closes one for good. */
 function fakeConnection() {
   const published: { subject: string; payload: unknown }[] = []
   const queues: { push(message: { data: Uint8Array; reply?: string }): void }[] = []
@@ -337,6 +335,43 @@ describe("the Codex live view", () => {
     stream.stop()
   })
 
+  test("ignores an interrupt and still replays the conversation", async () => {
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({ connection: nats, sessionId: "s2" })
+    const subject = agentStreamControlSubject("s2")
+    try {
+      stream.event({ at: 1, id: "u1", kind: "user", text: "keep this conversation" })
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "interrupt", turnId: "some-turn", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.stop",
+      )
+      nats.emit(subject, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.replay",
+      )
+      await waitFor(
+        async () => nats.repliesOn("_INBOX.replay").length > 0,
+        "the replay after interrupt",
+      )
+      expect(nats.repliesOn("_INBOX.stop")).toEqual([])
+      expect(JSON.parse(nats.repliesOn("_INBOX.replay")[0] ?? "null")).toMatchObject({
+        frames: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "message",
+            message: expect.objectContaining({
+              parts: [{ text: "keep this conversation", type: "text" }],
+            }),
+          }),
+        ]),
+      })
+    } finally {
+      stream.stop()
+    }
+  })
+
   // Under a broker token the connection is admitted as one session at a time, and the server
   // refuses and closes a subscribe to a subject the session it is admitted as may not take. These
   // run the channel server's own `sessionAdmission`, which `admit`s each id when its move lands.
@@ -366,7 +401,6 @@ describe("the Codex live view", () => {
       connection,
       sessionId: "s3",
     })
-    // The first subject goes through the gate too, which answers an id already admitted at once.
     await Bun.sleep(10)
     expect([...subscribed]).toEqual([agentStreamControlSubject("s3")])
     stream.rebind("s4")
@@ -398,8 +432,6 @@ describe("the Codex live view", () => {
   })
 
   test("an admission that lands for an id the session has left takes nothing", async () => {
-    // An `admitted` that settles every wait it handed out, the stale one included: the stream
-    // takes only the id it is on now.
     const { connection, subscribed } = fakeConnection()
     const waits = new Map<string, PromiseWithResolvers<void>>()
     const stream = startCodexAgentStream({
@@ -480,14 +512,12 @@ describe("the Codex live view", () => {
     })
     expect(takes(subject)).toBe(1)
 
-    // Ended on a live connection: taken again about a second later.
     const endedAt = performance.now()
     nats.failSubscription(subject, refusal)
     await waitFor(async () => takes(subject) === 2, "the control subject taken again")
     expect(performance.now() - endedAt).toBeGreaterThanOrEqual(900)
     expect(nats.liveSubscriptions(subject)).toBe(1)
 
-    // Ended again, and a `/new` lands while the retake waits: the old id is not taken again.
     nats.failSubscription(subject, refusal)
     await Bun.sleep(100)
     stream.rebind("s16")
@@ -496,7 +526,6 @@ describe("the Codex live view", () => {
     expect(takes(subject)).toBe(2)
     expect(takes(renewed)).toBe(1)
 
-    // Ended again, and the view stops while the retake waits: nothing is taken again.
     nats.failSubscription(renewed, refusal)
     await Bun.sleep(100)
     stream.stop()
@@ -582,7 +611,26 @@ describe("the Codex router of a person's messages", () => {
         warned.resolve()
       },
     })
-    return { asked, delivered, expected, replies, router, warned: warned.promise, warnings }
+    return {
+      asked,
+      delivered,
+      expected,
+      replies,
+      router: {
+        async route(rendered: RenderInboundResult) {
+          const write = await router.prepare(
+            rendered,
+            () => undefined,
+            () => undefined,
+          )
+          if (write === undefined) return false
+          await write.handoff()
+          return true
+        },
+      },
+      warned: warned.promise,
+      warnings,
+    }
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {

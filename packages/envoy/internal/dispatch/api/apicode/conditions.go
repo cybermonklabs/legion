@@ -75,7 +75,11 @@ var (
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
 	// SessionIDBlank is a {session_id} of a session's conversations that is blank.
-	SessionIDBlank = Condition{"session id blank"}
+	SessionIDBlank          = Condition{"session id blank"}
+	InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
+	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
+	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
+	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -367,7 +371,8 @@ var (
 	// or a write that changes or drops the block of an open ask.
 	AskBlockRefused = Condition{"ask block refused"}
 	// CICheckRuleBroken is a check block a write puts into a document that carries ci_check and
-	// breaks one of the rules of a check CI proves.
+	// breaks one of the rules of a check CI proves, or that carries ci_repo and breaks one of its
+	// rules: no ci_check beside it, or a value that is not one GitHub owner/repo.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
@@ -603,6 +608,7 @@ var (
 	BrokerInvalidDismissal         = Condition{"INVALID_DISMISSAL relayed from the secrets broker"}
 	BrokerInvalidLookup            = Condition{"INVALID_LOOKUP relayed from the secrets broker"}
 	BrokerInvalidRevoke            = Condition{"INVALID_REVOKE relayed from the secrets broker"}
+	BrokerIssuerUnavailable        = Condition{"ISSUER_UNAVAILABLE relayed from the secrets broker"}
 	BrokerJudgeDecides             = Condition{"JUDGE_DECIDES relayed from the secrets broker"}
 	BrokerKeyBindsReadToken        = Condition{"KEY_BINDS_READ_TOKEN relayed from the secrets broker"}
 	BrokerKeyHoldsLiveCredential   = Condition{"KEY_HOLDS_LIVE_CREDENTIAL relayed from the secrets broker"}

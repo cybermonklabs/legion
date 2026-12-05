@@ -15,7 +15,7 @@ import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
-import { settled } from "./channel-session-harness"
+import { openDelivery, settled, waitFor } from "./channel-session-harness"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
 const scratch = temporaryDirectories("claude-stop")
@@ -31,7 +31,7 @@ interface Request {
   readonly message?: string
 }
 
-async function bridge(beforeAccept?: (id: string) => Promise<void>) {
+async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>) {
   const socketPath = join(scratch(), "inbox.sock")
   type InboxRequest = { line: Request; answer: (answer: object) => void }
   const requests: InboxRequest[] = []
@@ -74,8 +74,13 @@ async function bridge(beforeAccept?: (id: string) => Promise<void>) {
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
     replies.push({ id: delivery.id, ...result })
   }
+  const state = userTurnState(join(scratch(), "turns.json"), {
+    handled: [],
+    commands: [],
+    rows: [],
+  })
   const router = createUserTurnRouter({
-    state: userTurnState(join(scratch(), "turns.json"), { handled: [], rows: [] }),
+    state,
     sessionId: () => SESSION,
     session: modSession({
       link: {
@@ -90,8 +95,8 @@ async function bridge(beforeAccept?: (id: string) => Promise<void>) {
       ({
         acceptMessageDelivery: async (id: string) => {
           accepted.push(id)
-          if (beforeAccept !== undefined) await beforeAccept(id)
-          return { message_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
+          const body = await beforeAccept?.(id)
+          return { message_id: id, body: body ?? `Dispatch stored ${id}`, delivery: "steer" }
         },
       }) as unknown as DispatchClient,
     reply,
@@ -103,7 +108,7 @@ async function bridge(beforeAccept?: (id: string) => Promise<void>) {
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION, process.cwd()),
     notifier,
-    router: () => router,
+    routing: () => ({ router, state }),
     bridgeQueue: true,
     reply,
     stderr: (line) => logs.push(line),
@@ -115,6 +120,7 @@ async function bridge(beforeAccept?: (id: string) => Promise<void>) {
     replies,
     requests,
     socketPath,
+    state,
     stop,
     async next(index: number) {
       const request = requests[index]
@@ -231,6 +237,30 @@ test("a stop behind the bridge is written as a stop line and answered by its out
   }
 })
 
+test("a bridge refusal or malformed stop outcome does not disable Stop", async () => {
+  const rig = await bridge()
+  try {
+    const stop = rig.stop(rig.socketPath, rig.socketPath)
+    const refused = stop.stopTurn(TURN)
+    const refusal = await rig.next(0)
+    refusal.answer({ ok: false, error: "malformed" })
+    expect(await refused).toEqual({
+      outcome: "cannot_stop",
+      reason: "the Legion inbox refused the stop: malformed",
+    })
+    const invalid = stop.stopTurn(TURN)
+    const malformed = await rig.next(1)
+    malformed.answer({ ok: true, outcome: "stopped", withdrawn: [null] })
+    expect(await invalid).toEqual({
+      outcome: "cannot_stop",
+      reason: "the Legion inbox answered the stop with an invalid outcome",
+    })
+    expect(stop.capability).toEqual({ stoppable: true, path: "bridge" })
+  } finally {
+    rig.close()
+  }
+})
+
 test("a second stop of a turn gets the first's answer", async () => {
   const rig = await bridge()
   try {
@@ -258,13 +288,13 @@ test("Stop withdraws a person message still waiting for Dispatch acceptance", as
     await release.promise
   })
   try {
-    const sent = rig.delivery.enqueue(send(1))
+    const sent = rig.delivery.enqueue(send(1), openDelivery)
     await acceptance.promise
     const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(0)
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
     expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await sent).toBe(false)
+    expect(await sent).toBe("withdrawn")
     release.resolve()
     const notice = rig.delivery.notice("non-person message")
     const next = await rig.next(1)
@@ -277,29 +307,60 @@ test("Stop withdraws a person message still waiting for Dispatch acceptance", as
   }
 })
 
+test("Stop holds an accepted slash command until its atomic host handoff, then withdraws it", async () => {
+  const rig = await bridge(async (id) => (id === messageId(2) ? "/compact" : undefined))
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    const active = await rig.next(0)
+    const command = rig.delivery.enqueue(send(2), openDelivery)
+    const key = `${messageId(2)}#1`
+    await waitFor(async () => rig.state.command(key) === "queued", "the accepted queued command")
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(1)
+    active.answer({ ok: true })
+    expect(await first).toBe(true)
+    await settled()
+    expect(rig.replies).toEqual([])
+    expect(rig.state.command(key)).toBe("queued")
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(2)] })
+    expect(await command).toBe("withdrawn")
+    await rig.state.idle()
+    expect(rig.state.command(key)).toBe("queued")
+    expect(rig.requests).toHaveLength(2)
+    expect(rig.replies).toEqual([])
+  } finally {
+    rig.close()
+  }
+})
+
 test("the person's messages waiting in claude-envoy's own queue when the stop came are held, then withdrawn with it", async () => {
   const rig = await bridge()
   try {
-    const first = rig.delivery.enqueue(send(1))
+    const first = rig.delivery.enqueue(send(1), openDelivery)
     const active = await rig.next(0)
-    const waiting = [2, 3, 4].map((sequence) => rig.delivery.enqueue(send(sequence)))
-    const issue = rig.delivery.enqueue(send(5, { issue: "CORE-1" }))
-    const agent = rig.delivery.enqueue(send(6, { kind: "session" }))
+    const waiting = [2, 3, 4].map((sequence) => rig.delivery.enqueue(send(sequence), openDelivery))
+    const issue = rig.delivery.enqueue(send(5, { issue: "CORE-1" }), openDelivery)
+    const agent = rig.delivery.enqueue(send(6, { kind: "session" }), openDelivery)
     const notice = rig.delivery.notice("non-human phase notice")
+    await waitFor(
+      async () => rig.accepted.length === 4,
+      "all waiting Sends accepted before host writes",
+    )
     const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(1)
 
     active.answer({ ok: false, code: "withdrawn" })
-    expect(await first).toBe(false)
+    expect(await first).toBe("withdrawn")
     await settled()
     expect(rig.requests).toHaveLength(2)
-    expect(rig.accepted).toEqual([messageId(1)])
+    expect(rig.accepted).toEqual([1, 2, 3, 4].map(messageId))
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1), messageId(2)] })
     expect(await interrupted).toEqual({
       outcome: "stopped",
       withdrawn: [1, 2, 3, 4].map(messageId),
     })
-    expect(await Promise.all(waiting)).toEqual([false, false, false])
+    expect(await Promise.all(waiting)).toEqual(["withdrawn", "withdrawn", "withdrawn"])
 
     for (const [index, id] of [
       [2, "event-5"],
@@ -315,7 +376,7 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
     expect(phase.line.message).toBeUndefined()
     phase.answer({ ok: true })
     expect(await Promise.all([issue, agent, notice])).toEqual([true, true, undefined])
-    expect(rig.accepted).toEqual([messageId(1)])
+    expect(rig.accepted).toEqual([1, 2, 3, 4].map(messageId))
     expect(rig.delivery.inbox().map((entry) => entry.event_id)).toEqual(["event-6", "event-5"])
   } finally {
     rig.close()
@@ -330,9 +391,11 @@ test("they go on in order when there was nothing to stop, or the stop did not ta
   ]) {
     const rig = await bridge()
     try {
-      const first = rig.delivery.enqueue(send(1))
+      const first = rig.delivery.enqueue(send(1), openDelivery)
       const active = await rig.next(0)
-      const waiting = [2, 3, 4].map((sequence) => rig.delivery.enqueue(send(sequence)))
+      const waiting = [2, 3, 4].map((sequence) =>
+        rig.delivery.enqueue(send(sequence), openDelivery),
+      )
       const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
       const stop = await rig.next(1)
       active.answer({ ok: true })
@@ -358,20 +421,20 @@ test("they go on in order when there was nothing to stop, or the stop did not ta
 test("a message that arrives after the stop is not withdrawn", async () => {
   const rig = await bridge()
   try {
-    const first = rig.delivery.enqueue(send(1))
+    const first = rig.delivery.enqueue(send(1), openDelivery)
     const active = await rig.next(0)
-    const before = rig.delivery.enqueue(send(2))
+    const before = rig.delivery.enqueue(send(2), openDelivery)
     const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(1)
-    const after = rig.delivery.enqueue(send(3))
+    const after = rig.delivery.enqueue(send(3), openDelivery)
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
     expect(await interrupted).toEqual({
       outcome: "stopped",
       withdrawn: [messageId(1), messageId(2)],
     })
-    expect(await before).toBe(false)
+    expect(await before).toBe("withdrawn")
     active.answer({ ok: false, code: "withdrawn" })
-    expect(await first).toBe(false)
+    expect(await first).toBe("withdrawn")
     const next = await rig.next(2)
     expect(next.line).toMatchObject({
       content: `Dispatch stored ${messageId(3)}`,
@@ -443,19 +506,21 @@ test("each stop is logged with its session, path, turn, outcome, withdrawn ids a
 test("the bridge refuses the 101st queued person message before acceptance, names all 100 on Stop, and accepts the next Send", async () => {
   const rig = await bridge()
   try {
-    const taken = rig.delivery.enqueue(send(201))
+    const taken = rig.delivery.enqueue(send(201), openDelivery)
     const accepted = await rig.next(0)
     accepted.answer({ ok: true })
     expect(await taken).toBe(true)
-    const refusal = rig.delivery.enqueue(send(202))
+    const refusal = rig.delivery.enqueue(send(202), openDelivery)
     const rejected = await rig.next(1)
     rejected.answer({ ok: false, error: "Claude Code did not take the delivery" })
     await expect(refusal).rejects.toThrow("Claude Code did not take")
 
-    const first = rig.delivery.enqueue(send(1))
+    const first = rig.delivery.enqueue(send(1), openDelivery)
     const active = await rig.next(2)
-    const waiting = Array.from({ length: 99 }, (_, index) => rig.delivery.enqueue(send(index + 2)))
-    expect(await rig.delivery.enqueue(send(101))).toBe(false)
+    const waiting = Array.from({ length: 99 }, (_, index) =>
+      rig.delivery.enqueue(send(index + 2), openDelivery),
+    )
+    expect(await rig.delivery.enqueue(send(101), openDelivery)).toBe("refused")
     expect(rig.replies).toEqual([
       {
         id: messageId(101),
@@ -463,7 +528,13 @@ test("the bridge refuses the 101st queued person message before acceptance, name
       },
     ])
     expect(rig.requests).toHaveLength(3)
-    expect(rig.accepted).toEqual([201, 202, 1].map(messageId))
+    await waitFor(
+      async () => rig.accepted.length === 102,
+      "all admitted messages accepted without host writes",
+    )
+    expect(rig.accepted).toEqual(
+      [201, 202, ...Array.from({ length: 100 }, (_, i) => i + 1)].map(messageId),
+    )
 
     const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     const stop = await rig.next(3)
@@ -476,12 +547,44 @@ test("the bridge refuses the 101st queued person message before acceptance, name
     expect(await Promise.all([first, ...waiting])).not.toContain(true)
     expect(rig.delivery.inbox().map((entry) => entry.event_id)).toEqual(["event-201"])
 
-    const after = rig.delivery.enqueue(send(102))
+    const after = rig.delivery.enqueue(send(102), openDelivery)
     const next = await rig.next(4)
     expect(next.line.message).toBe(messageId(102))
     next.answer({ ok: true })
     expect(await after).toBe(true)
-    expect(rig.accepted).toEqual([201, 202, 1, 102].map(messageId))
+    expect(rig.accepted).toEqual(
+      [201, 202, ...Array.from({ length: 100 }, (_, i) => i + 1), 102].map(messageId),
+    )
+  } finally {
+    rig.close()
+  }
+})
+
+test("a closed relay's reservations neither refuse nor enter the next relay's Stop snapshot", async () => {
+  const rig = await bridge()
+  let open = true
+  const oldRelay = { ...openDelivery, isOpen: () => open }
+  try {
+    const first = rig.delivery.enqueue(send(1), oldRelay)
+    const active = await rig.next(0)
+    const waiting = Array.from({ length: 99 }, (_, index) =>
+      rig.delivery.enqueue(send(index + 2), oldRelay),
+    )
+    const returned = Promise.allSettled(waiting)
+    await waitFor(async () => rig.accepted.length === 100, "the old relay's full queue")
+    open = false
+    const next = rig.delivery.enqueue(send(101), openDelivery)
+    await waitFor(async () => rig.accepted.length === 101, "the next relay's early acceptance")
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(1)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(101)] })
+    expect(await next).toBe("withdrawn")
+    active.answer({ ok: true })
+    expect(await first).toBe(true)
+    expect((await returned).every(({ status }) => status === "rejected")).toBe(true)
+    expect(rig.replies).toEqual([])
+    expect(rig.requests).toHaveLength(2)
   } finally {
     rig.close()
   }
@@ -548,6 +651,9 @@ function terminalStop(
     logs,
     armed: armed.promise,
     keyed: keyed.promise,
+    reportState(snapshot: Extract<ModStopEvent, { kind: "state" }>["state"]) {
+      for (const report of watchers) report({ kind: "state", state: snapshot })
+    },
     move(nextTurn: string) {
       state = { ...state, turnId: nextTurn }
       for (const report of watchers) report({ kind: "turn-start", turnId: nextTurn })
@@ -577,6 +683,43 @@ test("tmux Stop requires an interactive reachable mod and a verified pane, and w
   ]) {
     await settled()
     expect(unusable.stop.capability).toMatchObject({ stoppable: false, reason: expect.any(String) })
+  }
+})
+
+test("tmux turn watchers see link loss and a fresh pane verification before Stop is available again", async () => {
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  const checks = [first.promise, second.promise]
+  const terminal = terminalStop({
+    verify: () => checks.shift() ?? Promise.reject(new Error("unexpected pane verification")),
+  })
+  const reports: unknown[] = []
+  const dispose = terminal.stop.watchTurns?.((turn) => {
+    reports.push({ turn, capability: terminal.stop.capability })
+  })
+  try {
+    terminal.reportState(undefined)
+    expect(reports.at(-1)).toMatchObject({ turn: undefined, capability: { stoppable: false } })
+    terminal.reportState({
+      interactive: true,
+      idle: false,
+      turnId: "current-main-loop",
+      unread: [],
+    })
+    first.resolve()
+    await settled()
+    expect(reports.at(-1)).toMatchObject({
+      turn: { running: true, turn: "current-main-loop" },
+      capability: { stoppable: false },
+    })
+    second.resolve()
+    await settled()
+    expect(reports.at(-1)).toEqual({
+      turn: { running: true, turn: "current-main-loop" },
+      capability: { stoppable: true, path: "tmux" },
+    })
+  } finally {
+    dispose?.()
   }
 })
 
@@ -688,8 +831,13 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     expect(result.error).toMatch(/100 queued messages/)
     refused.push(message.id)
   }
+  const state = userTurnState(join(scratch(), "turns.json"), {
+    handled: [],
+    commands: [],
+    rows: [],
+  })
   const router = createUserTurnRouter({
-    state: userTurnState(join(scratch(), "turns.json"), { handled: [], rows: [] }),
+    state,
     sessionId: () => SESSION,
     session,
     dispatch: async () =>
@@ -711,20 +859,20 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
         throw new Error("not a card")
       },
     },
-    router: () => router,
+    routing: () => ({ router, state }),
     unreadPersonMessages: async () => [...rows],
     reply,
     stderr: () => undefined,
   })
-  expect(await delivery.enqueueWithOutcome(send(100))).toBe(true)
-  expect(await delivery.enqueueWithOutcome(send(101))).toBe("refused")
+  expect(await delivery.enqueue(send(100), openDelivery)).toBe(true)
+  expect(await delivery.enqueue(send(101), openDelivery)).toBe("refused")
   expect(accepted).toEqual([messageId(100)])
   expect(refused).toEqual([messageId(101)])
   const terminal = terminalStop({ mark: delivery.markWaitingPersonMessages })
   const stop = terminal.stop.stopTurn(TURN)
   await terminal.keyed
   const { token } = await terminal.armed
-  const after = delivery.enqueueWithOutcome(send(102))
+  const after = delivery.enqueue(send(102), openDelivery)
   await settled()
   expect(accepted).toHaveLength(1)
   const withdrawn = rows.splice(0)

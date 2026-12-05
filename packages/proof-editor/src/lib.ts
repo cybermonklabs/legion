@@ -139,6 +139,7 @@ import {
   setReferencePicker as applyReferencePicker,
 } from './reference-picker';
 import type { EditorReferencePicker, ReferenceInsertion } from './reference-picker';
+import { configureListTab, listTabPlugin } from './list-tab';
 import { removeRecordMark, remarkRecordMark, retypeMark as retypeRecordMark } from './record-mark-retype';
 import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 
@@ -158,7 +159,7 @@ export type {
   HostBlockRenderer,
 } from './block-schema';
 export type { StoredMark } from 'proof-sdk-upstream/src/editor/plugins/marks';
-export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock, setBlockIdGenerator } from './editor/schema/block-ids';
+export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock } from './editor/schema/block-ids';
 export { createTypedBlockCommands } from './typed-block-commands';
 export type {
   TypedBlockAttributeValue,
@@ -617,6 +618,7 @@ async function theConstruction(
       ctx.set(rootCtx, root);
       ctx.set(defaultValueCtx, '');
       configureDispatchLinks(ctx);
+      configureListTab(ctx);
     })
     .config(nord)
     // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests
@@ -703,6 +705,7 @@ async function theConstruction(
     .use(editorChangeDecorationsPlugin)
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
+    .use(listTabPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content.ts)
     .config((ctx) => {

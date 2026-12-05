@@ -77,6 +77,8 @@ export interface UserTurnAcceptOptions {
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   /** The id this session accepts as, read at the call so a `/clear` moves it. */
   readonly actorId: string;
+  /** Throws if the frame's relay or recipient no longer owns this accept. */
+  readonly checkRecipient: () => void;
   /** Where the host says why a frame kept its card. */
   readonly warn: (refusal: UserTurnRefusal) => void;
 }
@@ -89,8 +91,8 @@ export interface UserTurnAcceptOptions {
  * is a side turn; a broadcast keeps its envelope and its reply counts, and a frame that falsely
  * claims one only yields the card. It rules frames out and never in: Dispatch decides the rest.
  *
- * A host may use it for queue admission and withdrawal before an attempt reaches the router.
- * It only identifies possible turns; it cannot substitute for the accept step.
+ * A true result permits preparation only. A host must call `acceptUserTurn` to take the frame
+ * as a user turn.
  */
 export function isUserTurnCandidate(
   rendered: RenderInboundResult
@@ -116,8 +118,7 @@ const AcceptedDeliverySchema = z.object({
 /**
  * The turn Dispatch's 200 from the accept route says to inject: the message's stored body in the
  * stored attempt's mode, never the frame's text or mode. The answer is JSON off the network, so
- * one without that shape injects nothing. It is not exported: only an accept this module made
- * reaches it.
+ * one without that shape injects nothing. Only an accept this module made reaches this check.
  */
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
   const parsed = AcceptedDeliverySchema.safeParse(accepted);
@@ -142,11 +143,16 @@ export async function acceptUserTurn(
   }
   await options.handle(key, delivery);
   try {
+    options.checkRecipient();
     const dispatch = await options.dispatch();
     if (dispatch === undefined) return undefined;
-    const accepted = await dispatch.acceptMessageDelivery(delivery.id, delivery.attempt, {
-      actor: { id: options.actorId, kind: "session" },
-    });
+    options.checkRecipient();
+    const accepted = await dispatch.acceptMessageDelivery(
+      delivery.id,
+      delivery.attempt,
+      { actor: { id: options.actorId, kind: "session" } },
+      options.checkRecipient
+    );
     const turn = turnFromAccept(accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });

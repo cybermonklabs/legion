@@ -218,10 +218,9 @@ function BranchMore({
         type="button"
         {...pageChrome}
       >
-        {/* One run of text: below 1280 px a button is a flex box (`styles.css`), which lays the
-            count's own span and the words after it out as two boxes side by side, the space
-            that opens the words dropped at the start of theirs, and the line read
-            "21more rows below". */}
+        {/* One run of text: below 1280 px, where a pointer of the device is coarse, `styles.css`
+            makes the button a flex box. It lays the count's span and the following words side by
+            side and drops the space at the start of the words, yielding "21more rows below". */}
         <span>
           <span {...authorText}>{held}</span>{" "}
           {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}

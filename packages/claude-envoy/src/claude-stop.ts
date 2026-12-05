@@ -6,6 +6,8 @@ import type { TmuxPaneInput } from "./session-title"
 
 const TMUX_STOP_MS = 3_000
 const NOT_TAKEN = "Claude Code did not end the turn after the interrupt; the turn runs on."
+export const NO_CLAUDE_STOP_PATH =
+  "this Claude Code session has no verified tmux pane and is not behind the Legion bridge"
 
 export type ClaudeStopOutcome =
   | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
@@ -27,8 +29,8 @@ export interface StopQueueMark {
 export interface ClaudeStop {
   readonly capability: ClaudeStopCapability
   stopTurn(turn: string): Promise<ClaudeStopOutcome>
-  /** When supported, opens a watch and returns its disposer. Undefined updates mean the watch
-   * lost its state, not that the bridge reported idle. */
+  /** Reports turn and capability changes. Undefined means the watch has no current state.
+   * Returns a disposer. */
   readonly watchTurns?: (report: (turn: BridgeTurn | undefined) => void) => () => void
 }
 
@@ -71,7 +73,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   if (inboxSocket === undefined || !bridgeSupportsStop(host)) {
     const reason =
       inboxSocket === undefined
-        ? "this Claude Code session has no verified tmux pane and is not behind the Legion bridge"
+        ? NO_CLAUDE_STOP_PATH
         : "this Legion bridge does not advertise Stop for its inbox socket"
     return {
       capability: { stoppable: false, reason },
@@ -135,28 +137,31 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
   const watchers = new Set<(turn: BridgeTurn | undefined) => void>()
   let current: BridgeTurn | undefined
   let interactive = false
-  let paneReason: string | undefined = "this session's tmux pane has not been verified"
+  const unverified = "this session's tmux pane has not been verified"
+  let paneReason: string | undefined = unverified
+  let paneCheck = 0
   const update = (turn: BridgeTurn | undefined): void => {
     current = turn
     for (const report of watchers) report(current)
   }
   const verifyPane = (): void => {
-    void pane
-      .verify()
-      .then(
-        () => {
-          paneReason = undefined
-        },
-        (error: unknown) => {
-          paneReason = messageFor(error)
-        },
-      )
-      .finally(() => update(current))
+    const check = ++paneCheck
+    const checked = (reason?: string): void => {
+      if (check !== paneCheck) return
+      paneReason = reason
+      update(current)
+    }
+    void pane.verify().then(
+      () => checked(),
+      (error: unknown) => checked(messageFor(error)),
+    )
   }
   const dispose = mod.watchStopEvents((event) => {
     switch (event.kind) {
       case "state":
         interactive = event.state?.interactive === true
+        paneCheck += 1
+        paneReason = unverified
         update(
           event.state === undefined
             ? undefined
@@ -168,6 +173,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
         break
       case "hello":
         interactive = event.interactive
+        update(current)
         if (interactive) verifyPane()
         break
       case "turn-start":

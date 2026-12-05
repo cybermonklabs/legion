@@ -49,7 +49,7 @@ func TestWindowSuccessWakesTheMerger(t *testing.T) {
 			// Read the role wakeOnSettlement returns without committing its wake.
 			// The real intake application below must owe the same start exactly once.
 			fact := settled(2, tc.failing)
-			var woken []claim.Role
+			var woken []claim.Token
 			rollback := errors.New("read wake without committing")
 			err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
@@ -62,8 +62,8 @@ func TestWindowSuccessWakesTheMerger(t *testing.T) {
 			if !errors.Is(err, rollback) {
 				t.Fatalf("read the settlement's woken role: %v", err)
 			}
-			if !slices.Equal(woken, []claim.Role{claim.RoleMerger}) {
-				t.Fatalf("wakeOnSettlement returned %q, want the merger alone", woken)
+			if merger := wakeToken(t, claim.RoleMerger); !slices.Equal(woken, []claim.Token{merger}) {
+				t.Fatalf("wakeOnSettlement returned %q, want the merger's claim %s alone", woken, merger)
 			}
 
 			rig.apply("window-change", fact)

@@ -144,6 +144,7 @@ func requireHoldsNothing(t *testing.T, service *Service) {
 // goroutine must end, holding neither a decision slot nor the refusing bound's place. The last
 // row's bound is one refusal, which a refusal still waiting on the log would fill.
 func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
+	// Not parallel: withLiveness writes livenessBound, livenessTick; withRefusingBound writes maxRefusing; withWaitingBound writes maxWaiting, package variables a replica reads
 	for name, row := range map[string]struct {
 		waitingBound, refusingBound int
 	}{
@@ -175,6 +176,7 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 // reporter's write stuck on the log: a connection holding no credential is refused in the slot, and
 // a live session connecting after it must be admitted inside half a second.
 func TestARefusalStuckOnTheLogHoldsNoDecisionSlot(t *testing.T) {
+	// Not parallel: withDecisionSlots writes concurrentDecisions; withLiveness writes livenessBound, livenessTick, package variables a replica reads
 	withDecisionSlots(t, 1)
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)

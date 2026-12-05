@@ -39,8 +39,8 @@ export function ShowNext({
       type="button"
       {...pageChrome}
     >
-      {/* One span holds the words, so the spaces around the number stay where the floor makes
-          every button a flex box below 1280 px (`styles.css`). */}
+      {/* One span preserves the spaces around the number below 1280 px, where a coarse pointer
+          on the device makes the button a flex box under `styles.css`. */}
       <span>
         {`${DASHBOARD_WORDS.next_twenty} · `}
         <span {...authorText}>{left}</span>

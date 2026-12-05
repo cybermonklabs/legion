@@ -150,9 +150,9 @@ func TestRunnerRefusesAModuleUnderALinkedParent(t *testing.T) {
 func TestLinkInsideACopiedDirectoryIsCopiedAsTheKernelReadsIt(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		input string                              // the input that holds the links, fixed/dir if empty
-		links func(root string) map[string]string // name under the input to link text
-		read  string                              // a file read through the input's link
+		input string
+		links func(root string) map[string]string
+		read  string
 	}{
 		{"absolute target in the repository", "", func(root string) map[string]string {
 			return map[string]string{"link": filepath.Join(root, "elsewhere")}

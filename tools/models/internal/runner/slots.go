@@ -13,7 +13,7 @@ type slots struct {
 	mu      sync.Mutex
 	size    int
 	used    int
-	waiters list.List // of *slotWaiter
+	waiters list.List
 }
 
 type slotWaiter struct {

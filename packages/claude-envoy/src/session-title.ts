@@ -107,7 +107,6 @@ async function runTmux(
       stderr: "ignore",
     })
   } catch {
-    // No `tmux` on the PATH.
     return undefined
   }
   const reader = child.stdout.getReader()
@@ -273,13 +272,9 @@ export function tmuxPaneInput(
  *  `sessionId`; undefined when that session has none. */
 export type ChosenTitle = (sessionId: string) => string | undefined
 
-/** The seams a caller may inject; each defaults to what the running session uses. */
 export interface SessionTitleSources {
-  /** How a tmux server is asked for a pane's fields; by default a bounded `tmux` run. */
   readonly query?: TmuxQuery
-  /** Whether a pane's first process is ours; by default one of this process's ancestors. */
   readonly ownPane?: (panePid: string) => boolean
-  /** The name the user gave a session; by default none is recorded. */
   readonly chosen?: ChosenTitle
 }
 
