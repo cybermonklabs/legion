@@ -35,10 +35,9 @@ func printed(t *testing.T, fn func()) string {
 
 // TestAStaleCutsReadAfterItsFirstPaintIsHeldToTheBudget: a read of a stale cut made after its
 // first paint is folded is held to the first paint's budget, 150 ms for an 84-day read with a
-// compare range and 60 ms for the 28-day read, and fails over it, naming the read and its time; by
-// the revised ruling (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1) a read
-// made before the first paint is folded is held to the same budget; and a read whose items differ
-// from the stored read's fails in both states. The information round judges no time.
+// compare range and 60 ms for the 28-day read, and fails over it, naming the read and its time; a
+// read made before the first paint is folded is held to the same budget; and a read whose items
+// differ from the stored read's fails in both states. The information round judges no time.
 func TestAStaleCutsReadAfterItsFirstPaintIsHeldToTheBudget(t *testing.T) {
 	t.Parallel()
 	read := func(name string, ms, budget float64, painted, equal bool) staleRead {
@@ -110,12 +109,10 @@ func TestAReadThroughTheRowIndexAloneIsToldFromOneThatReadsAnother(t *testing.T)
 	}
 }
 
-// TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt: by the revised ruling
-// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1), as
-// dispatch://INFRA-6238/comment/2ce75dbb-212c-4b4a-a238-3010911e9eb7 corrects it (INFRA-6238
-// Verification v15 k3), a read made before a marked cut's first paint is folded, as a held write's
-// read made before the merge of its cut's staged first paint is, is held to the budgets of a read
-// after the fold. At the stated rate its database time is held to 150 ms for an 84-day read with a
+// TestAReadBeforeAMarkedCutsFirstPaintIsHeldToTheBudgetsOfAReadAfterIt: a read made before a
+// marked cut's first paint is folded, as a held write's read made before the merge of its cut's
+// staged first paint is, is held to the budgets of a read after the fold. At the stated rate its
+// database time is held to 150 ms for an 84-day read with a
 // compare range and to 60 ms for the 28-day read, and its server time to the first paint's 400 ms;
 // at ten times the stated rate its server time is held to the 400 ms, with its database time
 // counted inside it, so a database time over 150 ms or 60 ms prints a RECORD line there and fails
@@ -203,7 +200,7 @@ func judgedOne(t *testing.T, read, how string, lines, words []string) {
 // TestAtTenTimesAReadOfAMarkedCutHoldsItsServerTimeWithItsDatabaseTimeInside: at ten times the
 // stated rate a read of a marked cut's first paint, made before the fold or after it, holds the
 // first paint's 0.4 s of server time, with its database time counted inside it, and no bound of
-// its own on its database time (INFRA-6238 Verification v15 k3). So t2's fallback read with every
+// its own on its database time. So t2's fallback read with every
 // eval marked, at 166.51 ms of database time and 334 ms of server time, passes there, its database
 // time printed on a RECORD line beside the 150 ms the stated rate holds it to, and the same read
 // at 401 ms of server time fails; at the stated rate the same read fails on its 150 ms.
@@ -243,8 +240,8 @@ func TestAtTenTimesAReadOfAMarkedCutHoldsItsServerTimeWithItsDatabaseTimeInside(
 // TestAServedReadThatMeetsAMarkTheBootLeftIsJudgedByTheSameBounds: the boot folds the first paint
 // of every marked cut, those its rename pass marks naming every eval among them, but gives up after
 // cmd/dispatch's firstPaintBootTimeout and serves anyway, so a served read can meet a mark the
-// boot left. That read holds the bounds of any read before a first paint (INFRA-6238 Verification
-// v15 k3): only a read made before Serve is not timed. The fallback's read under its mark naming
+// boot left. That read holds the bounds of any read before a first paint: only a read made before
+// Serve is not timed. The fallback's read under its mark naming
 // every eval, made before the fold, stands for it: at the stated rate g1's 170.64 ms of database
 // time fails its 150 ms; at ten times the stated rate it passes within 0.4 s of server time, its
 // database time a RECORD line, and fails over it.
@@ -320,13 +317,12 @@ func TestAMarkedCutsReadThatCountedNoStatementOfItsOwnFails(t *testing.T) {
 	}
 }
 
-// TestTheOpenP0ReadIsARecordAtThisSlice: k13's open-P0 read, the unowned-P0 list that k13 held to
-// issues_open_p0 alone, prints as a RECORD line after its plan and fails nothing at this slice
-// (INFRA-6238 Verification v14 k3), in this head's arm and in head mode's main arm, whatever its
-// plan shows. g1's plan of main's read since #5854, which seeds from issues_open_p0 and
+// TestTheOpenP0ReadIsRecordedRatherThanGated: k13's open-P0 read, the unowned-P0 list, prints as a
+// RECORD line after its plan and fails nothing, in this head's arm and in head mode's main arm,
+// whatever its plan shows. g1's plan of main's read, which seeds from issues_open_p0 and
 // issues_done_p0 and descends the issue tree by a hash join over a sequential scan of issues, is
 // recorded with what it shows, in both arms; so is a plan through issues_open_p0 alone.
-func TestTheOpenP0ReadIsARecordAtThisSlice(t *testing.T) {
+func TestTheOpenP0ReadIsRecordedRatherThanGated(t *testing.T) {
 	descent := `Sort  (cost=27811.67..27811.67 rows=1 width=68) (actual time=9.201..9.207 rows=20.00 loops=1)
   Sort Key: p0.number
   CTE p0

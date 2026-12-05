@@ -1,9 +1,8 @@
 -- 20261129162825_eval_project_deleted.up.sql
 --
--- A deleted project leaves no eval row behind (dispatch://INFRA-6238/spec, R4; the ruling
--- dispatch://INFRA-6238/comment/1dd443e1-d0ba-4244-a3e0-ca5859977f22). An eval's id is
--- `<project key>/<slug>`, so a project made again under a deleted project's key would read every
--- eval row the deleted one left. From this migration on, the delete of a project's row in
+-- A deleted project leaves no eval row behind. An eval's id is `<project key>/<slug>`, so a
+-- project made again under a deleted project's key would read every eval row the deleted one
+-- left. From this migration on, the delete of a project's row in
 -- projects removes, in its own transaction, each row of the project from every table named eval_*
 -- that carries a project_key or an eval_id of `<key>/<slug>`, and keeps every row of every other
 -- project, one whose key begins with the deleted key among them (EVTX's rows stay when EVT goes).
@@ -106,8 +105,8 @@
 -- fails one of the two, and the deadlock is accepted as the others are.
 --
 -- It adds no foreign key, so it checks no stored row, and it deletes none: nothing in this tree
--- deletes a project but its tests (the ruling: nothing on main deletes a project), so no
--- deployed database holds a row of a deleted project in the eleven tables.
+-- deletes a project but its tests, so no deployed database holds a row of a deleted project in
+-- the eleven tables.
 --
 -- Two indexes, a function and a trigger on projects: the index builds read their tables' rows and
 -- nothing rewrites one, and the release before this one reads and writes what it did, so the two

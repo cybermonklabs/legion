@@ -24,29 +24,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The eval routes (dispatch://INFRA-2916, R3 to R5, R7, R9, R11, R12 and R16): every number a
-// project's pages show is an eval of the registry (internal/dispatch/evals), read here and
-// written here. Each route is a row file of the INFRA-979 tree (OfINFRA979), which one
-// declaration serves at /api/v1 and at the same path under /api/v2; the paths below name it at
-// /api/v1.
+// The eval routes: every number a project's pages show is an eval of the registry
+// (internal/dispatch/evals), read here and written here. Each route is a row file of the
+// INFRA-979 tree (OfINFRA979), which one declaration serves at /api/v1 and at the same path under
+// /api/v2; the paths below name it at /api/v1.
 //
 //   - GET /api/v1/projects/{key}/evals and GET /api/v1/evals read the list: each eval's current
 //     definition with each listed series' statistics over a window of days and a compare range,
 //     folded from the stored day rows of those days (evals.FoldStatistics, the one fold each
-//     source names), never from the population again (R12). The cross-project read takes
-//     `project` repeatably and reads every project when it names none: no read here picks a
-//     project for its caller (R11, R14).
+//     source names), never from the population again. The cross-project read takes `project`
+//     repeatably and reads every project when it names none: no read here picks a project for
+//     its caller.
 //   - GET /api/v1/projects/{key}/evals/{slug} reads one eval's versions, newest first, the newest
-//     with the window's values, and the method its section of the project's `evals-md` holds (R5).
+//     with the window's values, and the method its section of the project's `evals-md` holds.
 //   - GET /api/v1/projects/{key}/evals/{slug}/items reads the rows behind the numbers, one shape
 //     for every row kind (evals_items.go).
 //   - POST /api/v1/projects/{key}/evals/{slug}/readings logs one batch of readings, which the
-//     registry never refuses for an eval it does not hold (R3), under a required
-//     Idempotency-Key (R4); POST /api/v1/projects/{key}/evals registers or changes a definition.
+//     registry never refuses for an eval it does not hold, under a required Idempotency-Key;
+//     POST /api/v1/projects/{key}/evals registers or changes a definition.
 //     A reading is append-only: PUT and DELETE of one answer 405 READING_APPEND_ONLY.
 //
 // Every answer is the envelope {items, total, limit, offset}, and every refusal {code, error}
-// with a stable code (R7).
+// with a stable code.
 //
 // A window is the UTC days its [from, to) covers, a window ending inside a day covering that day:
 // the day rows are whole days, so the answer states the days it folded rather than the instants
@@ -151,7 +150,7 @@ func undeclaredQueryKey(query url.Values, declared []string) error {
 // evalWriteQueryKey refuses the query of an eval write, the readings write and the register write:
 // each takes no query key but the `session` parameter every operation carries (actingPerson),
 // once, since a window means nothing to a write, so any other key (undeclaredQueryKey), and that
-// one named twice (repeatedQueryKey), is 400 INVALID_QUERY naming it (R7), before the write reads
+// one named twice (repeatedQueryKey), is 400 INVALID_QUERY naming it, before the write reads
 // its body or writes anything. A write that passed over a key would answer 201 to a caller who
 // asked a question the write never read.
 func evalWriteQueryKey(query url.Values) error {
@@ -200,7 +199,7 @@ func bodyKeysOf(shape reflect.Type) bodyKeys {
 // keys once. encoding/json matches a key to a field without regard to case, so `"Target": 10`
 // would set the target the typed decode reads while the write, which reads the keys a body names
 // to tell a field it sets from one it leaves out (decodeEvalRegistration's fieldOf), found no
-// `target` and answered 200 with the target it had: a write accepted and then ignored (R5). And
+// `target` and answered 200 with the target it had: a write accepted and then ignored. And
 // it, the registry's read of a reading's row (evals' parseRow) and Postgres's jsonb each take the
 // last of two values of one key, so `{"slug": "a", "slug": "b"}` would write b's version of a
 // body that named a as well, and `"attributes": {"repo": "a", "repo": "b"}` store b alone. raw is
@@ -349,7 +348,7 @@ type evalOwner struct {
 }
 
 // evalItem is one eval as the list read states it, and one version of one as the detail read
-// does: the definition (every field of eval_versions, R1), its owner, each listed series with its
+// does: the definition (every field of eval_versions), its owner, each listed series with its
 // values, and the verdict of its target (null where the target is off). The detail read states
 // the series and the verdict of the newest version alone; an older version's are null.
 type evalItem struct {
@@ -443,7 +442,7 @@ type evalReadingsBody struct {
 }
 
 // evalReadingsResponse is the readings write's answer: the readings it stored, the eval's
-// definition, and whether this write registered it (R3). Total is how many readings the write
+// definition, and whether this write registered it. Total is how many readings the write
 // stored, and Items the first of them in the batch's order, as many as keep the answer within
 // evals.MaxAnswerBytes, so that the parameters of the statement that keeps it under the write's
 // Idempotency-Key take at most 256 KiB, as the parameters of every statement of the write do, and
@@ -787,8 +786,8 @@ func (s *server) readProjectEvalList(ctx context.Context, query url.Values, proj
 
 // listEvals answers GET /api/v1/evals: the list read across projects, each item the shape the
 // project read answers. `project`, repeatable, names the projects read, in the order named; with
-// none named it reads every project the store holds, by key, and never picks one for its caller
-// (R11). A named project no row holds is 404 PROJECT_NOT_FOUND naming it.
+// none named it reads every project the store holds, by key, and never picks one for its caller.
+// A named project no row holds is 404 PROJECT_NOT_FOUND naming it.
 func (s *server) listEvals(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1005,7 +1004,7 @@ func (v *evalValues) earliest(at time.Time) {
 // once the snapshot v was read in is committed. Every eval's values, the stored figures' and the
 // day rows' alike, are stated under one rule (evals.Built.Withhold): a window or a compare range
 // that holds a day before today its family's stored rows are not whole through answers no value,
-// as one before its series' first day does, until the walk has built the day (R12); the verdict
+// as one before its series' first day does, until the walk has built the day; the verdict
 // judges what is stated.
 func (v *evalValues) items() ([]evalItem, evalFreshness) {
 	byEval := map[string][]evals.WindowRow{}
@@ -1178,10 +1177,10 @@ func (s *server) writeEvalError(w http.ResponseWriter, r *http.Request, err erro
 // logEvalReadings answers POST /api/v1/projects/{key}/evals/{slug}/readings: one batch of readings
 // of one eval, stored in one transaction or not at all (evals.Store.WriteReadings), a refused
 // batch listing its first evals.MaxRefusedRows row errors by row index and counting the rest. A
-// slug no eval holds registers its eval with the caller as owner (R3), and a reading under a
+// slug no eval holds registers its eval with the caller as owner, and a reading under a
 // computed eval's slug is stored and never folded into its value. The write needs an
 // Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED), so a retry is answered from the keyed layer
-// (keyedWrites) rather than written twice (R4). It takes no query key but the `session` parameter
+// (keyedWrites) rather than written twice. It takes no query key but the `session` parameter
 // every operation carries (actingPerson), once (evalWriteQueryKey). The body's actor follows
 // Dispatch's bearer rule (bearerSessionActor); the server sets recorded_by and recorded_at, and a
 // row carrying either is refused (READING_FIELD_SERVER_SET). The day rows the write keeps record
@@ -1234,7 +1233,7 @@ func (s *server) logEvalReadings(w http.ResponseWriter, r *http.Request) {
 
 // refuseReadingChange answers PUT and DELETE /api/v1/projects/{key}/evals/{slug}/readings/{id}
 // with 405 READING_APPEND_ONLY, whatever the id names: no route deletes a reading, and a
-// correction is a new reading naming the one it replaces (R4). The resource allows no method,
+// correction is a new reading naming the one it replaces. The resource allows no method,
 // which an empty Allow header says.
 func (s *server) refuseReadingChange(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {

@@ -23,7 +23,7 @@ import (
 // answer with a stable {code, error}: a value the readings or register write cannot store is
 // refused 400 with the code that names its bound and the row or field that passed it, and stores
 // nothing; a window no answer can write is refused 400 INVALID_QUERY; and what is stored leaves
-// every read answering the {items, total, limit, offset} envelope (R4, R7). No input of a caller
+// every read answering the {items, total, limit, offset} envelope. No input of a caller
 // is a 500 or an empty 200.
 
 // checkAnswered fails unless response is a 200 holding the eval envelope.
@@ -118,7 +118,7 @@ func TestAKeyTooLongForTheStoreIsRefusedNamingItsRow(t *testing.T) {
 }
 
 // TestACorrectedDayFoldsTheReadingsThatStand: a correction takes the reading it replaces out of
-// its day's row, and the day then folds the readings that stand (R4, R12). A weighted mean is the
+// its day's row, and the day then folds the readings that stand. A weighted mean is the
 // summed numerator over the summed denominator, so after readings of 1e16 and 1 (n 1 each) and the
 // correction of 1e16 to 2, the day's mean is (2 + 1) / 2 = 1.5, whatever the corrected reading's
 // size made of the running sum.
@@ -164,7 +164,7 @@ func TestACorrectedDayFoldsTheReadingsThatStand(t *testing.T) {
 
 // TestAReadingOutsideTheYearsAReadAnswersIsRefused: a measured_at whose UTC year is 10000
 // (9999-12-31T23:59:59-14:00, a time RFC 3339 writes) is past the latest moment a reading may be
-// measured at (R18), and refused 400 MEASURED_AT_OUT_OF_RANGE listing its row and naming its
+// measured at, and refused 400 MEASURED_AT_OUT_OF_RANGE listing its row and naming its
 // measured_at; its retry under the same key is answered that refusal again, replayed, and neither
 // stores a reading.
 func TestAReadingOutsideTheYearsAReadAnswersIsRefused(t *testing.T) {
@@ -264,7 +264,7 @@ func TestAnEvalReadsRepositoryListIsHeldToItsBounds(t *testing.T) {
 }
 
 // TestAMinNPastWhatTheStoreHoldsIsRefusedNamingItsField: a series' min_n is a whole number the
-// register write takes on pr-ci's job series (R5), the one series a read ranks by one, and the
+// register write takes on pr-ci's job series, the one series a read ranks by one, and the
 // store holds it as a 32-bit integer. A min_n past 2,147,483,647 is refused 400 EVAL_FIELD_INVALID
 // naming the series' min_n and stores no version, as a min_n below 0 is, rather than reaching the
 // store and answering 500; the largest value the store holds is still taken. A logged eval's

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The eval registry's measurement (dispatch://INFRA-2916, T15: k2, k8, k13, k16) over a built
-# envoy-dispatch and a database the evalbench fixture is loaded into.
+# The eval registry's measurement (k2, k8, k13, k16) over a built envoy-dispatch and a database the
+# evalbench fixture is loaded into.
 #
 #   run.sh migrate <database-url> <envoy-dispatch>
 #   run.sh measure <database-url> <envoy-dispatch> <head|failure-day|base|base-failure-day|base-delivery>
@@ -82,8 +82,8 @@
 #                         sets it from the pod's spec.nodeName)
 #
 # Every measurement prints a RESULT line, and every one that misses its budget or its rule a FAIL
-# line, or a RECORD line for a budget no check gates at the run's rate or, at this slice, on the
-# Delivery group; k13's open-P0 read prints a RECORD line, whatever its plan shows, at this slice.
+# line, or a RECORD line for a budget no check gates at the run's rate or on the Delivery group;
+# k13's open-P0 read prints a RECORD line, whatever its plan shows.
 # The script exits 1 when any step failed.
 set -euo pipefail
 
@@ -327,7 +327,7 @@ if [ "$mode" = head ]; then
   fi
   # k16: the list route's query keys, from the route table's own OpenAPI documents, /api/v1's and
   # /api/v2's (`openapi --version <n> --out -` prints one on stdout). The route takes the header's
-  # filters, the window, the compare range and the repository, and no other facet (R16): beside
+  # filters, the window, the compare range and the repository, and no other facet: beside
   # them it takes only the page (limit, offset), the kind of eval the list holds (the section of the
   # Evals tab, which selects evals and filters no row) and the session a credential acts for, which
   # every route takes. Any other key fails, at either version, and the two versions take one set.

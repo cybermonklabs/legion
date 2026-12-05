@@ -177,7 +177,7 @@ func TestTheLegionModeWritesAHistoryObservedFromPartway(t *testing.T) {
 }
 
 // TestTheLegionModeLeavesEveryIssueWritableThroughTheAPI: the fixture loads a history into the
-// database a running server reads, and the checks of dispatch://INFRA-2916 then write to its issues
+// database a running server reads, and the eval registry's checks then write to its issues
 // through the API (a status change, a reparent). Every such write appends its event through
 // events.Broker.Append, which gives the event the issue's next sequence (issues.last_seq + 1), and
 // events_issue_key_seq_key holds one event to each, so a fixture that writes events 1..n and
@@ -271,7 +271,7 @@ func TestWindowsOfRefusesAFirstFinishedDayThatStartsAtTheFirstObservationOrAfter
 }
 
 // TestTheWindowAfterTheFirstObservationStartsOnceSlotAndClaimObservationsHaveBegun: slot wait and
-// idle time have input only from the project's first slot and first claim observation (R6), which
+// idle time have input only from the project's first slot and first claim observation, which
 // come an hour after its first observation, a queued root's admission. So the window after the
 // first observation starts at or after both, or slot wait and idle time read "no data" over both
 // windows and k6 compares no value of either. Two -now values put the first observation at 23:30
@@ -318,14 +318,14 @@ var thisHeadsMigrations = []int64{
 }
 
 // legionStateIntake is main's migration 20261118212431_legion_events, which brought Dispatch's
-// Legion state intake (cybermonklabs/legion#4432): it creates legion_event_cursors and
+// Legion state intake: it creates legion_event_cursors and
 // legion_event_parts and adds columns to legion_reads and server_processes, and no migration after
 // it that this tree embeds names any of them. A base of main older than it, such as the one k8's
 // negative control loads, lacks all of them.
 const legionStateIntake int64 = 20261118212431
 
-// pullRequestTrailerKeys is main's migration 20261128154633_delivery_pull_requests_trailer_keys
-// (cybermonklabs/legion#6058): it adds attribution_body_trailer_keys,
+// pullRequestTrailerKeys is main's migration 20261128154633_delivery_pull_requests_trailer_keys:
+// it adds attribution_body_trailer_keys,
 // attribution_commit_trailer_keys and attribution_inputs_stale to delivery_pull_requests, and no
 // migration after it that this tree embeds names any of them. Main merged it after its Legion
 // state intake, so a base of main before that intake, such as the one k8's negative control
@@ -516,11 +516,11 @@ func TestTheLegionModeRefusesAPullRequestTableWithOneOfTheTwoTrailerKeys(t *test
 	}
 }
 
-// TestTheAttributionModeWritesK15sCase: -attribution writes k15's case (verification version 26):
-// three projects, two of them with a default repository, three pull requests, two deploys and two
-// CI jobs, and the read the eval routes fold (evals.DayWindowIn, over the rows the refresher
-// builds, evals.Store.RefreshThrough) counts each row for exactly the projects the case's R15
-// oracle names and through what it names: pr-open-to-merge counts the pull requests,
+// TestTheAttributionModeWritesK15sCase: -attribution writes k15's case: three projects, two of
+// them with a default repository, three pull requests, two deploys and two CI jobs, and the read
+// the eval routes fold (evals.DayWindowIn, over the rows the refresher builds,
+// evals.Store.RefreshThrough) counts each row for exactly the projects the case's oracle (r15)
+// names and through what it names: pr-open-to-merge counts the pull requests,
 // deploy-frequency the deploys and pr-ci the CI jobs, each day row carries how many of them came
 // through a default repository, a pull request of the repository that is no project's default
 // counts for none, and the third project reads no row of them, "no data". The read records how many
@@ -616,7 +616,7 @@ func TestTheAttributionModeWritesK15sCase(t *testing.T) {
 		}
 		for slug, name := range series {
 			if got[slug] != want[project][slug] {
-				t.Errorf("%s's %s.%s counts %d rows, %d through a default repository; R15 names %d and %d",
+				t.Errorf("%s's %s.%s counts %d rows, %d through a default repository; the attribution rule names %d and %d",
 					project, slug, name, got[slug].n, got[slug].via, want[project][slug].n, want[project][slug].via)
 			}
 		}

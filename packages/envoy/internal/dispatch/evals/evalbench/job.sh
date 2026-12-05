@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
-# The eval registry's measurement Job (dispatch://INFRA-2916, T15), whole: a Postgres 18 of its own
-# with pg_stat_statements preloaded and the statement log in jsonlog, the server, the generator and
-# the instrument built from the checkout, the database migrated by the server, the evalbench
-# fixture loaded, and run.sh's measurement. job.yaml runs it on the build farm; it runs the same in
-# a pod at a small EVALBENCH_SCALE.
+# The eval registry's measurement Job, whole: a Postgres 18 of its own with pg_stat_statements
+# preloaded and the statement log in jsonlog, the server, the generator and the instrument built
+# from the checkout, the database migrated by the server, the evalbench fixture loaded, and run.sh's
+# measurement. job.yaml runs it on the build farm; it runs the same in a pod at a small
+# EVALBENCH_SCALE.
 #
 # Postgres and the server each run under a supervisor (supervise.sh): in a container of their own
 # where the pod runs them so (job.yaml, which names their directory in EVALBENCH_CONTROL and holds
 # each container to the size it gives it), else beside this script, which then starts both and
 # holds their driver lock. Before the measurement and again at its end the run prints its shape as
-# a SHAPE line. The bench rule
-# (dispatch://INFRA-2916/comment/180fdedf-0472-4d35-97e0-a31ef62b9532): every timed run names
-# COMPUTE_CLASS=default and GATING_CLASS=default (job.yaml's, EVALBENCH_COMPUTE_CLASS and
-# EVALBENCH_GATING_CLASS here) and no machine family, and the server keeps 9 CPU and 21Gi; no run
-# is launched again or discarded for the machine type it got, and a run that misses a bound fails
-# on whatever machine it ran; comparisons are made only between runs on one machine type. The SHAPE
+# a SHAPE line. The bench rule: every timed run names COMPUTE_CLASS=default and
+# GATING_CLASS=default (job.yaml's, EVALBENCH_COMPUTE_CLASS and EVALBENCH_GATING_CLASS here) and no
+# machine family, and the server keeps 9 CPU and 21Gi; no run is launched again or discarded for
+# the machine type it got, and a run that misses a bound fails on whatever machine it ran;
+# comparisons are made only between runs on one machine type. The SHAPE
 # line reads gating where each reading the pod itself makes holds that rule: the pod runs on the
 # compute class EVALBENCH_GATING_CLASS names and under no runtime class; the server's requests are
 # its limits, 9 CPU and 21Gi (EVALBENCH_PODINFO); and at every start of the server its own cgroup
@@ -57,32 +56,30 @@
 #
 # The Delivery group (measure's timelineCases: GET /api/v1/delivery/timeline over the 84-day
 # window with the compare range's GET /api/v1/delivery/measures beside it, and over the 28-day
-# window) times main's Delivery reads, which Slice 9 (#3976) replaces. At this slice it is a record
-# that fails on no 60 ms or 150 ms bound (INFRA-6238 Verification v13 k3): in head mode, over the
-# failure day and at either rate its times print on RESULT lines, and a time over either bound on a
-# RECORD line, while the evals list's first paint keeps every bound k8 gives it. It is judged
-# against main at the merge base on the same node instead. Head mode's main arm builds
-# envoy-dispatch at EVALBENCH_BASE, as base mode does, readies a database of main's schema for it as
-# base mode does (migrated by that server, loaded by the generator with -base at the same -scale,
-# -seed, -now and rate), and paints the Delivery group's reads of it EVALBENCH_PAINT_RUNS times
-# (8), each as the first requests after a fresh start of main's server (run.sh's base-delivery).
-# The generator reads from main's catalog which mode it loads that database in (evalbench's
-# checkSchema, the one place the mode is chosen): where main holds none of this head's day rows,
-# the base's mode, the history with no reading; where it holds every one of this head's derived
-# tables, as main does once a merge of main brings this head's migrations, this head's mode,
-# readings and all, and `measure wait` then waits for this head's consumers, which main's server
-# runs there; and a main that holds the day rows and only part of the rest it refuses, naming what
-# it lacks, so the main arm fails before it measures. `measure compare` then fails a Delivery read,
-# or the group's sum, whose median database time over the head's runs is above the largest of
-# main's runs, naming the read, both times, the base and the node, and prints both arms' times on a
-# RESULT line beside them. Slice 9 makes the group a gate again. After its first paint the main arm
-# also prints k13's open-P0 read (measure's openP0Record) of main's database, its plan and a RECORD
-# line, as the head's first run prints its own, so the two arms' plans stand side by side; what a
-# plan shows fails no run at this slice (INFRA-6238 Verification v14 k3). The main arm runs after
-# the failure day, last, so every measurement of the head is made, as the first requests after its
-# restart, before the main arm starts, on a Postgres that holds the head's database alone: the
-# head's database is dropped once the head's measurements end, and main's is created and loaded
-# only then.
+# window) times main's Delivery reads. It is a record that fails on no 60 ms or 150 ms bound: in
+# head mode, over the failure day and at either rate its times print on RESULT lines, and a time
+# over either bound on a RECORD line, while the evals list's first paint keeps every bound k8 gives
+# it. It is judged against main at the merge base on the same node instead. Head mode's main arm
+# builds envoy-dispatch at EVALBENCH_BASE, as base mode does, readies a database of main's schema
+# for it as base mode does (migrated by that server, loaded by the generator with -base at the same
+# -scale, -seed, -now and rate), and paints the Delivery group's reads of it EVALBENCH_PAINT_RUNS
+# times (8), each as the first requests after a fresh start of main's server (run.sh's
+# base-delivery). The generator reads from main's catalog which mode it loads that database in
+# (evalbench's checkSchema, the one place the mode is chosen): where main holds none of this head's
+# day rows, the base's mode, the history with no reading; where it holds every one of this head's
+# derived tables, as main does once a merge of main brings this head's migrations, this head's
+# mode, readings and all, and `measure wait` then waits for this head's consumers, which main's
+# server runs there; and a main that holds the day rows and only part of the rest it refuses,
+# naming what it lacks, so the main arm fails before it measures. `measure compare` then fails a
+# Delivery read, or the group's sum, whose median database time over the head's runs is above the
+# largest of main's runs, naming the read, both times, the base and the node, and prints both arms'
+# times on a RESULT line beside them. After its first paint the main arm also prints k13's open-P0
+# read (measure's openP0Record) of main's database, its plan and a RECORD line, as the head's first
+# run prints its own, so the two arms' plans stand side by side; what a plan shows fails no run.
+# The main arm runs after the failure day, last, so every measurement of the head is made, as the
+# first requests after its restart, before the main arm starts, on a Postgres that holds the head's
+# database alone: the head's database is dropped once the head's measurements end, and main's is
+# created and loaded only then.
 #
 # Environment:
 #   EVALBENCH_WORK         scratch for everything the run writes (required)
@@ -173,10 +170,9 @@ export EVALBENCH_CONTROL=$control
 ruled_cpu_m=9000 ruled_memory_mi=21504 ruled_cpu_max="900000 100000" ruled_memory_max=22548578304 ruled_gomaxprocs=9
 
 # The Postgres a timed run measures on (the Postgres comment below says why): production
-# Dispatch's settings as its pg_settings read them on 2026-12-03T11:28:10Z
-# (dispatch://INFRA-6238/comment/e686e2b6-cc7a-4e2a-b6d4-7713be75108c), each its setting times its
-# unit where it has one, but shared_buffers, which runs at 12GB (ruled_shared_buffers, 1572864 8kB
-# pages), the most Postgres's 16Gi container holds, below production's 2227456 (about 17.0 GiB).
+# Dispatch's settings as its pg_settings read them, each its setting times its unit where it has
+# one, but shared_buffers, which runs at 12GB (ruled_shared_buffers, 1572864 8kB pages), the most
+# Postgres's 16Gi container holds, below production's 2227456 (about 17.0 GiB).
 production_pg_settings=(effective_cache_size=2673099x8kB fsync=on full_page_writes=on jit=on
   max_parallel_workers_per_gather=2 random_page_cost=4 shared_buffers=2227456x8kB
   synchronous_commit=on wal_level=replica work_mem=4096xkB)
@@ -298,12 +294,11 @@ shape() {
 }
 
 # Postgres, its data on the run's own volume, runs production Dispatch's settings
-# (production_pg_settings, above, as pg_settings read them on 2026-12-03T11:28:10Z:
-# dispatch://INFRA-6238/comment/e686e2b6-cc7a-4e2a-b6d4-7713be75108c), since the plan a read gets
-# and whether its pages come from memory or from disk follow from them. Each equals production's
-# but shared_buffers, which is 12GB, the most Postgres's 16Gi container holds (render-job.py
-# refuses a smaller one), below production's about 17.0 GiB: at 1GB the bench read from disk pages
-# production's cache serves (dispatch://INFRA-6238/comment/082ea23f-74af-46ae-861c-95c5d36cd434).
+# (production_pg_settings, above, as production's pg_settings read them), since the plan a read
+# gets and whether its pages come from memory or from disk follow from them. Each equals
+# production's but shared_buffers, which is 12GB, the most Postgres's 16Gi container holds
+# (render-job.py refuses a smaller one), below production's about 17.0 GiB: at 1GB the bench read
+# from disk pages production's cache serves.
 # effective_cache_size is production's own, which allocates no memory and only steers the plans;
 # work_mem, random_page_cost, max_parallel_workers_per_gather and jit (on) are Postgres's
 # defaults, which production runs too; and wal_level is replica, as production's, which

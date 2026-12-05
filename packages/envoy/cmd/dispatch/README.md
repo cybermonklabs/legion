@@ -6933,18 +6933,21 @@ Each item below names a path with its method and identity, then its purpose.
 - `/ws/live` (GET; cookie, trusted header, or bearer)
 
   One WebSocket per browser tab, serving delivery, events, and agent subscriptions.
-  A `legion_issue` view, `{kind: "legion_issue", issue}`, names one issue and nothing else, and its snapshot and deltas carry the body of `GET /api/v1/issues/{key}/legion`, as a `legion` view's carry the body of its project's board.
-  A frame that names a project, a window, an `at` or a `query` beside the issue, or names no issue, is `INVALID_FRAME`.
-  The view moves when the Legion intake records a read or a batch of state events of the daemon of the issue's project, when `PUT` or `DELETE /api/v1/projects/{key}/legion/daemon` names or removes that daemon, and when a write of one of the issue's runs that stores something new commits (`dispatch_workflow_runs`).
-  At each connection of the hub's listener to Postgres, the hub reads every `legion` and `legion_issue` view again, so a notification sent while the listener was down leaves no view stale.
-  Dispatch never refuses a `legion_issue` view for a project that names no daemon: its body then says `configured` `false`.
-  A well-formed view has one refusal, an `error` frame with the route's code `NOT_FOUND`, for a key that names no issue.
-  An `evals` view, `{kind: "evals", project, window, query}`, names one project, and its snapshot and deltas carry the body of `GET /api/v1/projects/{key}/evals` for the same window and query (`readEvalsView`), so a delta lands on that route's answer.
-  A change of the project's eval readings, versions or day rows moves it after the hub's quiet; a settings rewrite, a rebuild, a publishing of the default repositories or a stale cut's first-paint fold moves it at once, counted and logged as `settings-rewrite`, `rebuild`, `defaults` or `first-paint`, respectively.
-  These immediate marks coalesce with other marks without waiting for the quiet, but never run before a failed read's retry.
-  The view is also read again when the refresher's age its body states reaches the next step.
-  No other change moves it, and no eval change moves any other view.
-  A frame that names no project is `INVALID_FRAME`; a key that is no project key, or a query the list route refuses, is refused with the route's code (`PROJECT_NOT_FOUND`, `INVALID_QUERY`); a well-formed key that no project row holds is told so once with `PROJECT_NOT_FOUND`, and the view stays open.
+
+  - A `legion_issue` view, `{kind: "legion_issue", issue}`, names one issue and nothing else, and its snapshot and deltas carry the body of `GET /api/v1/issues/{key}/legion`, as a `legion` view's carry the body of its project's board.
+    A frame that names a project, a window, an `at` or a `query` beside the issue, or names no issue, is `INVALID_FRAME`.
+    The view moves when the Legion intake records a read or a batch of state events of the daemon of the issue's project, when `PUT` or `DELETE /api/v1/projects/{key}/legion/daemon` names or removes that daemon, and when a write of one of the issue's runs that stores something new commits (`dispatch_workflow_runs`).
+    At each connection of the hub's listener to Postgres, the hub reads every `legion` and `legion_issue` view again, so a notification sent while the listener was down leaves no view stale.
+    Dispatch never refuses a `legion_issue` view for a project that names no daemon: its body then says `configured` `false`.
+    A well-formed view has one refusal, an `error` frame with the route's code `NOT_FOUND`, for a key that names no issue.
+
+  - An `evals` view, `{kind: "evals", project, window, query}`, names one project, and its snapshot and deltas carry the body of `GET /api/v1/projects/{key}/evals` for the same window and query (`readEvalsView`), so a delta lands on that route's answer.
+    A change of the project's eval readings, versions or day rows moves it after the hub's quiet; a settings rewrite, a rebuild, a publishing of the default repositories or a stale cut's first-paint fold moves it at once, counted and logged as `settings-rewrite`, `rebuild`, `defaults` or `first-paint`, respectively.
+    These immediate marks coalesce with other marks without waiting for the quiet, but never run before a failed read's retry.
+    The view is also read again when the refresher's age its body states reaches the next step.
+    No other change moves it, and no eval change moves any other view.
+    A frame that names no project is `INVALID_FRAME`; a key that is no project key, or a query the list route refuses, is refused with the route's code (`PROJECT_NOT_FOUND`, `INVALID_QUERY`); a well-formed key that no project row holds is told so once with `PROJECT_NOT_FOUND`, and the view stays open.
+
   An events subscription resumes after a decimal event id;
   its `events_start` says `replay_complete: true` when that id is at or below the log's head and the gap fits the replay's bounds (at most 256 events whose frames total at most 1 MiB), so every event after it is replayed before it goes live and a client may skip the refresh it would owe the gap, and `false` with no resume, past either bound, or above the head (a log that was reset).
   An events subscription that falls 64 events behind the relay catches up from the log within the same bounds and goes on;

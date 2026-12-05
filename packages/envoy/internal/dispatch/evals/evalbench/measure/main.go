@@ -1,7 +1,7 @@
-// Command measure is the instrument of the eval registry's measurement Job (dispatch://INFRA-2916,
-// checks k2, k8, k13 and k16), run by evalbench/run.sh against a server booted on the evalbench
-// fixture. It prints one RESULT line per measurement and a FAIL line for each one that misses its
-// budget or its rule, and exits 1 when any did.
+// Command measure is the instrument of the eval registry's measurement Job (checks k2, k8, k13 and
+// k16), run by evalbench/run.sh against a server booted on the evalbench fixture. It prints one
+// RESULT line per measurement and a FAIL line for each one that misses its budget or its rule, and
+// exits 1 when any did.
 //
 //	measure wait  -mode head -database <url> -url <server>
 //	measure paint -mode head -database <url> -url <server> -token <token> \
@@ -39,7 +39,7 @@
 // Delivery timeline's first paint (GET /api/v1/delivery/timeline at 84 days with the compare
 // range's GET /api/v1/delivery/measures beside it, and at 28 days), followed by k2's six
 // statements and its refusals and controls, k13's run-jobs rule over every read of the paint, its
-// named-jobs read and its open-P0 read, a record at this slice (openP0Record), k16's hand folds,
+// named-jobs read and its open-P0 read, a record (openP0Record), k16's hand folds,
 // and the probe of the 84-day compare read's stored-figures statements (probe.go). In mode
 // failure-day they are the Delivery timeline's reads alone, over the same windows, one of which
 // holds the failure day, with k13's run-jobs rule and the failure day the database holds. At the
@@ -62,21 +62,19 @@
 // Postgres restart that the Job records for information: its lines are INFO lines, a rule it
 // misses is an INFO-FAIL line, which no verdict counts, and it exits 0. -ten-times says the fixture
 // is at ten times the stated run rate. There a database time over its budget (150 ms at 84 days
-// with a compare range, 60 ms at 28 days, a read's, a group's or a run's), which the root's R14
-// and k8 state at the stated rate, prints a RECORD line, which no verdict counts, with the budget
-// beside the time: at ten times the database time is judged by the head's reads set beside the
-// base's, and that of a read of a marked cut's first paint, made before its fold or after it,
-// counts inside its 0.4 s of server time (judgeStaleReads). The first paint's limit (the server
-// time of 0.4 s and the body of 300 KB compressed), which R14 holds at ten times too, the 0.4 s of
-// the reads of a marked cut's first paint, and every rule that is not a budget still fail. The
-// Delivery group (timelineCases: the 84-day timeline with its compare range's measures, against
-// 150 ms together, and the 28-day timeline, against 60 ms)
-// prints a RECORD line over its budget at either rate and in every mode a head runs: at this slice
-// it times main's /api/v1/delivery reads that Slice 9 (#3976) replaces, which no bound of the
-// evals' first paint bounds, so it is a record judged beside main at the base (compare), and Slice
-// 9 makes it a gate again (INFRA-6238 Verification v13 k3). k13's open-P0 read (the unowned-P0
-// list, which k13 held to issues_open_p0 alone) prints a RECORD line after its plan in both arms
-// and fails nothing at this slice (openP0Record, INFRA-6238 Verification v14 k3).
+// with a compare range, 60 ms at 28 days, a read's, a group's or a run's), which k8 states at the
+// stated rate, prints a RECORD line, which no verdict counts, with the budget beside the time: at
+// ten times the database time is judged by the head's reads set beside the base's, and that of a
+// read of a marked cut's first paint, made before its fold or after it, counts inside its 0.4 s of
+// server time (judgeStaleReads). The first paint's limit (the server time of 0.4 s and the body of
+// 300 KB compressed), which holds at ten times too, the 0.4 s of the reads of a marked cut's first
+// paint, and every rule that is not a budget still fail. The Delivery group (timelineCases: the
+// 84-day timeline with its compare range's measures, against 150 ms together, and the 28-day
+// timeline, against 60 ms) prints a RECORD line over its budget at either rate and in every mode a
+// head runs: it times main's /api/v1/delivery reads, which no bound of the evals' first paint
+// bounds, so it is a record judged beside main at the base (compare). k13's open-P0 read (the
+// unowned-P0 list) prints a RECORD line after its plan in both arms and fails nothing
+// (openP0Record).
 //
 // -run n tags each RESULT and FAIL line of the paint with run=n, one of the first paint's runs
 // (k8: run.sh paints this head's first paint EVALBENCH_PAINT_RUNS times, 8 by default, each as the
@@ -102,13 +100,11 @@
 // cache-read line, its own statements' exact hit share from pg_stat_statements (capture.go's
 // cacheReadLine). Each group of reads made back to back (window=group) and each timed write k16
 // makes (window=write) prints one cache-window line (capture.go's cacheWindowLine) of the deltas of
-// pg_stat_database, pg_statio_user_tables and pg_statio_user_indexes, as INFRA-979's architect
-// ruled (dispatch://INFRA-6238/comment/082ea23f-74af-46ae-861c-95c5d36cd434, condition 1), so a
-// reader can tell a read or write that missed Postgres's buffers from slow code. A window takes its
-// after-snapshot flushWait (11 s) after its group or write ends, and no wait runs between two reads
-// of a group, which keeps the reads' spacing as it was
-// (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5). The lines are records:
-// they fail nothing and change no verdict, budget or timing judgement.
+// pg_stat_database, pg_statio_user_tables and pg_statio_user_indexes, so a reader can tell a read
+// or write that missed Postgres's buffers from slow code. A window takes its after-snapshot
+// flushWait (11 s) after its group or write ends, and no wait runs between two reads of a group,
+// so no window moves a later read further from the server's restart. The lines are records: they
+// fail nothing and change no verdict, budget or timing judgement.
 //
 // The server runs background loops that touch the database between requests and beside them. A
 // statement counts for a read only where the statement log shows the read running it, within the
@@ -166,16 +162,15 @@ func (r *report) fail(format string, args ...any) {
 	fmt.Printf("%s%s %s\n", word, r.tag, line)
 }
 
-// overStated prints one database time over its budget, which the root's R14 and k8 state at the
-// stated run rate, the line naming the budget beside the time: a FAIL line, or a RECORD line
-// (record) where no check gates the budget. At ten times the stated run rate (tenTimes) none does:
-// there the first paint's database time is judged by the head's reads set beside the base's, and
-// that of a read of a marked cut's first paint counts inside its 0.4 s of server time
-// (judgeStaleReads). On the Delivery group (delivery: a read of timelineCases or their
-// group), in every mode and at either rate, none does at this slice: the group times main's
-// /api/v1/delivery/timeline and /api/v1/delivery/measures reads that Slice 9 (#3976) replaces, and
-// k3 judges the head's median of them beside main's largest at the merge base instead
-// (judgeAgainstMain) until Slice 9 makes the group a gate again (INFRA-6238 Verification v13 k3).
+// overStated prints one database time over its budget, which k8 states at the stated run rate, the
+// line naming the budget beside the time: a FAIL line, or a RECORD line (record) where no check
+// gates the budget. At ten times the stated run rate (tenTimes) none does: there the first paint's
+// database time is judged by the head's reads set beside the base's, and that of a read of a
+// marked cut's first paint counts inside its 0.4 s of server time (judgeStaleReads). On the
+// Delivery group (delivery: a read of timelineCases or their group), in every mode and at either
+// rate, none does: the group times main's /api/v1/delivery/timeline and /api/v1/delivery/measures
+// reads, and k3 judges the head's median of them beside main's largest at the merge base instead
+// (judgeAgainstMain).
 func (r *report) overStated(delivery bool, format string, args ...any) {
 	if !r.tenTimes && !delivery {
 		r.fail(format, args...)
@@ -323,7 +318,7 @@ func main() {
 	}
 	recorded := ""
 	if len(r.records) > 0 {
-		recorded = fmt.Sprintf(", %d RECORD lines, which no verdict counts (budgets no check gates at ten times the stated run rate, and at this slice the Delivery group's and k13's open-P0 read)", len(r.records))
+		recorded = fmt.Sprintf(", %d RECORD lines, which no verdict counts (budgets no check gates at ten times the stated run rate, the Delivery group's budgets and k13's open-P0 read)", len(r.records))
 	}
 	if len(r.fails) > 0 {
 		if o.info {

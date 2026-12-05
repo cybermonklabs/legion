@@ -26,9 +26,9 @@ const (
 // other than the project, and its project_key only says which project it served. The test judges a
 // named table where the catalog holds it, and logs each name it does not hold.
 var evalTablesThatSetProjectKeyNull = map[string]string{
-	// #5237's table (dispatch://INFRA-978), which this tree does not hold.
-	"eval_days_rules": "the row is keyed by a repository and holds the rule that its stored rows were built under " +
-		"(dispatch://INFRA-978/comment/b822ebe1-926f-41e9-9e8e-732949b047b8)",
+	// A table this schema does not hold: the test logs its name, and judges it on a database that
+	// holds it.
+	"eval_days_rules": "the row is keyed by a repository and holds the rule that its stored rows were built under",
 }
 
 // evalRowValues are the values, as SQL, that a row of a table needs beyond the one its column's
@@ -199,8 +199,8 @@ func evalRowsWithNoProject(t *testing.T, ctx context.Context, store *Store, tabl
 }
 
 // TestADeletedProjectLeavesNoEvalRowBehind: an eval's id is `<project key>/<slug>`, so a project
-// made again under a deleted project's key would read every eval row the deleted one left
-// (dispatch://INFRA-6238/spec, R4). The test reads from information_schema.columns every base
+// made again under a deleted project's key would read every eval row the deleted one left. The
+// test reads from information_schema.columns every base
 // table named eval_* that has a project_key or an eval_id column, so a table a later change adds
 // with no delete path fails it, and logs each one it examined. It writes one row of each of two
 // projects into each, EVT and EVTX, built from the table's columns and their types

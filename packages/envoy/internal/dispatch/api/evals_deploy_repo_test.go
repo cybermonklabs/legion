@@ -201,7 +201,7 @@ func (r *deployRepoRig) firstDeployDay(t *testing.T) time.Time {
 	return measures.Midnight(first)
 }
 
-// TestAMoveOfTheDeployRepositoryReadsTheNewRepositorysOwnHistory (root R11, edge a): a second
+// TestAMoveOfTheDeployRepositoryReadsTheNewRepositorysOwnHistory: a second
 // repository holds deploy runs from a day of the history on and PR-checks runs from three days
 // before it. Moved to it, the deploy repository's evals read its own rows: deploy-frequency reads
 // "no data" over a window before its first deploy day and names that day (data_since); a window
@@ -298,7 +298,7 @@ func TestAMoveOfTheDeployRepositoryReadsTheNewRepositorysOwnHistory(t *testing.T
 	t.Logf("%s's history begins %s, its first deploy %s; a pull request merged %s reads its lead time", other, day(since), day(first), day(shipped))
 }
 
-// TestAMoveBackToTheOldDeployRepositoryAnswersWhatItAnsweredBefore (root R11, edge b): the list
+// TestAMoveBackToTheOldDeployRepositoryAnswersWhatItAnsweredBefore: the list
 // read of every shape a page asks for, before a move of the deploy repository to a second
 // repository with runs of its own, equals byte for byte the read after the move back, though while
 // the second was the deploy repository the first commit of a pull request of its own that its

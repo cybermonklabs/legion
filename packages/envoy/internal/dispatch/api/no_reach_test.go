@@ -964,7 +964,7 @@ type crossProject struct {
 	specSource string
 	// nearCopyCheck is the id of the near-copy gate's record of one of the project's creates.
 	nearCopyCheck string
-	// eval is the slug of an eval this project alone holds, which a reading registered (R3), and
+	// eval is the slug of an eval this project alone holds, which a reading registered, and
 	// reading the id of that reading: the {slug} and the {id} the cross-project probe sends a
 	// route of a project's eval and of one of its readings, and the slug the traversal probe
 	// reads the eval's routes at.
@@ -1145,7 +1145,7 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 //   - {id} of /evals/{slug}/readings/{id}: that eval's reading, which its PUT and DELETE refuse
 //     405 READING_APPEND_ONLY as every id (threeBadRequests holds them to that answer). The
 //     readings write (POST) takes none and answers false: its {slug} names an eval of the key's
-//     own project, which a slug no eval of that project holds registers there (R3), and no object
+//     own project, which a slug no eval of that project holds registers there, and no object
 //     of another project;
 //   - {owner}/{repo} of /projects/{key}/spec-sources/{owner}/{repo}: the repository of the
 //     project's spec source, which the source's removal addresses by the key and the repository

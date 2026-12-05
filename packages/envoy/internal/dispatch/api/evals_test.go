@@ -71,7 +71,7 @@ type evalRefusal struct {
 	RowsOmitted int              `json:"rows_omitted"`
 }
 
-// evalEnvelope is the four members every eval route answers (R7).
+// evalEnvelope is the four members every eval route answers.
 var evalEnvelope = []string{"items", "limit", "offset", "total"}
 
 // checkEvalEnvelope fails unless body is the envelope: a JSON object holding items, an array, and
@@ -364,7 +364,7 @@ func dropMembers(value any, path []string) int {
 // of 1,000 series, and a readings write of 1,000 readings each of a series of its own, are each
 // refused EVAL_SERIES_LIMIT naming the most series an eval holds (evals.MaxEvalSeries), the readings
 // write at its one row past that bound. Each of the four reads refuses a query key its route shape
-// does not declare, naming it (the old `scope` among them, and a key another eval route takes), and
+// does not declare, naming it (`scope` among them, and a key another eval route takes), and
 // so do both writes, which refuse the session parameter named twice too; each of the six carrying
 // the global session parameter alone is accepted. Both writes refuse a body that names one key twice
 // in one object, at the top level, one level down, in a reading's row and in its attributes,
@@ -1345,7 +1345,7 @@ func nearly(got *float64, want, tolerance float64) bool {
 	return got != nil && math.Abs(*got-want) <= tolerance
 }
 
-// TestTheEvalReadsFoldTheStoredDayRows (R12, R16): over a project with written day rows, every pull
+// TestTheEvalReadsFoldTheStoredDayRows: over a project with written day rows, every pull
 // request of whose history counts for it by the issue its row names (seedEvalHistoriesByIssue),
 // the list read answers for one window the numbers the delivery routes answer
 // (GET /api/v1/delivery/measures for that window, and /pipeline at its last second, whose seven
@@ -1622,7 +1622,7 @@ func TestTheEvalReadsFoldTheStoredDayRows(t *testing.T) {
 }
 
 // TestAnEvalWhoseSourceTurnsComputedFoldsNoReadingLoggedWhileItWasLogged: each day row records the
-// writer that made it, and a computed eval's fold reads only the computation's rows (R3). An
+// writer that made it, and a computed eval's fold reads only the computation's rows. An
 // eval's source turns from logged to computed one way: the seed makes computed deploy-frequency,
 // which a reading registered as logged in a project made by SQL. A register write that names a
 // computed source is refused EVAL_FIELD_INVALID naming source and leaves its eval logged, since
@@ -1702,12 +1702,12 @@ func TestAnEvalWhoseSourceTurnsComputedFoldsNoReadingLoggedWhileItWasLogged(t *t
 	}
 }
 
-// TestARegisterWriteOfNoTargetHoldsThroughTheSeed: the tester's path. In a project made by SQL,
+// TestARegisterWriteOfNoTargetHoldsThroughTheSeed: in a project made by SQL,
 // a reading registers a catalogue slug, so the eval is logged with no target and the seed will
 // take it over. A register write of `target: null` on that eval is a person saying the number
 // has no target, although it moves no value: the write is answered 201 with the version that
 // records it, and the seed leaves the target off rather than writing the catalogue's 20 a day
-// over it (R5, evals' set_by_person). The control is a second project made by SQL and taken the
+// over it (evals' set_by_person). The control is a second project made by SQL and taken the
 // same path but for the register write: the seed writes the catalogue's target on its eval.
 func TestARegisterWriteOfNoTargetHoldsThroughTheSeed(t *testing.T) {
 	t.Parallel()

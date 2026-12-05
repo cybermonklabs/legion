@@ -273,19 +273,19 @@ func figuresBuiltOf(t *testing.T, pool *store.Pool, projects []string) map[strin
 	return built
 }
 
-// TestTheStoredFiguresAnswerK12sHandFolds (k12 over the stored figures): for one count
-// (deploy-frequency's deploys), one hours measure (legion-slot-wait's hours, of the month-long
-// Legion history, whose roots wait for a slot), one share (deploy-run-success's runs) and one
-// quantile (pr-open-to-merge's minutes), the 14-day read with its compare range, which the stored
-// figures answer, states for the window and the compare range each statistic k12 folds by hand
-// from the project's day rows of the range, its own and those of the owner keys of its published
-// default repository (eval_project_owners, R15): sums over the days, the share's summed numerator
-// over its summed denominator, the quantile's ranks of every sample of the range merged and
-// sorted, interpolated here as k12 states the rule rather than by the code under test, the Legion
-// figures to four decimals, and no data for a range that starts before the series' first day;
-// within k12's tolerance, and bit for bit. Each measure states at least one value its hand fold
-// compares, so none is null against null alone.
-func TestTheStoredFiguresAnswerK12sHandFolds(t *testing.T) {
+// TestTheStoredFiguresEqualTheirHandFolds: for one count (deploy-frequency's deploys), one hours
+// measure (legion-slot-wait's hours, of the month-long Legion history, whose roots wait for a
+// slot), one share (deploy-run-success's runs) and one quantile (pr-open-to-merge's minutes), the
+// 14-day read with its compare range, which the stored figures answer, states for the window and
+// the compare range each statistic folded here by hand from the project's day rows of the range,
+// its own and those of the owner keys of its published default repository (eval_project_owners):
+// sums over the days, the share's summed numerator over its summed denominator, the quantile's
+// ranks of every sample of the range merged and sorted, interpolated here linearly between the two
+// nearest ranks rather than by the code under test, the Legion figures to four decimals, and no
+// data for a range that starts before the series' first day; within 1e-9 times the larger of 1 and
+// either value, and bit for bit. Each measure states at least one value its hand fold compares, so
+// none is null against null alone.
+func TestTheStoredFiguresEqualTheirHandFolds(t *testing.T) {
 	t.Parallel()
 	r, _ := newStoredEvalsRig(t)
 	compare := evalDaysEnding(14, r.today.AddDate(0, 0, -14))
@@ -293,7 +293,7 @@ func TestTheStoredFiguresAnswerK12sHandFolds(t *testing.T) {
 	if !evals.FiguresOffered(nil, shape.window, shape.compare) || len(r.figuresBuilt(t)) != len(r.projects) {
 		t.Fatalf("the stored figures do not answer %s: built %v", shape.name, r.figuresBuilt(t))
 	}
-	// quantile is p's quantile of sorted, which holds at least one sample, by k12's rule: linear
+	// quantile is p's quantile of sorted, which holds at least one sample: linear
 	// between the two nearest ranks, each product converted to float64 before the sum it feeds,
 	// which keeps the compiler from fusing a multiply and an add into one rounding.
 	quantile := func(sorted []float64, p float64) float64 {
@@ -398,9 +398,9 @@ func TestTheStoredFiguresAnswerK12sHandFolds(t *testing.T) {
 					exact++
 				}
 				if !bits && (want == nil || got == nil || math.Abs(*want-*got) > 1e-9*math.Max(1, math.Max(math.Abs(*want), math.Abs(*got)))) {
-					t.Errorf("%s %s.%s %s.%s: the stored figures answer %s, k12's hand fold %s", m.kind, m.slug, m.series, which.label, name, showFigure(got), showFigure(want))
+					t.Errorf("%s %s.%s %s.%s: the stored figures answer %s, the hand fold %s", m.kind, m.slug, m.series, which.label, name, showFigure(got), showFigure(want))
 				} else if !bits {
-					t.Errorf("%s %s.%s %s.%s: the stored figures answer %s, k12's hand fold %s, within its tolerance and not bit for bit",
+					t.Errorf("%s %s.%s %s.%s: the stored figures answer %s, the hand fold %s, within its tolerance and not bit for bit",
 						m.kind, m.slug, m.series, which.label, name, showFigure(got), showFigure(want))
 				}
 			}
@@ -410,18 +410,17 @@ func TestTheStoredFiguresAnswerK12sHandFolds(t *testing.T) {
 				m.project, m.slug, foldedRows, m.series, stated)
 		}
 	}
-	t.Logf("k12 over the stored figures: %d of %d hand folds bit for bit, over %d day rows", exact, folds, examined)
+	t.Logf("the stored figures against their hand folds: %d of %d bit for bit, over %d day rows", exact, folds, examined)
 }
 
-// TestOneEvalListAnswerReadsItsFiguresAndItsDayRowsFromOneSnapshot (failure 5 of
-// dispatch://INFRA-2916): one answer of the list read is one database moment. The refresher's pass
-// after a deploy's production job fails rewrites the day rows of its day and the stored figures
-// they fold in one transaction, and it commits, on another connection, the moment the read's first
-// statement of the stored range figures or of how far they are built ends. The answer the commit
-// landed in is the answer before it, and the next answer is the whole new state, deploy-frequency's
-// window in each the sum of its own days. A read whose statements read several moments answers,
-// in the answer the commit lands in, the window's old figures beside the new days: the mixed delta
-// a live evals view sent for half a second after a settings rewrite.
+// TestOneEvalListAnswerReadsItsFiguresAndItsDayRowsFromOneSnapshot: one answer of the list read is
+// one database moment. The refresher's pass after a deploy's production job fails rewrites the day
+// rows of its day and the stored figures they fold in one transaction, and it commits, on another
+// connection, the moment the read's first statement of the stored range figures or of how far they
+// are built ends. The answer the commit landed in is the answer before it, and the next answer is
+// the whole new state, deploy-frequency's window in each the sum of its own days. A read whose
+// statements read several moments would answer, in the answer the commit lands in, the window's
+// old figures beside the new days, and a live evals view would send that mixed state as a delta.
 func TestOneEvalListAnswerReadsItsFiguresAndItsDayRowsFromOneSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

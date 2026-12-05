@@ -16,22 +16,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/evals/independent"
 )
 
-// legionIssueFloor is the least number of issues k6's comparison proves anything over, across its
-// two windows: below it the history is too small to reach the shapes the rules differ on.
+// legionIssueFloor is the least number of issues the comparison with the independent reading
+// proves anything over, across its two windows: below it the history is too small to reach the
+// shapes the rules differ on.
 const legionIssueFloor = 200
 
-// TestTheLegionEvalsEqualTheIndependentReading is k6 over the Go API (R6, D3, A4): over the
-// history `evalfixture -legion` loads, whose observations start partway through and hold two drops
-// and a child in design, the six Legion evals of GET /api/v1/projects/{key}/evals?kind=legion, each
-// series in its three cuts and each statistic, equal the independent reading (package independent,
-// written from the words of R6, the evals' method texts and INFRA-1077's rules) for a window that
-// starts before the project's first observation and one that starts after it: hours to 0.1, counts
-// exactly, shares to 0.001, and "no data" on both sides alike. Idle time and slot wait read "no
-// data" over the first window on both sides and hold values over the second, which holds the
-// issues of the drops and of the child in design. The negative controls, which the comparison must
-// each find differing: the reading's window shifted 7 days; the reading counting the hours of a
-// claim in `working` as idle, which moves idle time by role over the second window; and the
-// reading taking each drop for a release, which moves slot wait and idle time over it.
+// TestTheLegionEvalsEqualTheIndependentReading: over the history `evalfixture -legion` loads,
+// whose observations start partway through and hold two drops and a child in design, the six
+// Legion evals of GET /api/v1/projects/{key}/evals?kind=legion, each series in its three cuts and
+// each statistic, equal the independent reading (package independent, written from the measures'
+// written rules and the evals' method texts rather than from the code that serves them) for a
+// window that starts before the project's first observation and one that starts after it: hours
+// to 0.1, counts exactly, shares to 0.001, and "no data" on both sides alike. Idle time and slot
+// wait read "no data" over the first window on both sides and hold values over the second, which
+// holds the issues of the drops and of the child in design. The negative controls, which the
+// comparison must each find differing: the reading's window shifted 7 days; the reading counting
+// the hours of a claim in `working` as idle, which moves idle time by role over the second window;
+// and the reading taking each drop for a release, which moves slot wait and idle time over it.
 func TestTheLegionEvalsEqualTheIndependentReading(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -256,7 +257,7 @@ func compareLegionEvals(route evalListResponse, reading independent.Reading) (in
 }
 
 // legionTolerance is how far two readings of one statistic may stand apart: a count exactly, a
-// share to a thousandth, an hour figure to the tenth of an hour R6's check holds the two sides
+// share to a thousandth, an hour figure to the tenth of an hour the comparison holds the two sides
 // to, and a figure of rounds (a median of counts) to the four decimals both sides round to.
 func legionTolerance(unit, stat string) float64 {
 	switch {

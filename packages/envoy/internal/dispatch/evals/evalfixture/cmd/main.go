@@ -1,5 +1,5 @@
-// Command evalfixture loads the histories the eval registry's checks read (dispatch://INFRA-2916,
-// k6, k12 and k15, and the base whose first paint k8's and k13's negative controls read) into a
+// Command evalfixture loads the histories the eval registry's checks read (k6, k12 and k15, and
+// the base whose first paint k8's and k13's negative controls read) into a
 // database that already holds Dispatch's schema, and prints, as JSON, what each mode wrote: the
 // project, the counts, the times a check reads its windows from, for -attribution each row with
 // the projects it counts for, and the seed where -delivery, the one seeded mode, ran.

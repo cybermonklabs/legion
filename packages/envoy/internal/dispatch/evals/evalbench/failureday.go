@@ -18,9 +18,8 @@ import (
 // deploy run's production jobs and every job of it that failed (delivery.ReadWindowRows with
 // failedJobs), so the more jobs fail, the more it reads.
 //
-// The day INFRA's history had is the worst UTC day of its deploy workflow's runs on main from
-// 2026-10-14 to 2026-11-14, every run paged from GitHub (dispatch://INFRA-2916, the worst-day
-// research, worstday/README.md): 2026-11-12, 170 deploy runs on main, 36 of them concluded
+// The day INFRA's history had is the worst UTC day of its deploy workflow's runs on main over a
+// month of runs, every run paged from GitHub: 170 deploy runs on main, 36 of them concluded
 // failure, with 45 failed jobs in their latest attempts, one to three a run (9 to 33 jobs a run).
 // Its p90 day held 10 failed runs and 11 failed jobs, its median day 1 and 1. The history Load
 // writes already fails about a fifth of its deploy runs, each in one job (legionbench's

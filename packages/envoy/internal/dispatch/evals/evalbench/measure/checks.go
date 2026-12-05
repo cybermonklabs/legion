@@ -140,18 +140,16 @@ func (c *headChecks) k13() {
 	c.openP0Record()
 }
 
-// openP0Record prints k13's open-P0 read as a record (INFRA-6238 Verification v14 k3): the list of
-// P0 issues with no owner through delivery.ListUnownedP0, the read the unowned-p0 eval's day rows
-// are written from (Store.WriteUnownedP0Day cuts that list by repository), captured with its
-// statement and its plan, and after each plan a RECORD line of what it shows (recordOpenP0). k13
-// held that read to issues_open_p0 with no other scan of issues; at this slice the record fails
-// nothing on its plan, since INFRA-2916's k13 moved that rule to dispatch://INFRA-5573's own tests
-// (its k1 and k6), and main's #5854 (c9af8be14) made the read seed from issues_open_p0 and
-// issues_done_p0 and descend the issue tree. This head prints it after run 1's paint (k13), and
-// head mode's main arm after its run 1 of main at the base (paint, mode base-delivery): the
-// instrument is this head's in every arm (job.sh), so the main arm explains the same statement,
-// which main's delivery/unowned.go holds at this slice too, over main's schema and data, and the
-// two arms' plans of it stand side by side. A capture that finds no statement, or a plan the
+// openP0Record prints k13's open-P0 read as a record: the list of P0 issues with no owner through
+// delivery.ListUnownedP0, the read the unowned-p0 eval's day rows are written from
+// (Store.WriteUnownedP0Day cuts that list by repository), captured with its statement and its
+// plan, and after each plan a RECORD line of what it shows (recordOpenP0). The read seeds from
+// issues_open_p0 and issues_done_p0 and descends the issue tree, so no plan rule of this bench
+// binds it, and the record fails nothing on its plan. This head prints it after run 1's paint
+// (k13), and head mode's main arm after its run 1 of main at the base (paint, mode
+// base-delivery): the instrument is this head's in every arm (job.sh), so the main arm explains
+// the same statement, which main's delivery/unowned.go holds too, over main's schema and data, and
+// the two arms' plans of it stand side by side. A capture that finds no statement, or a plan the
 // instrument cannot explain, still fails (captured), since the record would then hold no plan.
 func (c *headChecks) openP0Record() {
 	ctx := context.Background()
@@ -180,14 +178,14 @@ func recordOpenP0(r *report, project string, count int, plan string) {
 // reads under the published defaults, as every eval read of it folds them. Its own rows (repo "")
 // and the rows of no resolved repository (legionfacts.DefaultRepo) are no repository, so the day
 // rows must hold two named repositories for the repository to be a dimension of them. A fold the
-// route and the hand both answer null for is "no data" on both sides (R12), a repository with no
+// route and the hand both answer null for is "no data" on both sides, a repository with no
 // row in the window among them (the hand count of samples is null there, as the route's n is, and
 // not 0), and compares nothing, so it is printed and not counted: each fold must hold a value for
 // the project and for at least one repository. unowned-p0 folds as the route folds it
 // (unownedP0Statistics): the sum of the last values of the newest day the window holds a row of,
 // the project's row on its own, so the repositories' rows, the rows of no repository among them,
 // must sum to it on that day. Its row of a day is written on that day alone, and a range that
-// starts before a series' first day reads no data (R12, evals.FirstDaysIn), so its window is the
+// starts before a series' first day reads no data (evals.FirstDaysIn), so its window is the
 // one day the clock reads, the later of the generator's day and today's.
 func (c *headChecks) k16() {
 	ctx := context.Background()
@@ -542,7 +540,8 @@ func (c *headChecks) k2() {
 }
 
 // orOfWindows matches a statement that reads two windows of measured_at in one: an `or` between
-// two tests of it, which R2 rules out for a compare read.
+// two tests of it, which a compare read must not make: it reads each range in a statement of its
+// own.
 var orOfWindows = regexp.MustCompile(`(?is)\bmeasured_at\b.*\bor\b.*\bmeasured_at\b`)
 
 // compareStatements reads the items of the logged eval slug of rowKind over w, with compare as its
@@ -551,7 +550,7 @@ var orOfWindows = regexp.MustCompile(`(?is)\bmeasured_at\b.*\bor\b.*\bmeasured_a
 // readings, named 4-compare-window and 4-compare-range in the order the server ran them (the
 // window's and then the compare range's, api/evals_items.go's evalItemSources), each with the
 // literals of its parameters as the statement log holds them: the two statements of a compare read
-// as the server sends them (R2, k2). It fails where the server ran other than two of them, two over
+// as the server sends them (k2). It fails where the server ran other than two of them, two over
 // one range, or one that reads both ranges in one statement (orOfWindows).
 func (c *headChecks) compareStatements(ctx context.Context, slug, rowKind string, w, compare window) ([]k2Statement, error) {
 	from, err := legionbench.FileSize(c.o.pgLog)
@@ -641,8 +640,8 @@ const (
 )
 
 // fallback measures, for k16, the read of a repository whose cut a default move has marked stale
-// and the refresher has not folded again yet (dispatch://INFRA-2916/artifact/decisions-md, "A
-// repository's cut is stored again"), and the same reads once the cut's first paint is folded: it
+// and the refresher has not folded again yet, and the same reads once the cut's first paint is
+// folded: it
 // marks the project's cut of the deploy repository stale, its first paint owed, as a write marks a
 // cut no mark holds (eval_figure_cuts_stale; evals' markStaleCuts, staleMarkReads), and reads the
 // paint's 84-day read with a compare range and its 28-day read of that repository once more, as
@@ -662,10 +661,8 @@ const (
 // it (evals' commitPaints.record; heldWrites).
 // It meets one after a boot too: the boot folds the first paint of every marked cut, those of its
 // rename pass among them, but gives up after cmd/dispatch's firstPaintBootTimeout (30 s) and serves
-// anyway, leaving the rest to the refresher's next pass. The revised ruling
-// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1), as
-// dispatch://INFRA-6238/comment/2ce75dbb-212c-4b4a-a238-3010911e9eb7 corrects it (INFRA-6238
-// Verification v15 k3), therefore gates a read made before the first paint is folded by the
+// anyway, leaving the rest to the refresher's next pass. The bench therefore gates a read made
+// before the first paint is folded by the
 // budgets of a read after it, with the evals a move names marked and with every eval marked, and a
 // served read that meets a mark the boot left by the same budgets: only a read made before Serve is
 // not timed, and the bench makes none, each of its reads being a request to the serving server.
@@ -990,10 +987,8 @@ type staleRead struct {
 	staged, painted, equal                   bool
 }
 
-// judgeStaleReads prints each read's line with its budgets and judges it by the revised ruling
-// (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1) as
-// dispatch://INFRA-6238/comment/2ce75dbb-212c-4b4a-a238-3010911e9eb7 corrects it (INFRA-6238
-// Verification v15 k3): a read of a marked cut's first paint, made before the fold of that first
+// judgeStaleReads prints each read's line with its budgets and judges it: a read of a marked cut's
+// first paint, made before the fold of that first
 // paint or after it (a held write's: before or after the merge of its staged first paint), is held
 // to the budgets of a read after the fold, unless info. Its server time
 // is held to the first paint's 0.4 s at the stated rate and at ten times it. Its database time is
@@ -1209,9 +1204,8 @@ type heldMark struct {
 
 // heldWrites measures, for k16, the reads of the first paint of each cut a write marks made
 // between the write's publishing commit, which folds and stages that first paint, and the commit
-// of the merge of the staged first paint into the stored figures, with the merge held, as the
-// revised ruling (dispatch://INFRA-2916/comment/9453df11-fa88-4ddf-a284-3940ca9d12b1)
-// gates them, at the stated rate and at ten times it, by the bounds of each rate (judgeStaleReads):
+// of the merge of the staged first paint into the stored figures, with the merge held, and judges
+// them, at the stated rate and at ten times it, by the bounds of each rate (judgeStaleReads):
 // three writes, one after the other
 // (holdWrite). The first moves the project's default repository from legionbench.Repos[0] to
 // legionbench.Repos[1] as a person does (putDefault), the second moves it back, and the third saves
@@ -1374,8 +1368,8 @@ func (c *headChecks) restoreSettings(ctx context.Context, settings delivery.Deli
 // answers how many reads it timed while the merge was held and whether it came to its end. It
 // first waits for every mark to go (awaitNoMark), so the marks that stand after the write are the
 // write's own. Before the write a connection of the bench's own takes eval_range_figures and
-// eval_day_figures in share mode in a transaction, as Slice 7's tests hold the merge (evals'
-// holdMarkingWrites): that blocks every write of a stored figure and no read. The publishing
+// eval_day_figures in share mode in a transaction, as evals' tests hold the merge
+// (holdMarkingWrites): that blocks every write of a stored figure and no read. The publishing
 // commit writes none: it folds the first paint of each cut it marks into the staging tables and
 // points the cut's mark at that staging (painted; evals' commitPaints.record), so it commits under
 // the hold, while the merge after the commit and its drain, which writes the staged rows into the
@@ -1392,22 +1386,23 @@ func (c *headChecks) restoreSettings(ctx context.Context, settings delivery.Deli
 // before they measure (awaitConsumers, here bound by moveWait: the consumers caught up on two polls
 // in a row), and makes each read again, named -held-ready. Once a cut's staged first paint is
 // merged the refresher goes on to refold the rest of its history and runs the passes that wakes,
-// beside any read, and a -held-ready read made while they ran once counted 143 to 379 ms of
-// database time over 20 to 23 statements where its own server time was 33 to 90 ms over 12; after
-// the wait the reads measure their stored-figures reads as reads after the merge, with that refold
-// done. The reads write nothing and wake no pass, so one wait serves them all; it takes at least
-// legionbench.LagPolls+2 polls, a minute. One RESULT line names the write, how long its publication
-// took, the cuts whose marks it pointed at a staging (cuts_staged), the reads made while its merge
-// was held and how long the merge took once let go (merged_ms); each read is judged by
-// judgeStaleReads, each -held read's items set beside its -held-ready read's. A wait past moveWait
-// fails, naming the write.
+// beside any read, and a -held-ready read made while they run counts their statements: one counted
+// 143 to 379 ms of database time over 20 to 23 statements where its own server time was 33 to 90
+// ms over 12. After the wait the reads measure their stored-figures reads as reads after the
+// merge, with that refold done. The reads write nothing and wake no pass, so one wait serves them
+// all; it takes at least legionbench.LagPolls+2 polls, a minute. One RESULT line names the write,
+// how long its publication took, the cuts whose marks it pointed at a staging (cuts_staged), the
+// reads made while its merge was held and how long the merge took once let go (merged_ms); each
+// read is judged by judgeStaleReads, each -held read's items set beside its -held-ready read's. A
+// wait past moveWait fails, naming the write.
 //
 // The -held reads and the -held-ready reads are each made back to back, with no wait between two of
-// them (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5), each read printing its
-// own cache-read line and each group under one cacheWindow: group=held under the hold, opened where
-// the publication's window closed, which counts the reads of the marks before the -held reads too,
-// and group=held-ready after awaitConsumers, opened once the flush of awaitConsumers' polls has been
-// waited out. The write itself prints two window=write lines (cacheWindowLine): its publication's
+// them, so no cache window moves a later read further from the server's restart. Each read prints
+// its own cache-read line and each group runs under one cacheWindow: group=held under the hold,
+// opened where the publication's window closed, which counts the reads of the marks before the
+// -held reads too, and group=held-ready after awaitConsumers, opened once the flush of
+// awaitConsumers' polls has been waited out. The write itself prints two window=write lines
+// (cacheWindowLine): its publication's
 // (phase=publication), from before the hold is taken, once the flush of the polls before it has
 // been waited out, to flushWait after the publishing commit, under the hold; and its merge's
 // (phase=merge), once let go, from the -held group's close (or the publication's where no -held

@@ -1,7 +1,6 @@
 // Package evalbench loads the fixture at INFRA's stated rate that the eval registry's measurement
-// Job reads (dispatch://INFRA-2916, checks k2, k8, k13 and k16), and names what the
-// measurement reads of it: the project, its repositories, its logged evals and the windows of
-// the first paint.
+// Job reads for its checks k2, k8, k13 and k16, and names what the measurement reads of it: the
+// project, its repositories, its logged evals and the windows of the first paint.
 //
 // Load writes, into a database the server has migrated and nothing has written, from one seed:
 //
@@ -21,7 +20,7 @@
 //     the end of the day before Now's: 730 days once Now is 2027-01-01 or later, fewer before, the
 //     same total. Every reading is measured before Now, so a server whose clock has reached Now
 //     (the bench's default Now is today's UTC midnight) takes each one; the readings write refuses
-//     a measured_at more than a day past its clock or before the floor (R18), and Load refuses a
+//     a measured_at more than a day past its clock or before the floor, and Load refuses a
 //     Now that would make it refuse one.
 //
 // Base loads a database the base's envoy-dispatch migrated (main at the commit this head merges),
@@ -65,8 +64,8 @@ import (
 // legionbench's, the name legionbench.WriteINFRA creates the project under.
 const Project = legionbench.Project
 
-// The readings and the smaller projects at the stated rate, dispatch://INFRA-2916's plan; INFRA's
-// history is legionbench's, at INFRA's measured volumes.
+// The readings and the smaller projects at the stated rate; INFRA's history is legionbench's, at
+// INFRA's measured volumes.
 const (
 	readings    = 2_800_000
 	readingDays = 730
@@ -95,7 +94,7 @@ type Spec struct {
 	// Scale multiplies every count; 1 is INFRA's stated rate. It is above 0 and at most 1.
 	Scale float64
 	// TenTimes writes ten times the stated run rate: 200 deploy runs and 600 pull-request runs a
-	// day, the rate R13's 660 ms for the run-jobs read was measured at.
+	// day, the rate the run-jobs read's 660 ms was measured at.
 	TenTimes bool
 	// Base names a database of the base, main at the commit this head merges, for k8's and k13's
 	// negative controls and head mode's main arm. Load writes it in the mode its catalog reads

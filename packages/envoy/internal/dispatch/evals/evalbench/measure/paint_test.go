@@ -40,8 +40,8 @@ func withinEveryBudget() measuredCase {
 // at the first paint spends both of), its compressed body and its server time, and the paint to a
 // plan examined. Each row breaks one of them and nothing else, and is judged one FAIL line, which
 // names what it broke; a read within every budget is judged none. The Delivery group's reads over
-// their 150 ms together are a RECORD line at this slice, and no FAIL line
-// (TestTheDeliveryGroupIsARecordAtThisSlice).
+// their 150 ms together are a RECORD line, and no FAIL line
+// (TestTheDeliveryGroupIsRecordedRatherThanGated).
 func TestEachBudgetOfTheFirstPaintFailsItsRead(t *testing.T) {
 	t.Parallel()
 	judged := &report{prefix: "RESULT"}
@@ -93,18 +93,17 @@ func TestEachBudgetOfTheFirstPaintFailsItsRead(t *testing.T) {
 	}
 }
 
-// TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere: the root's R14 and k8 state the first
-// paint's database-time budgets at the stated run rate, and at ten times that rate the database
-// time is judged by the head's reads set beside the base's. So at ten times a read over its
-// database budget and a read over its budget in one of the runs each print a RECORD line, which
-// names the budget, and fail nothing, where at the stated rate each fails; the Delivery group over
-// its budget prints a RECORD line at either rate at this slice. A base within this head's budget
-// (k8's control) is recorded at either rate and fails neither. A stale cut's read over its
-// database budget after its first paint prints a RECORD line at ten times too, its database time
-// counted inside its 0.4 s of server time (INFRA-6238 Verification v15 k3). What ten times changes
-// nothing of still fails there: the first paint's limit, which R14 holds at ten times too (a server
-// time over 0.4 s, a body over 300 KB compressed), a stale cut's read over that 0.4 s, a read that
-// answered 500, and a read whose server time the server did not log.
+// TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere: k8 states the first paint's database-time
+// budgets at the stated run rate, and at ten times that rate the database time is judged by the
+// head's reads set beside the base's. So at ten times a read over its database budget and a read
+// over its budget in one of the runs each print a RECORD line, which names the budget, and fail
+// nothing, where at the stated rate each fails; the Delivery group over its budget prints a RECORD
+// line at either rate. A base within this head's budget (k8's control) is recorded at either rate
+// and fails neither. A stale cut's read over its database budget after its first paint prints a
+// RECORD line at ten times too, its database time counted inside its 0.4 s of server time. What
+// ten times changes nothing of still fails there: the first paint's limit, which holds at ten
+// times too (a server time over 0.4 s, a body over 300 KB compressed), a stale cut's read over
+// that 0.4 s, a read that answered 500, and a read whose server time the server did not log.
 func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 	t.Parallel()
 	over := withinEveryBudget()
@@ -200,13 +199,13 @@ func TestATenTimesRunRecordsTheBudgetsNoCheckGatesThere(t *testing.T) {
 	}
 }
 
-// TestTheTimelineBodyIsNoBoundOfTheFirstPaint: spec R8 bounds each body of the first paint at
-// 300 KB compressed, and the root's R3 keeps the row-level merge timeline out of the first paint
-// (it pages, dispatch://INFRA-2918 R13). So the bench judges a read of the eval first paint whose
-// body is over 300 KB a failure, and does not judge the Delivery timeline's body by that bound: a
-// head whose every bound of R8 holds prints no FAIL line, and its verdict can pass. With the
-// timeline judged by the first paint's body budget, every run of the head fails, and a run that
-// always fails tells a regression from nothing.
+// TestTheTimelineBodyIsNoBoundOfTheFirstPaint: each body of the first paint is bounded at 300 KB
+// compressed, and the row-level merge timeline, which pages, is no part of the first paint. So the
+// bench judges a read of the eval first paint whose body is over 300 KB a failure, and does not
+// judge the Delivery timeline's body by that bound: a head whose every bound of the first paint
+// holds prints no FAIL line, and its verdict can pass. With the timeline judged by the first
+// paint's body budget, every run of the head fails, and a run that always fails tells a regression
+// from nothing.
 func TestTheTimelineBodyIsNoBoundOfTheFirstPaint(t *testing.T) {
 	t.Parallel()
 	body := incompressible(400 * 1000)
@@ -236,20 +235,20 @@ func TestTheTimelineBodyIsNoBoundOfTheFirstPaint(t *testing.T) {
 	control := &report{prefix: "RESULT"}
 	judgePaint(control, options{mode: "head"}, evals)
 	if len(control.fails) != 1 || !strings.Contains(control.fails[0], "gzip_bytes=") {
-		t.Errorf("an eval read of the first paint whose body is over %d bytes, every other budget held, was judged %q; want one failure of its body, which R8 bounds",
+		t.Errorf("an eval read of the first paint whose body is over %d bytes, every other budget held, was judged %q; want one failure of its body, which the first paint's budget bounds",
 			budgetGzip, control.fails)
 	}
 }
 
-// TestTheDeliveryGroupIsARecordAtThisSlice: at this slice the Delivery group times main's
-// /api/v1/delivery/timeline and /api/v1/delivery/measures reads that Slice 9 (#3976) replaces, which
-// no bound of the evals' first paint bounds (INFRA-6238 Verification v13 k3). So in each mode a head
-// runs (head, and failure-day over the history with a failure day added) and at either rate, a
-// 28-day timeline at 73.11 ms against its 60 ms and an 84-day timeline with its compare range's
-// measures at 161.82 ms together against their 150 ms, the trial run's times, print RECORD lines
-// naming the bound and no FAIL line, in one paint and in one of eight runs. The evals list's first
-// paint keeps its bound: a 28-day list read at 73.11 ms in the same paint fails at the stated rate.
-func TestTheDeliveryGroupIsARecordAtThisSlice(t *testing.T) {
+// TestTheDeliveryGroupIsRecordedRatherThanGated: the Delivery group times main's
+// /api/v1/delivery/timeline and /api/v1/delivery/measures reads, which no bound of the evals' first
+// paint bounds. So in each mode a head runs (head, and failure-day over the history with a failure
+// day added) and at either rate, a 28-day timeline at 73.11 ms against its 60 ms and an 84-day
+// timeline with its compare range's measures at 161.82 ms together against their 150 ms, the trial
+// run's times, print RECORD lines naming the bound and no FAIL line, in one paint and in one of
+// eight runs. The evals list's first paint keeps its bound: a 28-day list read at 73.11 ms in the
+// same paint fails at the stated rate.
+func TestTheDeliveryGroupIsRecordedRatherThanGated(t *testing.T) {
 	t.Parallel()
 	today := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 	// read is one read, answered 200 in 40 ms of server time, with one planned statement of its own
@@ -334,7 +333,7 @@ func compressedAt(t *testing.T, body []byte, level int) int {
 
 // TestABodyIsJudgedByTheBytesTheServerSends: the server compresses its answers at gzip.BestSpeed
 // (api/response_compression.go, gzipWriters), which sends about a ninth more bytes than the default
-// level 6. An eval list whose body the server sends in more than 300 KB fails R8's body budget,
+// level 6. An eval list whose body the server sends in more than 300 KB fails the body budget,
 // although level 6 would pack it under the budget: the bench judges the bytes on the wire.
 func TestABodyIsJudgedByTheBytesTheServerSends(t *testing.T) {
 	t.Parallel()
@@ -375,11 +374,11 @@ func TestABodyIsJudgedByTheBytesTheServerSends(t *testing.T) {
 	}
 }
 
-// TestEachListReadOfTheFirstPaintComesFirstAfterARestart: R8 holds each read of the first paint to
+// TestEachListReadOfTheFirstPaintComesFirstAfterARestart: each read of the first paint is held to
 // its budget on the first read after a restart, the 28-day reads as well as the 84-day ones, so over
 // k8's eight runs each of the four list reads leads two of them, every run makes the same reads, and
 // every read of the evals' first paint, with a repository or with none, is held to the first
-// paint's server time (R16's 0.4 s).
+// paint's server time (0.4 s).
 func TestEachListReadOfTheFirstPaintComesFirstAfterARestart(t *testing.T) {
 	t.Parallel()
 	today := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
@@ -451,10 +450,10 @@ func TestNoReadOfTheEvalsFirstPaintReadsThePopulation(t *testing.T) {
 }
 
 // TestTheBaseControlRecordsTheBasesDatabaseTimeAndFailsNothingOnIt: k8's time control is a
-// test-only build of this head (dispatch://INFRA-2916/comment/dc765824-4689-44bc-bb4d-4abb393b003a),
-// and the base's database time depends on the node, so the base's first paint of 84 days with a
-// compare range (the reads of baseCases' group, not its 28-day read beside it) is recorded on a
-// RESULT line and fails nothing, whatever it costs: a base at 120 ms, within this head's 150 ms,
+// test-only build of this head, and the base's database time depends on the node, so the base's
+// first paint of 84 days with a compare range (the reads of baseCases' group, not its 28-day read
+// beside it) is recorded on a RESULT line and fails nothing, whatever it costs: a base at 120 ms,
+// within this head's 150 ms,
 // and a base at 564 ms are each recorded at their own time, at the stated rate and at ten times
 // it, with no FAIL and no RECORD line.
 func TestTheBaseControlRecordsTheBasesDatabaseTimeAndFailsNothingOnIt(t *testing.T) {
@@ -793,7 +792,7 @@ func TestTheStatementLogLeavesOutAnExecutionWithNoQueryIDOrNoTime(t *testing.T) 
 }
 
 // TestAWriteInAReadsWindowIsNoTimeOfTheRead: a background writer whose statement first runs while a
-// read is in flight (a Legion facts pass's insert, which once counted 267 ms against a 28-day
+// read is in flight (a Legion facts pass's insert, one of which counted 267 ms against a 28-day
 // read) is the server's background, not the read's own time, while every statement a read runs
 // stays its own.
 func TestAWriteInAReadsWindowIsNoTimeOfTheRead(t *testing.T) {

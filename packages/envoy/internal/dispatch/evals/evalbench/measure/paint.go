@@ -26,15 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The budgets of the first paint (spec R8 and R16): database time for 84 days with an 84-day
-// compare range and for 28 days with none, the compressed body of each read of the evals' first
-// paint, and the server time of each read of the evals' first paint, with no repository and with
-// one (R16's first paint of 0.4 s, dispatch://INFRA-979/spec#b-r14). The body budget is the evals'
-// alone: the root's R3 keeps the row-level merge timeline out of the first paint (it pages,
-// dispatch://INFRA-2918 R13), so a read of this head's Delivery page (paintCase.delivery) has its
-// body measured and judged by no budget, and its database time held to its budget as a record at
-// this slice (timelineCases, report.overStated). The base's Delivery page is the base's first
-// paint, so in mode base its body is held to the budget (k8's size control, judgePaint).
+// The budgets of the first paint: database time for 84 days with an 84-day compare range and for
+// 28 days with none, the compressed body of each read of the evals' first paint, and the server
+// time of each read of the evals' first paint, with no repository and with one (0.4 s). The body
+// budget is the evals' alone: the row-level merge timeline pages, so it is no part of the first
+// paint, and a read of this head's Delivery page (paintCase.delivery) has its body measured and
+// judged by no budget, and its database time held to its budget as a record (timelineCases,
+// report.overStated). The base's Delivery page is the base's first paint, so in mode base its body
+// is held to the budget (k8's size control, judgePaint).
 const (
 	budget84Ms     = 150
 	budget28Ms     = 60
@@ -64,8 +63,8 @@ func (w window) live() map[string]string {
 // their database time together against groupBudgetMs. delivery marks a read of the Delivery page:
 // the timeline's first paint at this head (timelineCases), the base's (baseCases) and the main
 // arm's (mainCases), whose body no budget judges but in mode base, where the base's is k8's size
-// control (judgePaint), and whose database time over its budget, or its group's, is a record at
-// this slice (report.overStated).
+// control (judgePaint), and whose database time over its budget, or its group's, is a record
+// (report.overStated).
 // storedFigures marks a read of an offered range of the eval list, which the stored figures answer
 // (checkStoredFiguresReads) and the server reads in one read-only transaction, whose statements
 // are the read's own (ownAndBackground).
@@ -139,7 +138,7 @@ func gzipSize(body []byte) int {
 // repository are answered from the stored figures of the project's own rows, and those with the
 // deploy repository from the stored figures of that repository's cut (evals.FiguresOffered),
 // under the same database budget as the read of the same range with none, and each under the
-// server budget of the first paint. R8 holds each list read to its budget on the first read after
+// server budget of the first paint. Each list read is held to its budget on the first read after
 // a restart, so the four list reads take turns at the head: run n starts with the
 // ((n-1) mod 4)th of them and goes on in order, so over k8's eight runs each of them, the 28-day
 // reads among them, is the first read after a restart twice.
@@ -178,15 +177,14 @@ func listPath(project string, w window, compare *window, repo string) string {
 // timelineCases are the Delivery timeline's first paint at this head (packages/dispatch/web
 // DeliveryPage.tsx), the reads base mode times at the base: GET /api/v1/delivery/timeline over
 // the 84-day window with the measures read of the 84-day compare range the page's panel makes
-// beside it (GET /api/v1/delivery/measures), which spec R8 holds to 150 ms together, and the
-// timeline over the 28-day window, held to 60 ms. At this slice they are main's reads, which Slice
-// 9 (#3976) replaces, so a time over either bound prints a RECORD line and fails nothing
-// (report.overStated): k3 holds the head's median of each, and of the group's sum, to the largest
-// of main's runs of the same reads at the merge base (mainCases, judgeAgainstMain), and Slice 9
-// makes the bounds a gate again (INFRA-6238 Verification v13 k3). The timeline reads each deploy
-// run's failed jobs beside its production jobs, so it reads more the more jobs failed: prefix
-// names the history the window holds, none for the history as loaded and "failure-day-" once a
-// failure day is added to it (evalbench.AddFailureDay, mode failure-day).
+// beside it (GET /api/v1/delivery/measures), held to 150 ms together, and the timeline over the
+// 28-day window, held to 60 ms. They are main's reads, so a time over either bound prints a RECORD
+// line and fails nothing (report.overStated): k3 holds the head's median of each, and of the
+// group's sum, to the largest of main's runs of the same reads at the merge base (mainCases,
+// judgeAgainstMain). The timeline reads each deploy run's failed jobs beside its production jobs,
+// so it reads more the more jobs failed: prefix names the history the window holds, none for the
+// history as loaded and "failure-day-" once a failure day is added to it (evalbench.AddFailureDay,
+// mode failure-day).
 func timelineCases(prefix string, today time.Time) []paintCase {
 	w84, c84, w28 := before(today, 84), before(today.AddDate(0, 0, -84), 84), before(today, 28)
 	read := func(route string, w window) string {
@@ -306,9 +304,8 @@ func paint(ctx context.Context, r *report, o options) error {
 		return fmt.Errorf("read the statement log %s: %w", o.pgLog, err)
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
-	// One cacheWindow covers the paint's reads, made back to back as before, with no wait between
-	// them, which would move each later read further from the server's restart
-	// (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5). Where the quiet and the
+	// One cacheWindow covers the paint's reads, made back to back, with no wait between them, which
+	// would move each later read further from the server's restart. Where the quiet and the
 	// catalogue's windows together are flushWait or longer, every backend has flushed what ran
 	// before them, so the window opens at once; else it waits flushWait (openCacheWindow). It closes
 	// before the plans are explained, so no explain counts in it.
@@ -474,9 +471,9 @@ func measure(ctx context.Context, pool *store.Pool, client *http.Client, o optio
 //     another backend, or on the read's own outside its transaction, is another caller's: the live
 //     hub's open-P0 read and the event horizon's reads, which a view's subscription starts beside
 //     the view's own read and which no quiet window catalogues, since nothing runs them until
-//     something subscribes (they failed k8's plan check and k13's events check on the evals view in
-//     every run), and the refold that follows a fold. Where the log shows the read no such
-//     transaction, it ran what a read in no transaction runs;
+//     something subscribes (counted as the view's own, they would fail k8's plan check and k13's
+//     events check on the evals view in every run), and the refold that follows a fold. Where the
+//     log shows the read no such transaction, it ran what a read in no transaction runs;
 //   - any other read (the Delivery reads, which read side by side on several connections and in no
 //     transaction) ran every statement executed within its span, start to end, on its backends:
 //     those the log shows running, within the span, a statement that writes nothing and that the
@@ -598,7 +595,7 @@ func scaled(one statement, share float64) statement {
 // writeStatement matches a statement that writes: an insert, update, delete or merge, at its head or
 // in a data-modifying `with`. A GET of the eval or delivery routes writes nothing, so such a
 // statement in a read's window is a background writer's that the catalogue's window did not catch,
-// such as a Legion facts pass whose wake fell inside the read (its `insert into issue_facts` once
+// such as a Legion facts pass whose wake fell inside the read (one such `insert into issue_facts`
 // counted 267 ms against a 28-day read), and it is reported among the background statements.
 var writeStatement = regexp.MustCompile(`(?is)^\s*(insert|update|delete|merge)\b|\b(insert\s+into|update\s+\w|delete\s+from)\b`)
 
@@ -726,13 +723,12 @@ func planCase(ctx context.Context, r *report, explain *explainer, one *measuredC
 // (outside -info): a read of the evals' first paint by its body too, and a read of this head's
 // Delivery page by its database time alone, with a line saying its body was measured outside the
 // budget. In mode base the base's Delivery page is the base's first paint (baseCases), so each
-// read's body is held to the first paint's budget, k8's size control: the base at 62c70c33 fails it
-// at 472,005 bytes (dispatch://INFRA-2916/comment/dc765824-4689-44bc-bb4d-4abb393b003a). The
-// database-time budgets are k8's at the stated run rate, so at ten times that rate a read over one
-// is a RECORD line (report.overStated), as a read of the Delivery group over its own is at either
-// rate at this slice (timelineCases); the server time and the body are the first paint's limit,
-// which the root's R14 holds at ten times too, so they fail at either rate, as its answer, its own
-// statements and a paint with no plan examined do.
+// read's body is held to the first paint's budget, k8's size control: a base page of 472,005 bytes
+// fails it. The database-time budgets are k8's at the stated run rate, so at ten times that rate a
+// read over one is a RECORD line (report.overStated), as a read of the Delivery group over its own
+// is at either rate (timelineCases); the server time and the body are the first paint's limit,
+// which holds at ten times too, so they fail at either rate, as its answer, its own statements and
+// a paint with no plan examined do.
 func judgePaint(r *report, o options, measured []measuredCase) {
 	total, plans := 0.0, 0
 	for _, one := range measured {
@@ -773,7 +769,7 @@ func judgePaint(r *report, o options, measured []measuredCase) {
 		switch {
 		case one.delivery && o.mode != "base":
 			r.result("paint-body case=%s gzip_bytes=%d budget=none: a read of the Delivery page, whose body is measured and judged by no "+
-				"budget, since the %d-byte budget of R8 bounds the evals' first paint, which the root's R3 keeps the row-level merge timeline out of",
+				"budget, since the %d-byte budget bounds the evals' first paint alone, and the row-level merge timeline pages",
 				one.name, gz, budgetGzip)
 		case gz > budgetGzip:
 			r.fail("paint case=%s gzip_bytes=%d is over its budget of %d", one.name, gz, budgetGzip)
@@ -791,7 +787,7 @@ func judgePaint(r *report, o options, measured []measuredCase) {
 
 // judgeGroups prints each group of reads (paintCase.group) with their database time together, in
 // the order the paint met them, and judges it against the group's budget (outside -info), which
-// k8 states at the stated run rate and which the Delivery group holds as a record at this slice
+// k8 states at the stated run rate and which the Delivery group holds as a record
 // (report.overStated).
 func judgeGroups(r *report, o options, measured []measuredCase) {
 	var order []string
@@ -822,7 +818,7 @@ var actorWord = regexp.MustCompile(`(?i)\bactor\b`)
 // eventsRead is how a statement reads events: whether it reads the table at all, and whether it
 // reads it only by the event id, through events_pkey, and names no actor. A read by id is the live
 // hub's own bookkeeping of where the event log stands; any other read of events, or one of an
-// event's actor, is a session title resolved out of events, which R13 rules out.
+// event's actor, is a session title resolved out of events, which no first paint may read.
 func eventsRead(text, plan string) (reads, byID bool) {
 	scans, reads := relations(plan)["events"]
 	if !reads {
@@ -846,7 +842,7 @@ var populationTables = []string{"issues", "events", "delivery_pull_requests", "d
 
 // openP0Scans are the two scans of issues a read of the evals' first paint may make: through
 // issues_open_p0, the partial index of the open P0 issues alone, which the list the unowned-p0
-// rows are written from reads (k13's open-P0 read, a record at this slice, prints the plan of that
+// rows are written from reads (k13's open-P0 read, a record, prints the plan of that
 // list: openP0Record) and the live hub reads to keep that eval current. It holds a few hundred
 // issues of every project, not one project's population.
 var openP0Scans = []string{"Index Scan issues_open_p0", "Index Only Scan issues_open_p0"}
@@ -942,9 +938,7 @@ var titleRead = regexp.MustCompile(`(?is)\bactor\b.*\bfrom events\b`)
 // delivery_run_jobs. The base's database time of its first paint of 84 days with a compare range
 // (the reads of baseCases' group, not its 28-day read) is recorded on a RESULT line beside this
 // head's 84-day budget and fails nothing, whatever its value: it depends on the node, and k8's time
-// control is a test-only build of this head
-// (dispatch://INFRA-2916/comment/dc765824-4689-44bc-bb4d-4abb393b003a); k8's size control is the
-// base's body (judgePaint).
+// control is a test-only build of this head; k8's size control is the base's body (judgePaint).
 //
 // Where a background loop of the base resolves session titles with the same statement its
 // timeline does, that statement is in the background catalogue, and each read's own time counts

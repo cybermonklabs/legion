@@ -13,10 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The Attribution mode's rows (dispatch://INFRA-2916, D1, R15 and A10, k15's case of verification
-// version 26): one author of the population, the deploy workflow's production job, a PR-checks
-// job, and the run ids, which rise with creation as GitHub's do and stand well clear of
-// deliveryseed's.
+// The Attribution mode's rows (k15's case): one author of the population, the deploy workflow's
+// production job, a PR-checks job, and the run ids, which rise with creation as GitHub's do and
+// stand well clear of deliveryseed's.
 const (
 	author        = "dev-attribution"
 	productionJob = "production-release / apply"
@@ -24,10 +23,10 @@ const (
 	firstRunID    = 8_000_000_001
 )
 
-// Attributed is one row of the Attribution mode and the projects R15 counts it for (r15), in key
-// order. ViaRepository is, for each of those projects, whether the row reached it through the
-// project's default repository rather than through an issue, which every day row that counts it
-// carries in via_repository.
+// Attributed is one row of the Attribution mode and the projects the attribution rule counts it
+// for (r15), in key order. ViaRepository is, for each of those projects, whether the row reached it
+// through the project's default repository rather than through an issue, which every day row that
+// counts it carries in via_repository.
 type Attributed struct {
 	Row           string   `json:"row"`
 	Day           string   `json:"day"`
@@ -48,8 +47,8 @@ type AttributionResult struct {
 	Nothing    string            `json:"project_with_nothing"`
 }
 
-// r15 is R15's rule (spec version 30), the oracle the Attribution mode answers each row's
-// projects by, written from its words and not from the evals' attribution: "A pull request counts
+// r15 is the attribution rule, the oracle the Attribution mode answers each row's projects by,
+// written from its words and not from the evals' attribution: "A pull request counts
 // for its issue's project. A pull request with no issue counts for each project whose default
 // repository (default_repo) is its repository, and for no project when its repository is no
 // project's default. A deploy counts for the projects of the pull requests it ships. A deploy that

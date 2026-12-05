@@ -18,8 +18,8 @@ import (
 // it has judged them. `measure runs` then reads the file and prints, for each read and each group
 // of reads, its database time in every run with the median and the maximum of the runs, and fails
 // a read or a group that is over its budget in any run, naming the runs; at ten times the stated
-// run rate, where no check gates the database time, and for the Delivery group at this slice, that
-// line is a RECORD line (report.overStated). The budget binds every run, not the median: k8 holds
+// run rate, where no check gates the database time, and for the Delivery group, that line is a
+// RECORD line (report.overStated). The budget binds every run, not the median: k8 holds
 // each of the runs to it. A file that does not hold each of the runs 1 to -runs once, or a run that
 // lacks a read another run made, fails too, at any rate, since a run that ended before it recorded
 // its reads would otherwise leave the median and the maximum to the runs that passed.
@@ -194,9 +194,9 @@ func judgeSeries(r *report, kind string, one *runSeries, runs int) {
 	}
 }
 
-// judgeAgainstMain is k3's judgement of the Delivery group at this slice (INFRA-6238 Verification
-// v13 k3), which times main's GET /api/v1/delivery/timeline and /api/v1/delivery/measures reads that
-// Slice 9 (#3976) replaces: head is the head's runs, and main the main arm's (job.sh), the same
+// judgeAgainstMain is k3's judgement of the Delivery group, which times main's GET
+// /api/v1/delivery/timeline and /api/v1/delivery/measures reads: head is the head's runs, and main
+// the main arm's (job.sh), the same
 // reads made of main at the base, the merge base, as many times, each as the first requests after
 // a fresh start of main's server, on the same node, over the same fixture. For each read of the
 // Delivery group (paintRead.Delivery) and for the group's sum it prints both arms' database time in

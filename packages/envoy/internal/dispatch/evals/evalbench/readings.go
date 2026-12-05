@@ -18,11 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// INFRA's logged evals and their readings. The storage review that measured the registry's reads
-// (dispatch://INFRA-979/artifact/review-storage-md, §9, as review-storage-measured-md §1 corrected
-// it) spread 2,800,000 readings over 730 days, 20 evals and five row kinds, with the eval and the
-// row kind drawn from separate counters so every eval holds every kind; here the 20 evals are
-// INFRA's own, so one project's list read folds all of them.
+// INFRA's logged evals and their readings: 2,800,000 readings over 730 days, 20 evals and five row
+// kinds, the volume the registry's reads were measured at, with the eval and the row kind drawn
+// from separate counters so every eval holds every kind; here the 20 evals are INFRA's own, so one
+// project's list read folds all of them.
 //
 // Each eval is registered through the register write, then its target changed by a second
 // register write, so each has two versions and two series: `value`, its headline, and
@@ -165,7 +164,7 @@ func writeReadings(ctx context.Context, database *store.Store, spec Spec, histor
 // readingSpan is how many UTC days the readings are spread over, and the first of them: the
 // readingDays days that end at the midnight of now's day, or the days from evals.MeasuredAtFloor
 // to that midnight where those would begin before it, since the readings write refuses a reading
-// measured before the floor (R18). A load whose now is readingDays days or more past the floor
+// measured before the floor. A load whose now is readingDays days or more past the floor
 // spreads them over all readingDays. Either way the last day ends at now's midnight, so every
 // reading is measured before now (drawReading measures each inside its own day).
 func readingSpan(now time.Time) (int, time.Time) {
@@ -177,7 +176,7 @@ func readingSpan(now time.Time) (int, time.Time) {
 	return readingDays, start
 }
 
-// checkReadingSpan refuses a now whose readings the server would refuse (R18): one more than
+// checkReadingSpan refuses a now whose readings the server would refuse: one more than
 // evals.MeasuredAtLead past the database's clock, which the readings write reads its time from,
 // or one whose span (readingSpan) holds no whole day after evals.MeasuredAtFloor.
 func checkReadingSpan(ctx context.Context, pool *store.Pool, now time.Time) error {

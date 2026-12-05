@@ -838,7 +838,7 @@ func TestAReadingReachesAnEvalsPageOverTheLiveSocket(t *testing.T) {
 		len(snapshot.Body), delta.Seq, liveUpsertIDs(t, delta, "items"), slices.Sorted(maps.Keys(delta.Set)))
 }
 
-// TestAReadingDaysBackSendsTheEvalsPageOneDelta (k10): a reading of an eval no row holds, measured
+// TestAReadingDaysBackSendsTheEvalsPageOneDelta: a reading of an eval no row holds, measured
 // three days before today on a project whose day rows the refresher has walked through today,
 // leaves owed the zero row of each later day through today, which the readings write writes in its
 // own transaction beside the reading's day row (evals' writeLoggedZeros). A page subscribed to the

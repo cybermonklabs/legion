@@ -67,20 +67,18 @@ func snapshotStatements(ctx context.Context, pool *store.Pool) ([]statement, err
 	return all, nil
 }
 
-// The buffer cache. INFRA-979's architect ruled
-// (dispatch://INFRA-6238/comment/082ea23f-74af-46ae-861c-95c5d36cd434, condition 1) that each run
-// records shared_buffers and, for each timed read and write, the hit share of the tables and
-// indexes it touches beside the whole database's: a run at 1 GB of buffers missed a bound through
-// disk reads alone, and these lines let a reader tell a read or write whose pages were not in
-// Postgres's buffers from one whose code is slow. The paint prints the cache it runs on once
-// (cacheSettings). The timed reads keep the spacing they had, back to back with no wait for
-// Postgres's flush of its statistics between them (pgstatIdleInterval), since a wait there would
-// move each later read of a paint further from the server's restart and make k8's and k16's reads
-// gentler (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5): each timed read
-// prints its own exact share from pg_stat_statements on a cache-read line (cacheReadLine), and one
-// cache-window line (cacheWindowLine) of the cumulative statistics' deltas covers each group of
-// reads made back to back (window=group) and each timed write k16 makes (moveDefault, holdWrite,
-// window=write), its after-snapshot taken flushWait after the group or the write ends. The lines
+// The buffer cache. Each run records shared_buffers and, for each timed read and write, the hit
+// share of the tables and indexes it touches beside the whole database's: a run at 1 GB of buffers
+// missed a bound through disk reads alone, and these lines let a reader tell a read or write whose
+// pages were not in Postgres's buffers from one whose code is slow. The paint prints the cache it
+// runs on once (cacheSettings). The timed reads run back to back with no wait for Postgres's flush
+// of its statistics between them (pgstatIdleInterval), since a wait there would move each later
+// read of a paint further from the server's restart and make k8's and k16's reads gentler. Each
+// timed read prints its own exact share from pg_stat_statements on a cache-read line
+// (cacheReadLine), and one cache-window line (cacheWindowLine) of the cumulative statistics' deltas
+// covers each group of reads made back to back (window=group) and each timed write k16 makes
+// (moveDefault, holdWrite, window=write), its after-snapshot taken flushWait after the group or the
+// write ends. The lines
 // are records: they fail nothing and change no verdict, budget or timing judgement, and a window
 // whose counters could not be read says so on its line in place of them.
 //

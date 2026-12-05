@@ -73,9 +73,9 @@ func rangeQuery(from, to, compareFrom, compareTo time.Time) string {
 	return query.Encode()
 }
 
-// TestAnEvalsPageOverDaysTheWalkHasNotBuiltGetsNoNumberUntilItHas (R12, dispatch://INFRA-2916's
-// k12): over thirty days of the delivery history, the refresher's walks stop twelve days before the
-// history's last day (a refresh as of that day), so the stored rows are whole through it alone. A
+// TestAnEvalsPageOverDaysTheWalkHasNotBuiltGetsNoNumberUntilItHas: over thirty days of the
+// delivery history, the refresher's walks stop twelve days before the history's last day (a
+// refresh as of that day), so the stored rows are whole through it alone. A
 // page subscribed to the project's evals over the 28 days ending on the history's last day gets,
 // for every eval whose rows a walk builds, no number over its window: the window holds days before
 // today the walk has not built, and a fold of the days it has would be a part of the window read as

@@ -1,5 +1,5 @@
-// Package evalfixture loads the histories the eval registry's checks read (dispatch://INFRA-2916,
-// k6, k12 and k15, and the base whose first paint k8's and k13's negative controls read) into a
+// Package evalfixture loads the histories the eval registry's checks read (k6, k12 and k15, and
+// the base whose first paint k8's and k13's negative controls read) into a
 // database that already holds Dispatch's schema: the local stack's, which migrates its database
 // when it starts, or the base's, main at the commit this head merges. cmd is the command a
 // checker types.
@@ -23,7 +23,7 @@
 //     (HeadTable), and never one that holds the day rows and only part of the rest (BaseMode). The
 //     project's setting is written as the database's own server writes one (PutLegionSettings), so
 //     a base older than main's Legion state intake takes it too.
-//   - Attribution (-attribution): k15's case of D1 (Attribution).
+//   - Attribution (-attribution): k15's case of the attribution rule (attribution.go).
 //   - Delivery (-delivery): deliveryseed's delivery history of the project over the days its
 //     caller names (the command's -days, a week by default), or deliveryseed's own default of
 //     120 days (deliveryseed.DefaultDays) for a caller that names none.
@@ -286,7 +286,7 @@ const maxWindow = 84 * 24 * time.Hour
 // Windows is the two windows k6 reads over a Legion history. Before starts on the day of its first
 // finished issue, which is the first day a Legion measure has input, so it starts before the
 // project's first observation. After starts at the first UTC midnight at or after the project's
-// first slot and first claim observations, from which slot wait and idle time have input (R6), so
+// first slot and first claim observations, from which slot wait and idle time have input, so
 // every measure holds values over it, and ends at the midnight after the history's end. Before
 // ends where After starts, and each is at most the 84 days the routes read.
 type Windows struct {
@@ -323,7 +323,7 @@ func WindowsOf(history legionseed.Fixture, firstSlot, firstClaim time.Time) (Win
 }
 
 // firstObservations is the moments of project's first slot and first claim observation, from which
-// slot wait and idle time have input (R6), each zero where the project has none.
+// slot wait and idle time have input, each zero where the project has none.
 func firstObservations(ctx context.Context, pool *store.Pool, project string) (time.Time, time.Time, error) {
 	var slot, claim *time.Time
 	if err := pool.QueryRow(ctx, `
@@ -425,7 +425,7 @@ func writeLegion(ctx context.Context, pool *store.Pool, project string, issues i
 // calls legion.PutSettings, which in the same transaction resets the project's row of that table
 // and notifies legion.SettingsChannel, so this head's database and a base that holds main's Legion
 // state intake get the setting as the server writes it. That table is the intake's, made by main's
-// migration 20261118212431_legion_events (cybermonklabs/legion#4432), so a base of main older than
+// migration 20261118212431_legion_events, so a base of main older than
 // it lacks the table, and legion.PutSettings fails there on the reset. Where the catalog lacks it,
 // PutLegionSettings writes the row with the one upsert that such a base's own legion.PutSettings
 // runs, and nothing else. The catalog decides, never a list of bases.

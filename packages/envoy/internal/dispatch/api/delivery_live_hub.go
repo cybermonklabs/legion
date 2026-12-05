@@ -249,10 +249,10 @@ type deliveryHub struct {
 // (recomputeAside). One rewrite of a delivery settings change marks every evals view of each
 // project whose rows it moves, and each recompute is one snapshot read of the shared pool: on the
 // build farm, 168 evals views marked at once were answered one after another for 1.0-1.6 s, 6-10
-// ms each, which with the rewrite's own commit passed the 2 s R14 gives a settings write. Four at
-// once brought a project's 52 open views to 13 rounds, and at ten times the stated run rate the
-// last of the 8 views a change of the production job names moved was sent 290 ms after the
-// rewrite's commit (dispatch://INFRA-2916); eight at once bring them to 7 rounds. Each recompute's
+// ms each, which with the rewrite's own commit passed the 2 s a settings write has to reach every
+// view. Four at once brought a project's 52 open views to 13 rounds, and at ten times the stated
+// run rate the last of the 8 views a change of the production job names moved was sent 290 ms
+// after the rewrite's commit; eight at once bring them to 7 rounds. Each recompute's
 // read holds one connection (readContext), so the recomputes hold at most eight of the shared
 // pool's 64 connections (store's sharedPoolSize), as many as a Delivery timeline request holds for
 // its reads side by side (readDeliveryRows) and twice the four a broadcast's delivery holds for the
@@ -466,8 +466,8 @@ const (
 	// (markDirtyLocked). The quiet coalesces a burst of marks into one recompute. viewMaxWait bounds
 	// what marks that keep coming less than viewQuiet apart can hold a view back: under a stream of
 	// changes the refresher answers each at once (evals.RefresherGap), so its passes and their
-	// echoes mark a view every few hundred milliseconds, and R14 gives a change 2 s from its commit
-	// to every view, which its passes and the recompute itself share. A second leaves them the
+	// echoes mark a view every few hundred milliseconds, and a change has 2 s from its commit to
+	// reach every view, which its passes and the recompute itself share. A second leaves them the
 	// other second.
 	viewQuiet   = 250 * time.Millisecond
 	viewMaxWait = time.Second

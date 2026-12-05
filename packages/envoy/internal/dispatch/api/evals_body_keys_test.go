@@ -52,7 +52,7 @@ func TestTheDocumentedEvalReadingKeysAreTheKeysARowTakes(t *testing.T) {
 // TestEveryEvalRegisterKeySetsOneFieldOfTheRegistration: a register write tells a field it sets
 // from one it leaves out by the keys its body names (decodeEvalRegistration's fieldOf), which spell
 // each key again beside the body type's tags. A key spelled otherwise there would be taken by the
-// body's decode and set nothing: a write accepted and then ignored (R5). So a body naming each key
+// body's decode and set nothing: a write accepted and then ignored. So a body naming each key
 // the type takes, alone, sets exactly one field of the registration, at the top level and in a
 // series; the slug, the actor and the series list are what the registration is of, not fields it
 // sets.

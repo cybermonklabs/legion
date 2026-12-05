@@ -13,8 +13,8 @@ import (
 // of the runs, which one slow run of eight leaves under it; and they fail when the file lacks a run,
 // which a paint that ended before it recorded its reads leaves out, so the median and the maximum
 // would be the passing runs' alone. Eight runs within every budget pass. The Delivery group's reads
-// together over their 150 ms in one run print a RECORD line and no FAIL line at this slice
-// (TestTheDeliveryGroupIsARecordAtThisSlice).
+// together over their 150 ms in one run print a RECORD line and no FAIL line
+// (TestTheDeliveryGroupIsRecordedRatherThanGated).
 func TestEachRunOfTheFirstPaintIsHeldToItsBudget(t *testing.T) {
 	read := func(name string, ms, budget float64, group string, groupBudget float64) measuredCase {
 		return measuredCase{paintCase: paintCase{name: name, budgetMs: budget, group: group, groupBudgetMs: groupBudget, delivery: group != ""},
@@ -95,8 +95,8 @@ func deliveryRuns(t *testing.T, cases []paintCase, runs int, times func(run int,
 	return recorded
 }
 
-// TestTheHeadsDeliveryMedianIsJudgedBesideMainsLargest: k3 judges the Delivery group at this slice
-// beside main at the merge base, on the same node (INFRA-6238 Verification v13 k3): for each
+// TestTheHeadsDeliveryMedianIsJudgedBesideMainsLargest: k3 judges the Delivery group beside main
+// at the merge base, on the same node: for each
 // Delivery read and for the group's sum, the head's median database time over its eight runs fails
 // where it is above the largest of main's eight runs, and passes at or below it. The line prints
 // both arms' eight times, the head's median, main's largest, the base and the node, and judges no

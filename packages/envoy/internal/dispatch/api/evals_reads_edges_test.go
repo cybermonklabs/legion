@@ -341,7 +341,7 @@ func TestALegionItemShowsTheRepositoryItIsFilteredBy(t *testing.T) {
 }
 
 // TestALegionItemsPageIsThatPageOfTheWholeRead: legion-splitting's issue rows over a day that
-// filed EVL-1 to EVL-3 and closed EVL-3 to EVL-7 answer one row per issue (R24), its filings
+// filed EVL-1 to EVL-3 and closed EVL-3 to EVL-7 answer one row per issue, its filings
 // first in filing order and then its closed issues newest close first, EVL-3's one row its closed
 // row stating its filing too, measured at its close; and read a page of two at a time from every
 // offset, they are the rows the whole read answers at those positions, field by field, under the
@@ -513,8 +513,8 @@ func TestTheCrossProjectListPagesAcrossTheProjectsInTheirNamedOrder(t *testing.T
 // TestAnEvalWindowWhoseDaysEndPastTheYear9999IsRefused: an eval read answers the whole UTC days
 // its window covers, ending at the midnight after its last day, so a to in the last day of 9999,
 // though it is a moment of that year, ends the days at 10000-01-01, which no answer can write.
-// Each of the four reads refuses it 400 INVALID_QUERY, in the window and in the compare range
-// (R18); a to or a compare_to at that day's midnight, whose days end there, is answered.
+// Each of the four reads refuses it 400 INVALID_QUERY, in the window and in the compare range;
+// a to or a compare_to at that day's midnight, whose days end there, is answered.
 func TestAnEvalWindowWhoseDaysEndPastTheYear9999IsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
