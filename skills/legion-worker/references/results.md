@@ -59,7 +59,8 @@ A gap that a result lists, and that its author could close with the data and too
 - `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
 - A required check missing at the head: read `gh pr view <n> --json mergeStateStatus` first.
-  `DIRTY` means the head conflicts with its base, so no `pull_request` run starts and a body edit re-judges nothing: merge the base forward.
+  `DIRTY` is a sign of a conflict, not a confirmed one: while the head conflicts with its base, no `pull_request` run starts and a body edit re-judges nothing.
+  Merge the base forward only once the conflict is confirmed (the conflict read, two `DIRTY` reads at least a minute apart, or the daemon's merge-forward message), as `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base` says; a clean conflict read means the `DIRTY` read was stale, and it starts no merge.
   A green `pull_request_target` run beside it proves nothing.
 
 ## When no surface reaches the changed path
