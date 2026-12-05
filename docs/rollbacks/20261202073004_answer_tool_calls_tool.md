@@ -1,0 +1,1 @@
+20261202073004_answer_tool_calls_tool, of dispatch://INFRA-204, adds `answer_tool_calls.tool` at its default, `gh`, with the check `answer_tool_calls_tool_check`, which admits `gh`, `dispatch` and `web_search`, and touches none of the six, so the block holds over it and leaves the column standing, which the earlier release names in no statement; it carries no way back.

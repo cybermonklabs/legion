@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `legion gh codespace ports` no longer runs as a call that only prints its help.
+  `gh codespace ports` runs by itself and also lists subcommands, and `legion gh` read it as a group that only prints its help, so it ran with no owner under `GH_CONFIG_DIR`'s directory whatever repository it named.
+  It now routes the call as any other command: by the owner its `-R`/`--repo` or `--repo-owner` names, else by the working directory's git remotes, and it refuses an option before `forward` or `visibility`, after which gh runs that subcommand.
+  `legion gh`'s call log now names the command of a help call (`path="pr list"` for `gh pr list --help`), where it named none.
+time: 2026-11-29T06:38:01Z
+custom:
+    Issue: INFRA-6165

@@ -1,0 +1,1 @@
+20261202073007_answer_questions_holds_decision, of dispatch://INFRA-204, adds `answer_questions.holds_decision` and `answer_questions.decision_relayed`, each at its default, false, and touches none of the six, so the block holds over it and leaves the two columns standing, which the earlier release names in no statement; it carries no way back.

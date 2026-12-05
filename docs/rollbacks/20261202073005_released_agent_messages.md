@@ -1,0 +1,1 @@
+20261202073005_released_agent_messages, of dispatch://INFRA-204, adds `answer_questions.wake` at its default, false, and writes the check of `answer_questions.state` again with `woken` added, and touches none of the six, so the block holds over it and leaves the column and the check standing, which the earlier release names in no statement; it carries no way back.

@@ -18,11 +18,12 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // and the three of verifyingOutboxKinds, and refuses merge_holds_changed, on each database shape
 // that TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan builds, seeded and
 // upgraded as it does them, and on one more: a database of every migration below
-// 20261201223437_done_by_checks. It lacks that one and the fourteen above it,
+// 20261201223437_done_by_checks. It lacks that one and the twenty-three above it,
 // 20261201223438_merged_new_work, the task copies' 20261202072600_task_copies, the pull requests
-// by task's 20261202072700_pull_requests_by_task, 20261202160500_branch_refusals,
-// 20261203030000_merged_into_issue_base, the outbox kinds' 20261203030347_outbox_kinds,
-// 20261203085337_phase_step_key, 20261203110224_claim_session_agent, the held task's
+// by task's 20261202072700_pull_requests_by_task, the answer records' eight
+// (answerRecordVersions), 20261202160500_branch_refusals, 20261203030000_merged_into_issue_base,
+// the outbox kinds' 20261203030347_outbox_kinds, 20261203085337_phase_step_key,
+// 20261203093000_outbox_kind_agent_message, 20261203110224_claim_session_agent, the held task's
 // 20261204000100_task_held, the step wait's 20261204000200_step_wait, the waited starts'
 // 20261204000201_waited_starts, the delivery branch's 20261204000300_delivery_branch,
 // 20261204000400_tree_run and 20261204000500_stacked_merge_snapshots, with any later migration,
