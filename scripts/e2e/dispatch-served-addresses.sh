@@ -65,6 +65,16 @@ fail() {
   echo "FAIL $check: $*" >&2
   exit 1
 }
+# dispatch_tags <tree>: the go build flags a tree's ./cmd/dispatch builds with, by the rule every
+# launcher that may build an older commit applies (packages/envoy/scripts/build-dispatch-build.sh):
+# a tree holds the testhooks tag when its packages/envoy/cmd/dispatch holds a .go file whose
+# //go:build line names testhooks, and it then builds dispatchd-test, with -tags testhooks; a tree
+# from before the tag builds with no tag. It prints the flags, one a line, or nothing.
+dispatch_tags() {
+  if grep -qE '^//go:build (.*[^[:alnum:]_.])?testhooks([^[:alnum:]_.]|$)' "$1"/packages/envoy/cmd/dispatch/*.go; then
+    printf '%s\n' -tags testhooks
+  fi
+}
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
@@ -156,11 +166,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-served-addresses.XXXXXXXX")
 note "work directory $work"
 mkdir -p "$work/bin" "$work/tmp"
 if [ -z "$dispatch_bin" ]; then
-  dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
-  note "built envoy-dispatch from $root/packages/envoy"
+  dispatch_bin=$work/bin/dispatchd-test
+  mapfile -t tags < <(dispatch_tags "$root")
+  go -C "$root/packages/envoy" build "${tags[@]}" -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  note "built the Dispatch server from $root/packages/envoy, with the tags '${tags[*]:1}'"
 else
-  note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
+  note "the Dispatch server is DISPATCH_BIN=$dispatch_bin"
 fi
 if [ -z "$issuer_bin" ]; then
   issuer_bin=$work/bin/dev-oidc-issuer
@@ -175,10 +186,11 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
-  go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
-  note "built the base commit's envoy-dispatch from $base_sha"
+  mapfile -t tags < <(dispatch_tags "$work/base")
+  go -C "$work/base/packages/envoy" build "${tags[@]}" -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+  note "built the base commit's Dispatch server from $base_sha, with the tags '${tags[*]:1}'"
 else
-  note "the base commit's envoy-dispatch is BASE_BIN=$base_bin"
+  note "the base commit's Dispatch server is BASE_BIN=$base_bin"
 fi
 if [ -n "$dispatch_cli" ]; then
   note "the dispatch command is DISPATCH_CLI=$dispatch_cli"

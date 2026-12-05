@@ -80,7 +80,7 @@ import (
 const (
 	// StallWarning is the stall threshold and the repeat a horizon a wait on a Dispatch process
 	// keys on must warn at: its stallAfter and its warnEvery (events.Horizon.SetStallWarning,
-	// which cmd/dispatch's DISPATCH_TEST_HORIZON_STALL_AFTER and DISPATCH_TEST_HORIZON_WARN_EVERY
+	// which dispatchd-test's DISPATCH_TEST_HORIZON_STALL_AFTER and DISPATCH_TEST_HORIZON_WARN_EVERY
 	// set for a test process, through api.Deps' HorizonStallAfter and HorizonWarnEvery). At the
 	// production five and thirty seconds the first warning would come after Base had already
 	// failed the wait. The test servers of api and AwaitPersisted's horizon warn at it

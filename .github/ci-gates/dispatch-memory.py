@@ -1,10 +1,10 @@
 # The dispatch_memory filter's gate: what job dispatch-memory reads.
 GATE = gate("dispatch_memory", "dispatch-memory", runs=[ceiling_run("dispatch-memory")], exact=[
     pinned_step("dispatch-memory", MEMORY_STEP, ENVOY, MEMORY_SCRIPT, [
-        (ENVOY, ["./cmd/dispatch"], "go test -tags memory ./cmd/dispatch", {"tags": "memory"}),
+        (ENVOY, ["./cmd/dispatch"], "go test -tags memory,testhooks ./cmd/dispatch", {"tags": "memory,testhooks"}),
     ]),
     pinned_step("dispatch-memory", CISTORE_MEMORY_STEP, ENVOY, CISTORE_MEMORY_SCRIPT, [
-        (ENVOY, ["./internal/cistore"], "go test -tags memory ./internal/cistore", {"tags": "memory"}),
+        (ENVOY, ["./internal/cistore"], "go test -tags memory,testhooks ./internal/cistore", {"tags": "memory,testhooks"}),
     ]),
 ], reads=reads(
     (TAGGED_TESTS, f"{at('dispatch-memory', MEMORY_STEP)} and {at('dispatch-memory', CISTORE_MEMORY_STEP)} take their -run from it"),

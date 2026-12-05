@@ -1,10 +1,10 @@
 # The airlock_lean filter's gate: what job airlock-lean reads.
 GATE = gate("airlock_lean", AIRLOCK_JOB, exact=[
     pinned_step(AIRLOCK_JOB, AIRLOCK_SEED_STEP, ENVOY, AIRLOCK_SEED_SCRIPT, [
-        (ENVOY, AIRLOCK_PKGS, "the proxyrules package's model comparisons: FuzzAirlock over the committed seed corpus, TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry", {}),
+        (ENVOY, AIRLOCK_PKGS, "the proxyrules package's model comparisons: FuzzAirlock over the committed seed corpus, TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry", {"tags": "testhooks"}),
     ]),
     pinned_step(AIRLOCK_JOB, AIRLOCK_FUZZ_STEP, ENVOY, AIRLOCK_FUZZ_SCRIPT, [
-        (ENVOY, AIRLOCK_PKGS, "the same tests, fuzzed against the model for 120 seconds", {}),
+        (ENVOY, AIRLOCK_PKGS, "the same tests, fuzzed against the model for 120 seconds", {"tags": "testhooks"}),
     ]),
 ], reads=reads(
     (".github/actions/install-elan/**", at(AIRLOCK_JOB, "./.github/actions/install-elan")),

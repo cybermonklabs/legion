@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -83,7 +85,7 @@ func requireHookUnanswered(t *testing.T, answered <-chan *httptest.ResponseRecor
 // answer instead.
 func awaitHookWaitingOnOthers(t *testing.T, served *server, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
-	hooks := served.testHooks
+	hooks := served.hooks.fanout
 	testwait.Until(t, "the hook call to hold this process's own acknowledgement", func() (string, bool) {
 		requireHookUnanswered(t, answered, "while another process still owed its acknowledgement")
 		hooks.mu.Lock()
@@ -197,7 +199,7 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 	// The lock goes once the server has ended the closed connection's backend, which the third
 	// poll must find gone.
 	testwait.Until(t, "the silent process's lock to go with its connection", func() ([]int32, bool) {
-		held, err := served.testHooks.heldKeys(ctx)
+		held, err := served.hooks.fanout.heldKeys(ctx)
 		if err != nil {
 			t.Fatalf("read the held test-hook locks: %v", err)
 		}
@@ -229,14 +231,14 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
-		Store:            second,
-		Identity:         headerIdentity(second),
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		ServerURL:        "https://dispatch.example",
-		Docs:             documents,
-		Events:           broker,
-		TestHooksEnabled: true,
-		AgentStream:      agentstream.NewMemory(),
+		Store:       second,
+		Identity:    headerIdentity(second),
+		AgentTokens: sharedAgentTokens(t, "agent-token"),
+		ServerURL:   "https://dispatch.example",
+		Docs:        documents,
+		Events:      broker,
+		TestHooks:   TestHooks{Enabled: true},
+		AgentStream: agentstream.NewMemory(),
 	})
 	if err != nil {
 		t.Fatalf("second process's dependencies: %v", err)
@@ -244,7 +246,7 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	if _, err := served.testHooks.awaitOwnLock(testwait.Context(t)); err != nil {
+	if _, err := served.hooks.fanout.awaitOwnLock(testwait.Context(t)); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)

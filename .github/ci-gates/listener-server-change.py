@@ -1,7 +1,7 @@
 # The listener_server_change filter's gate: what job listener-server-change reads.
 GATE = gate("listener_server_change", "listener-server-change", exact=[
     pinned_step("listener-server-change", SOAK_STEP, ENVOY, SOAK_SCRIPT, [
-        (ENVOY, ["./cmd/listener"], "go test -tags serverchange ./cmd/listener", {"tags": "serverchange"}),
+        (ENVOY, ["./cmd/listener"], "go test -tags serverchange,testhooks ./cmd/listener", {"tags": "serverchange,testhooks"}),
     ]),
 ], reads=reads(
     (TAGGED_TESTS, f"{at('listener-server-change', SOAK_STEP)} takes its -run from it"),

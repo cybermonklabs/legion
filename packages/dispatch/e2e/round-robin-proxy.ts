@@ -17,9 +17,10 @@
  *    browser context, websocket upgrades included. The header wins. Any other value of any of
  *    them is refused (400), never read as no pin. A pinned request takes no turn from the
  *    alternation.
- *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
- *    live socket, quiesce every document) goes to both processes whatever its pin, since each
- *    holds its own connections and rooms. The answer is A's, or the first non-2xx of A's and B's.
+ *  - An HTTP request whose path contains `/_test/` (a test hook's route, which dispatchd-test
+ *    serves: close every live socket, quiesce every document) goes to both processes whatever its
+ *    pin, since each holds its own connections and rooms. The answer is A's, or the first non-2xx
+ *    of A's and B's.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the

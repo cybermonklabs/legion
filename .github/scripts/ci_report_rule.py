@@ -28,7 +28,7 @@ def runs_results_action(steps) -> bool:
 # that takes it (-C "$dir", -run "^($names)\$"), so it is never a flag. A job that needs another
 # command adds its line here, with a row of its own in check-ci-filters.test.sh.
 REPORT_FORMS = (
-    'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
+    'go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
     '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
 )
 # REPORT_FORMS as the refusals of rules 26 and 27 show it: each line in backticks, joined by "; ".

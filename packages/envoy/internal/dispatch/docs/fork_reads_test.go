@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -198,7 +200,7 @@ func forkReadsDocument() string {
 func newForkReadsRoom(t *testing.T) (*Service, string) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.hooks = newTestHooks()
+	service.hooks = newTestHooks(TestHooks{Enabled: true})
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, forkReadsDocument())
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))

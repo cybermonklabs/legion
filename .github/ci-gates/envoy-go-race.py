@@ -25,7 +25,7 @@ GATE = gate("envoy_go_race", "envoy-go-race", workflow=CI,
          # its own share, so the legs together compile and run those packages, each once.
          pinned_step(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY, ENVOY_RACE_SCRIPT, [
              (ENVOY, [f"./{p}/" for p in ENVOY_RACE_LEG_PACKAGES],
-              f"go test -race over each race leg's packages of {GO_LEGS}", {"race": True}),
+              f"go test -race -tags testhooks over each race leg's packages of {GO_LEGS}", {"race": True, "tags": "testhooks"}),
          ], workflow=ENVOY_RACE_FILE),
      ],
      reads=CI_SELF + job_self("envoy-go-race") + ceiling_reads(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + service_settings_reads(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)

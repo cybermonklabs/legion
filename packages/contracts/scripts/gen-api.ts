@@ -5,23 +5,26 @@ import openapiTS, { astToString } from "openapi-typescript";
 
 // Renders the Dispatch API's TypeScript types from the OpenAPI documents the Go route table emits
 // (MODULES: schemas/dispatch-openapi.json for /api/v1 and schemas/dispatch-openapi-v2.json for
-// /api/v2, which `go run ./cmd/dispatch openapi --check` holds to the table), one module per
-// document. Neither module is committed (.gitignore). The root package.json runs this script as
-// its postinstall, so every `bun install` renders both from the documents in the tree, and the
+// /api/v2, which `go run ./cmd/dispatch openapi --check` holds to the table, and
+// schemas/dispatch-openapi-test-hooks.json for the test hooks, which only the testhooks build
+// renders and `go run -tags testhooks ./cmd/dispatch openapi --check` holds), one module per
+// document. No module is committed (.gitignore). The root package.json runs this script as its
+// postinstall, so every `bun install` renders each from the documents in the tree, and the
 // `typecheck` script of every package whose program compiles one runs this script first, so
 // `bun run typecheck` reads the documents the tree holds now. A `tsc` run by other means, or an
 // editor, reads the render of the last install or `bun run gen:api` (in packages/contracts), so
 // run one of those after a pull or a branch switch that changes a document. So two branches
 // that each add a route never edit one generated file.
 //
-// Only type checks read the modules: dispatch-api.ts and dispatch-api-v2.ts each re-export theirs
-// with `export type *` and every other import of one is an `import type`, so Bun erases each of
-// them, and no bundle and no `bun` run ever loads one. A type check in a tree that never ran
-// `bun install` fails naming the module (TS2307) rather than reading types the tree does not
-// hold. When this script fails inside the postinstall, the postinstall removes both modules (and
-// fails the install if it cannot) and the install goes on: the jobs that never type-check the
-// Dispatch API do not depend on the documents, and every type check that does fails naming the
-// module rather than reading the render before.
+// Only type checks read the modules: dispatch-api.ts, dispatch-api-v2.ts and
+// dispatch-api-test-hooks.ts each re-export theirs with `export type *` and every other import of
+// one is an `import type` or an `export type`, so Bun erases each of them, and no bundle and no
+// `bun` run ever loads one. A type check in a tree that never ran `bun install` fails naming the
+// module (TS2307) rather than reading types the tree does not hold. When this script fails inside
+// the postinstall, the postinstall removes every module (and fails the install if it cannot) and
+// the install goes on: the jobs that never type-check the Dispatch API do not depend on the
+// documents, and every type check that does fails naming the module rather than reading the render
+// before.
 
 // A schema name reaches the file as an exported alias, so it has to be spellable as one.
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -58,13 +61,14 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
   Suggestion: true,
 };
 
-// The two documents `envoy-dispatch openapi` writes, one per version of the API, and the module
-// each renders into. Each is a module of its own because the two documents share schema names
-// (`Issue`, `Actor`, ...): `/api/v1`'s is re-exported by the `dispatch-api.ts` barrel with the
-// hand-written split, and `/api/v2`'s by `dispatch-api-v2.ts`, under the subpath export
-// `@legion/contracts/dispatch-api-v2`, so no `export type *` of one name meets another (TS2308).
-// Only `/api/v1`'s module has a split beside it, so only it leaves the split's names out and
-// renders `SplitOwnedSchemaName`.
+// The documents `envoy-dispatch openapi` writes, one per version of the API and the test hooks'
+// own, and the module each renders into. Each is a module of its own because the documents share
+// schema names (`Issue`, `Actor`, `ErrorBody`, ...): `/api/v1`'s is re-exported by the
+// `dispatch-api.ts` barrel with the hand-written split, `/api/v2`'s by `dispatch-api-v2.ts`, under
+// the subpath export `@legion/contracts/dispatch-api-v2`, and the test hooks' by
+// `dispatch-api-test-hooks.ts`, under `@legion/contracts/dispatch-api-test-hooks`, so no
+// `export type *` of one name meets another (TS2308). Only `/api/v1`'s module has a split beside
+// it, so only it leaves the split's names out and renders `SplitOwnedSchemaName`.
 const MODULES = [
   {
     document: "schemas/dispatch-openapi.json",
@@ -74,6 +78,11 @@ const MODULES = [
   {
     document: "schemas/dispatch-openapi-v2.json",
     output: "src/dispatch-api-v2.generated.ts",
+    split: false,
+  },
+  {
+    document: "schemas/dispatch-openapi-test-hooks.json",
+    output: "src/dispatch-api-test-hooks.generated.ts",
     split: false,
   },
 ] as const;

@@ -5,6 +5,7 @@ The `# why:` lines that point here name the sections below that hold the derivat
 The workflow's other `# why:` lines name `.github/ci-notes/ci.md` or `docs/testing.md`.
 A value's own arithmetic stays beside the value.
 The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
+Every go test and go vet of the envoy module here passes its base tag, testhooks (`.github/scripts/go_legs.py#BASE_TAGS`), joined with its own tag (`-tags natslive,testhooks`), but envoy-go-alone's step "Test the production build untagged".
 
 ## What the unit step counts and skips
 
@@ -74,6 +75,33 @@ their failures, and to database_skips=NONE for a run that holds no package of th
 Each control stands beside a run the counter passes, and each run is narrowed with -run to
 the tests it is about.
 
+## The production build's untagged tests
+
+envoy-go-alone's step "Test the production build untagged" runs, with no tag and by name, every
+test of a `//go:build !testhooks` file of the module, and each row that runs a production path
+through a `!testhooks` twin and passes only on the twin's production answer: the refusal of each
+`DISPATCH_TEST_*` setting, the production binary serving no hook on this job's Postgres, the
+route table with no hook, the keyed write, the settings read, the
+documents' live write and compaction sweep, the staged element's refusal, the coverage counts'
+loop, and the session registry's reads on the in-process NATS server `testnats.Start` runs, as the
+outbox rows of the step "Test the rows whose bound is on time, alone" do on the same runner. Every
+other step builds these packages under `testhooks`, where a hook's own code answers, so this is the
+one test run of the twins. One `go test -json` runs all six packages with the names in
+`.github/ci-gates/envoy-go.py#PRODUCTION_TESTS` and writes one report.
+`.github/scripts/ci_job_reads.py#PRODUCTION_BUILD_STEPS` names the step, so rule 28 of
+`check-ci-filters.sh` lets it run without the tag. One command adds 10 minutes to the job's
+timeout rather than the 60 minutes that six sequential commands would need.
+`.github/scripts/go_test_step_exceptions.py` lists the tests that also run with the tag.
+
+A `-run` that matches no test passes, so the step can pass with a named test gone, renamed or moved
+under the tag. The step after it, "Check each test of the production build passed untagged", reads
+its report with jq and fails, naming each, unless every named test reported a `pass` event whose
+`Test` is the name itself; a subtest's `Test` holds a `/`, so its pass is none. The check is a step
+of its own: `.github/scripts/go-test-step-expansion.py`'s step reader, which
+`.github/scripts/go-test-step-expansion.test.sh` holds to every go test step, reads no other
+command in such a step. Its text is built from the same `PRODUCTION_TESTS`, and
+check-ci-filters.sh pins both steps whole.
+
 ## What the natslive step runs
 
 internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of envoy-go-legs runs, start no container.
@@ -104,11 +132,11 @@ no holder of another project's role; and the relay socket's rows, most of the st
 time, run two edge listeners and the real broker with 30 s tokens, and carry frames and
 receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
 a revoke, a Reset, a person's removal, a changed answer and an unreachable broker.
-Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
-the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
+Each package runs only the tests its tag adds: `-tags natslive,testhooks ./pkg` would re-run
+the package's untagged tests (those the module's base tag builds), which already run elsewhere - natsgrant in a unit leg,
 internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
 internal/testnats in both (ci_job_reads.py's ENVOY_RACE_AND_PLAIN names the second) -
 so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-source at run time, and no test name is spelled here.
+source at run time, a file under `natslive && testhooks` among them, and no test name is spelled here.
 Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.

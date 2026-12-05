@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 import "sync/atomic"
@@ -20,14 +22,15 @@ type storedByWriterResult struct {
 	err     error
 }
 
-// lookup returns sessionID's installed override and whether one is installed.
-func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, bool) {
+// lookup answers sessionID's installed override, the (entry, written, error) StoredByWriter
+// answers for it, and whether one is installed.
+func (s *storedByWriterSeam) lookup(sessionID string) (entry SessionEntry, written bool, err error, ok bool) {
 	installed := s.overrides.Load()
 	if installed == nil {
-		return storedByWriterResult{}, false
+		return SessionEntry{}, false, nil, false
 	}
 	res, ok := (*installed)[sessionID]
-	return res, ok
+	return res.entry, res.written, res.err, ok
 }
 
 // set installs res for sessionID, or removes sessionID's override when res is nil, leaving every

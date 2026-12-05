@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 // The outbox's load steps: the before/after numbers for Dispatch's outbox, taken from the outside.
 // Real envoy-dispatch binaries on one Postgres and one NATS server; every event is a comment

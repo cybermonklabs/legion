@@ -27,7 +27,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     script_run(RUN_SERVER, DISPATCH_SERVER_BUILD,
                "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` in {at('pi-legion', 'Test pi-legion')}",
-               ENVOY, ["./cmd/dispatch"], mode="build"),
+               ENVOY, ["./cmd/dispatch"], mode="build", tags="testhooks"),
 ], reads=reads(
     ("packages/pi-legion/**", f"{at('pi-legion', 'Test pi-legion')} in packages/pi-legion"),
     ("packages/pi-envoy/**", "`packages/pi-legion/extensions/legion.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion.test.ts#envoyEntry` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntry` import ../../pi-envoy/extensions/envoy; `packages/pi-shared/test/omp-harness.ts#runLegionPane` loads it"),
@@ -47,6 +47,9 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                                         "pattern cleanDetail runs to recheck's verdict"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
+    ("packages/contracts/schemas/dispatch-openapi.json", "`packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts#openApiWrites` reads the /api/v1 document's write operations"),
+    ("packages/contracts/schemas/dispatch-openapi-v2.json", "`packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts#openApiWrites` reads the /api/v2 document's write operations"),
+    ("packages/contracts/schemas/dispatch-openapi-test-hooks.json", "`packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts#openApiWrites` reads the test hooks' document's write operations"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions, src and scripts/skill-scenarios tests import @legion/test-fixtures; `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#fileLimit` imports its row-clock, and the temporary-directories fixture runs its remove-trees.ts as a process of its own"),
     (f"{FIX}/daemon-api/**", "`packages/pi-legion/extensions/legion.test.ts#/legion-claim-controller in a phase worker's pane calls no daemon route and does not exit` and `packages/pi-legion/extensions/legion.test.ts#launchedController`, `packages/pi-legion/extensions/legion-role-claim.test.ts#registered`; "
                              "`packages/pi-legion/src/daemon-api-version.test.ts#package.json names no daemon API contract, and the plugin speaks this tree's` reads released-contracts.json and lists contracts/*.json; "

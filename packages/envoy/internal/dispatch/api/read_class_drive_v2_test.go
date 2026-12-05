@@ -5,18 +5,20 @@ import (
 	"strings"
 )
 
+// copyRead gives the v2 route the v1 route's drive, with its target adjusted for v2.
+func copyRead(v2, v1, target string) {
+	drive := readRowDrives["GET /api/v1"+v1]
+	if target == "" {
+		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
+	} else {
+		drive.target = "/api/v2" + target
+	}
+	readRowDrives["GET /api/v2"+v2] = drive
+}
+
 // Each v2 read has a driven request, even where the main-side v1 drive's SQL assertion
 // applies unchanged. New paths and query keys are written explicitly where they differ.
 func init() {
-	copyRead := func(v2, v1, target string) {
-		drive := readRowDrives["GET /api/v1"+v1]
-		if target == "" {
-			drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
-		} else {
-			drive.target = "/api/v2" + target
-		}
-		readRowDrives["GET /api/v2"+v2] = drive
-	}
 	for _, path := range []string{
 		"", "/agents", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
@@ -74,11 +76,6 @@ func init() {
 	copyRead("/search-results", "/search/results", "/search-results?q=drive")
 	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
 	copyRead("/settings/text-model", "/going/capability", "/settings/text-model")
-	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
-	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
-	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
-	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
-	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 
 	read := func(pattern, target, sql string) {
 		readRowDrives["GET /api/v2"+pattern] = rowDrive{target: "/api/v2" + target, statement: statementOf(sql)}

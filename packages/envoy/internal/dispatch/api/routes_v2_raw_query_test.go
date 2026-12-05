@@ -108,7 +108,7 @@ func TestNoV2HandlerReadsTheRawQuery(t *testing.T) {
 	t.Parallel()
 	graph := copyLockGraph(t)
 	bound := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		if route.v2Bound() {
 			bound[route.Method+" "+route.Pattern] = true
 		}

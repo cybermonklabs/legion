@@ -858,4 +858,74 @@ root=$(tree twice-gone "$(printf '%s\n' "$twice_legs" | sed 's/^    a: the plain
 check "fails" "$(contains "$(legs "$root" job 1)" '^exit=1$')"
 check "naming it" "$(contains "$(err)" 'twice names mod/gone, which .go list ./.... does not print as a package')"
 
+# ---------------------------------------------------------- the module's base tag
+
+# BASE_TAGS gives packages/envoy the base tag testhooks, which every go test of that module passes,
+# so its packages and a split package's tests are listed under it, joined with the leg's own
+# -tags=. envoy_tree <name>: a repository whose module is packages/envoy, with a package plain, a
+# package hooked whose every file carries the base tag, and a package many split into two groups,
+# whose tests are TestOne and TestTwo, TestHooked behind the base tag, TestLiveHooked behind
+# `natslive && testhooks` and TestProduction behind `!testhooks`. Leg 3 of job runs the whole
+# packages.
+envoy_tree() {
+  local root="$work/$1" envoy
+  envoy="$root/packages/envoy"
+  mkdir -p "$root/.github/scripts" "$root/.github/go-legs/packages/envoy" "$envoy/plain" "$envoy/hooked" "$envoy/many"
+  cp "$script_dir/go_legs.py" "$root/.github/scripts/"
+  printf 'module example.com/envoy\n\ngo 1.21\n' > "$envoy/go.mod"
+  printf 'package plain\n' > "$envoy/plain/plain.go"
+  printf '//go:build testhooks\n\npackage hooked\n' > "$envoy/hooked/hooked.go"
+  printf 'package many\n\nimport "testing"\n\nfunc TestOne(t *testing.T) {}\n\nfunc TestTwo(t *testing.T) {}\n' > "$envoy/many/many_test.go"
+  printf '//go:build testhooks\n\npackage many\n\nimport "testing"\n\nfunc TestHooked(t *testing.T) {}\n' > "$envoy/many/hooks_test.go"
+  printf '//go:build natslive && testhooks\n\npackage many\n\nimport "testing"\n\nfunc TestLiveHooked(t *testing.T) {}\n' \
+    > "$envoy/many/live_hooks_test.go"
+  printf '//go:build !testhooks\n\npackage many\n\nimport "testing"\n\nfunc TestProduction(t *testing.T) {}\n' \
+    > "$envoy/many/production_test.go"
+  printf 'packages/envoy:\n  job:\n    1:\n      - many: 1\n    2:\n      - many: 2\n    3:\n      - plain\n      - hooked\n  unlisted: job\n' \
+    > "$root/.github/go-legs.yaml"
+  printf '1:\n  - TestOne\n  - TestHooked\n2:\n  - TestTwo\n' > "$root/.github/go-legs/packages/envoy/many.yaml"
+  echo "$root"
+}
+# envoy_legs <root> <leg> [<build flag>...]: go_legs.py's standard output for that leg of job's 3
+# legs in packages/envoy, then `exit=<status>`, as legs prints it.
+envoy_legs() {
+  local out status=0
+  out=$(cd "$1/packages/envoy" && python3 "$1/.github/scripts/go_legs.py" packages/envoy job "$2" 3 "${@:3}" 2>"$work/stderr") || status=$?
+  printf '%s\nexit=%s\n' "$out" "$status"
+}
+
+echo "case: a package whose every file carries the base tag is a package of packages/envoy"
+root=$(envoy_tree base-packages)
+check "the leg of whole packages runs it, and nothing says the legs name no package" \
+  "$(is "$(envoy_legs "$root" 3)" "./plain/
+./hooked/
+exit=0")"
+
+echo "case: a split package of packages/envoy is listed under the base tag"
+check "the group's -run holds the test behind the base tag" \
+  "$(is "$(envoy_legs "$root" 1)" "-run=^(TestOne|TestHooked)\$
+./many/
+exit=0")"
+check "and counts the package's tests under it: TestHooked in, TestProduction and TestLiveHooked out" \
+  "$(contains "$(err)" 'leg 1 of job runs group 1 of packages/envoy/many.s tests, 2 of its 3')"
+check "with no warning" "$(is "$(contains "$(err)" '::warning')" false)"
+
+echo "case: the leg's own -tags= is joined with the base tag"
+live_group=$(placed TestLiveHooked 1 2)
+check "with -tags=natslive, the natslive && testhooks test is a test of the package, placed in a group" \
+  "$(contains "$(envoy_legs "$root" "$live_group" -tags=natslive)" '^-run=.*TestLiveHooked')"
+check "and still not the !testhooks one" "$(is "$(contains "$(err)" 'TestProduction')" false)"
+check "with -race, the listing still holds the test behind the base tag" \
+  "$(contains "$(envoy_legs "$root" 1 -race)" '^-run=^(TestOne|TestHooked)\$$')"
+
+echo "case: a module BASE_TAGS does not name is listed with no base tag (control)"
+root=$(split_tree base-control "$two_group_legs" "$whole_groups")
+printf '//go:build testhooks\n\npackage many\n\nimport "testing"\n\nfunc TestHookedElsewhere(t *testing.T) {}\n' \
+  > "$root/mod/many/hooks_test.go"
+check "a test behind testhooks is in no listing of mod" \
+  "$(is "$(legs "$root" job 1 3)" "-run=^(TestOne|ExampleThing)\$
+./many/
+exit=0")"
+check "and nothing says otherwise" "$(is "$(contains "$(err)" 'TestHookedElsewhere')" false)"
+
 summary "go_legs.py runs each package of its module in exactly one place, and each test of a package it splits in exactly one group"

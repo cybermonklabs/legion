@@ -14,7 +14,7 @@ GATE = gate("docs", "docs", runs=[
                               ("broker-refgen", "./cmd/cipher-refgen"))],
     script_run(RUN_SERVER, DISPATCH_SERVER_BUILD, f"started by packages/dispatch/e2e/harness-listeners.ts's dispatchServer (harness-start.ts, which "
                f"`docs/site/media/harness.ts#startHarness` imports), run by {at_docs('Take the screenshots')}",
-               ENVOY, ["./cmd/dispatch"], mode="build"),
+               ENVOY, ["./cmd/dispatch"], mode="build", tags="testhooks"),
 ], reads=reads(
     ("docs/site/**", f"{at_docs('Typecheck the docs site')}, screenshots (docs/site/media/shots.ts) and build (generate.ts + astro build) in docs/site"),
     ("packages/dispatch/**", f"{at_docs('Build the Dispatch dashboard the screenshots show')}; `docs/site/media/harness.ts#startHarness` boots packages/dispatch/e2e/harness-start.ts"),

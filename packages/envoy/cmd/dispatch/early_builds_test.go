@@ -33,7 +33,7 @@ func startDispatchEarlyBuilds() func() {
 	if !selectedTopLevel("TestAProcessStartedWhileNATSIsDownServesAndConnectsLater") {
 		return waitNewer
 	}
-	stamped := cmdtest.StampedCommand("envoy-dispatch-nats-down", natsDownCommit)
+	stamped := cmdtest.StampedCommand("dispatchd-test-nats-down", natsDownCommit, "-tags=testhooks")
 	// The stamped build starts once the overlay build ends, which can be while a serial test has
 	// set a variable of the process's environment; the environment read here, before any test, is
 	// the one the parallel NATS test reads again once the serial tests have restored it, so both

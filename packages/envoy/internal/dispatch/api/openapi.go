@@ -8,9 +8,12 @@
 // a type for it, and a shape that changes cannot quietly disagree with the handler that answers it.
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
-// with its test hooks in and reflection over the Go types its routes name are the whole input.
-// `envoy-dispatch openapi` writes both documents and `--check` holds each committed artifact to
-// them.
+// with no test hook (routes() of a server with the hooks off) and reflection over the Go types its
+// routes name are the whole input of the two public documents, in both builds. The testhooks build
+// renders a third, the test hooks' own (openapi_testhooks.go), which the production build holds
+// no line of.
+// `envoy-dispatch openapi` writes the documents of its build and `--check` holds each committed
+// artifact to them.
 package api
 
 import (
@@ -34,12 +37,14 @@ import (
 )
 
 // OpenAPIDocumentPath and OpenAPIV2DocumentPath are where the emitted documents of /api/v1 and
-// /api/v2 are committed, from the repository root. The subcommand's --check and the test that
-// holds each artifact to the emitter resolve them against their own directory, so each path is
-// written once.
+// /api/v2 are committed, from the repository root, and OpenAPITestHooksDocumentPath is where the
+// test hooks' own document is, which only the testhooks build renders (RenderOpenAPI). The
+// subcommand's --check and the tests that hold each artifact to the emitter resolve them against
+// their own directory, so each path is written once.
 const (
-	OpenAPIDocumentPath   = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPIDocumentPath          = "packages/contracts/schemas/dispatch-openapi.json"
+	OpenAPIV2DocumentPath        = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 )
 
 // openAPISchemaPrefix is where a schema is referenced from, which is also what decides the name
@@ -54,7 +59,8 @@ const openAPISessionParameter = "the session the caller's credential acts for, w
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
 // OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
-// describes, where the repository commits it, and its bytes.
+// describes, 0 for the test hooks' document, which describes the hooks of both; where the
+// repository commits it; and its bytes.
 type OpenAPIFile struct {
 	Version int
 	Path    string
@@ -62,31 +68,46 @@ type OpenAPIFile struct {
 }
 
 // RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
-// each of every route that version mounts with its test hooks in, two spaces to the level and a
-// newline at its end. Two runs on one tree write identical bytes: every map it walks is sorted
-// and every list it writes is the table's own order. Both are rendered in one call because the
-// emitter's own tables serve both, and a row of them is stale only
-// when neither document reads it.
+// each of every route that version mounts with no test hook, and after them, in the testhooks
+// build alone, the test hooks' own document (renderOpenAPIHooks), each two spaces to the level and
+// a newline at its end. So the two public documents are the same bytes in both builds. Two runs on
+// one tree write identical bytes: every map it walks is sorted and every list it writes is the
+// table's own order. The public documents are rendered in one call because the emitter's own
+// tables serve both, and a row of them is stale only when neither document reads it.
 func RenderOpenAPI() ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments()
 	if err != nil {
 		return nil, err
 	}
-	files := make([]OpenAPIFile, 0, len(documents))
+	files := make([]OpenAPIFile, 0, len(documents)+1)
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		var rendered bytes.Buffer
-		encoder := json.NewEncoder(&rendered)
-		encoder.SetIndent("", "  ")
-		// SetEscapeHTML(false) leaves what the encoder writes itself unescaped, but the spec writes
-		// its own JSON (its MarshalJSON), which escapes `<`, `>` and `&` in a description as
-		// \u003c, \u003e and \u0026, so the documents carry those escapes.
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(documents[version].spec); err != nil {
+		rendered, err := encodeOpenAPI(documents[version].spec)
+		if err != nil {
 			return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
 		}
-		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered.Bytes()})
+		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
 	}
-	return files, nil
+	hooks, err := renderOpenAPIHooks()
+	if err != nil {
+		return nil, err
+	}
+	return append(files, hooks...), nil
+}
+
+// encodeOpenAPI writes one document as RenderOpenAPI answers it: two spaces to the level and a
+// newline at its end.
+func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
+	var rendered bytes.Buffer
+	encoder := json.NewEncoder(&rendered)
+	encoder.SetIndent("", "  ")
+	// SetEscapeHTML(false) leaves what the encoder writes itself unescaped, but the spec writes
+	// its own JSON (its MarshalJSON), which escapes `<`, `>` and `&` in a description as
+	// \u003c, \u003e and \u0026, so the documents carry those escapes.
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(spec); err != nil {
+		return nil, err
+	}
+	return rendered.Bytes(), nil
 }
 
 // openAPIDocumentPathOf is where the document of version is committed.
@@ -198,20 +219,77 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 		}
 	}
 	if len(failures) > 0 {
-		sort.Strings(failures)
-		return nil, fmt.Errorf("emit the OpenAPI documents:\n\t%s", strings.Join(slices.Compact(failures), "\n\t"))
+		return nil, fmt.Errorf("emit the OpenAPI documents:\n\t%s", joinOpenAPIFailures(failures))
 	}
 	return documents, nil
 }
 
+// joinOpenAPIFailures sorts failures in place and lists each distinct failure once.
+func joinOpenAPIFailures(failures []string) string {
+	sort.Strings(failures)
+	return strings.Join(slices.Compact(failures), "\n\t")
+}
+
 // openAPIDocument builds the document of one version, and answers the emitter beside it, whose
-// failures are the faults of this document alone. It walks the table with its test hooks in,
-// since a hook's route is a route of the table wherever a deployment leaves it out, and marks
-// each hook's operation x-test-hook so a reader of the document can tell them apart
-// (openAPIHookRoutes).
+// failures are the faults of this document alone. It walks the table with no test hook
+// (openAPIRoutes): a public document describes the API a deployment serves, which holds none. The
+// /api/v2 document lists every code apicode declares (All) under components.x-refusal-codes.
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
-	routes := openAPIRoutes(version)
-	emitter, bothDirections := newOpenAPIEmitter(version, routes)
+	var codes []apicode.Code
+	if version == apiV2 {
+		codes = apicode.All()
+	}
+	return emitOpenAPIDocument(version, openAPIRoutes(version), openAPIInfo(version), codes, nil)
+}
+
+// openAPIInfo is what the public document of version says of itself: its title, its version and
+// how it is made.
+func openAPIInfo(version apiVersion) openapi31.Info {
+	info := openapi31.Info{Title: "Dispatch HTTP API"}
+	switch version {
+	case apiV2:
+		info.WithVersion("2")
+		info.WithDescription(
+			"Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in " +
+				"internal/dispatch/api) and the query, body and answer types each row " +
+				"declares, by `envoy-dispatch openapi`. Edit those, never this document: it is " +
+				"committed so a client's types can be rendered from it, and `envoy-dispatch openapi " +
+				"--check` refuses a tree where it is stale. Each operation of a /api/v2 row lists " +
+				"the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and " +
+				"those of the layers the server runs it behind, but the router's origin, host and forwarded-address " +
+				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID) and a " +
+				"server built with no store (DATABASE_UNAVAILABLE). " +
+				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
+				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
+				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
+				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
+				"Go struct answers declares each member it can hold and, unless its type writes its own " +
+				"JSON (such as AskApproval), no other.")
+	default:
+		info.WithVersion("1")
+		info.WithDescription(
+			"Generated from Dispatch's route declarations (one file per route in " +
+				"internal/dispatch/api) and the Go types they name (routes_shapes.go) by " +
+				"`envoy-dispatch openapi`. Edit those, never " +
+				"this document: it is committed so a client's types can be rendered from it, and " +
+				"`envoy-dispatch openapi --check` refuses a tree where it is stale.")
+	}
+	return info
+}
+
+// emitOpenAPIDocument builds one document of routes, and answers the emitter beside it, whose
+// failures are the faults of this document alone. reading is the version of the API whose
+// reading of a Go type the emitter takes (newOpenAPIEmitter), info is what the document says of
+// itself, codes are what its components.x-refusal-codes lists (writeCodeList), none where nil,
+// and mark, where it is given, marks each operation beside what its route declares.
+func emitOpenAPIDocument(
+	reading apiVersion,
+	routes []apiRoute,
+	info openapi31.Info,
+	codes []apicode.Code,
+	mark func(*openapi31.Operation),
+) (*openAPIEmitter, *openapi31.Spec, error) {
+	emitter, bothDirections := newOpenAPIEmitter(reading, routes)
 	for _, body := range bothDirections {
 		emitter.fail("%s is reflected both as a request body and as a response, and one schema "+
 			"cannot answer for both: a request body requires the fields tagged required:\"true\" "+
@@ -222,48 +300,22 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 
 	spec := emitter.reflector.SpecEns()
 	spec.Openapi = "3.1.0"
-	spec.Info.WithTitle("Dispatch HTTP API")
-	switch version {
-	case apiV2:
-		spec.Info.WithVersion("2")
-		spec.Info.WithDescription(
-			"Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in " +
-				"internal/dispatch/api) and the query, body and answer types each row " +
-				"declares, by `envoy-dispatch openapi`. Edit those, never this document: it is " +
-				"committed so a client's types can be rendered from it, and `envoy-dispatch openapi " +
-				"--check` refuses a tree where it is stale. Each operation of a /api/v2 row lists " +
-				"the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and " +
-				"those of the layers the server runs it behind, but the router's origin, host and forwarded-address " +
-				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks " +
-				"(SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). " +
-				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
-				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
-				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
-				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
-				"Go struct answers declares each member it can hold and, unless its type writes its own " +
-				"JSON (such as AskApproval), no other.")
-	default:
-		spec.Info.WithVersion("1")
-		spec.Info.WithDescription(
-			"Generated from Dispatch's route declarations (one file per route in " +
-				"internal/dispatch/api) and the Go types they name (routes_shapes.go) by " +
-				"`envoy-dispatch openapi`. Edit those, never " +
-				"this document: it is committed so a client's types can be rendered from it, and " +
-				"`envoy-dispatch openapi --check` refuses a tree where it is stale.")
-	}
+	spec.Info = info
 
 	if err := emitter.resolveRawFields(routes); err != nil {
 		return nil, nil, err
 	}
 
-	hooks := openAPIHookRoutes(version)
 	paths := map[string]*openapi31.PathItem{}
 	operationIDs := map[string]string{}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		operation, err := emitter.operation(route, hooks[name])
+		operation, err := emitter.operation(route)
 		if err != nil {
 			return nil, nil, err
+		}
+		if mark != nil {
+			mark(operation)
 		}
 		id := *operation.ID
 		if taken, clash := operationIDs[id]; clash {
@@ -285,35 +337,17 @@ func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, erro
 	if err := emitter.writeItemUnions(); err != nil {
 		return nil, nil, err
 	}
-	if version == apiV2 {
-		emitter.writeCodeList(spec)
+	if codes != nil {
+		emitter.writeCodeList(spec, codes)
 	}
 	return emitter, spec, nil
 }
 
 // openAPIRoutes are the routes the document of version describes: every route that version
-// serves, with the test hooks in, since a hook's route is a route of the table wherever a
-// deployment leaves it out.
+// serves with no test hook, in both builds. The test hooks are dispatchd-test's alone, and a
+// client rendered from a public document offers none of them.
 func openAPIRoutes(version apiVersion) []apiRoute {
-	return servedAt(version, (&server{deps: Deps{TestHooksEnabled: true}}).routes())
-}
-
-// openAPIHookRoutes names every route of version the table mounts only with
-// Deps.TestHooksEnabled, read as the difference between the two tables rather than listed, so a
-// hook added to routes() is marked without this file being touched.
-func openAPIHookRoutes(version apiVersion) map[string]bool {
-	served := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		served[route.Method+" "+route.Pattern] = true
-	}
-	hooks := map[string]bool{}
-	for _, route := range openAPIRoutes(version) {
-		name := route.Method + " " + route.Pattern
-		if !served[name] {
-			hooks[name] = true
-		}
-	}
-	return hooks
+	return servedAt(version, (&server{}).routes())
 }
 
 // fail records a refusal the whole emit carries.
@@ -949,7 +983,7 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
 // and every answer it gives.
-func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operation, error) {
+func (e *openAPIEmitter) operation(route apiRoute) (*openapi31.Operation, error) {
 	name := route.Method + " " + route.Pattern
 	shape := route.shape()
 	operation := &openapi31.Operation{}
@@ -962,9 +996,6 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	}
 	if len(route.OAuthScopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
-	}
-	if hook {
-		extensions["x-test-hook"] = true
 	}
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))
@@ -1092,8 +1123,9 @@ var callerCodes = []apicode.Code{
 // Answers stand outside the list, since no layer of the mount writes them for a request a
 // deployment serves: the router's guards in front of the mount (ORIGIN_REFUSED of the cookie-origin
 // guard, HOST_MISMATCH of dev sign-in mode, FORWARDED_FOR_INVALID of the client-address check), the
-// slow-write test hook's SLOW_WRITE_CUT_OFF, and DATABASE_UNAVAILABLE, which only a server built
-// with no store answers.
+// slow-write test hook's SLOW_WRITE_CUT_OFF, which the test hooks' own document lists with every
+// other code only a hook answers, and DATABASE_UNAVAILABLE, which only a server built with no
+// store answers.
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
@@ -1222,27 +1254,28 @@ func openAPICodeStatus(code apicode.Code) any {
 	return code.Status()
 }
 
-// writeCodeList writes components.x-refusal-codes, every code /api/v2 can answer by its /api/v2
-// name, once, with its status (dispatch://INFRA-4071/spec R7): a code only /api/v1 answers has
-// no /api/v2 name and is left out, and two codes sharing a name (ISSUE_CYCLE, a loop through
-// parents and one through dependencies) share its status, or the emit fails. openapi31.Components
-// has no member for an extension, so the document's components are written as a map of their
-// own, the reflected schemas beside the list.
-func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
-	codes := map[string]any{}
-	for _, code := range apicode.All() {
+// writeCodeList writes components.x-refusal-codes, each of codes by its /api/v2 name, once, with
+// its status (dispatch://INFRA-4071/spec R7): for the /api/v2 document every code /api/v2 can
+// answer (apicode.All), for the test hooks' own the codes only a hook answers. A code only /api/v1
+// answers has no /api/v2 name and is left out, and two codes sharing a name (ISSUE_CYCLE, a loop
+// through parents and one through dependencies) share its status, or the emit fails.
+// openapi31.Components has no member for an extension, so the document's components are written
+// as a map of their own, the reflected schemas beside the list.
+func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec, codes []apicode.Code) {
+	listed := map[string]any{}
+	for _, code := range codes {
 		if !code.InV2() {
 			continue
 		}
 		status := openAPICodeStatus(code)
-		if listed, named := codes[code.Name()]; named && listed != status {
-			e.fail("the code %s is answered at %v and at %v: one name has one status", code.Name(), listed, status)
+		if held, named := listed[code.Name()]; named && held != status {
+			e.fail("the code %s is answered at %v and at %v: one name has one status", code.Name(), held, status)
 		}
-		codes[code.Name()] = status
+		listed[code.Name()] = status
 	}
 	spec.WithMapOfAnythingItem("components", map[string]any{
 		"schemas":         spec.ComponentsEns().Schemas,
-		"x-refusal-codes": codes,
+		"x-refusal-codes": listed,
 	})
 	spec.Components = nil
 }

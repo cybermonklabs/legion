@@ -1,7 +1,7 @@
 # The dispatch_multiprocess filter's gate: what job dispatch-multiprocess reads.
 GATE = gate("dispatch_multiprocess", "dispatch-multiprocess", runs=[ceiling_run("dispatch-multiprocess")], exact=[
     pinned_step("dispatch-multiprocess", DISPATCH_MP_STEP, ENVOY, DISPATCH_MP_SCRIPT, [
-        (ENVOY, ["./cmd/dispatch"], "go test -tags multiprocess ./cmd/dispatch", {"tags": "multiprocess"}),
+        (ENVOY, ["./cmd/dispatch"], "go test -tags multiprocess,testhooks ./cmd/dispatch", {"tags": "multiprocess,testhooks"}),
     ]),
 ], reads=reads(
     (TAGGED_TESTS, f"{at('dispatch-multiprocess', DISPATCH_MP_STEP)} takes its -run from it"),

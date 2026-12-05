@@ -41,7 +41,7 @@ var v2SpecWriterRoutes = []string{
 func TestTheV2SpecWriterRoutesDeclareTheRefusal(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		if route.Version != apiV2 {
 			continue
 		}

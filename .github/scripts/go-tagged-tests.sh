@@ -20,9 +20,13 @@
 # file under packages/ carries one.
 #
 # A file contributes its tests when its constraint is the bare tag — the line is exactly
-# `//go:build <tag>`, whitespace aside. A file with no `//go:build` line, or with one that does
-# not mention the tag, contributes nothing and is no error: that is every ordinary test of the
-# package, and leaving them out is the point.
+# `//go:build <tag>`, whitespace aside — or the tag joined with `testhooks`, the base tag
+# (`//go:build <tag> && testhooks` or `//go:build testhooks && <tag>`). Every go test of the envoy
+# module passes `-tags testhooks` beside its own tag (`-tags memory,testhooks`), so a file of tag
+# `<tag>` that names a symbol only the test hooks' build declares carries the compound line, and
+# the tag step compiles it. A file with no `//go:build` line, or with one that does not mention the
+# tag, contributes nothing and is no error: that is every ordinary test of the package, a
+# `//go:build testhooks` one among them, and leaving them out is the point.
 #
 # What it prints: one line on standard output, `^(A|B|C)$`, the names sorted, and nothing else.
 # A test is a top-level `func Test…(`, `func Fuzz…(` or `func Example…(` of a contributing file,
@@ -33,11 +37,11 @@
 # standard output. It refuses:
 #
 #   1. any argument count but two, or a directory that does not exist;
-#   2. a constraint that mentions the tag in any shape but the bare one — a conjunction
-#      (`memory && linux`), a disjunction, a negation (`!memory`), a parenthesised form. Every
-#      file carrying one of the six tags in use has the bare form today, so a future
-#      `//go:build memory && linux` is a loud failure here and never a silent omission from a
-#      `-run` that would then skip that file's tests while the job still reported green;
+#   2. a constraint that mentions the tag in any shape but those — another conjunction
+#      (`memory && linux`), a disjunction (`memory || testhooks`), a negation (`!memory`), a
+#      parenthesised form. So a future `//go:build memory && linux` is a loud failure here and
+#      never a silent omission from a `-run` that would then skip that file's tests while the job
+#      still reported green;
 #   3. finding no test. A renamed tag or a moved file is then loud: the calling step assigns this
 #      output and fails under `bash -e`, instead of running `-run ""`, which matches every test —
 #      the very thing this script exists to stop.
@@ -65,6 +69,9 @@ dir=$2
 
 [ -d "$dir" ] || fail "'$dir' is not a directory"
 
+# The base tag, which every go test of the envoy module passes beside its own.
+base=testhooks
+
 # The constraint of FILE's `//go:build` line, trimmed, or nothing when it has none. The directive
 # binds only in the leading comment block, so the `package` clause ends the search.
 constraint_of() {
@@ -78,6 +85,17 @@ constraint_of() {
     }
     /^[[:space:]]*package[[:space:]]/ { exit }
   ' "$1"
+}
+
+# The tag CONSTRAINT stands for in a run that passes the base tag: the other term of
+# `<tag> && testhooks` or `testhooks && <tag>`, a bare tag; otherwise the constraint itself.
+tag_of() {
+  local term='[[:alnum:]_.]+' space='[[:space:]]*'
+  if [[ $1 =~ ^($term)$space'&&'$space$base$ ]] || [[ $1 =~ ^$base$space'&&'$space($term)$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "$1"
+  fi
 }
 
 # Whether CONSTRAINT names TAG as one of its terms. Every character a build tag cannot hold is a
@@ -96,18 +114,18 @@ mentions_tag() {
 tagged=()
 for file in "$dir"/*_test.go; do
   constraint=$(constraint_of "$file")
-  if [ "$constraint" = "$tag" ]; then
+  if [ "$(tag_of "$constraint")" = "$tag" ]; then
     tagged+=("$file")
   elif [ -n "$constraint" ] && mentions_tag "$constraint" "$tag"; then
     fail "$file: '//go:build $constraint' names '$tag' in a shape this script will not read." \
-      "Only the bare '//go:build $tag' contributes its tests, so this file would be left out of" \
-      "a -run that claims to cover the tag. Put the tag's tests in a file constrained by the tag" \
-      "alone, or teach this script the shape."
+      "Only '//go:build $tag', '//go:build $tag && $base' and '//go:build $base && $tag' contribute" \
+      "their tests, so this file would be left out of a -run that claims to cover the tag. Put the" \
+      "tag's tests in a file of one of those constraints, or teach this script the shape."
   fi
 done
 
 if [ ${#tagged[@]} -eq 0 ]; then
-  fail "no *_test.go file in '$dir' is constrained by '//go:build $tag' alone"
+  fail "no *_test.go file in '$dir' is constrained by '//go:build $tag' alone, or joined with $base"
 fi
 
 # $2 of a `func Name(…)` line, less the arguments: a top-level test, never a method, since a

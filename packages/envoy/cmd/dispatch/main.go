@@ -195,139 +195,139 @@ type bootConfig struct {
 	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
 	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
 	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
-	NATSReplicas     int
-	StreamMaxBytes   int64
-	TestHooksEnabled bool
+	NATSReplicas   int
+	StreamMaxBytes int64
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
-	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
+	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, in dispatchd-test, sets it.
 	SettleDelay time.Duration
 	// MarkWait is how long a mark the browser says it wrote is waited for before the server
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
-	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.
+	// DISPATCH_TEST_MARK_WAIT, in dispatchd-test, sets it.
 	MarkWait time.Duration
 	// UnrecordedMarkTTL is how long a mark no row records is kept before the settlement sweep
 	// expires it, zero for the document service's own minute; only
-	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
+	// DISPATCH_TEST_UNRECORDED_MARK_TTL, in dispatchd-test, sets it.
 	UnrecordedMarkTTL time.Duration
 	// RouteRosterTTL is how long a stored listener answer serves issue reads' route_status, zero
-	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
+	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test,
 	// sets it.
 	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow is how long a sender keeps trying a listener that is being replaced,
-	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
-	// the test hooks, sets it.
+	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in
+	// dispatchd-test, sets it.
 	ListenerTakeoverWindow time.Duration
 	// HorizonStallAfter is how long a pending event-horizon observation waits before the process
 	// logs its stall warning, and HorizonWarnEvery how often every event-horizon warning repeats
 	// - that stall warning, the failed-observation warning and the failed-persist warning - both
 	// zero for the horizon's own five and thirty seconds; only DISPATCH_TEST_HORIZON_STALL_AFTER
-	// and DISPATCH_TEST_HORIZON_WARN_EVERY, under the test hooks, set them, since a test whose
+	// and DISPATCH_TEST_HORIZON_WARN_EVERY, in dispatchd-test, set them, since a test whose
 	// wait keys on the stall warning cannot sit out either.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
 	// EditNoticeQuiet is how long a document stays quiet after a person's last settled version
 	// before its edit notice goes, zero for the document service's own 30 s; only
-	// DISPATCH_TEST_EDIT_NOTICE_QUIET, under the test hooks, sets it.
+	// DISPATCH_TEST_EDIT_NOTICE_QUIET, in dispatchd-test, sets it.
 	EditNoticeQuiet time.Duration
 	// CIReconcileInterval is how often the CI reconcile pass runs, zero for cireconcile.Interval's
-	// five minutes; only DISPATCH_TEST_CI_RECONCILE_INTERVAL, under the test hooks, sets it, since
+	// five minutes; only DISPATCH_TEST_CI_RECONCILE_INTERVAL, in dispatchd-test, sets it, since
 	// no process-level test can wait five minutes for a pass.
 	CIReconcileInterval time.Duration
 	// CIReconcileAtStart makes the CI reconcile loop tick at startup instead of waiting one
-	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, under the test hooks, sets it.
+	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, in dispatchd-test, sets it.
 	CIReconcileAtStart bool
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
-	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
-	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
+	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, in
+	// dispatchd-test, sets it, since no process-level test can wait two minutes for a sweep.
 	RedeliveryInterval time.Duration
 	// DeliveryReconcileInterval is how often the delivery reconcile pass runs, zero for
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
+	// in dispatchd-test, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
 	// MaintenanceSweepInterval is how often the maintenance sweep runs - the Idempotency-Keys and
 	// spent DPoP proofs past their windows, and the deliveries a process that died left owed -
 	// zero for api.MaintenanceSweepInterval's minute; only
-	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, under the test hooks, sets it, since no
+	// DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, in dispatchd-test, sets it, since no
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval's five seconds; only
-	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
+	// DISPATCH_TEST_PROCESS_HEARTBEAT, in dispatchd-test, sets it, and processes.LiveWindow
 	// keeps its ratio of three beats to it, since no process-level test can wait a live window
 	// and a heartbeat for a refusal to stand.
 	ProcessHeartbeat time.Duration
 	// SearchFillReadTimeout is the client's own deadline on each read of the keyword fill's
 	// deferral line (searchFillTableHoldsRow), zero for the one searchFillBounds gives, four seconds
-	// past the statement timeout; only DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT, under the test hooks,
+	// past the statement timeout; only DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT, in dispatchd-test,
 	// sets it, so an end-to-end test can stage it past its run and leave each read to Postgres's own
 	// timeouts, however slowly a loaded machine dials. resolveBootConfig refuses one that is not
 	// past the statement timeout, so no setting orders the client's deadline before Postgres's.
 	SearchFillReadTimeout time.Duration
 	// CoverageFillTimeout bounds the whole fill of the search coverage counts in place of
-	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test
-	// hooks, sets it, so a test sees a fill reach its timeout without waiting a deployment's out.
+	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, in
+	// dispatchd-test, sets it, so a test sees a fill reach its timeout without waiting a
+	// deployment's out.
 	CoverageFillTimeout time.Duration
 	// CoverageFillBackoff replaces embedqueue's initial 10 s retry bound so a test can see a
 	// failed fill retried promptly. Zero keeps the default. Only DISPATCH_TEST_COVERAGE_FILL_BACKOFF,
-	// under the test hooks, sets it.
+	// in dispatchd-test, sets it.
 	CoverageFillBackoff time.Duration
 	// CoverageStatementTimeout bounds the search coverage route's statement in place of
-	// embedqueue's 10 s, zero for that; only DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT, under the
-	// test hooks, sets it, so a test sees the route's 503 SEARCH_COVERAGE_TIMEOUT at once.
+	// embedqueue's 10 s, zero for that; only DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT, in
+	// dispatchd-test, sets it, so a test sees the route's 503 SEARCH_COVERAGE_TIMEOUT at once.
 	CoverageStatementTimeout time.Duration
 	// CoverageFillFailures is how many fills of the search coverage counts fail before their first
-	// statement, zero for none; only DISPATCH_TEST_COVERAGE_FILL_FAILURES, under the test hooks,
+	// statement, zero for none; only DISPATCH_TEST_COVERAGE_FILL_FAILURES, in dispatchd-test,
 	// sets it, so a test sees a failed fill logged and tried again.
 	CoverageFillFailures int
 	// SearchFillLockTimeout is the lock timeout of each read the keyword fill's deferral line makes
 	// at boot (searchFillTableRows), zero for searchFillTableLockTimeout's five seconds; the
 	// statement timeout and the client's deadline keep their margins past it (searchFillBounds).
-	// Only DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT, under the test hooks, sets it, since a test whose
-	// boot meets a locked or a slow table waits each bound out; resolveBootConfig refuses one below
-	// searchFillTableLockTimeoutFloor.
+	// Only DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT, in dispatchd-test, sets it, since a test whose
+	// boot meets a locked or a slow table waits each bound out; dispatchd-test refuses one below a
+	// millisecond.
 	SearchFillLockTimeout time.Duration
 	// SearchFillStandbyRetry replaces the keyword fill's interval between tries for its hold.
-	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, under the
-	// test hooks, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
+	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, in
+	// dispatchd-test, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
 	SearchFillStandbyRetry time.Duration
 	// HTTPDrain is how long shutdown waits for the requests in flight before the document service
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
-	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test
+	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, in dispatchd-test, sets it, since a test
 	// whose request holds the drain waits all of it out; resolveBootConfig refuses one longer than
 	// httpDrainBeforeDocuments, so the document service's budget fits before the exit deadline.
 	HTTPDrain time.Duration
 	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
-	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the
-	// test hooks, sets it.
+	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, in
+	// dispatchd-test, sets it.
 	RateReadingBeforeReset time.Duration
 	// OIDCDiscoveryRetry replaces the first background wait and the spacing between failed
 	// discovery attempts for both issuers. Zero keeps the production defaults. Only
-	// DISPATCH_TEST_OIDC_DISCOVERY_RETRY, under the test hooks, sets it.
+	// DISPATCH_TEST_OIDC_DISCOVERY_RETRY, in dispatchd-test, sets it.
 	OIDCDiscoveryRetry time.Duration
 	// ListenerRosterUncached makes every read of the listener's session list ask the listener
-	// rather than share the process's five-second copy; only DISPATCH_TEST_ROSTER_UNCACHED=1, under
-	// the test hooks, sets it.
+	// rather than share the process's five-second copy; only DISPATCH_TEST_ROSTER_UNCACHED=1, in
+	// dispatchd-test, sets it.
 	ListenerRosterUncached bool
 	// EmbedderOff builds no embedder, whatever DISPATCH_EMBEDDER and the AWS SDK's own variables
 	// would have built: meaning search answers keyword-only and the embedding queue does nothing.
-	// Only DISPATCH_TEST_EMBEDDER_OFF=1, under the test hooks, sets it.
+	// Only DISPATCH_TEST_EMBEDDER_OFF=1, in dispatchd-test, sets it.
 	EmbedderOff bool
 	// CreateStaged makes this process create each element its manifest stages for the next
-	// version (pmdoc.CreateStagedForTest); only DISPATCH_TEST_CREATE_STAGED=1, under the test
-	// hooks, sets it.
+	// version (pmdoc.CreateStagedForTest); only DISPATCH_TEST_CREATE_STAGED=1, in
+	// dispatchd-test, sets it.
 	CreateStaged bool
 	// ReconcileAtStart makes the delivery reconcile run one pass as it starts rather than only after
-	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, under the test hooks, sets
+	// its jittered first tick; only DISPATCH_TEST_RECONCILE_AT_START=1, in dispatchd-test, sets
 	// it.
 	ReconcileAtStart bool
 	// HoldDecisionsStep keeps the server from running any phase of the decisions step
 	// (docs.DecisionStep), at boot or on its tick, so a test driver's command entry point makes the
-	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, under the test hooks, sets it.
+	// first move; only DISPATCH_TEST_HOLD_DECISIONS_STEP=1, in dispatchd-test, sets it.
 	// kept for one release: decisions-step
 	HoldDecisionsStep bool
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
-	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
-	// the test hooks, sets it.
+	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, in
+	// dispatchd-test, sets it.
 	ArchitectureImportAtStart bool
 	// OIDCIssuer and OIDCAudience configure verification of projected
 	// service-account tokens. Both set or neither; empty means no verifier.
@@ -538,14 +538,13 @@ func main() {
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
 	// subscription must not be lost to the publisher client replacing a shared one, and this
-	// connection never touches JetStream. With test hooks and no NATS it is an in-process
-	// source the e2e harness publishes into instead.
+	// connection never touches JetStream. With no NATS, dispatchd-test serves it from an
+	// in-process source the e2e harness publishes into instead (testHookAgentStream, which the
+	// production build answers nil, so there the relay is off).
 	var agentStream agentstream.Source
 	if natsClient == nil {
-		if boot.TestHooksEnabled {
-			agentStream = agentstream.NewMemory()
-			slog.Info("dispatch: agent conversation relay served from the test hook")
-		} else {
+		agentStream = testHookAgentStream()
+		if agentStream == nil {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {
@@ -560,18 +559,17 @@ func main() {
 
 	// A person's targeted message to a session that neither the listener's registry nor its
 	// known-session store holds is queued on that session's own subject, published through the
-	// NATS client. With test hooks and no NATS it goes to an in-process recorder the e2e harness
-	// reads (GET /api/v1/messages/_test/queued) instead, and with neither such a message settles
-	// failed. Only a value that is there is put in the interface: a nil *bus.Client in it would
-	// read as a publisher.
+	// NATS client. With no NATS, dispatchd-test queues it in an in-process recorder the e2e
+	// harness reads (GET /api/v1/messages/_test/queued) instead (testHookAgentPublisher, which the
+	// production build answers nil), and with neither such a message settles failed. Only a value
+	// that is there is put in the interface: a nil *bus.Client in it would read as a publisher.
 	var agentPublisher api.AgentPublisher
-	switch {
-	case natsClient != nil:
+	if natsClient != nil {
 		agentPublisher = natsClient
-	case boot.TestHooksEnabled:
-		agentPublisher = api.NewAgentPublishRecorder()
-		slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	default:
+	} else {
+		agentPublisher = testHookAgentPublisher()
+	}
+	if agentPublisher == nil {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 
@@ -585,13 +583,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	// A test process told to creates the elements its manifest stages for the next version. The
-	// switch is set before the first install and is apart from the manifest, so no reinstall
-	// clears it.
-	if boot.CreateStaged {
-		pmdoc.CreateStagedForTest()
-		slog.Warn("dispatch: this test process creates the elements its block schema stages for the next version", "setting", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
+	// A test process told to creates the elements its manifest stages for the next version
+	// (applyStagedSetting, which the production build answers with nothing). The switch is set
+	// before the first install and is apart from the manifest, so no reinstall clears it.
+	applyStagedSetting(boot)
 	// A type is a node of the store, and the schema this process validates writes against and
 	// serves to an editor is built from those nodes (migration 20261109051232). The first
 	// install is here, beside the migration run: a process serving on a schema that is not the
@@ -1713,20 +1708,10 @@ func main() {
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
 	// returns at once, rolling back the fill, fold or recount in flight. The four
-	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
-	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each.
-	if boot.CoverageFillTimeout > 0 {
-		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
-	}
-	if boot.CoverageFillBackoff > 0 {
-		embedqueue.ShortenCoverageBackoffForTest(boot.CoverageFillBackoff)
-	}
-	if boot.CoverageStatementTimeout > 0 {
-		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
-	if boot.CoverageFillFailures > 0 {
-		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
-	}
+	// DISPATCH_TEST_COVERAGE_* settings, which only dispatchd-test takes, shorten the fill's
+	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each
+	// (applyCoverageSettings, which the production build answers with nothing).
+	applyCoverageSettings(boot)
 	countsStopped := make(chan struct{})
 	go func() {
 		defer close(countsStopped)
@@ -2053,19 +2038,18 @@ func gitHubAPIBaseRefusal(raw string) error {
 	return nil
 }
 
-// oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
-// background wait after a failed discovery (1 s), the shorter of the two waits the setting
-// replaces, so a test shortens both and lengthens neither.
-const oidcDiscoveryRetryBound = time.Second
-
 // resolveBootConfig is the server's configuration from what the settings table read (env),
 // checked before anything connects. It holds the settings main hands on as values; three groups
 // reach their readers from env instead, through the table's lookup: the GitHub App credentials
 // (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
 // bus connects). A new setting goes wherever its reader takes it, and always into the table.
-// A variable a release removed (removedSettings) refuses startup before anything else is read.
+// A variable a release removed (removedSettings) refuses startup before anything else is read, and
+// so, in the production build, does a setting only dispatchd-test takes (refuseTestSettings).
 func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err := refuseRemovedSettings(env); err != nil {
+		return bootConfig{}, err
+	}
+	if err := refuseTestSettings(env); err != nil {
 		return bootConfig{}, err
 	}
 	boot := bootConfig{
@@ -2081,7 +2065,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
 		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
 		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
-		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
 		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
@@ -2158,67 +2141,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
-	for _, setting := range []struct {
-		name   string
-		target *time.Duration
-	}{
-		{"DISPATCH_TEST_SETTLE_DELAY", &boot.SettleDelay},
-		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
-		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
-		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
-		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
-		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
-		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
-		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
-		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
-		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
-		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
-		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
-		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
-		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},
-		{"DISPATCH_TEST_COVERAGE_FILL_BACKOFF", &boot.CoverageFillBackoff},
-		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
-		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
-		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
-		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
-		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
-		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
-		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
-	} {
-		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
-			return bootConfig{}, err
-		}
-	}
-	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff)
-	}
-	if err := testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures); err != nil {
+	// dispatchd-test's own settings (settings_testhooks.go); the production build's twin reads none.
+	if err := resolveTestSettings(env, &boot); err != nil {
 		return bootConfig{}, err
-	}
-	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor)
-	}
-	if read, statement := boot.SearchFillReadTimeout, searchFillBounds(boot.SearchFillLockTimeout).statement; read > 0 && read <= statement {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the reads' statement timeout, so that Postgres's own timeouts still end a read before the client's deadline)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement)
-	}
-	if boot.SearchFillStandbyRetry > textversions.StandbyRetryBound {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound)
-	}
-	if boot.HTTPDrain > httpDrainBeforeDocuments {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
-	}
-	if boot.RateReadingBeforeReset > githubrate.LastMinute {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute)
-	}
-	if boot.OIDCDiscoveryRetry > oidcDiscoveryRetryBound {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound)
 	}
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
@@ -2234,23 +2159,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 			return bootConfig{}, errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
 		}
 		boot.ClosePullRequests = true
-	}
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
-		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
-		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
-		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
-	} {
-		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
-			return bootConfig{}, err
-		}
 	}
 	switch rule := env.get("DISPATCH_PARENT_STATUS_RULE"); rule {
 	case "", "off":
@@ -2580,7 +2488,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
-	built.TestHooks = boot.TestHooksEnabled
+	documentTestHooks(&built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -2757,7 +2665,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
-	built.TestHooksEnabled = boot.TestHooksEnabled
+	appTestHooks(&built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
 	built.HorizonStallAfter = boot.HorizonStallAfter
@@ -2857,17 +2765,10 @@ const (
 	searchFillTableClientMargin    = 4 * time.Second
 )
 
-// searchFillTableLockTimeoutFloor is the shortest lock timeout resolveBootConfig takes from
-// DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT. searchFillTableHoldsRow sends each timeout to Postgres in
-// whole milliseconds, and Postgres reads a lock_timeout of 0 as no lock timeout, so a shorter one
-// would leave a read that waits for a lock to end at the statement timeout, with 57014 and not
-// 55P03.
-const searchFillTableLockTimeoutFloor = time.Millisecond
-
 // searchFillBounds are the read bounds with lock as the lock timeout, and zero is a deployment's,
 // searchFillTableLockTimeout (bootConfig.SearchFillLockTimeout, which only a test process sets,
-// and never below searchFillTableLockTimeoutFloor). The other two bounds keep their margins past
-// it whatever lock is, so no setting can order them otherwise.
+// and never below a millisecond). The other two bounds keep their margins past it whatever lock
+// is, so no setting can order them otherwise.
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
 	if lock <= 0 {
 		lock = searchFillTableLockTimeout
@@ -3425,59 +3326,6 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 		})
 	}
-}
-
-// testHookDuration reads the test-only duration setting name into target, leaving target as it
-// is when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so
-// is any value that is not a positive Go duration.
-func testHookDuration(env settingValues, name string, testHooksEnabled bool, target *time.Duration) error {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 {
-		return fmt.Errorf("%s=%q (expected a positive Go duration)", name, raw)
-	}
-	*target = value
-	return nil
-}
-
-// testHookBool reads the test-only yes/no setting name into target, leaving target as it is when
-// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1; set, only "1"
-// turns the hook on, so a value meant as a yes in another spelling leaves it off rather than
-// quietly changing the server a test reads.
-func testHookBool(env settingValues, name string, testHooksEnabled bool, target *bool) error {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	*target = raw == "1"
-	return nil
-}
-
-// testHookCount reads the test-only count setting name into target, leaving target as it is when
-// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any
-// value positiveSetting refuses.
-func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
-	if strings.TrimSpace(env.get(name)) == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	value, err := positiveSetting(env, name)
-	if err != nil {
-		return err
-	}
-	*target = value
-	return nil
 }
 
 // roleHolderWindows are the session windows Dispatch judges a role route's holder by, read

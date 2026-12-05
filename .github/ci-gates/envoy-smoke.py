@@ -7,8 +7,8 @@
 # other side, proving the list complete; this gate proves no pattern of the filter is idle.
 GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     step_run("envoy-smoke", "Container smoke test (testcontainers)",
-             "go test -tags smoke -v -timeout 5m ./internal/smoke/",
-             ENVOY, ["./internal/smoke/"], tags="smoke"),
+             "go test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/",
+             ENVOY, ["./internal/smoke/"], tags="smoke,testhooks"),
     step_run("envoy-smoke", "Live tests of envoy-infra's host:Listener",
              "go test -tags pulumilive -v -timeout 15m ./host/",
              INFRA, ["./host/"], tags="pulumilive"),
@@ -33,7 +33,8 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     (".github/scripts/disk_watch.py",
      f"{at('envoy-smoke', 'Start the machine watch over the live tests')} and "
      f"{at('envoy-smoke', 'Report what the live tests ran on')} run it"),
-    (f"{ENVOY}/docker/Dockerfile", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} builds it (its `file:`), and "
+    (f"{ENVOY}/docker/Dockerfile", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} and "
+                                   f"{at('envoy-smoke', DISPATCHD_TEST_IMAGE_STEP)} build it (their `file:`), and "
                                    f"{at('envoy-smoke', BASE_IMAGES_STEP)} reads its FROM lines"),
     (".dockerignore", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} builds with `context: .`, so the root .dockerignore "
                       "decides which of the files below reach any COPY of that Dockerfile"),
