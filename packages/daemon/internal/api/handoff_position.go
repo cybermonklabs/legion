@@ -153,16 +153,12 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		}
 		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.Generation, lingers: root.Lingers(), branch: claim.IssueBranch(key),
 			rows: rows}
-		// The role of the step the completing claim's agent runs, which a keyed agent's claim can run
-		// for a role other than the one it was made for (stepRole).
-		if _, agent, ok := completing.Cut(); ok {
-			if step, running := issue.StepOfAgent(agent); running {
-				pos.agentRole = step.Role
-			}
-		}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
-			task, ok := completingTask(*issue, stored, rows, completing)
+			task, agentRole, ok := completingTask(*issue, stored, rows, completing)
+			// The role of the step the completing claim's agent runs, which a keyed agent's claim
+			// can run for a role other than the one it was made for (stepRole).
+			pos.agentRole = agentRole
 			if !ok {
 				pos.noStep = true
 			} else {
@@ -214,21 +210,24 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 }
 
 // completingTask is the task of stored, the plan of issue's run, whose step the claim completing
-// completes: the task of the running step the claim's agent works (record.Issue.StepOfAgent); for
-// an agent that works none, the task of the step the latest phases row of rows that names the claim
+// completes, and the role of that step where the claim's agent runs it (stepRole): the task of the
+// running step the claim's agent works (record.Issue.StepOfAgent), with that step's role; for an
+// agent that works none, the task of the step the latest phases row of rows that names the claim
 // runs (record.LatestStepTask), which a completion reports that arrives after its step ended or
 // its task was stopped, or before its start was delivered; and for a claim that no row names a step
 // for, the task that merges (record.StoredPlan.MergingTask), whose work a row raised before the
-// plan is of.
+// plan is of. The role is "" for both of the last two.
 // ok is false where none of these is a task of stored: the completion is of no step of the plan.
-func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, completing claim.Token) (record.PlanTask, bool) {
+func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, completing claim.Token) (record.PlanTask, claim.Role, bool) {
 	_, agent, _ := completing.Cut()
 	if step, running := issue.StepOfAgent(agent); running {
-		return stored.TaskOf(step.Task)
+		task, ok := stored.TaskOf(step.Task)
+		return task, step.Role, ok
 	}
 	id := record.LatestStepTask(rows, completing)
 	if id == "" {
 		id, _ = stored.MergingTask()
 	}
-	return stored.TaskOf(id)
+	task, ok := stored.TaskOf(id)
+	return task, "", ok
 }
