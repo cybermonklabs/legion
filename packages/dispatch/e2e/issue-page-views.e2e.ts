@@ -775,6 +775,7 @@ test("A1 by touch, a Contents entry that holds others draws no second target in 
     await withViews(browser, seed, size, async (page) => {
       await openView(page, seed, "conversation");
       const { scope } = await outlineScope(page, size);
+      // One read is the state: openView and outlineScope wait until the outline and its list have drawn every row.
       const read = await scope.evaluate(async (root) => {
         const out: { entry: string; height: number; missed: string[] }[] = [];
         const holders = [
