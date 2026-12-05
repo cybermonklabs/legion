@@ -2024,3 +2024,7 @@ skills/legion-worker/references/repository-guides.md	no
 skills/plain-words/LICENSE	no
 skills/plain-words/references/patterns.md	no
 skills/plain-words/references/terminology.md	no
+docs/rollbacks/20261204000400_tree_run.md	no
+docs/rollbacks/20261204000500_stacked_merge_snapshots.md	no
+packages/daemon/cmd/legion/testdata/gh-relay/README.md	no
+skills/legion-controller/references/held.md	no
