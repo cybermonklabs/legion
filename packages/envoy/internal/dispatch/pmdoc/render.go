@@ -1084,8 +1084,11 @@ func hardBreaksAsSpaces(nodes []*Node) []*Node {
 // space, and one is written: both parsers read a soft break as one too. A line feed in text
 // outside code it draws as a line break (white-space: break-spaces), and a hard break is written,
 // which both parsers read back as the editor draws it, except where nothing but whitespace follows
-// it in its textblock: a hard break there reads back as a backslash, and a line feed as nothing,
-// as trailing whitespace does.
+// it in its textblock: a line feed there reads back as nothing, as trailing whitespace does. A hard
+// break that nothing follows in its textblock has no markdown form at all: a backslash or two
+// spaces at a paragraph's end read back as text (CommonMark §6.7, Examples 644 and 645). So it is
+// written as nothing, as the editor's own markdown writer writes it, which keeps the backslash a
+// person never typed out of the store and a tight list tight (INFRA-4345 R23).
 //
 // It never writes doc, and shares doc's nodes, their attributes and their marks wherever they are
 // written as they are: only a node written otherwise, and the nodes above it, is a copy, so a
@@ -1188,8 +1191,8 @@ func childrenAsWritten(node *Node, lineBreaks bool) ([]*Node, bool) {
 
 // holdsLineBreakToWrite reports whether writtenLineBreaks gives nodes, a textblock's inline nodes
 // with no two adjacent text runs under equal marks (childrenAsWritten), back otherwise: a hard
-// break with isInline, a line feed in text outside code, or a text it does not keep as it is (an
-// empty one, or one with attributes or children).
+// break with isInline, a line feed in text outside code, a text it does not keep as it is (an
+// empty one, or one with attributes or children), or a hard break that ends the textblock.
 func holdsLineBreakToWrite(nodes []*Node) bool {
 	for _, node := range nodes {
 		switch node.Type {
@@ -1204,7 +1207,7 @@ func holdsLineBreakToWrite(nodes []*Node) bool {
 			}
 		}
 	}
-	return false
+	return len(nodes) > 0 && nodes[len(nodes)-1].Type == "hardbreak"
 }
 
 // nulAsReplacement is text with each U+0000 written as U+FFFD, which is what CommonMark reads the
@@ -1306,9 +1309,12 @@ func writeNulsInAttrs(attrs Attrs) {
 
 // writtenLineBreaks is a textblock's inline nodes with each soft break a space and each line feed
 // in text outside code followed by more than whitespace a hard break (asWritten), adjacent text
-// with the same marks merged, as the parser reads it. Whether only whitespace follows a node is
-// read once for the textblock, walking back from its end (onlyWhitespaceAfter), so a textblock of
-// many lines costs one walk of its nodes, not a walk of the rest of them at each line.
+// with the same marks merged, as the parser reads it, and then without the hard breaks that end
+// it, which markdown has no form for. Whether only whitespace follows a node is read once for the
+// textblock, walking back from its end (onlyWhitespaceAfter), so a textblock of many lines costs
+// one walk of its nodes, not a walk of the rest of them at each line. A hard break counts as more
+// than whitespace in that walk, so a line feed just before a hard break that ends the textblock is
+// a hard break that ends it too, and goes with it.
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
 	appendText := func(text string, marks []Mark) {
@@ -1356,6 +1362,10 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 		default:
 			out = append(out, node)
 		}
+	}
+	// Every hard break left here has no isInline: a soft break is a space by now.
+	for len(out) > 0 && out[len(out)-1].Type == "hardbreak" {
+		out = out[:len(out)-1]
 	}
 	return out
 }

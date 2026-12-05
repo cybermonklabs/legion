@@ -39,6 +39,8 @@ body: |-
   the cut as it does in a paragraph that has one, so a bold run split there ends with no `&#32;`.
   After the block index indexes an owed comment or ask again, the comment list that holds a reply
   to one of its blocks answers a new `ETag` and the block's new text, not `304` or the old text.
+  One Shift-Enter at the end of a paragraph, with nothing typed after it, is stored as the
+  paragraph's text alone: no backslash, and a tight list it stands in stays tight.
 time: 2026-11-25T10:42:08Z
 custom:
     Issue: INFRA-4345

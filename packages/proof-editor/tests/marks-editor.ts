@@ -22,17 +22,21 @@ const KEYS = {
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  "Shift-Enter": { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: true },
 } as const;
 
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Presses Mod-z (undo) or Mod-Shift-z (redo), or a bare Backspace or Enter, in the editor, as a
-   *  reader does: the history keymap takes Mod-z first, and the collab keymap when that one
-   *  declines. */
+  /** Presses Mod-z (undo) or Mod-Shift-z (redo), or a bare Backspace, Enter or Shift-Enter, in the
+   *  editor, as a reader does: the history keymap takes Mod-z first, and the collab keymap when
+   *  that one declines. */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
+  /** The Y.Doc's whole state as one update, encoded by the harness's own Yjs, for a reader of the
+   *  live document outside this process (pmdoc.Read in Go). */
+  update(): Uint8Array;
 }
 
 /**
@@ -81,6 +85,7 @@ export async function withMarksEditor(
           // that listener, so the harness makes the call itself.
           view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
         },
+        update: () => Y.encodeStateAsUpdate(ydoc),
         view,
         ydoc,
       });
