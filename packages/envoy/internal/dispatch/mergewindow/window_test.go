@@ -716,7 +716,9 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	conflicting := conflictEdges(headOf(1), headOf(2))
 	// P is #1, ACME-2 at P2, and Q #2, ACME-1 at P1: their changes conflict, and Q is ready.
 	p, q, queuedQ := linked(1, "ACME-2", &read), linked(2, "ACME-1", &read), linked(2, "ACME-1", &read, queued)
-	evaluate := func(s mergewindow.Snapshot) []mergewindow.HeadVerdict { return mergewindow.Evaluate(s, answer(s, conflicting...)) }
+	evaluate := func(s mergewindow.Snapshot) []mergewindow.HeadVerdict {
+		return mergewindow.Evaluate(s, answer(s, conflicting...))
+	}
 	requireGaveWay := func(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, why string) {
 		t.Helper()
 		head, v := verdictOf(t, verdicts, n)
@@ -763,6 +765,38 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 		x.h.Pass()
 		since := gaveWayPrefix + "GitHub not read since " + watched.UTC().Format(time.RFC3339)
 		x.w.require(t, "16 minutes after the first pass, still never read", create(x.p, "success", since), create(x.q, "success", since))
+	})
+	// Two evaluator replicas over one database, the second starting 10 minutes after the first:
+	// both count the 15 minutes from the one time stored at the first replica's first pass
+	// (merge_window_passes.watched_at), so at the second's minute 6 they post one verdict between
+	// them, and once past the bound their titles are equal, so neither makes a new run. Negative
+	// control: a replica's own start time in memory makes the second post Not judged again over the
+	// first's give-way, and then a title of its own.
+	t.Run("never read, two replicas starting 10 minutes apart give way alike", func(t *testing.T) {
+		t.Parallel()
+		requireDatabaseInCI(t)
+		x := newPair(t)
+		x.h.Approve(2, x.q)
+		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
+			t.Fatal(err)
+		}
+		first, second := x.h.Evaluator, replica(x.h.Evaluator)
+		watched := x.h.Clock.Now()
+		first.Pass(t.Context())
+		x.w.require(t, "the first replica's first pass", create(x.p, "failure", "Not judged: GitHub not read yet"), create(x.q, "failure", "Not judged: GitHub not read yet"))
+		x.h.Clock.Advance(10 * time.Minute)
+		second.Pass(t.Context())
+		x.w.require(t, "the second replica's first pass, 10 minutes later")
+		x.h.Clock.Advance(6 * time.Minute)
+		first.Pass(t.Context())
+		second.Pass(t.Context())
+		first.Pass(t.Context())
+		since := gaveWayPrefix + "GitHub not read since " + watched.UTC().Format(time.RFC3339)
+		x.w.require(t, "the second replica's minute 6, 16 minutes after the stored time", create(x.p, "success", since), create(x.q, "success", since))
+		x.h.Clock.Advance(10 * time.Minute)
+		second.Pass(t.Context())
+		first.Pass(t.Context())
+		x.w.require(t, "both replicas past 15 minutes from their own starts")
 	})
 	t.Run("no hold applies in the gap, a queued pull request's included, and a queued one stays queued", func(t *testing.T) {
 		s := snapshotOf(stale, now, p, queuedQ)

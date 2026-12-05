@@ -128,14 +128,15 @@ func (c *Client) limitRecordContext(ctx context.Context) (context.Context, conte
 }
 
 // limitWait reads the limit in force on scope from the shared ledger (Limits.Wait),
-// bounded by LimitRecordTimeout. The REST transport and send (GraphQL) read it
-// through heldLimit. GraphQL also reads its own scope. On a database connection that stopped
-// answering only its context ends the read, and the caller's context can carry no deadline: a
-// browser request's does not, and neither does a cached lookup's shared fetch, short of its own
-// outer bound (ttlCache.get). A read past the bound fails, and the caller sends its call, as it
-// does on any failed read. Unlike the write, the read keeps the caller's cancel: a read for a
-// caller that has gone serves nobody. It is armed on the real clock, not on limitClock, so a test's
-// fake limit clock, which moves only where the test moves it, never cuts a live read short.
+// bounded by LimitRecordTimeout. The REST transport and send (GraphQL) read it through
+// heldLimit, and GraphQL reads its two GraphQL scopes through it too. On a database connection
+// that stopped answering only its context ends the read, and the caller's context can carry no
+// deadline: a browser request's does not, and neither does a cached lookup's shared fetch, short
+// of its own outer bound (ttlCache.get). A read past the bound fails, and the caller sends its
+// call, as it does on any failed read. Unlike the write, the read keeps the caller's cancel: a
+// read for a caller that has gone serves nobody. It is armed on the real clock, not on
+// limitClock, so a test's fake limit clock, which moves only where the test moves it, never cuts a
+// live read short.
 func (c *Client) limitWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
@@ -1445,7 +1446,7 @@ func noteFailure(ctx context.Context, err error) {
 // failedAnswer has a text that carries a 2xx answer's data.
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own
-// held *RateLimitError (heldLimit in the REST transport and send, or GraphQL's own scope).
+// held *RateLimitError (heldLimit in the REST transport, in send and for GraphQL's two scopes).
 // A loop that a limit stops notes words of its own:
 // CI reconcile's stop.ended, and the redelivery sweep's "a GitHub rate limit stopped the webhook
 // redelivery sweep" (Sweeper.sweepAndReport).

@@ -587,7 +587,7 @@ type windowRulesRead struct {
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
 // names they require: each required_status_checks context and each code_scanning rule's tools,
 // as skills/legion-worker/references/merge-gate.md reads them. A rate limit comes back as the
-// client's *githubapp.RateLimitError, which ends the pass.
+// client's *githubapp.RateLimitError, which ends the repository's read (Pass).
 func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) ([]string, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
@@ -1058,14 +1058,14 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 //     disagree with, which is an answer GitHub refused a part of (acceptWindowErrors), not an
 //     answer about the row.
 //
-// A rate limit ends the pass; any other failure is logged. The next pass tries an open pull
-// request again, since the search or the direct read returns it again. A pull request this read
-// answered closed or merged is not read again: its reviews went with this read. So a read that
-// leaves its open row as it is (refused, a 404, a server error) or writes it open stays as it is
-// until an event, and the window holds this read's own answer instead (closed_head, writePull),
-// which keeps the pull request out of every chain. A read that answers a head other than this
-// read's leaves the row and the facts apart, which the window reads as a state it has not read
-// whole, never as a verdict.
+// A rate limit ends the repository's read (Pass); any other failure is logged. The next pass
+// tries an open pull request again, since the search or the direct read returns it again. A pull
+// request this read answered closed or merged is not read again: its reviews went with this
+// read. So a read that leaves its open row as it is (refused, a 404, a server error) or writes it
+// open stays as it is until an event, and the window holds this read's own answer instead
+// (closed_head, writePull), which keeps the pull request out of every chain. A read that answers a
+// head other than this read's leaves the row and the facts apart, which the window reads as a
+// state it has not read whole, never as a verdict.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
 	var differs, linkOwed bool
 	err := r.pool.QueryRow(ctx, `
@@ -1203,7 +1203,7 @@ func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) er
 // An answer with nothing to attribute (no installation, a non-rate-limit 403,
 // or a pull request that is gone) only stamps the head row. The read stays owed
 // and waits windowLinkRetryAfter with the same generation. Other row failures
-// use the same delay. A rate limit or deadline ends the pass; rows it did not
+// use the same delay. A rate limit or deadline ends the repository's reads; rows it did not
 // settle remain owed and it requests nothing more. The read
 // selects and ends rows of pull_request_link_reads alone, each statement on its own, after the
 // head row's write has committed, so it holds no head row or owner while it writes them.
