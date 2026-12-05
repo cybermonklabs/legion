@@ -655,16 +655,21 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 }
 
 // settleDocumentNow triggers settlement through the document service's hook and waits through
-// the shared wait for the pending row to disappear. Callers set a settle delay past the run.
+// the shared wait for the pending row to disappear. Callers set a settle delay past the run. Both
+// are the room's that artifactID's document is edited in (documentRoomOf): a spec born converted
+// settles as its issue's room, which keys its pending row (R5 of the issue-tree spec), and
+// SettleNow handed the spec's own id runs a settlement that settles nothing and arms the room's
+// at the end of the settle window (docs' settleRoomWithin).
 func settleDocumentNow(t *testing.T, documents *docs.Service, database *store.Store, artifactID string) {
 	t.Helper()
-	documents.SettleNow(artifactID)
+	room, _ := documentRoomOf(t, database.Pool, artifactID)
+	documents.SettleNow(room)
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the document's settlement to clear its pending row", func() (bool, bool) {
+	testwait.Until(t, "the document's settlement to clear its room's pending row", func() (bool, bool) {
 		var pending bool
 		if err := database.Pool.QueryRow(ctx, `
 			select exists (select 1 from doc_settlements_pending where artifact_id = $1)
-		`, artifactID).Scan(&pending); err != nil {
+		`, room).Scan(&pending); err != nil {
 			t.Fatalf("read the document's pending settlement: %v", err)
 		}
 		return pending, !pending

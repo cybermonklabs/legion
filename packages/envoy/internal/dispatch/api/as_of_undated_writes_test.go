@@ -454,13 +454,19 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "AOBF", "Anchors a backfill pinned",
 		"Alpha passage.\n\nBravo passage.\n\nCharlie passage.\n\nDelta passage.\n")
 	spec := issue.PrimaryArtifactID
+	// room is the room the spec is edited in: the issue's room, the spec being born converted (R5
+	// of the issue-tree spec), whose settlement settles the spec. SettleNow takes a room: handed the
+	// spec's own id, the settlement it runs settles nothing and arms the room's at the end of the
+	// hour's settle window (docs' settleRoomWithin), which awaitSettled would wait for.
+	room := artifactRoom(t, handler, spec)
 
 	// settleSpec runs the settlement the spec owes now, rather than at the end of the settle
 	// window, and waits for its commit: the backfill settles a document it opens that owes one,
-	// which would append that settlement's events.
+	// which would append that settlement's events. awaitSettled reads the pending-settlement row
+	// of the spec's room.
 	settleSpec := func(t *testing.T) {
 		t.Helper()
-		documentService.SettleNow(spec)
+		documentService.SettleNow(room)
 		awaitSettled(t, database, spec)
 	}
 	// legacy writes a comment and an ask anchored on quotes of their own, whose creates pin each
