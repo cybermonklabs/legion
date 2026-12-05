@@ -60,6 +60,7 @@ go_test(
         "cause_test.go",
         "check_test.go",
         "commitfiles_test.go",
+        "curl_hook_test.go",
         "errors_test.go",
         "gh_fields_test.go",
         "gh_test.go",

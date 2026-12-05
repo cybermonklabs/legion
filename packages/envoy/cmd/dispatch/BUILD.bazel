@@ -149,6 +149,7 @@ go_test(
         "graph_cost_test.go",
         "history_memory_test.go",
         "issue_ask_repair_test.go",
+        "issue_sessions_boot_test.go",
         "issuer_down_test.go",
         "keyed_kill_multiprocess_test.go",
         "legion_facts_build_multiprocess_test.go",

@@ -48,6 +48,7 @@ go_test(
         "waiting_line_reason_test.go",
         "why_basis_test.go",
         "why_held_cause_test.go",
+        "why_next_change_start_test.go",
         "why_state_test.go",
     ],
     embed = [":projection"],

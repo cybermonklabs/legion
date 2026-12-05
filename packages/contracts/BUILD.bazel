@@ -474,6 +474,7 @@ filegroup(
     srcs = glob(["fixtures/dispatch-results/*"]),
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

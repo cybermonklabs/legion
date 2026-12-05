@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "ghbranch.go",
         "merge.go",
+        "refusal.go",
+        "reset.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/ghbranch",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -21,6 +23,8 @@ go_test(
         "ghbranch_test.go",
         "main_test.go",
         "merge_test.go",
+        "refusal_test.go",
+        "reset_test.go",
     ],
     embed = [":ghbranch"],
     deps = [

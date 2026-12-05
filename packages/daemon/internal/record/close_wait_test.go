@@ -1,7 +1,5 @@
 package record
 
-//ci:reads packages/contracts/fixtures/dispatch-results/*.json TestCloseCheckOfReadsOnlyDispatchsState reads each of Dispatch's captured answers through ../../../contracts/fixtures/dispatch-results
-
 import (
 	"encoding/json"
 	"os"

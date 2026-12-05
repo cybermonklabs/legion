@@ -46,6 +46,7 @@ go_test(
         "golden_parts_test.go",
         "join_test.go",
         "later_page_loss_test.go",
+        "main_pass_oracle_test.go",
         "narrow_read_test.go",
         "parent_standing_flip_test.go",
         "plans_test.go",
@@ -78,6 +79,7 @@ go_test(
         "workflow_feed_test.go",
     ],
     data = [
+        "//packages/envoy/internal/dispatch/legion/metrics:files_testdata_main_6fe28d84_any_sql",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
     ],
     embed = [":legionfacts"],
