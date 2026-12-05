@@ -443,10 +443,7 @@ function directTop(top: HistoryTop): PageableTop | undefined {
 }
 
 /** Until a page or replay reaches the oldest held turn, walk back from a known gap. */
-export function historyTopControl(
-  history: AgentHistory,
-  hasTurns = false
-): HistoryTopControl {
+export function historyTopControl(history: AgentHistory, hasTurns = false): HistoryTopControl {
   const { top, gaps, pendingGap } = history;
   if (top.kind === "start") return undefined;
   const direct = directTop(top);
