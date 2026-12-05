@@ -34,6 +34,9 @@ It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
 The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
 
+`message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
+The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.
+
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
 in `workflow`, one `Engine.sameRepository` compares two names without regard to case and takes the two names of a configured pair as one repository (`ghrepo.Renames.Same`), at `issueForBranch`, `ownPullRequest`, the opened handler's redelivery test, `check.go`'s comparison of a recorded check, `noteOnce` and `Engine.ApplyRepositoryChange`, which therefore corrects nothing when Dispatch re-points an issue at the repository the one it is recorded on moved to, or still names the old name after the rename pass wrote the new one.

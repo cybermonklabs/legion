@@ -312,7 +312,7 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if err != nil {
 		return intake.Result{}, nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -382,7 +382,7 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 	}
 	now := e.now()
 	nextReminder, lastStep := released.ActivityNextReminderAt, released.Step.LastStep()
-	run, err := e.store.RoleRun(ctx, tx, released.Token, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, released.Token, *issue, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}
@@ -484,7 +484,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerElsewhere, nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
 	if err != nil {
 		return ownerLeft, err
 	}
@@ -604,7 +604,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 		}
-		run, err := e.store.RoleRun(ctx, tx, owner, issue.Key, claim.RoleArchitect, issue.Generation)
+		run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
 		if err != nil {
 			return err
 		}

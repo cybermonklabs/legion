@@ -33,6 +33,8 @@ func TestWorkHoldShowsWhyInTheState(t *testing.T) {
 		Phase: phase.Step, Agent: "checker"}}
 	readmitted := lineIssue("LEGION-900", "LEGION-900", "in_progress", phase.Admitted, "N")
 	readmitted.Generation = 2
+	nextChange := lineIssue("LEGION-800", "LEGION-800", "in_progress", phase.Admitted, "A")
+	nextChange.Generation, nextChange.TreeGeneration = 2, 1
 	lingering := lineIssue("LEGION-950", "LEGION-950", "in_progress", phase.Admitted, "P")
 	lingerUntil := projectedAt.Add(time.Hour)
 	lingering.LingerUntil = &lingerUntil
@@ -42,7 +44,7 @@ func TestWorkHoldShowsWhyInTheState(t *testing.T) {
 	}
 	store := projectionStore{
 		issues: []record.Issue{
-			lineIssue("LEGION-800", "LEGION-800", "in_progress", phase.Admitted, "A"),
+			nextChange,
 			lineIssue("LEGION-801", "LEGION-800", "in_progress", phase.Implementing, "B"),
 			lineIssue("LEGION-802", "LEGION-800", "in_progress", phase.Merging, "C"),
 			lineIssue("LEGION-803", "LEGION-800", "todo", phase.Admitted, "D"),

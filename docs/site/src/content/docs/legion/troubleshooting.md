@@ -353,20 +353,10 @@ The daemon answers this itself for every issue that is not working now, in `why`
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingLine}'
 ```
 
-`why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below), `held`
-for an issue whose phase worker the work hold holds
-([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)),
-`waiting` for an issue of the admission line, `blocked` for one a Dispatch link or an open
-child below it holds, and `unlisted` for one the record holds in the workflow that stands in
-none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
-slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
-stranded claim names it or the work hold holds it: an answered root reads `waiting`, and an issue at work whose worker runs, one whose phase is `held` and a root
-whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
-does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
-`triage`). The daemon serves
-`why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and
-the rest of the line's own members; from an older daemon, or an older pod, read the list that
-follows.
+`why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below), `held` for an issue whose phase worker the work hold holds ([A tree's work stopped after its spec changed](#a-trees-work-stopped-after-its-spec-changed)), `waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head its last pull request merged), `blocked` for one a Dispatch link or an open child below it holds, and `unlisted` for one the record holds in the workflow that stands in none of the three admission lists; `why.reason` is the sentence.
+An issue holding an admission slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, the work hold holds it, or its next change's start waits for the head its last pull request merged: an answered root reads `waiting`, a next change whose record names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one whose phase is `held` and a root whose ask a person has not answered yet, which `waitingOn` answers for, read nothing.
+Neither does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`, `triage`).
+The daemon serves `why` to a caller at contract 85 and above, which is where `waitingLine` gains `partPlace` and the rest of the line's own members; from an older daemon, or an older pod, read the list that follows.
 
 Check, in order:
 
@@ -428,18 +418,26 @@ Check, in order:
    branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
    branch, as the implement App, and again before the worker of each tree member's first step
    starts, so no agent's push is the one that creates it (GitHub can refuse that push on a large
-   repository). A branch GitHub already has is kept as it is. While GitHub refuses the read of the
-   base branch's ref or the create, the architect or the worker waiting for it does not start. The
-   daemon retries, backing off to about a minute, and logs each refusal as an error whose `msg` is
-   `outbox row failed`, with `kind` `issue_branch` and an `error` naming the repository, the ref,
-   GitHub's status and its body:
+   repository). A branch GitHub already has is kept as it is. While GitHub answers with a rate
+   limit, a 5xx, a 401 or nothing, the architect or the worker waiting for it does not start: the
+   daemon retries, backing off to about a minute, and logs each failure as an error whose `msg` is
+   `outbox row failed`, with `kind` `issue_branch`.
+
+   A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
+   409, a create's 422, a base ref that names no commit, or a branch name the deployment's
+   private-name rules match. The daemon logs it once, records it, tells the owning architect once
+   for each generation (a `branch-refused` notice), and starts the issue's roles without the write,
+   so the first push makes the branch. The daemon logs the refusal for good like this:
 
    ```text
-   {"level":"ERROR","msg":"outbox row failed","row":81,"kind":"issue_branch","error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
+   {"level":"ERROR","msg":"outbox issue branch refused for good and dropped, and its architect is told once a generation","row":81,"issue":"WIDGETS-12","write":"create","refusal":"forbidden","told":true,"error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
    ```
 
-   Fix what GitHub names, such as the implement App's permissions or a ruleset on `legion/*`
-   branches. The next attempt then creates the branch, and the tree starts.
+   `legion state` lists the refusal in its `refused issue branches` block. Fix what GitHub names,
+   such as the implement App's permissions or a ruleset on `legion/*` branches. The issue's next
+   branch row, at its next change or its next run, then clears the refusal from `legion state` once
+   a create ends with no error — the branch it makes or one the roles' first push made already
+   standing — or a next change's move writes the branch.
 6. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot
@@ -1449,8 +1447,8 @@ The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
 Each of those gets one prompt and one notice, nothing is stopped, and the floor under `worker_silence_minutes` is what keeps an ordinary restart out of it.
 
-A merged root's merger is never named silent.
-The merge ends the merger's work, but the root stands in `merging` until the rest of its tree leaves the workflow, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
+A merged issue's merger is never named silent.
+The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the daemon reads the issue's pull request and leaves alone a merger whose pull request the record holds as merged, as its own resume paths do.
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
 No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.

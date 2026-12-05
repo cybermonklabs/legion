@@ -39,16 +39,16 @@ body: |-
   work is told `Your phase goes on.` and is not stopped. A live merger that is not at work is
   told the close message that ends `End your turn now.` and is not stopped either. The
   architects go on.
-  `work` does not hold the retro that Legion runs after an issue closes, or the look of a
-  production check, because that issue has left the workflow. Where the hold stopped the worker
-  of that retro, or the checking worker of a child whose pull request merged, before the issue
-  closed, the start of the retro or look ends the hold for that worker, with its own task alone:
-  no sentence of the gate's opening, and not the task of the phase the worker held. A retro that
-  ran when the hold stopped its worker gets its task at the close. The daemon makes no stop of a
-  worker whose issue has left the workflow, so a close in the 2 minutes before the stop lets that
-  worker's turn go on. A stop of the retro's agent that was under way at the close ends at once
-  when the retro starts, and the retro goes on. For every other worker of the issue, the issue's
-  own close or park ends the stop: its `issue_close` row, or its linger or park `suspend` row.
+  `work` does not hold the retro that Legion runs after an issue closes, or a production-check
+  look, including while its issue waits in `verifying` before its close. Where a stop already
+  began as the issue entered `verifying`, the daemon starts the current open look again with
+  the same look id, without waiting for the gate. Where the hold stopped a worker before its
+  retro or look starts, that start ends the hold with its own task alone: no sentence of the
+  gate's opening, and not the task of the phase the worker held. A retro that ran when the hold
+  stopped its worker gets its task at the close. The daemon makes no stop of a worker whose
+  issue has left the workflow or entered `verifying`. A stop already under way at the close
+  ends when the retro starts. For every other worker, the issue's own close or park ends the
+  stop: its `issue_close` row, or its linger or park `suspend` row.
   The stop is a suspension source
   of its own, `hold`: no rule starts the claim, the daemon keeps its pod, and `legion claims list`
   shows it as `suspended:hold`. A worker the hold stopped stays in Dispatch's role holders of its
@@ -68,8 +68,11 @@ body: |-
   with one task. That task names the version
   that closed the gate and tells the worker to check what its turn already did. The daemon builds
   the task when the start runs, so a start that waits
-  through a second close and opening names the later version and the later approval. That task
-  also carries the news of the approved version that the worker is owed, after its work, and each
+  through a second close and opening names the later version and the later approval.
+  A replacement start and a resumed task keep any owed working-copy start and the answer of one
+  already made. A root's next change keeps the tree's hold and last opening. Only a rerun of the
+  whole tree clears them.
+  That task also carries the news of the approved version that the worker is owed, after its work, and each
   send of the task keeps the opening's sentences in front. A news task alone never starts a claim
   the hold stopped. Each holder is told the opening once: a live holder that is owed news gets
   no open message, and the task that carries its news starts with the opening. A claim can keep

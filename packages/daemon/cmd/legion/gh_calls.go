@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,8 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
@@ -25,11 +25,8 @@ import (
 // (appendGhCallLog) when the call ends and, in a pod, as JSON lines, `"msg":"legion_gh_calls"`, on
 // the container's log (ghContainerLog): one every ghCallReportEvery while gh runs and one when the
 // call ends. The agent that ran the call reads none of them; docs/deployment.md names their
-// fields. gh is a program of its own, so no transport of this process sees its requests: gh's own
-// request lines do (gh_calls_filter.go), which runGhChild reads out of gh's output (ghStreamsOf),
-// and the guard's in-process visibility read out of its own gh's (ghGuardRead).
-// A caller's own GH_DEBUG never reaches gh (ghChildKeeps): gh's debug output reaches no caller.
-const ghDebugValue = "1"
+// fields. The relay observes upstream attempts and answers before streaming the body; neither
+// output stream is read or changed to count requests.
 
 // ghCallReportEvery is how often a call writes its line while gh runs, so a watch or a paged read
 // writes one at least every minute. This package's tests set it shorter (TestMain).
@@ -38,10 +35,6 @@ var ghCallReportEvery = 50 * time.Second
 // ghGuardCountsVar names, to the leak guard's own visibility reads, the file the call that runs
 // the guard reads their counts from (ghCallRecord.openGuardFile).
 const ghGuardCountsVar = "LEGION_GH_GUARD_COUNTS"
-
-// ghStreamDrain bounds, once gh has exited, each wait for more of its output: a process gh started
-// and left running can hold the pipe open with nothing to write.
-const ghStreamDrain = 2 * time.Second
 
 // ghLogWriteBound bounds a write to the container's log: a log nobody reads takes no line.
 const ghLogWriteBound = 2 * time.Second
@@ -59,21 +52,16 @@ const (
 	// lines on the container's log.
 	ghKindRun ghCallKind = iota
 	// ghKindCredential is `legion gh auth git-credential`, git's credential helper: a line of the
-	// call log, and a line on the container's log only where it read a fork from GitHub
-	// (ghNoteForkRead), its one request.
+	// call log, and a line on the container's log only where it observed a fork read.
 	ghKindCredential
-	// ghKindCheckRead is the shared check's own visibility read, which runGh answers with a guard
-	// of its own (answerVisibilityRead): no line. That guard's gh reads count themselves as the
-	// guard's reads of the call whose check runs it, through the file the environment it inherits
-	// names (openGuardFile), and write lines of their own where it names none.
-	ghKindCheckRead
 	// ghKindGuardRead is one of the leak guard's own visibility reads (ghVisibilityRead): no line
 	// of the call log, since the call that ran the guard writes one naming the read's source; its
 	// counts go to that call's line (handGuardCounts), or, where that call names no file for them,
-	// on a line of its own. Its gh's output is the guard's, not the caller's, so runGhChild keeps
-	// no stderr tail of it (ghStderrTail) and records no TLS handshake timeout from it (the guard
-	// tells its own).
+	// on a line of its own.
 	ghKindGuardRead
+	// ghKindPrePush owns the pre-push process's guard and parent reads. It writes no gh call
+	// log, and no container line unless it made or refused a request.
+	ghKindPrePush
 )
 
 // The guard field beside ghCheckedOnlyVisibility and ghNoRulesVisibility, how much of the leak
@@ -85,25 +73,23 @@ const (
 	ghGuardRefused = "refused"
 )
 
-// ghCallRecord is the one record of a call. runGh sets its facts before gh starts, and the
-// reporter that writes the call's line while gh runs starts with gh (startReporting); only the
-// request counts change after that, from the goroutine that reads gh's output, under mu.
+// ghCallRecord is the one record of a call. The caller sets its facts before reporting starts;
+// relay observations and handed-over counts change under mu.
 type ghCallRecord struct {
-	env   map[string]string
-	start time.Time
-	kind  ghCallKind
+	env    map[string]string
+	start  time.Time
+	kind   ghCallKind
+	budget *ghBudget
+	relays *ghRelays
 
 	command, owner, repository, appSlug string
 	// guard is how much of the leak guard ran, and guardSource where its visibility answer came
 	// from (leakguard.VisibilitySource).
 	guard, guardSource string
-	// guardREST and guardGraphQL are the guard's own visibility reads, and guardSent whether a
-	// written line carried them.
-	guardREST, guardGraphQL int
-	guardSent               bool
-	// uncounted is why gh's requests are not counted, "" where they are.
-	uncounted string
-	guardFile *os.File
+	// Guard requests stay separate from gh's own attempts, but share its outcome totals/routes.
+	guardREST, guardGraphQL         int
+	sentGuardREST, sentGuardGraphQL int
+	guardFile                       *os.File
 
 	mu sync.Mutex
 	gh ghRequests
@@ -120,78 +106,254 @@ type ghCallRecord struct {
 
 // ghCallLine is the line, one JSON object. Each count is what the call made since its previous
 // line, so a sum of every line of a span counts each request once; final is the last line, the
-// only one with status. A count gh's lines could not give (uncounted) is left out.
+// only one with status.
 type ghCallLine struct {
-	Msg            string         `json:"msg"`
-	Time           string         `json:"time"`
-	Started        string         `json:"started"`
-	PID            int            `json:"pid"`
-	Final          bool           `json:"final"`
-	AppSlug        string         `json:"app_slug,omitempty"`
-	Role           string         `json:"role"`
-	Issue          string         `json:"issue"`
-	Owner          string         `json:"owner,omitempty"`
-	Repository     string         `json:"repository,omitempty"`
-	Command        string         `json:"command"`
-	VisibilityRead bool           `json:"visibility_read,omitempty"`
-	Counted        bool           `json:"counted"`
-	Uncounted      string         `json:"uncounted,omitempty"`
-	REST           *int           `json:"rest,omitempty"`
-	GraphQL        *int           `json:"graphql,omitempty"`
-	OtherHosts     *int           `json:"other_hosts,omitempty"`
-	Cached         *int           `json:"cached,omitempty"`
-	RESTPaths      map[string]int `json:"rest_paths,omitempty"`
-	Guard          string         `json:"guard,omitempty"`
-	GuardSource    string         `json:"guard_source,omitempty"`
-	GuardREST      int            `json:"guard_rest,omitempty"`
-	GuardGraphQL   int            `json:"guard_graphql,omitempty"`
-	Unwritten      int            `json:"unwritten,omitempty"`
-	Seconds        float64        `json:"seconds"`
-	Status         *int           `json:"status,omitempty"`
+	Msg            string `json:"msg"`
+	Time           string `json:"time"`
+	Started        string `json:"started"`
+	PID            int    `json:"pid"`
+	Final          bool   `json:"final"`
+	AppSlug        string `json:"app_slug,omitempty"`
+	Role           string `json:"role"`
+	Issue          string `json:"issue"`
+	Session        string `json:"session,omitempty"`
+	Owner          string `json:"owner,omitempty"`
+	Repository     string `json:"repository,omitempty"`
+	Command        string `json:"command"`
+	VisibilityRead bool   `json:"visibility_read,omitempty"`
+	Counted        bool   `json:"counted"`
+	ghRequests
+	Guard        string  `json:"guard,omitempty"`
+	GuardSource  string  `json:"guard_source,omitempty"`
+	GuardREST    int     `json:"guard_rest,omitempty"`
+	GuardGraphQL int     `json:"guard_graphql,omitempty"`
+	Unwritten    int     `json:"unwritten,omitempty"`
+	Seconds      float64 `json:"seconds"`
+	Status       *int    `json:"status,omitempty"`
 }
 
-// ghGuardCounts is the line a guard's visibility read hands the call that ran the guard: its REST
-// and GraphQL requests, the only ones it makes (leakguard's ghVisibility and graphQLVisibility).
-type ghGuardCounts struct {
-	REST    int `json:"rest"`
-	GraphQL int `json:"graphql"`
+// ghRequests is shared by the line and the guard hand-over file. Totals never depend on routes.
+// REST includes unanswered upstream attempts, not locally refused requests.
+type ghRequests struct {
+	REST        int                      `json:"rest"`
+	GraphQL     int                      `json:"graphql"`
+	OtherHosts  int                      `json:"other_hosts"`
+	Charged     int                      `json:"charged"`
+	Revalidated int                      `json:"revalidated"`
+	Refused     int                      `json:"refused"`
+	CacheErrors int                      `json:"cache_errors"`
+	RESTPaths   map[string]ghRouteCounts `json:"rest_paths,omitempty"`
 }
 
-func newGhCallRecord(env map[string]string) *ghCallRecord {
-	c := &ghCallRecord{env: env, start: time.Now(), guard: ghGuardNone}
+type ghRouteCounts struct {
+	Charged     int `json:"charged,omitempty"`
+	Revalidated int `json:"revalidated,omitempty"`
+	Refused     int `json:"refused,omitempty"`
+}
+
+func (r ghRouteCounts) plus(other ghRouteCounts) ghRouteCounts {
+	return ghRouteCounts{r.Charged + other.Charged, r.Revalidated + other.Revalidated, r.Refused + other.Refused}
+}
+
+func (r ghRouteCounts) minus(other ghRouteCounts) ghRouteCounts {
+	return ghRouteCounts{r.Charged - other.Charged, r.Revalidated - other.Revalidated, r.Refused - other.Refused}
+}
+
+const (
+	ghRESTKeys   = 16
+	ghRESTOther  = "(other)"
+	ghRESTKeyMax = 64
+)
+
+func (r *ghRequests) addRoute(key string, counts ghRouteCounts) {
+	if counts == (ghRouteCounts{}) {
+		return
+	}
+	if r.RESTPaths == nil {
+		r.RESTPaths = make(map[string]ghRouteCounts)
+	}
+	if len(key) > ghRESTKeyMax {
+		key = key[:ghRESTKeyMax]
+	}
+	named := len(r.RESTPaths)
+	if _, ok := r.RESTPaths[ghRESTOther]; ok {
+		named--
+	}
+	if _, ok := r.RESTPaths[key]; !ok && named >= ghRESTKeys {
+		key = ghRESTOther
+	}
+	r.RESTPaths[key] = r.RESTPaths[key].plus(counts)
+}
+
+func (r ghRequests) plus(other ghRequests) ghRequests {
+	sum := ghRequests{
+		REST: r.REST + other.REST, GraphQL: r.GraphQL + other.GraphQL, OtherHosts: r.OtherHosts + other.OtherHosts,
+		Charged: r.Charged + other.Charged, Revalidated: r.Revalidated + other.Revalidated,
+		Refused: r.Refused + other.Refused, CacheErrors: r.CacheErrors + other.CacheErrors,
+	}
+	for key, counts := range r.RESTPaths {
+		sum.addRoute(key, counts)
+	}
+	for key, counts := range other.RESTPaths {
+		sum.addRoute(key, counts)
+	}
+	return sum
+}
+
+// minus is what r counted beyond sent, which earlier successful writes carried.
+func (r ghRequests) minus(sent ghRequests) ghRequests {
+	d := ghRequests{
+		REST: r.REST - sent.REST, GraphQL: r.GraphQL - sent.GraphQL, OtherHosts: r.OtherHosts - sent.OtherHosts,
+		Charged: r.Charged - sent.Charged, Revalidated: r.Revalidated - sent.Revalidated,
+		Refused: r.Refused - sent.Refused, CacheErrors: r.CacheErrors - sent.CacheErrors,
+	}
+	for key, counts := range r.RESTPaths {
+		d.addRoute(key, counts.minus(sent.RESTPaths[key]))
+	}
+	return d
+}
+
+// ghRESTKey names a REST request by its path after the repository, at most four segments,
+// or the first two segments outside a repository. Digit-bearing segments become *.
+func ghRESTKey(path string) string {
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	prefix, keep := "/", 2
+	if len(segments) >= 3 && segments[0] == "repos" {
+		segments, prefix, keep = segments[3:], "", 4
+		if len(segments) == 0 {
+			return "repo"
+		}
+	}
+	segments = segments[:min(keep, len(segments))]
+	for i, segment := range segments {
+		if strings.ContainsAny(segment, "0123456789") {
+			segments[i] = "*"
+		}
+	}
+	key := prefix + strings.Join(segments, "/")
+	if len(key) > ghRESTKeyMax {
+		key = key[:ghRESTKeyMax]
+	}
+	return key
+}
+
+// newGhCall sets platform trust before any child or TLS work. Relays open sockets only on demand.
+// Even on a budget error, the record owns its relays so the caller can end it normally.
+func newGhCall(env map[string]string, stderr io.Writer) (*ghCallRecord, error) {
+	ghRelayPlatformStart()
+	call := &ghCallRecord{env: env, start: time.Now(), guard: ghGuardNone}
 	if name := env["GIT_AUTHOR_NAME"]; strings.HasSuffix(name, "[bot]") && ghroute.CallerToken(env) == "" {
-		c.appSlug = strings.TrimSuffix(name, "[bot]")
+		call.appSlug = strings.TrimSuffix(name, "[bot]")
 	}
-	return c
+	var err error
+	call.budget, err = newGhBudget(env, stderr)
+	call.relays = newGhRelays(stderr, call)
+	return call, err
 }
 
-func (c *ghCallRecord) countRequest(raw string) {
+func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response *http.Response, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	u, err := url.Parse(raw)
 	switch {
-	case err != nil || !strings.EqualFold(u.Hostname(), "api.github.com"):
-		c.gh.other++
-	case u.Path == "/graphql":
-		c.gh.graphql++
+	case !strings.EqualFold(request.URL.Hostname(), "api.github.com"):
+		c.gh.OtherHosts++
+	case request.URL.Path == "/graphql":
+		c.countRequest(kind, true)
 	default:
-		c.gh.addREST(ghRESTKey(u.Path))
+		status := 0
+		if err == nil && response != nil {
+			status = response.StatusCode
+		}
+		c.observeREST(kind, request.Method, request.URL.Path, status)
 	}
 }
 
-func (c *ghCallRecord) countCached() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.gh.cached++
+// observeREST counts one attempted REST request and the HTTP status actually received, if any.
+// c.mu is held. A body interrupted after its headers still received that status.
+func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status int) {
+	c.countRequest(kind, false)
+	var outcome ghRouteCounts
+	if status == http.StatusNotModified {
+		c.gh.Revalidated++
+		outcome.Revalidated = 1
+	} else if status != 0 && (method != http.MethodGet || path != "/rate_limit") {
+		c.gh.Charged++
+		outcome.Charged = 1
+	}
+	c.gh.addRoute(ghRESTKey(path), outcome)
 }
 
-// guardAnswered is the guard's leakguard.Options.OnVisibility: the source of its answer, and the
-// read through curl that gave it, which is no `legion gh` of its own to count itself.
+// countRequest assigns visibility attempts to the guard unless this record is the read itself.
+// A pre-push's later parent reads belong to its own requests, after visibility has answered.
+// c.mu is held.
+func (c *ghCallRecord) countRequest(kind ghCallKind, graphql bool) {
+	guard := c.kind != ghKindGuardRead &&
+		(kind == ghKindGuardRead || (kind == ghKindPrePush && c.guardSource == ""))
+	switch {
+	case guard && graphql:
+		c.guardGraphQL++
+	case guard:
+		c.guardREST++
+	case graphql:
+		c.gh.GraphQL++
+	default:
+		c.gh.REST++
+	}
+}
+
+// curlRead is the guard's request hook, shared by visibility, parent and credential reads.
+// The completion counts only a started child and the HTTP status its output actually contains.
+func (c *ghCallRecord) curlRead(kind ghCallKind) func(context.Context, string) (func(leakguard.CurlResponse, error), error) {
+	return func(ctx context.Context, path string) (func(leakguard.CurlResponse, error), error) {
+		var reservation *ghBudgetReservation
+		if c.budget != nil {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/"+path, nil)
+			if err != nil {
+				return nil, err
+			}
+			reservation, err = c.budget.reserve(request)
+			if err != nil {
+				if ghBudgetRefused(err) {
+					c.refuse(request)
+				}
+				return nil, err
+			}
+		}
+		return func(response leakguard.CurlResponse, _ error) {
+			status, _ := response.Status()
+			if response.Exit < 0 {
+				status = 0
+			}
+			reservation.finish(status)
+			if response.Exit < 0 {
+				return
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.observeREST(kind, http.MethodGet, "/"+path, status)
+		}, nil
+	}
+}
+
+// refuse counts a REST request that the local budget did not send upstream. In particular,
+// do not also observe the synthetic 429 as a GitHub answer.
+func (c *ghCallRecord) refuse(request *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gh.Refused++
+	c.gh.addRoute(ghRESTKey(request.URL.Path), ghRouteCounts{Refused: 1})
+}
+
+func (c *ghCallRecord) cacheError() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gh.CacheErrors++
+}
+
+// guardAnswered records only the answer's source. Curl attempts and outcomes come from curlRead,
+// never from a successful visibility callback.
 func (c *ghCallRecord) guardAnswered(source leakguard.VisibilitySource) {
 	c.guardSource = string(source)
-	if source == leakguard.VisibilityFromCurl {
-		c.guardREST++
-	}
 }
 
 // guardRan notes how much of the guard ran over a call it answered with read and err.
@@ -217,34 +379,24 @@ func (c *ghCallRecord) visibility() string {
 	return c.guardSource
 }
 
-// forkReads is ctx carrying to the credential helper's fork read the note that counts it
-// (ghNoteForkRead).
+// forkReads carries the credential helper's repository/owner attribution through ctx.
 func (c *ghCallRecord) forkReads(ctx context.Context) context.Context {
-	return context.WithValue(ctx, ghForkReadKey{}, func(repo ghrepo.Repository) {
-		c.repository, c.owner = repo.String(), ghCallOwner(c.env, c.env["GH_CONFIG_DIR"], "")
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.gh.addREST("repo")
-	})
+	return context.WithValue(ctx, ghForkReadKey{}, c)
 }
 
 // ghForkReadKey is the context key of ghCallRecord.forkReads.
 type ghForkReadKey struct{}
 
-// ghNoteForkRead counts, on the line of the `legion gh auth git-credential` whose ctx carries
-// one, the credential helper's read of repo from GitHub (readForkUpstream). `legion
-// git-credential` carries none.
-func ghNoteForkRead(ctx context.Context, repo ghrepo.Repository) {
-	if note, ok := ctx.Value(ghForkReadKey{}).(func(ghrepo.Repository)); ok {
-		note(repo)
-	}
+func ghForkReadRecord(ctx context.Context) *ghCallRecord {
+	call, _ := ctx.Value(ghForkReadKey{}).(*ghCallRecord)
+	return call
 }
 
 // openGuardFile makes the file the guard's visibility reads hand their counts to, under the role's
 // state directory, and answers the environment the guard's children start from, which names it.
 // Where it cannot be made the reads write lines of their own, and the guard starts from this
 // process's environment (nil).
-func (c *ghCallRecord) openGuardFile() []string {
+func (c *ghCallRecord) openGuardFile(environ []string) []string {
 	state := c.env["XDG_STATE_HOME"]
 	if state == "" {
 		return nil
@@ -258,7 +410,7 @@ func (c *ghCallRecord) openGuardFile() []string {
 		return nil
 	}
 	c.guardFile = file
-	return append(os.Environ(), ghGuardCountsVar+"="+file.Name())
+	return append(environ, ghGuardCountsVar+"="+file.Name())
 }
 
 // readGuardFile adds what the guard's visibility reads handed back to the call's counts, and
@@ -278,10 +430,14 @@ func (c *ghCallRecord) readGuardFile() {
 		return
 	}
 	for _, line := range bytes.Split(data, []byte("\n")) {
-		var counts ghGuardCounts
+		var counts ghRequests
 		if len(line) > 0 && json.Unmarshal(line, &counts) == nil {
+			c.mu.Lock()
 			c.guardREST += counts.REST
 			c.guardGraphQL += counts.GraphQL
+			counts.REST, counts.GraphQL = 0, 0
+			c.gh = c.gh.plus(counts)
+			c.mu.Unlock()
 		}
 	}
 }
@@ -292,7 +448,7 @@ func (c *ghCallRecord) readGuardFile() {
 // ghCallReportEvery wrote one with what it had made by then.
 func (c *ghCallRecord) handGuardCounts() bool {
 	path := c.env[ghGuardCountsVar]
-	if path == "" || c.uncounted != "" {
+	if path == "" {
 		return false
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0)
@@ -305,8 +461,10 @@ func (c *ghCallRecord) handGuardCounts() bool {
 	}
 	c.mu.Lock()
 	left := c.gh.minus(c.sent)
+	left.REST += c.guardREST - c.sentGuardREST
+	left.GraphQL += c.guardGraphQL - c.sentGuardGraphQL
 	c.mu.Unlock()
-	line, err := json.Marshal(ghGuardCounts{REST: left.restTotal(), GraphQL: left.graphql})
+	line, err := json.Marshal(left)
 	if err != nil {
 		return false
 	}
@@ -336,6 +494,7 @@ func (c *ghCallRecord) startReporting() {
 // end writes the call's logs, by its kind, with the status it exits with, and closes the
 // container's log where a line of the call opened it (writeLine), whichever path it ends on.
 func (c *ghCallRecord) end(status int) {
+	c.relays.close()
 	defer func() {
 		if c.sink != nil {
 			_ = c.sink.Close()
@@ -351,15 +510,20 @@ func (c *ghCallRecord) end(status int) {
 	case ghKindCredential:
 		appendGhCallLog(c.env, c.repository, c.command, c.visibility(), status)
 		c.mu.Lock()
-		made := c.gh.restTotal()
+		made := c.gh.REST + c.gh.Refused
 		c.mu.Unlock()
 		if made == 0 {
 			return
 		}
-	case ghKindCheckRead:
-		return
 	case ghKindGuardRead:
 		if c.handGuardCounts() {
+			return
+		}
+	case ghKindPrePush:
+		c.mu.Lock()
+		made := c.gh.REST + c.gh.GraphQL + c.gh.Refused + c.guardREST + c.guardGraphQL
+		c.mu.Unlock()
+		if made == 0 {
 			return
 		}
 	}
@@ -370,39 +534,70 @@ func (c *ghCallRecord) end(status int) {
 func (c *ghCallRecord) report(final bool, status int) {
 	c.mu.Lock()
 	gh := c.gh
-	gh.rest = maps.Clone(c.gh.rest)
+	gh.RESTPaths = maps.Clone(c.gh.RESTPaths)
+	guardREST, guardGraphQL := c.guardREST, c.guardGraphQL
 	c.mu.Unlock()
 	line := ghCallLine{
 		Msg: "legion_gh_calls", Time: time.Now().UTC().Format(time.RFC3339Nano), Started: c.start.UTC().Format(time.RFC3339Nano),
-		PID: os.Getpid(), Final: final, AppSlug: ghCallLogCut(c.appSlug),
-		Role: ghCallLogCut(c.env["LEGION_ROLE"]), Issue: ghCallLogCut(c.env["LEGION_ISSUE"]),
-		Owner: ghCallLogCut(c.owner), Repository: ghCallLogCut(c.repository), Command: ghCallLogCut(c.command),
-		VisibilityRead: c.kind == ghKindGuardRead, Counted: c.uncounted == "", Uncounted: c.uncounted,
+		PID: os.Getpid(), Final: final, AppSlug: ghLineValue(c.appSlug),
+		Role: ghLineValue(c.env["LEGION_ROLE"]), Issue: ghLineValue(c.env["LEGION_ISSUE"]), Session: agentSession(c.env),
+		Owner: ghLineValue(c.owner), Repository: ghLineValue(c.repository), Command: ghLineValue(c.command),
+		VisibilityRead: c.kind == ghKindGuardRead, Counted: true, ghRequests: gh.minus(c.sent),
 		Guard: c.guard, GuardSource: c.guardSource, Unwritten: c.unwritten,
+		GuardREST: guardREST - c.sentGuardREST, GuardGraphQL: guardGraphQL - c.sentGuardGraphQL,
 		Seconds: time.Since(c.start).Seconds(),
 	}
 	if final {
 		line.Status = &status
 	}
-	if line.Counted {
-		d := gh.minus(c.sent)
-		rest, graphql, other, cached := d.restTotal(), d.graphql, d.other, d.cached
-		line.REST, line.GraphQL, line.OtherHosts, line.Cached, line.RESTPaths = &rest, &graphql, &other, &cached, d.rest
-	}
-	if !c.guardSent {
-		line.GuardREST, line.GuardGraphQL = c.guardREST, c.guardGraphQL
-	}
 	data, err := json.Marshal(line)
-	if err == nil && len(data) >= ghLineMax {
-		// Every other field is bounded; the paths are what a line too long drops.
-		line.RESTPaths = nil
+	for err == nil && len(data) >= ghLineMax && len(line.RESTPaths) > 0 {
+		// Escaped route text or large counters can exceed the usual bound. Fold routes into
+		// (other), never discard them; sent still records the original cumulative counters.
+		key := ""
+		for route := range line.RESTPaths {
+			if route != ghRESTOther && route > key {
+				key = route
+			}
+		}
+		if key == "" {
+			break
+		}
+		line.RESTPaths[ghRESTOther] = line.RESTPaths[ghRESTOther].plus(line.RESTPaths[key])
+		delete(line.RESTPaths, key)
 		data, err = json.Marshal(line)
 	}
 	if err == nil && len(data) < ghLineMax && c.writeLine(append(data, '\n')) {
-		c.sent, c.guardSent, c.unwritten = gh, true, 0
+		c.sent, c.sentGuardREST, c.sentGuardGraphQL, c.unwritten = gh, guardREST, guardGraphQL, 0
 	} else if c.sink != nil {
 		c.unwritten++
 	}
+}
+
+// ghLineValue bounds a metadata field to 256 JSON bytes, including escapes. Together with route
+// folding this keeps every line within one atomic pipe write even for control-heavy input.
+func ghLineValue(value string) string {
+	size := 0
+	for i := 0; i < len(value); {
+		r, width := utf8.DecodeRuneInString(value[i:])
+		n := width
+		switch r {
+		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+			n = 2
+		case '<', '>', '&', '\u2028', '\u2029':
+			n = 6
+		default:
+			if r < 0x20 || (r == utf8.RuneError && width == 1) {
+				n = 6
+			}
+		}
+		if size+n > 256 {
+			return value[:i]
+		}
+		size += n
+		i += width
+	}
+	return value
 }
 
 // writeLine writes data, one line, on the container's log (ghContainerLog), and says whether it
@@ -470,8 +665,7 @@ func ghCallLogValue(value string) string {
 	return strconv.Quote(ghCallLogCut(value))
 }
 
-// ghCallLogCut is value cut to the first 256 bytes, which a field of the call log, and of a call's
-// line on the container's log, holds at most.
+// ghCallLogCut limits each call-log field to its first 256 bytes.
 func ghCallLogCut(value string) string {
 	const max = 256
 	if len(value) > max {

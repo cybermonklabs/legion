@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -154,6 +155,62 @@ func TestWorkHoldStandsReadsAnOpenedHoldAsEnded(t *testing.T) {
 	closeWorkHold(t, store, records)
 	if got, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || got != supervise.WorkHoldStands {
 		t.Fatalf("the read after a close that follows the opening = %s, %v; want %s", got, err, supervise.WorkHoldStands)
+	}
+}
+
+// The read a claim's decision makes with the claim's issue (supervise.Store.WorkHoldStands), on a
+// store the daemon handed the workflow's status rule (ReadOutOfWorkflowWith): the tree's hold
+// stands over a claim of an issue whose work runs again, and over no claim of an issue whose work
+// does not (record.RunsAgain), whatever the tree's row: one waiting in verifying, where its
+// production check's looks run and a stop must not cut the checking role's look, one done, and one
+// a person moved to the backlog. A store handed no rule reads the row alone, as a read that names
+// no issue does.
+func TestWorkHoldStandsOverNoClaimOfAnIssueWhoseWorkDoesNotRunAgain(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	records := record.NewStore()
+	closeWorkHold(t, store, records)
+	parent := rootIssue
+	put := func(at phase.Phase, status string) {
+		t.Helper()
+		child := record.Issue{Key: childIssue, Tree: rootIssue, Parent: &parent, Project: "LEGION", Title: "child", Phase: at, Generation: 4,
+			Status: status, Rank: "V", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+		if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, child) }); err != nil {
+			t.Fatalf("put %s at %s, %s: %v", childIssue, at, status, err)
+		}
+	}
+	read := func(issue string) supervise.WorkHoldReading {
+		t.Helper()
+		got, err := store.WorkHoldStands(ctx, rootIssue, issue)
+		if err != nil {
+			t.Fatalf("read the work hold of %s over %q: %v", rootIssue, issue, err)
+		}
+		return got
+	}
+	put(phase.Verifying, "testing")
+	if got := read(childIssue); got != supervise.WorkHoldStands {
+		t.Fatalf("a store handed no rule reads the hold over %s in verifying as %s, want %s: the row alone decides", childIssue, got, supervise.WorkHoldStands)
+	}
+	store.ReadOutOfWorkflowWith(record.OutOfWorkflow)
+	for _, tc := range []struct {
+		name   string
+		at     phase.Phase
+		status string
+		want   supervise.WorkHoldReading
+	}{
+		{name: "implementing", at: phase.Implementing, status: "in_progress", want: supervise.WorkHoldStands},
+		{name: "waiting in verifying", at: phase.Verifying, status: "testing", want: supervise.WorkHoldIssueLeft},
+		{name: "done", at: phase.Done, status: "done", want: supervise.WorkHoldIssueLeft},
+		{name: "moved to the backlog", at: phase.Implementing, status: "backlog", want: supervise.WorkHoldIssueLeft},
+	} {
+		put(tc.at, tc.status)
+		if got := read(childIssue); got != tc.want {
+			t.Fatalf("%s: the work hold over %s = %s, want %s", tc.name, childIssue, got, tc.want)
+		}
+		if got := read(""); got != supervise.WorkHoldStands {
+			t.Fatalf("%s: the work hold read with no issue = %s, want %s: the row alone decides", tc.name, got, supervise.WorkHoldStands)
+		}
 	}
 }
 

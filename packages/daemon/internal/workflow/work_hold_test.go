@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1337,16 +1338,23 @@ func TestWorkHoldAppliesAtTheBoot(t *testing.T) {
 func TestWorkHoldStartsNothingAtTheBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		stops []heldClaim
+		name       string
+		stops      []heldClaim
+		nextChange bool
 	}{
 		{name: "during the drain", stops: legionStops[1:2]},
 		{name: "after it", stops: legionStops},
+		{name: "the root started its next change", stops: legionStops, nextChange: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newHoldRig(t)
 			engine := rig.engine(config.HoldWork)
 			rig.close(engine, 4)
+			if tc.nextChange {
+				root := storedIssue(t, rig.pool, "LEGION-208")
+				root.Generation++
+				seedIssue(t, rig.pool, root)
+			}
 			rig.stopsMade(tc.stops...)
 			rig.boot(engine)
 			wantLegionClose(t, rig.pool, 4)
@@ -1429,6 +1437,167 @@ func TestWorkHoldLeavesAClosedMembersCheckLookAlone(t *testing.T) {
 	}
 }
 
+// H29 in verifying (cybermonklabs/legion#5975): a member that waits in verifying for the checks of
+// its goal is in the workflow, and its production check's looks run there, so the hold holds none
+// of its work (record.RunsAgain). The close reads such a member for its architect alone
+// (treeClaims): its implementer at work on the look is told nothing and stopped by nothing, the
+// look's start stands as it was, and the opening starts nothing of the implementer. A root in
+// verifying keeps its architect, which is told the close as every architect is, and the other
+// members' workers are held as ever. Over a treeClaims that reads a member in verifying as any
+// member in the workflow, the close tells the implementer to end its turn and carries its stop,
+// and each row fails.
+func TestWorkHoldLeavesAVerifyingMembersCheckLookAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		member string
+		told   func(t *testing.T) []record.RoleMessage
+	}{
+		{name: "a child in verifying", member: "LEGION-212", told: func(*testing.T) []record.RoleMessage { return nil }},
+		{name: "the root in verifying", member: "LEGION-208", told: func(t *testing.T) []record.RoleMessage {
+			return []record.RoleMessage{{Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), Body: legionHold.architectClose(4), Close: true}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHoldRig(t)
+			engine := rig.engine(config.HoldWork)
+			verifying := storedIssue(t, rig.pool, tc.member)
+			verifying.Phase, verifying.Status = phase.Verifying, PhaseStatus(phase.Verifying)
+			seedIssue(t, rig.pool, verifying)
+			if tc.member == "LEGION-208" {
+				rig.claim(tc.member, claim.RoleImplementer, supervise.StateWorking, "")
+			}
+			implementerStarts := func() []record.SuperviseRequest {
+				var starts []record.SuperviseRequest
+				for _, start := range superviseRowsOf(t, rig.pool, tc.member, "start") {
+					if start.Role == claim.RoleImplementer {
+						starts = append(starts, start)
+					}
+				}
+				return starts
+			}
+			look := implementerStarts()
+
+			rig.close(engine, 4)
+			wantMessages(t, rig.pool, tc.member, tc.told(t))
+			wantSupervise(t, rig.pool, tc.member, "suspend", nil)
+			wantMessages(t, rig.pool, "LEGION-209", legionCloseMessages(t, 4)["LEGION-209"])
+			rig.stopsMade(legionStops...)
+			rig.open(engine, 4)
+			if got := implementerStarts(); !reflect.DeepEqual(got, look) {
+				t.Fatalf("the implementer's starts of %s in verifying after the opening are %s, want %s: the opening starts nothing of a worker the close did not stop",
+					tc.member, asJSON(got), asJSON(look))
+			}
+		})
+	}
+}
+
+// verifyingLookID is the look id of look 1 of the production check of LEGION-212 in verifying
+// (verifyingCheck).
+const verifyingLookID = "VERIFYINGLOOKIDOFLOOKONEAB"
+
+// verifyingCheck is LEGION-212's production check as the merge into verifying opens it and its
+// first look starts: the implementer's, at look 1, open with its own look id.
+func verifyingCheck() record.ProductionCheck {
+	opened, woken := checkOpened, checkOpened.Add(time.Hour)
+	return record.ProductionCheck{Issue: "LEGION-212", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion", Number: 212, MergeSHA: "merge-212",
+		Role: claim.RoleImplementer, OpenedAt: opened, BoundAt: opened.Add(checkBound), Looks: 1, LookOpen: true, LookWakeAt: &woken,
+		LastWakeKind: wakeNamed, LastWakeDetail: "production does not carry merge-212 yet", LastWakeAt: &woken, Generation: 4, OpenedGeneration: 4,
+		LookID: verifyingLookID, LookIDLook: 1, LookIDOpenedAt: opened}
+}
+
+// The late stop of the work hold across an entry into verifying (workflow's
+// workHoldStopAfterLeave): the claim's decision read LEGION-212 running and made the hold's stop of
+// its implementer, and the issue entered verifying, where its production check's look 1 runs on
+// that implementer, before the read after the stop's write, which reports the stop
+// (intake.WorkHoldStopAfterLeave). Where the stop cut the look's claim, the look's start is queued
+// again (reissueLookAfterHoldStop): the look's own start, its number, its check instance and its
+// look id, marked as the start of a look that is open already, which ends the hold of the claim
+// without waiting for the gate's opening. Nothing is queued where a start of the look that holds
+// waits already, where the look ended or its check closed, where the claim is not stopped by the
+// hold or is not the look's, or where the issue runs again. Over a handler that returns for every
+// issue in the workflow, the first row fails: the look waits for its bound under a stop the hold
+// does not hold.
+func TestWorkHoldStopWrittenAsItsIssueEnteredVerifyingStartsItsLookAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		at      phase.Phase
+		check   func(record.ProductionCheck) record.ProductionCheck
+		stopped claim.Role
+		claim   claim.Role
+		queued  bool
+		again   bool
+	}{
+		{name: "the stop cut the current look", again: true},
+		{name: "a start of the look waits in the outbox", queued: true},
+		{name: "the look ended", check: func(c record.ProductionCheck) record.ProductionCheck { c.LookOpen = false; return c }},
+		{name: "the check closed", check: func(c record.ProductionCheck) record.ProductionCheck {
+			at := checkOpened.Add(2 * time.Hour)
+			c.ClosedAt, c.Outcome = &at, record.CheckNotRun
+			return c
+		}},
+		{name: "the claim is not stopped by the hold", stopped: claim.RoleTester},
+		{name: "the stopped claim is not the look's", stopped: claim.RoleTester, claim: claim.RoleTester},
+		{name: "the issue runs again", at: phase.Implementing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHoldRig(t)
+			engine := rig.engine(config.HoldWork)
+			at := cmp.Or(tc.at, phase.Verifying)
+			issue := storedIssue(t, rig.pool, "LEGION-212")
+			issue.Phase, issue.Status = at, PhaseStatus(at)
+			seedIssue(t, rig.pool, issue)
+			check := verifyingCheck()
+			if tc.check != nil {
+				check = tc.check(check)
+			}
+			putProductionCheck(t, rig.pool, check)
+			rig.claim("LEGION-212", claim.RoleTester, supervise.StateIdle, "")
+			stopByTheHold(t, rig.pool, treeRoleToken(t, "LEGION-212", cmp.Or(tc.stopped, claim.RoleImplementer)))
+			if tc.queued {
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					return engine.enqueue(t.Context(), tx, "LEGION-212", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
+						Generation: 4, CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: verifyingLookID, Task: "Production check of LEGION-212: look 1."})
+				})
+			}
+
+			applyMirrored(t, rig.pool, engine, "work-hold-stop-after-leave", intake.WorkHoldStopAfterLeave{Issue: "LEGION-212",
+				Claim: claim.Token(treeRoleToken(t, "LEGION-212", cmp.Or(tc.claim, claim.RoleImplementer))), Version: 4})
+
+			var again []record.SuperviseRequest
+			for _, start := range superviseRowsOf(t, rig.pool, "LEGION-212", "start") {
+				if start.LookReissue {
+					again = append(again, start)
+				}
+			}
+			if !tc.again {
+				if len(again) != 0 {
+					t.Fatalf("the late stop queued the look's start again: %s, want nothing", asJSON(again))
+				}
+				return
+			}
+			var stored *record.ProductionCheck
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				var err error
+				stored, err = record.NewStore().ProductionCheck(t.Context(), tx, "LEGION-212")
+				return err
+			})
+			want := lookStart(storedIssue(t, rig.pool, "LEGION-212"), *stored, nil)
+			want.LookReissue = true
+			if len(again) != 1 || asJSON(again[0]) != asJSON(want) {
+				t.Fatalf("the late stop queued the look's starts %s, want the one start of look 1 with its id, marked a start of an open look:\n%s",
+					asJSON(again), asJSON(want))
+			}
+			if !strings.HasPrefix(again[0].Task, checkTaskLead) || !strings.Contains(again[0].Task, verifyingLookID) {
+				t.Fatalf("the look's start carries %q, want the check task that gives the look's id", again[0].Task)
+			}
+		})
+	}
+}
+
 // H28: a held tree that is admitted again is not held by its last generation's hold. The
 // re-admission's clear of the tree's generation takes the record with the gate rows, and a boot
 // that finds a record of an older generation of a root whose own gate stands open drops it and
@@ -1452,6 +1621,10 @@ func TestWorkHoldGivesWayToANewerGeneration(t *testing.T) {
 		root := storedIssue(t, rig.pool, "LEGION-208")
 		root.Generation = 5
 		seedIssue(t, rig.pool, root)
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `update issues set tree_generation = generation where key = $1`, root.Key)
+			return err
+		})
 		seedGate(t, rig.pool, record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact-208",
 			LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 20}, EverOpened: true})
 		before := roleMessagesOf(t, rig.pool, "LEGION-209")
@@ -1463,6 +1636,35 @@ func TestWorkHoldGivesWayToANewerGeneration(t *testing.T) {
 			t.Fatalf("the boot told LEGION-209 %s, want nothing new: the newer generation holds nothing", asJSON(after[len(before):]))
 		}
 	})
+}
+
+// A root's next change keeps its tree's run and the gate that holds the tree's other workers.
+func TestWorkHoldClosesOnTheTreeRunAfterARootsNextChange(t *testing.T) {
+	t.Parallel()
+	rig := newHoldRig(t)
+	root := storedIssue(t, rig.pool, "LEGION-208")
+	root.Generation++
+	seedIssue(t, rig.pool, root)
+	engine := rig.engine(config.HoldWork)
+	rig.close(engine, 4)
+	hold := workHoldOf(t, rig.pool, root.Key)
+	if hold == nil || hold.RootGeneration != root.TreeRun() {
+		t.Fatalf("the hold = %+v, want tree run %d, not the root's next-change generation %d",
+			hold, root.TreeRun(), root.Generation)
+	}
+	if _, standing := HeldClaimOpening(hold, root); !standing {
+		t.Fatal("the next change's root lost the standing hold")
+	}
+	rig.open(engine, 4)
+	var opened *record.WorkHold
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		opened, err = record.NewStore().TreeWorkHold(t.Context(), tx, root.Tree)
+		return err
+	})
+	if opening, standing := HeldClaimOpening(opened, root); standing || !strings.Contains(opening, legionHold.opened(4)) {
+		t.Fatalf("the next change's root reads opening %q, standing %v, want the tree's recorded opening", opening, standing)
+	}
 }
 
 // A held issue keeps its admission slot. The hold moves no phase, so admission's pass over the held

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -198,8 +200,20 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		reissues bool
 		// says is what the new task says beside check_opened_at and the look id.
 		says []string
+		// read is the checks the issue's newest stored read of its checks holds, nil for no read,
+		// and listed those of them the new task lists: the after_merge and default_branch ones no
+		// CI job runs (lookChecks).
+		read, listed []dispatch.CheckBlock
 	}{
 		{name: "no id", reissues: true, says: []string{"Look 2, woken by the wake named at the last look — production does not carry merge-43 yet."}},
+		{name: "no id, with a stored read of the issue's checks", reissues: true,
+			read: []dispatch.CheckBlock{
+				{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge},
+				{BlockID: "c-before", ArtifactID: "verification", When: dispatch.CheckBeforeMerge},
+				{BlockID: "c-after-ci", ArtifactID: "verification", When: dispatch.CheckAfterMerge, CICheck: "deploy"},
+			},
+			listed: []dispatch.CheckBlock{{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}},
+			says:   []string{"\nCheck c-after, when after_merge: record its result at "}},
 		{name: "an id made for the previous look", reissues: true, check: func(c record.ProductionCheck) record.ProductionCheck {
 			c.LookID, c.LookIDLook, c.LookIDOpenedAt = "PREVIOUSLOOKIDABCDEFGHIJKL", 1, c.OpenedAt
 			return c
@@ -275,6 +289,17 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 			if tc.queued != nil {
 				queueLookBootStart(t, rig, child, seeded, *tc.queued)
 			}
+			if tc.read != nil {
+				answer, err := json.Marshal(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child.Key, Checks: tc.read}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					_, err := record.NewStore().PutCheckRead(t.Context(), tx, record.CheckRead{Issue: child.Key, Generation: child.Generation,
+						ReadAt: lookBootWoken, Answer: answer, RecordedAt: lookBootWoken})
+					return err
+				})
+			}
 			before := productionCheck(t, rig.pool, child.Key)
 			olderStarts := lookStarts(t, rig.pool, child.Key)
 			held := len(outboxKinds(t, rig.pool))
@@ -317,7 +342,7 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 					start, before.Role, before.Looks, before.OpenedAt, child.Generation)
 			}
 			openedAt := before.OpenedAt.UTC().Format(time.RFC3339Nano)
-			if want := checkTask(child, *check, id, before.LastWakeKind, before.LastWakeDetail, before.Last); start.Task != want {
+			if want := checkTask(child, *check, id, before.LastWakeKind, before.LastWakeDetail, before.Last, tc.listed); start.Task != want {
 				t.Fatalf("the boot's task =\n%s\nwant checkTask's text of now:\n%s", start.Task, want)
 			}
 			for _, line := range append([]string{"your report names it with check_opened_at `" + openedAt + "`.", intake.LookIDLine(id)}, tc.says...) {

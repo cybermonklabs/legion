@@ -16,13 +16,12 @@ package supervise
 // starts the claim (Deps.WorkHoldEndedUnderStop). The opening's start drops a stop not yet made
 // too, and starts a claim the hold stopped with one task (EndHold). The hold's stop asked again
 // after the opening reads the row as every such decision does, so the stop's outbox row reads no
-// gate of its own (internal/daemon's holdStop). The hold holds no work of an issue that has left
-// the workflow, so the same read says whether the claim's issue has left it: the hold does not
-// stand over such a claim, and no stop of it is made (ErrIssueLeftWorkflow). A stop already made,
-// before the issue left or written after it on a decision that read the issue still in the
-// workflow, stands until what the workflow's rule names ends it (workflow's
-// workHoldStopAfterLeave). The read after a stop written after the issue left tells the daemon of
-// it (Deps.WorkHoldStopAfterLeave), so that rule can queue the start a retro is owed.
+// gate of its own (internal/daemon's holdStop). The hold holds no work of an issue out of the
+// workflow or waiting in verifying. The same read identifies those issues, so no stop is made
+// (ErrIssueLeftWorkflow). A stop already made waits for the workflow's recovery rule
+// (workflow's workHoldStopAfterLeave). The read after that stop tells the daemon of it
+// (Deps.WorkHoldStopAfterLeave), so the rule can start the retro or the current production-check
+// look again where the record owes it.
 
 import (
 	"context"
@@ -346,17 +345,13 @@ func (m *Machine) dropHoldStop(ctx context.Context, leftWorkflow bool) (bool, er
 //     errClaimWriteOwed instead, not ErrWorkHoldEnded: the row asks again, and the next decision
 //     makes the owed write first (Handle's repair) and then tells the daemon.
 //
-// The same read says whether the claim's issue has left the workflow (a person's close, a park):
-// the hold holds no work of such an issue, so it does not stand over the claim. A stop held over
-// the claim is dropped as above, its line naming the issue's leave. The hold's stop asked now is
-// not made, and err is ErrIssueLeftWorkflow, whatever the tree's row. The daemon is not told that
-// the hold has ended under a stop the claim already stands in, since the tree may still hold work.
-// It is told of that stop as the read after the stop tells it (holdStopAfterLeave), so a stop
-// written after the issue left whose read after the stop failed is told all the same; what ends
-// that stop is the workflow's rule (workflow's workHoldStopAfterLeave). The record
-// decides what that stop is owed: a stop made before the issue left was owed the retro's start by
-// the close, which queued it, so the daemon queues nothing more. As for ErrWorkHoldEnded, a stop
-// whose claim write is still owed tells nobody, and err wraps errClaimWriteOwed.
+// The same read identifies an issue out of the workflow or waiting in verifying. Its hold stop
+// is not made, and a held stop is dropped as above. The error is ErrIssueLeftWorkflow, whatever
+// the tree's row. A stop already written is reported through holdStopAfterLeave, including when
+// an earlier read after the stop failed. The workflow decides whether to start the retro or the
+// current production-check look again (workflow's workHoldStopAfterLeave).
+// As for ErrWorkHoldEnded, a stop whose claim write is still owed tells nobody, and err wraps
+// errClaimWriteOwed.
 //
 // The decision holds no lock on the row after this read. The opening waits for the row under the
 // lock every fact takes (intake.SerializeFacts), so a decision that held the row across a call of
@@ -467,13 +462,9 @@ func (m *Machine) readWorkHold(ctx context.Context) (WorkHoldReading, error) {
 //     and the stop asked now answers this error. The row's next attempt posts the stop again: a
 //     row that still stands changes nothing (suspendedAgain), and a row the opening deleted tells
 //     the daemon (readHoldForStop).
-//   - The claim's issue has left the workflow since the decision's read: a person's close
-//     committed while the process stopped. No stop of the hold stands for a claim of such an
-//     issue, so the daemon is told (holdStopAfterLeave). A close that read the claim working
-//     found the issue's retro running and queued no start of it (workflow's retroAtClose), and
-//     the opening starts no claim of an issue out of the workflow (workflow's treeClaims), so
-//     where the claim is that retro's agent the daemon queues that start. What ends the stop of
-//     each claim is the workflow's rule (workflow's workHoldStopAfterLeave).
+//   - The issue left the workflow or entered verifying after the decision's read. The daemon is
+//     told of the raced stop (holdStopAfterLeave), so the workflow can start the retro or the
+//     current production-check look again where the record owes it.
 //
 // A stop whose own claim write failed is not read: the decision answers the write's error. A
 // write the rule owes is made by the row's next attempt before it reads the claim (Handle's
@@ -513,15 +504,12 @@ func (m *Machine) holdEndedUnderStop(version int) {
 	}
 }
 
-// holdStopAfterLeave tells the daemon that the claim's issue left the workflow before the work
-// hold's stop of the claim was written (Deps.WorkHoldStopAfterLeave), with version, the version
-// that closed the gate as the hold's stop named it. The hold holds no work of such an issue, so the
-// daemon queues the start of the issue's retro where the record owes it; what ends the stop is the
-// workflow's rule (workflow's workHoldStopAfterLeave). The daemon applies a fact at once, and that
-// fact waits on the lock every fact takes. The decision holds no lock on the tree's work hold row
-// then (readHoldForStop).
+// holdStopAfterLeave reports a hold stop written after the issue left the workflow or entered
+// verifying, with the gated document's version from that stop. The workflow starts the retro or
+// current production-check look again where the record owes it (workHoldStopAfterLeave).
+// The daemon applies the fact under its fact lock. This decision holds no work-hold row lock.
 func (m *Machine) holdStopAfterLeave(version int) {
-	m.log.Info("supervise: the claim's issue left the workflow before the work hold's stop was written; the daemon is told",
+	m.log.Info("supervise: the issue left the workflow or entered verifying before the work hold's stop was written; the daemon is told",
 		"issue", m.claim.Issue, "version", version)
 	if m.deps.WorkHoldStopAfterLeave != nil {
 		m.deps.WorkHoldStopAfterLeave(m.current(), version)
@@ -607,10 +595,11 @@ func KeptOperatorTask(pending *Delivery) bool {
 // openingTask is the one task the hold's end gives a claim it stopped (EndHold): task, the start's
 // own, unless the opening keeps the task the claim kept (OpeningKeeps). Then it is the kept task's
 // work behind task's opening sentences (RequestDeliver.Opening): its phase, run, entry, plan task,
-// working-copy branch (Delivery.PlanTask, Delivery.Branch), kept decisions, check look with that
-// look's id (Delivery.LookID, which the look fence lookHolds reads) and review round, under task's
-// id and row, a resend of its entry (RequestDeliver.ResendEntry), so the row decides it and the
-// entry the claim was given stands.
+// working-copy branch (Delivery.PlanTask, Delivery.Branch), start at that branch with its answer
+// and refusal notice (Delivery.StartAt), kept decisions, check look with that look's id
+// (Delivery.LookID, which the look fence lookHolds reads) and review round, under task's id and
+// row, a resend of its entry (RequestDeliver.ResendEntry), so the row decides it and the entry the
+// claim was given stands.
 // kept says which of the two it is. A task of an issue that has left the workflow (leftWorkflow)
 // is always the one task: the claim's kept task is work of a phase that issue has left, and the
 // look or the retro is the work the start gives.
@@ -644,6 +633,7 @@ func (m *Machine) openingTask(task RequestDeliver) (one RequestDeliver, kept boo
 	one.Phase, one.Generation, one.Entry, one.ResendEntry = p.Phase, p.Generation, p.Entry, true
 	one.Kept, one.CheckLook, one.LookID, one.RoundNamed = p.Kept, p.CheckLook, p.LookID, p.RoundNamed
 	one.PlanTask, one.Branch = p.PlanTask, p.Branch
+	one.StartAt, one.keptStartAt = p.StartAt.StartAt, &p.StartAt
 	return one, true
 }
 

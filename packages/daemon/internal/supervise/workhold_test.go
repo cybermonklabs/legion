@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1771,5 +1772,81 @@ func TestWorkHoldOpeningKeepsThePlanTaskAndBranchOfAKeptDelivery(t *testing.T) {
 	h.ready()
 	if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Branch != branch {
 		t.Fatalf("the adoption names the branch %q, want the kept delivery's branch %q", adoptions[0].Branch, branch)
+	}
+}
+
+// An opening that keeps a task keeps its start at the branch through both the replacement and a
+// daemon restart: a start still owed runs before the prompt, one that already ran is not repeated,
+// and a refusal already told is not told again.
+func TestWorkHoldOpeningKeepsTheStartAtOfAKeptDeliveryAcrossARestart(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   StartAt
+	}{
+		{name: "a start still owed", at: StartAt{StartAt: nextChangeAt}},
+		{name: "a start already made", at: StartAt{StartAt: nextChangeAt, Started: &movedTo}},
+		{name: "a refusal already told", at: StartAt{StartAt: nextChangeAt, Told: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.releasedWithATask()
+			h.must(directHoldStop(h))
+			h.wantHeld()
+			kept := h.pending()
+			kept.StartAt = tc.at
+			if err := h.store.PutDelivery(h.ctx, h.token, kept); err != nil {
+				t.Fatalf("store the kept task's start: %v", err)
+			}
+			told := 0
+			h.deps.StartAtRefused = func(context.Context, Claim, Delivery, string) error {
+				told++
+				return nil
+			}
+			h.rt.ScriptStartAtBranch(movedTo)
+			if tc.at.Told {
+				h.rt.FailStartAtBranch(startRefusal("the branch is still conflicted"))
+			}
+			h.restart()
+			h.wantHeld()
+
+			start := openingStart(h)
+			if resumed, err := h.m.EndHold(h.ctx, &start); !resumed || err != nil {
+				t.Fatalf("the hold's end = %v, %v; want the claim started", resumed, err)
+			}
+			h.restart()
+			want := OpeningTask(holdOpening, phaseTask)
+			for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+				if p := c.Pending; p == nil || p.ID != start.ID || p.Task != want || p.Opening != holdOpening ||
+					!reflect.DeepEqual(p.StartAt, tc.at) {
+					t.Fatalf("the opening's task after restart = %+v, want %q under %s with the kept start %+v", p, want, start.ID, tc.at)
+				}
+			}
+			h.wantCalls("StartAtBranch", 0)
+			h.wantPrompts(0)
+			h.connect()
+			h.register()
+			h.ready()
+			starts := 0
+			if tc.at.Started == nil {
+				starts = 1
+			}
+			if tc.at.Told {
+				h.wantCalls("StartAtBranch", starts)
+				h.wantPrompts(0)
+				if told != 0 {
+					t.Fatalf("the kept refusal was told %d more times, want none", told)
+				}
+				h.rt.FailStartAtBranch(nil)
+				h.observe(runtime.Alive)
+				starts++
+			}
+			h.wantCalls("StartAtBranch", starts)
+			if sent := h.wantPrompts(1)[0]; sent.Message != startedNote(nextChangeAt, movedTo)+want {
+				t.Fatalf("sent %q, want the opening's task behind what the start did", sent.Message)
+			}
+			if told != 0 {
+				t.Fatalf("the kept refusal was told %d more times, want none", told)
+			}
+		})
 	}
 }

@@ -166,8 +166,9 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 
 // WorkHoldStands reads whether the work hold of tree stands over a claim of issue
 // (supervise.Store.WorkHoldStands, supervise.WorkHoldReading): supervise.WorkHoldStands where
-// tree's work_holds row exists and, where issue is not empty, issue has not left the workflow;
-// supervise.WorkHoldIssueLeft where issue has left the workflow, whatever the row; and
+// tree's work_holds row exists and, where issue is not empty, issue's work still runs again;
+// supervise.WorkHoldIssueLeft where issue's work does not run again, whatever the row: issue has
+// left the workflow, or it waits in verifying, where its production check's looks run; and
 // supervise.WorkHoldEnded where no row stands for tree. The workflow writes
 // the row at the hold's close, and the opening takes it for update and deletes it in its own
 // transaction (record.Store.PutWorkHold, LockWorkHold, OpenWorkHold). The opening keeps the hold
@@ -180,11 +181,13 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // not join the caller's transaction, since its lock_timeout would then bound that transaction.
 //
 // The same transaction reads issue's status and phase, and the workflow's rule says whether the
-// issue has left the workflow (pods.Standing.InWorkflow over the rule ReadOutOfWorkflowWith
-// handed in, record.OutOfWorkflow, since this package cannot import record). The hold holds no
-// work of such an issue, so it does not stand over its claim. An issue the record does not hold,
-// an empty issue and a store the daemon handed no rule are read as in the workflow, so the row
-// alone decides, and the row's statement is the one statement sent. Otherwise the two statements
+// issue's work runs again (record.RunsAgain, which this package cannot import, restated here: the
+// issue is in the workflow by pods.Standing.InWorkflow over the rule ReadOutOfWorkflowWith handed
+// in, record.OutOfWorkflow, and it does not stand in phase.Verifying). The hold holds no work of an
+// issue whose work does not run again, so it does not stand over its claim: a stop is not made
+// over the checking role at work on a look in verifying. An issue the record does not hold, an
+// empty issue and a store the daemon handed no rule are read as running, so the row alone
+// decides, and the row's statement is the one statement sent. Otherwise the two statements
 // go in one round trip (pgx.Batch). The server runs them in order, each on a snapshot of its own,
 // so the issue is read once the row's lock is granted, after the commit of an opening that held
 // the row.
@@ -220,9 +223,9 @@ func (s *Store) WorkHoldStands(ctx context.Context, tree, issue string) (reading
 			return err
 		}
 		var (
-			stands    bool
-			issueLeft bool
-			read      pgx.Batch
+			stands  bool
+			notHeld bool
+			read    pgx.Batch
 		)
 		read.Queue(workHoldRow, tree).QueryRow(func(row pgx.Row) (err error) {
 			stands, err = workHoldRowStands(row)
@@ -236,14 +239,15 @@ func (s *Store) WorkHoldStands(ctx context.Context, tree, issue string) (reading
 			case err != nil:
 				return fmt.Errorf("read the standing of %s: %w", issue, err)
 			}
-			issueLeft = !pods.Standing{Phase: phase.Phase(at), Status: status}.InWorkflow(outOfWorkflow)
+			standing := pods.Standing{Phase: phase.Phase(at), Status: status}
+			notHeld = !standing.InWorkflow(outOfWorkflow) || standing.Phase == phase.Verifying
 			return nil
 		})
 		if err := tx.SendBatch(ctx, &read).Close(); err != nil {
 			return err
 		}
 		switch {
-		case issueLeft:
+		case notHeld:
 			reading = supervise.WorkHoldIssueLeft
 		case stands:
 			reading = supervise.WorkHoldStands
@@ -276,9 +280,10 @@ func workHoldRowStands(row pgx.Row) (bool, error) {
 // ReadOutOfWorkflowWith hands the store the workflow's rule for a status that takes an issue out
 // of it (record.OutOfWorkflow), which this package cannot import: record's own tests import it.
 // From this call on, the read of a claim's work hold (WorkHoldStands) says whether the claim's
-// issue has left the workflow, which the hold does not hold. The daemon calls it where it wires
-// the workflow's switches on the store (internal/daemon's run). Until it is called that read takes
-// no issue as out of the workflow, as on a store a test builds by hand.
+// issue's work runs again: an issue that has left the workflow, or that waits in verifying, holds
+// no work the hold holds. The daemon calls it where it wires the workflow's switches on the store
+// (internal/daemon's run). Until it is called that read takes every issue as running, as on a
+// store a test builds by hand.
 func (s *Store) ReadOutOfWorkflowWith(outOfWorkflow func(status string) bool) {
 	s.outOfWorkflow.Store(&outOfWorkflow)
 }
