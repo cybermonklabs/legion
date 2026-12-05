@@ -472,13 +472,13 @@ and the two file-store steps (180 and 120 s) give 2,346 s, or 39 min 6 s. The jo
 THE BROWSER STEP'S 34 MINUTES, AFTER THAT READING. The browser step's guard was read again on
 2026-12-05 from main's own legs, as
 [the step's section](#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is)
-records. Over the same 72 legs of that census, the steps without a budget of their own sum to
-424 s with the pull counted at 355 s (the image pull itself took at most 52 s, run 47489224136,
-job 145585320707), under the 486 s the job counts. So the job keeps 486 s and changes by the
-browser step alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s, or 55 min 6 s,
-and the job allows 56 minutes. The census's own shard jobs ran 705 to 1,161 s, and one first
-download of the binaries reached its two-minute limit (run 47495844252, job 145600978524) and
-its second attempt took 24 s.
+records. Over the 72 legs of that 2026-12-05 census, the steps without a budget of their own
+sum to 424 s with the pull counted at 355 s (the image pull itself took at most 52 s, run
+47489224136, job 145585320707), under the 486 s the job counts. So the job keeps 486 s and
+changes by the browser step alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s,
+or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 to 1,161 s, and
+one first download of the binaries reached its two-minute limit (run 47495844252, job
+145600978524) and its second attempt took 24 s.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -813,13 +813,13 @@ How the 34 minutes are read (main's newest full-lane six-leg runs, read on 2026-
   job 145636679338); its maximum is 1,068 s (shard (6) of run 47476720043,
   job 145538665601). The same median and p90 readings over the 2026-11-27 legs give that
   reading's 428 s and 502 s.
-- Measured, not rescaled. The four-leg guard before this placement, also 18 minutes, was read
-  from four-leg legs of 2026-11-21 and 2026-11-22, each rescaled to the balanced leg the time
-  split gives (step = 24.0 s + 0.2549 x row time over 68 legs of main), a p90 of 534 s. A rescale
-  runs low: the same method over 112 legs of 2026-11-26 (18.7 s + 0.2610 x row time) put the
-  four-leg p90 at 666 s, and the four-leg arm's own 48 legs measured 722 s. So the guard reads the
-  measured legs of the lane at its leg count, scaled only by how much the lane's row time has
-  grown since they ran.
+- Measured, not rescaled. The four-leg guard before this placement, 18 minutes like the six-leg
+  reading before this one, was read from four-leg legs of 2026-11-21 and 2026-11-22, each
+  rescaled to the balanced leg the time split gives (step = 24.0 s + 0.2549 x row time over 68
+  legs of main), a p90 of 534 s. A rescale runs low: the same method over 112 legs of 2026-11-26
+  (18.7 s + 0.2610 x row time) put the four-leg p90 at 666 s, and the four-leg arm's own 48 legs
+  measured 722 s. So the guard reads the measured legs of the lane at its leg count, scaled only
+  by how much the lane's row time has grown since they ran.
 - The size: the legs and the row time come from the same 12 runs, so they are scaled by
   nothing: the growth is 1. The shard projects' row time is every non-skipped attempt of each
   row summed as `packages/dispatch/e2e/tools/shard-weights.ts#rowTimes` reads a row, from each
@@ -893,7 +893,7 @@ The suite grows, and the guard with it: the full lane's row time went from 6,792
 to a median 9,086 s on 2026-11-26, and its shard projects' row time to a median 10,623 s over
 main's 17 full-lane runs of 2026-11-27 and 2026-11-28, then 19,462 s over the 12 runs of
 2026-12-05 above. Read the guard again, from measured six-leg legs, once that row time passes
-about 19,860 s, the size at which the p90 leg reaches 1,045 s (2,040 s / (1.75 x 1.115)):
+about 19,860 s, the size at which the p90 leg reaches 1,045.5 s (2,040 s / (1.75 x 1.115)):
 19,462 x (1,045.5 - 18.7) / (1,025 - 18.7). The 18.7 s a leg's step takes besides its rows is
 the intercept of the 2026-11-26 fit, `18.7 s + 0.2610 x row time`, in "Measured, not rescaled"
 above. Rounding 2,000 s up to 2,040 s leaves 2 per cent, and three of the twelve runs already
