@@ -42,12 +42,19 @@ Unmarked blocks and unknown languages stay plain code.
 Mermaid keeps its diagram renderer.
 Inline code keeps its formatting in every paragraph.
 
-The shared client in `packages/proof-editor/src/code-highlighting.ts` loads a worker only for a known language.
-The worker uses Shiki and loads each grammar on demand.
+Dispatch's `web/src/features/refs/code-highlighting.ts` owns the worker queue, successful token cache and read-only DOM colouring.
+Its language table accepts known languages before creating a worker.
+The worker uses Shiki and loads its engine, two palettes and each grammar on demand.
 The first draw does not wait for the worker.
+Matching language and text share one job and successful result across surfaces.
+One job runs at a time, and cancelled readers and replaced editor blocks release their queued requests.
+An abandoned running job finishes, but queued snapshots with no readers are removed.
+Failures are not cached, so later passes can retry a failed request or create a replacement worker.
+Each editor block redraws independently when its tokens arrive.
 Blocks use one dark token palette in both themes, without changing their backgrounds.
 Compact previews keep their inline-code surface and use a light or dark token palette to match it.
-The editor applies token ranges as ProseMirror decorations, which write no document text or collaboration updates.
+The editor takes the host's optional `highlightCode` callback and applies token ranges as ProseMirror decorations.
+Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
 Existing editor colours stay mapped through edits until fresh tokens arrive.
 Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.

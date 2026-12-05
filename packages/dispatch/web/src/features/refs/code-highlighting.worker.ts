@@ -1,6 +1,17 @@
-import { createHighlighterCore } from "shiki/core";
+import type { CodeToken } from "@legion/proof-editor";
+import { createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createOnigurumaEngine } from "shiki/engine/oniguruma";
-import type { CodeToken, HighlightAnswer, HighlightRequest } from "./code-highlighting";
+import type { CodeLanguage } from "./code-languages";
+import type { WorkerReply } from "./worker-queue";
+
+export interface HighlightRequest {
+  id: number;
+  language: CodeLanguage;
+  text: string;
+}
+
+export type HighlightAnswer = { tokens: CodeToken[] } | { error: string };
+export type HighlightReply = WorkerReply<HighlightAnswer>;
 
 // Explicit imports keep unrelated grammars out of the build. Dependencies embedded in a
 // grammar (for example C in C++) load with that grammar, not with the first route.
@@ -21,26 +32,41 @@ const grammars = {
   sql: () => import("shiki/langs/sql.mjs"),
   markdown: () => import("shiki/langs/markdown.mjs"),
   coq: () => import("shiki/langs/coq.mjs"),
-};
-export type CodeLanguage = keyof typeof grammars;
+} satisfies Record<CodeLanguage, () => Promise<unknown>>;
 
-const highlighter = createHighlighterCore({
-  engine: createOnigurumaEngine(import("shiki/wasm")),
-  langs: [],
-  themes: [
-    import("shiki/themes/github-light-high-contrast.mjs"),
-    import("shiki/themes/github-dark-default.mjs"),
-  ],
-});
+let engine: Promise<HighlighterCore> | undefined;
+function highlighter(): Promise<HighlighterCore> {
+  engine ??= createHighlighterCore({
+    engine: createOnigurumaEngine(import("shiki/wasm")),
+    langs: [],
+    themes: [
+      import("shiki/themes/github-light-high-contrast.mjs"),
+      import("shiki/themes/github-dark-default.mjs"),
+    ],
+  }).catch((error: unknown) => {
+    engine = undefined;
+    throw error;
+  });
+  return engine;
+}
 const loading = new Map<CodeLanguage, Promise<void>>();
+
+function reply(answer: HighlightReply): void {
+  self.postMessage(answer);
+}
 
 self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
   try {
-    const highlighterReady = await highlighter;
+    const highlighterReady = await highlighter();
     const load = grammars[data.language];
     let ready = loading.get(data.language);
     if (ready === undefined) {
-      ready = load().then((grammar) => highlighterReady.loadLanguage(grammar));
+      ready = load()
+        .then((grammar) => highlighterReady.loadLanguage(grammar))
+        .catch((error: unknown) => {
+          loading.delete(data.language);
+          throw error;
+        });
       loading.set(data.language, ready);
     }
     await ready;
@@ -52,21 +78,17 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
     for (const line of lines) {
       for (const token of line) {
         if (token.content.length === 0) continue;
-        const drawn: CodeToken = {
+        tokens.push({
           from: token.offset,
           to: token.offset + token.content.length,
-          light: token.variants.light.color ?? "#0e1116",
-          dark: token.variants.dark.color ?? "#e6edf3",
-        };
-        if (token.variants.light.bgColor !== undefined)
-          drawn.lightBackground = token.variants.light.bgColor;
-        if (token.variants.dark.bgColor !== undefined)
-          drawn.darkBackground = token.variants.dark.bgColor;
-        tokens.push(drawn);
+          style: `--code-light:${token.variants.light.color ?? "#0e1116"};--code-dark:${token.variants.dark.color ?? "#e6edf3"}`,
+        });
       }
     }
-    self.postMessage({ id: data.id, tokens } satisfies HighlightAnswer);
+    reply({ id: data.id, tokens });
   } catch (error) {
-    self.postMessage({ id: data.id, error: String(error) } satisfies HighlightAnswer);
+    reply({ id: data.id, error: String(error) });
   }
 };
+
+reply({ ready: true });

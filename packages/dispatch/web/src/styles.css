@@ -1256,6 +1256,20 @@ html:has([data-issue-page])
   --tw-prose-invert-links: #00bcff; /* sky-400 */
 }
 
+/* Read-only surfaces need token colours even when no editor stylesheet has loaded. */
+.dispatch-markdown .proof-code-token {
+  color: var(--code-dark);
+}
+/* Only compact code uses a light surface. Every pre keeps its existing dark palette. */
+@media (prefers-color-scheme: light) {
+  .dispatch-markdown code[data-language]:not(pre code) .proof-code-token {
+    color: var(--code-light);
+  }
+}
+.dispatch-markdown mark[data-search-highlight] .proof-code-token {
+  color: inherit;
+}
+
 /* `dark:prose-invert` would flip links by setting `--tw-prose-links` to the invert value, but it
    does so inside a Tailwind cascade layer, and the unlayered rule above always beats a layered
    one, so without this the links stay sky-700 on a dark card. */

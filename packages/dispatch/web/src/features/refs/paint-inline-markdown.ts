@@ -39,7 +39,8 @@ export const paintInlineMarkdown: PaintMarkdown = (element, parsed, serializer) 
     const content = serializer.serializeFragment(node.content);
     if (isCode) {
       const code = document.createElement("code");
-      code.dataset.language = node.attrs.language;
+      const language = node.attrs.language;
+      if (typeof language === "string" && language.length > 0) code.dataset.language = language;
       code.appendChild(content);
       element.appendChild(code);
     } else {

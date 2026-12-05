@@ -1,4 +1,3 @@
-import { drawCodeHighlights } from "@legion/proof-editor/code-highlighting";
 import type { DOMSerializer, Node as ProseMirrorNode } from "prosemirror-model";
 import {
   type ReactNode,
@@ -18,6 +17,7 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";

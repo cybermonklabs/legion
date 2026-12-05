@@ -1301,6 +1301,22 @@ test("inline bodies retain code marks in every paragraph and never link their li
   }
 });
 
+for (const [name, markdown, language] of [
+  ["unmarked code", "```\nplain\n```", null],
+  ["frontmatter", "---\ntitle: Plain\n---\n", null],
+  ["raw language", "```TypeScript\nconst n = 1\n```", "TypeScript"],
+] as const) {
+  test(`compact ${name} keeps only a nonempty authored language attribute`, async () => {
+    const view = render(<MarkdownBody markdown={markdown} variant="inline" />);
+    try {
+      await waitFor(() => expect(view.container.querySelector("code")).not.toBeNull());
+      expect(view.container.querySelector("code")?.getAttribute("data-language")).toBe(language);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
 test("a hand-authored Markdown link to a dispatch:// target resolves through data-dispatch-href", async () => {
   await warmMarkdownRenderer();
   const askRead: AskRead = {

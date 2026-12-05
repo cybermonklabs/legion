@@ -193,13 +193,10 @@ interface MarkdownBodyProps {
  * comment, reply, and message formats identically to the document editor. `block` (the
  * default) renders the full parsed document, including lists and headings, inside a `<div>`;
  * there a task item (`- [x] done`) draws a disabled checkbox, ticked as its source is.
- * `inline` renders only inline marks (bold, code, links) inside a `<span>` with no wrapping
- * `<p>` or block spacing, for single-line contexts like an option label or a resolution reason
- * inside a metadata line:
- * it takes the first textblock's inline content verbatim (marks intact) and appends every
- * later textblock's plain text after it, space-joined, so a list or a multi-paragraph body
- * collapses onto one line instead of nesting a `<ul>`/second `<p>` inside the span. Both
- * variants inherit the surrounding text's size and color (`.dispatch-markdown` in styles.css
+ * `inline` uses `paintInlineMarkdown` to keep inline marks in every textblock inside a `<span>`.
+ * It joins blocks and hard breaks with spaces, without wrapping paragraphs or lists.
+ * This keeps multi-paragraph bodies on one line in option labels and metadata.
+ * Both variants inherit the surrounding text's size and color (`.dispatch-markdown` in styles.css
  * overrides Tailwind Typography's fixed palette, heading scale, and font size) so a heading
  * inside, say, an ask question reads as bold text at the card's own size rather than a
  * page-size h1, and a resolution reason inline in a `text-xs` line stays that size.

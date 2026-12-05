@@ -100,10 +100,10 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 
 33. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
-34. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`.
+34. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
     It colours code with view decorations, without changing document nodes.
-    `src/lib.css` removes the unused Prism token rules.
-    The editor and read-only Markdown load `src/code-highlighting.css` through the shared highlighting client.
+    `src/lib.css` replaces the unused Prism token rules with the foreground-only `.proof-code-token` rule.
+    Dispatch owns the language table, Shiki worker, request queue and read-only styles.
 
 ## The two micromark copies
 

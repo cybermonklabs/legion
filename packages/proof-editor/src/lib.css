@@ -629,6 +629,9 @@
       padding: 0;
       color: inherit;
     }
+    .proof-code-token {
+      color: var(--code-dark);
+    }
     .proof-code-block {
       margin-bottom: 1em;
     }

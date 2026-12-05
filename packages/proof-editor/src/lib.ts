@@ -94,6 +94,7 @@ import { findHighlightsPlugin } from 'proof-sdk-upstream/src/editor/plugins/find
 import { markdownLinkClickPlugin } from 'proof-sdk-upstream/src/editor/plugins/markdown-link-click';
 import { mermaidCodeBlockPlugin } from './mermaid-code-block-view';
 import { codeHighlightingPlugin } from './code-highlighting-plugin';
+import type { CodeHighlighter } from './code-highlighting';
 import type { MermaidDrawer } from './mermaid-svg';
 import { taskCheckboxesPlugin } from 'proof-sdk-upstream/src/editor/plugins/task-checkboxes';
 import { tableKeyboardPlugin } from 'proof-sdk-upstream/src/editor/plugins/table-keyboard';
@@ -152,6 +153,7 @@ export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceT
 export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
 export type { BlockMark } from './editor-highlights';
 export type { DocumentJSON, DocumentMarkJSON } from './document-json';
+export type { CodeHighlighter, CodeToken } from './code-highlighting';
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
@@ -227,6 +229,8 @@ export interface CreateProofEditorOptions {
   /** The host's Mermaid renderer, which draws each mermaid code block's diagram. Without one a
    *  document's mermaid blocks show their source. */
   drawMermaid?: MermaidDrawer;
+  /** The host's syntax highlighter. Without one, code keeps its uncoloured presentation. */
+  highlightCode?: CodeHighlighter;
   /**
    * The host's own node views and plugins, installed on the view before the document is built.
    *
@@ -691,7 +695,7 @@ async function theConstruction(
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
-    .use(codeHighlightingPlugin)
+    .use(codeHighlightingPlugin(opts.highlightCode))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)

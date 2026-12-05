@@ -7,6 +7,7 @@ import type {
 import type { Doc } from "yjs";
 
 import type { BlockSchema } from "../../api/types";
+import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { AnchoredBlock, AskStateOf } from "./ask-block";
@@ -94,6 +95,7 @@ export const createEditor: CreateEditor = async (root, options) => {
       options.beforeBuild?.(view);
     },
     drawMermaid: requestMermaidDrawing,
+    highlightCode: requestCodeHighlighting,
   });
   options.onConstructed?.(construction);
   const handle = await construction.bind();
