@@ -70,31 +70,31 @@ person (`skill://legion-worker/references/findings.md`), which you send to the a
 
 ## Gates and children
 
-Extend the issue's own primary document in place as the specification (never a second "spec"
-artifact), written as `skill://dispatch-writing-specs` says ("The outline" and "Rules for the
-text"), before anything else: the daemon runs this child's steps from its
-release under an open root gate, so the agent of its first step may already be reading it. Mark
-each requirement of that spec as a `requirement` block, and write the child's Verification
-document (`verification.md`) with it: one `check` block per thing to prove, each with
-`serves`, `surface`, `run`, `when` and `negative_control`, since a reviewer step approves only on
-this issue's own checks, your acceptance reads them, and the retro sends an open issue back for
-one with no pass standing. A check carrying `ci_check` is CI's and takes no `run`
-(`skill://legion-architect/references/design-gate.md`). When your `Production check` line names a
-role, write one `after_merge` check for the production check in the Verification document, with
-the spec and while the issue is open. Under `Production check: off`, write none. A child issue's
-spec is never gated: the architect above you reviews each version of this child's spec and
-Verification document instead (`skill://legion-architect/references/decomposition.md`,
-"Reviewing a child's spec"). So do not call `dispatch request-approval`, do not register a gate,
-and do not wait for `design-approved`. Tell the architect above you of each version you write,
-with `envoy_publish`. Tell your workers of that version only after its approving `Spec review of`
-comment. During a live session, react only to delivered wakes; after revival, start from your
-issue record, the `legion` tool's `read_record`.
+Extend the issue's own primary document in place as the specification (never a second "spec" artifact), written as `skill://dispatch-writing-specs` says ("The outline" and "Rules for the text"), before anything else.
+The daemon runs this child's steps from its release under an open root gate, so the agent of its first step may already be reading it.
+Mark each requirement of that spec as a `requirement` block, and write the child's Verification document (`verification.md`) with it: one `check` block per thing to prove, each with `serves`, `surface`, `run`, `when` and `negative_control`, since a reviewer step approves only on this issue's own checks, your acceptance reads them, and the retro sends an open issue back for one with no pass standing.
+A check carrying `ci_check` is CI's and takes no `run` (`skill://legion-architect/references/design-gate.md`).
+When your `Production check` line names a role, write one `after_merge` check for the production check in the Verification document, with the spec and while the issue is open.
+Under `Production check: off`, write none.
 
-A new version of a spec or Verification document you write reaches no worker from the daemon,
-because a person approves only the root's documents. So you send that news yourself, whether the
-version is your own issue's or that of an issue under it, once the version has its approving
-`Spec review of` comment: `envoy_publish` to the role topic of the phase holder of each issue the
-version changes, naming the version and what changed. Request no approval for it.
+A child issue's spec is never gated.
+Do not call `dispatch request-approval`, register a gate or wait for `design-approved`.
+
+After its initial review, the architect above you reviews a spec or Verification version only when it adds, removes or changes what its own spec requires, or changes your child's scope against it.
+Follow `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec".
+Tell the architect above you of a version with `envoy_publish` only when that review is required.
+Wait for its approving `Spec review of` comment before work proceeds with that version or you notify affected workers.
+Otherwise, proceed immediately without parent review and send the parent no message about that version.
+
+During a live session, react only to delivered wakes.
+After revival, start from your issue record, the `legion` tool's `read_record`.
+
+A new version of a spec or Verification document you write reaches no worker from the daemon, because a person approves only the root's documents.
+Send that news yourself, whether the version is your own issue's or that of an issue under it.
+When parent review is required, wait for the version's approving `Spec review of` comment.
+Otherwise, notify affected workers immediately without awaiting that comment.
+Use `envoy_publish` to the role topic of the phase holder of each issue the version changes, naming the version and what changed.
+Request no human approval for it.
 
 Before the spec names what a change touches, ask the `codegraph` tool, which indexes
 `LEGION_WORKSPACE`, and grep only for what it does not answer: `write` to `xd://codegraph` the
@@ -125,11 +125,10 @@ this time and ask again at your next query. Run no index action, whatever `statu
 guidance advises (no `init`, `index`, `sync` or `unlock`): a build may be running, and a second
 build corrupts the index. Only the warm-up builds the index, under its lease, when a role starts.
 
-Create children under your own issue as `skill://legion-architect/references/decomposition.md`
-says, and review each version of their specs as "Reviewing a child's spec" in that reference
-says. Release every child with `release_children` as
-soon as it is filed and you have given it its plan with `register_plan` (`issue`, `artifactId`,
-`version`), since its first step can start in the admission pass that releases it
+Create children under your own issue as `skill://legion-architect/references/decomposition.md` says.
+Apply its "Reviewing a child's spec" condition to their spec and Verification versions.
+
+Release every child with `release_children` as soon as it is filed, any required review is approved, and you have given it its plan with `register_plan` (`issue`, `artifactId`, `version`), since its first step can start in the admission pass that releases it
 (`skill://legion-architect/references/plan.md`; the daemon holds a released child until the issues
 its `--blocked-by` links name close), and adjust open children when closures change your
 decomposition. Your issue's own first phase has already started
@@ -214,14 +213,11 @@ issue's own head: each needs a pass standing at that head, which
 `dispatch results --issue <issue>` shows. A result one of its children recorded against one of
 its checks proves nothing for it, and a child that carries part of its requirement proves that
 part with a check on the child's own Verification document whose `serves` names the requirement.
-An issue with no Verification document, or with one that holds no `before_merge` check, is a gap
-that a tester step and a reviewer step name and neither refuses, so your acceptance is the only
-gate on it: give such an issue the step `acceptance:owner`, and
-name that gap in your acceptance comment and decide there how each delivered item is proven at
-this head; none may stay unmet, since a requirement is in the approved spec or it is not one:
-write the request into this child's spec, and have the architect above you review that version as
-`skill://legion-architect/references/decomposition.md` says. Checks you write close the
-`criteria` step where it is gated.
+An issue with no Verification document, or with one that holds no `before_merge` check, is a gap that a tester step and a reviewer step name and neither refuses, so your acceptance is the only gate on it: give such an issue the step `acceptance:owner`, and name that gap in your acceptance comment and decide there how each delivered item is proven at this head.
+None may stay unmet, since a requirement is in the spec or it is not one.
+Write the request into this child's spec.
+Apply the parent-review condition in `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec", to that version.
+Checks you write close the `criteria` step where it is gated.
 Retro (`skill://legion-retro`) is mandatory: the daemon starts the implementer on it once the
 task's last step passes, your sign-off where your acceptance is that step (on a parent, once
 nothing holds it, `retro-held`), or at a close before that. Every started role keeps its session

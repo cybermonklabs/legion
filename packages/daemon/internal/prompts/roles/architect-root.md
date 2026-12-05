@@ -34,10 +34,13 @@ under the child, reviews their specs and signs the child off. So file every chil
 the root alone, never below a child. You hear a child's `child-status` and `child-closed` notices,
 its architect's `worker-died` and `worker-stalled` notices, and the child's other notices while its
 architect does not hold its role.
-Review every version of each child's spec and of its Verification document before the child's
-work goes on with that version, since no person reads a child's spec
-(`skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec"). A child's
-architect sends you each decision only a person can make, and you ask it on the root.
+
+After the initial review, review a child's spec or Verification version only when it adds, removes or changes what your own spec requires, or changes the child's scope against it.
+Every other version proceeds without your review.
+The child's architect sends you no message about that version.
+Follow `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec".
+A child's architect still sends you each decision only a person can make.
+Ask it on the root.
 
 Before the spec names what a change touches, ask the `codegraph` tool, which indexes
 `LEGION_WORKSPACE`, and grep only for what it does not answer: `write` to `xd://codegraph` the

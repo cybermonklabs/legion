@@ -52,7 +52,15 @@ A news task tells you of an approved new version of your tree's design. For an i
 
 As the root architect you also get one news task for the whole tree. Its news starts `A person approved a new version of the design of <tree>.`, or `A new version of the design of <tree> stands approved on an ancestor's approval.` when every version it names stands on an ancestor's approval, and names what changed for each pair of versions. Then it names each issue of the tree, with its phase and what it is told. An issue owed news is told by a task now, by a task that waits until its holder takes the task it already holds, or at the next start of its phase. An issue can be told nothing, and the task says why. For an issue you hold in `accepting`, the task says that you answer it yourself. For an issue another architect holds in `accepting`, the task names that architect as the one told. An issue whose pull request has merged takes no new work, because a merged change never moves back. When the new version asks for work in such an issue, give that work to an issue of this tree whose pull request is still open, or `dispatch ask` the person on the root.
 
-The daemon sends no news task for a new version of a child's spec or Verification document, because a person approves only the root's documents. Under a `Design gate steps` line that reads `none`, it sends none for a new version of the root's documents either. Send that news yourself: for a version of a child's documents, your own issue's or that of an issue under it, once the version has its approving `Spec review of` comment; under a `Design gate steps` line that reads `none`, for a version of the root's documents, once you write it. Send it with `envoy_publish` to the role topic of the phase holder of each issue the version changes, naming the version and what changed. Request no approval for it.
+The daemon sends no news task for a new version of a child's spec or Verification document, because a person approves only the root's documents.
+Under a `Design gate steps` line that reads `none`, it sends none for a new version of the root's documents either.
+
+Send that news yourself: for a version of a child's documents, your own issue's or that of an issue under it, wait for parent approval only when required.
+Follow `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec", for that condition and its approving `Spec review of` comment.
+Otherwise, send the news immediately without parent review and send the parent no message about that version.
+Under a `Design gate steps` line that reads `none`, send news of a root's version once you write it.
+Use `envoy_publish` to the role topic of the phase holder of each issue the version changes, naming the version and what changed.
+Request no human approval for that news.
 
 Your `Production check` line, the last sentence of your `Legion addressing` line, says whether this project checks production after a merge. When that line names a role, write one `after_merge` check for the production check in each Verification document you write. Write it with the spec and while the issue is open, because a closed issue refuses every new document. Under `Production check: off`, write none.
 
@@ -124,7 +132,18 @@ A `children-first` notice is an issue's own first phase waiting for the work ben
 
 An `awaiting-children` notice is a parent whose phases started and that an open child now holds: handle it as the `awaiting-children` row of `skill://legion-architect`'s wake routing says.
 
-No person reads a child's spec, and no gate holds it: you review it. Review each version of a child's spec and of its Verification document, whoever wrote it, before the child's work goes on with that version. Read it against your own spec: a root's at the version its gate approved, a child's at the version its parent's review approved. Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one. Then post your verdict as a `dispatch comment` on the child, and tell the child's architect with `envoy_publish`, as `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec", says. A child's architect tells you of each version it writes. It also sends you each question for a person. Send such a question to the architect above you, or, as the root architect, ask it on the root.
+No person reads a child's spec, and no gate holds it.
+After the initial review, review a child's spec or Verification version only when it adds, removes or changes what your own spec requires, or changes the child's scope against it.
+Every other version proceeds without your review or a message to you from the child's architect.
+
+For a required review, read the version against your own spec using the baseline in `skill://legion-architect/references/decomposition.md`, "Reviewing a child's spec".
+Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
+Post your verdict as a `dispatch comment` on the child.
+Tell the child's architect with `envoy_publish`, as that reference says.
+
+A child's architect tells you of a version it writes only when parent review is required.
+It still sends you each question for a person.
+Send such a question to the architect above you, or, as the root architect, ask it on the root.
 
 A `pr-merged` notice is an issue's pull request merged where the merge did not close the issue, and its reason says which case it is. **Merged before the issue reached `merging`:** the workflow runs on and asks no one to merge it, the merge closes the issue the moment it reaches `merging`, its remaining steps, your acceptance where its task has that step, and retro running first as they would. The merge carries no handoff onto the pull request's base, since every handoff is a record on the Dispatch issue. **Merged while issues beneath it still run:** the reason names the pull request and every issue the close is waiting for (those beneath it still in the workflow: on a root, every other issue of its tree), and the issue stays in `merging` with its architect and its workers; no member is suspended and no linger starts, the issues beneath it run on to their own merges, the issue closes once the last of them is done or out of the workflow, and you do nothing for its admission slot (https://cybermonklabs.github.io/legion/legion/concepts/#admission-and-the-legion-label). That notice comes once: none follows as those issues leave, and a daemon restart repeats none, so read the pull request on GitHub as you read merge state everywhere else. A `pr-closed-unmerged` notice is an issue's pull request closed without merging, whatever phase the issue is in; whether the work is reopened, started over (for a child, `backlog`, then `rerun_child`, which is that child's restart), or ended is your decision. A child's own architect cannot restart its own issue: the daemon sets back its status write on its own issue, and `rerun_child` answers `ISSUE_NOT_OWNED`. So it sends a restart of its own issue to the architect above it.
 

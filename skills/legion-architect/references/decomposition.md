@@ -69,27 +69,39 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 
 ## Reviewing a child's spec
 
-No person reads a child's spec: review every version of it and of its Verification document, whoever wrote it, before the child's work goes on with that version.
+Review a child's first spec and Verification versions, whoever wrote them.
+Review later versions only when they add, remove or change what your spec requires, or change the child's scope against it.
 
-1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
-   Refuse gaps that break the rule in `skill://legion-worker/references/results.md#what-a-result-is`.
-   Report first if the text omits why data cannot be recovered.
-   Ask whether the version serves each requirement of your spec that it names, whether it narrows or contradicts any of them, whether it adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
-   Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
+1. Read both child versions against your spec: a root's approved version or a child's latest version parent-approved where required or needing no parent review.
 
-2. Approve or request changes, with a reason either way.
+   Refuse gaps under `skill://legion-worker/references/results.md#what-a-result-is`.
+   Report missing reasons why data cannot be recovered first.
 
-3. Post one `dispatch comment` on the child whose first line is exactly one of these, and whose second line is `Verification document v<m>`;
-   then tell the child's architect with `envoy_publish`:
+   Check that each requirement it names from your spec is served, never narrowed or contradicted.
+   Check for unrequested scope and facts unsupported by code, docs or a read-only command.
+   Use a reader (`plan-reviewer`, `plan-gap-analyst`) where needed.
+
+2. Approve or request changes, with a reason.
+
+3. Post one `dispatch comment` on the child.
+   Use an exact first line below and `Verification document v<m>` second.
+   Tell its architect with `envoy_publish`:
 
    ```text
    Spec review of <child key> v<n> by <parent key>: approved
    Spec review of <child key> v<n> by <parent key>: changes requested
    ```
 
-As the child's architect: tell the architect above you of each new version, naming each document and its version;
-tell your workers of it only after its approving comment; answer `changes requested` with a new version.
-A decision only a person can make goes to the architect above you, never into your spec.
+As the child's architect:
+
+1. For required review, send the parent each document and version with `envoy_publish`.
+   Await its approving `Spec review of` comment before work, then notify affected workers.
+   Answer `changes requested` with a new version.
+
+2. Otherwise, proceed and notify affected workers immediately.
+   Send no message to the parent about that version.
+
+Send decisions only a person can make to the parent, never into your spec.
 
 ## Across repositories
 
