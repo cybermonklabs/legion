@@ -2,10 +2,16 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "../../../packages/contracts/src/agent-stream";
 import {
+  type NativeMentionAdmission,
   nativeBash,
   nativeMarkers,
   nativeMemoryFile,
   nativeMemoryQuery,
+  nativeMentionControlPrompt,
+  nativeMentionControlReply,
+  nativeMentionEntries,
+  nativeMentionReply,
+  nativeMentionWords,
   nativePrompt,
   nativeReply,
   nativeStartupPrompt,
@@ -18,9 +24,16 @@ import {
   nativeResourcePrompt,
   nativeResourceReply,
 } from "./live-conversation-native-terminal";
-import { blocks, fields } from "./live-conversation-runtime";
+import { blocks, type Fields, fields, fixturePng, text } from "./live-conversation-runtime";
 
 type Tool = { name: string; input: Record<string, unknown> };
+
+function modelInputParts(content: unknown): Fields[] {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  return blocks(content).flatMap((part) =>
+    part.type === "tool_result" ? modelInputParts(part.content) : [part]
+  );
+}
 
 function messageStream(model: string, id: string, reply: string, tool?: Tool, toolId?: string) {
   const events = [
@@ -145,8 +158,8 @@ async function prepareNormal(home: string): Promise<void> {
 }
 
 const [, , profile, home] = process.argv;
-if ((profile !== "plan" && profile !== "normal") || !home) {
-  throw new Error("Usage: live-conversation-native-provider.ts plan|normal SESSION_DIR");
+if ((profile !== "plan" && profile !== "normal" && profile !== "mentions") || !home) {
+  throw new Error("Usage: live-conversation-native-provider.ts plan|normal|mentions SESSION_DIR");
 }
 if (profile === "normal") await prepareNormal(home);
 
@@ -181,18 +194,27 @@ const tools: Partial<Record<string, Tool>> = {
   "recall-memory": { name: "Read", input: { file_path: join(cwd, "probe.txt") } },
 };
 const turns = new Map(
-  (profile === "plan" ? planNativeTurns : normalNativeTurns).map((turn) => [
-    nativePrompt(turn),
-    turn,
-  ])
+  (profile === "plan" ? planNativeTurns : profile === "normal" ? normalNativeTurns : []).map(
+    (turn) => [nativePrompt(turn), turn]
+  )
 );
 turns.set(nativeStartupPrompt, "startup");
-if (profile === "normal") turns.set(nativeResourcePrompt, "terminal-resource");
+if (profile === "normal" || profile === "mentions") {
+  turns.set(nativeResourcePrompt, "terminal-resource");
+}
+const mentionAdmissions = new Map<string, NativeMentionAdmission>();
 let serial = 0;
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   async fetch(request) {
+    const url = new URL(request.url);
+    if (profile === "mentions" && request.method === "GET" && url.pathname === "/native-mentions") {
+      const receipt = mentionAdmissions.get(url.searchParams.get("session") ?? "");
+      return receipt
+        ? Response.json(receipt)
+        : new Response("No native mention admission", { status: 404 });
+    }
     if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/messages") {
       return new Response("Not a fixture model request", { status: 404 });
     }
@@ -219,6 +241,69 @@ const server = Bun.serve({
           stop_sequence: null,
           usage: { input_tokens: 5, output_tokens: 5 },
         });
+      }
+    }
+
+    if (profile === "mentions" && data.stream === true) {
+      const userParts = messages
+        .filter(({ role }) => role === "user")
+        .flatMap(({ content }) => modelInputParts(content));
+      const inputParts = [...modelInputParts(data.system), ...userParts];
+      const inputText = userParts
+        .filter(({ type }) => type === "text")
+        .map((part) => text(part.text));
+      // The composer can rewrite image references. Join by the authored turn ID.
+      const prompt = inputText.findLast((part) =>
+        /^Native mention (?:fixture|control) /.test(part)
+      );
+      const match =
+        /^Native mention (fixture|control) ([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}):/.exec(
+          prompt ?? ""
+        );
+      if (match) {
+        const session = match[2] ?? "";
+        if (match[1] === "control") {
+          const turn = (["before", "after"] as const).find(
+            (turn) => prompt === nativeMentionControlPrompt(session, turn)
+          );
+          if (!turn) return new Response("Unknown native mention control", { status: 400 });
+          return messageStream(data.model, id, nativeMentionControlReply(turn));
+        }
+        const words = inputParts
+          .filter(({ type }) => type === "text")
+          .map((part) => text(part.text))
+          .join("\n");
+        const inputWords = new Set(words.split(/\s+/));
+        const images = inputParts.filter(({ type }) => type === "image");
+        const directoryEntries = nativeMentionEntries.filter((entry) =>
+          inputWords.has(entry)
+        ).length;
+        const receipt: NativeMentionAdmission = {
+          session,
+          requests: (mentionAdmissions.get(session)?.requests ?? 0) + 1,
+          fitText: words.includes(nativeMentionWords.fit),
+          longText: words.includes(nativeMentionWords.long),
+          directory: directoryEntries === nativeMentionEntries.length,
+          directoryEntries,
+          image: images.some(({ source }) => {
+            const image = fields(source);
+            return (
+              image.type === "base64" &&
+              image.media_type === "image/png" &&
+              image.data === fixturePng
+            );
+          }),
+          imageBlocks: images.length,
+          accepted: false,
+        };
+        receipt.accepted =
+          receipt.fitText && receipt.longText && receipt.directory && receipt.image;
+        mentionAdmissions.set(session, receipt);
+        console.log(JSON.stringify({ nativeMentionAdmission: receipt }));
+        if (!receipt.accepted) {
+          return new Response("The native mention context is incomplete", { status: 400 });
+        }
+        return messageStream(data.model, id, nativeMentionReply);
       }
     }
 

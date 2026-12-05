@@ -106,7 +106,12 @@ type Selected = {
   bodyRow?: TranscriptRow;
 };
 type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
-type Observation = { exposed: boolean; results: Result[]; settled: boolean };
+type Observation = {
+  exposed: boolean;
+  results: Result[];
+  settled: boolean;
+  capturedFrames: number;
+};
 
 export const DISPATCH_ANSWER = "CONVERSATION-DISPATCH-ANSWER-PRIVATE";
 export const DISPATCH_ANSWERS_SOURCE = "Envoy Dispatch answers context";
@@ -475,6 +480,13 @@ export type Report = {
   nativeOrder?: number;
   toolCallId?: string;
   queue?: QueueWitness;
+  privacy?: {
+    guardedValues: number;
+    beforeReloadFrames: number;
+    afterReloadFrames: number;
+    wholeDom: true;
+    allFrameKinds: true;
+  };
   failures: string[];
 };
 
@@ -509,6 +521,7 @@ export async function checkPhase({
   cases,
   mode,
   baseline,
+  globalPrivateValues,
 }: {
   view: ConversationPage;
   journal: Journal;
@@ -517,6 +530,7 @@ export async function checkPhase({
   cases: Check[];
   mode: Wire["mode"];
   baseline: boolean;
+  globalPrivateValues?: readonly string[];
 }): Promise<Report[]> {
   const expected = cases.map((check) =>
     baseline || check.baseline === "withheld" ? check.baseline : "shown"
@@ -582,6 +596,17 @@ export async function checkPhase({
         : []
     )
   );
+  // Opt-in fixture guards apply to every captured frame and the whole DOM, not only joined UUIDs.
+  const globalGuards =
+    globalPrivateValues === undefined
+      ? []
+      : [
+          ...new Set([
+            ...globalPrivateValues,
+            ...selected.flatMap(({ attachment }) => attachment?.privateValues ?? []),
+          ]),
+        ].filter((value) => value !== "");
+  const wireGuards = globalGuards.map((value) => JSON.stringify(value).slice(1, -1));
   const exposes = (id: string, value: string, event: boolean) =>
     excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
     privateByUuid.get(id.slice(id.lastIndexOf(":") + 1))?.some((field) => value.includes(field)) ||
@@ -622,6 +647,26 @@ export async function checkPhase({
           const frames = currentFrames(view.frames, transport);
           // Event IDs come from native rows, so the browser opens only disclosures under test.
           const rows = await view.rows(budget, expandTools, eventIds);
+          if (globalGuards.length > 0) {
+            const dom = await view.page
+              .locator("html")
+              .evaluate(
+                (root) =>
+                  [
+                    root.textContent,
+                    ...Array.from(root.querySelectorAll("*"), (node) =>
+                      Array.from(node.attributes, (attribute) => attribute.value).join("\n")
+                    ),
+                  ].join("\n"),
+                undefined,
+                { timeout: budget.remaining() }
+              );
+            exposed ||= globalGuards.some((value) => dom.includes(value));
+            exposed ||= view.frames.some(({ frame }) => {
+              const raw = JSON.stringify(frame);
+              return wireGuards.some((value) => raw.includes(value));
+            });
+          }
           results = cases.map((check, index) =>
             assess(
               check,
@@ -691,7 +736,7 @@ export async function checkPhase({
     } catch (error) {
       if (!(error instanceof WaitTimeout)) throw error;
     }
-    return { exposed, results, settled };
+    return { exposed, results, settled, capturedFrames: view.frames.length };
   };
 
   const live = await inspect(mode);
@@ -834,10 +879,22 @@ export async function checkPhase({
       phase,
     });
   }
-  if (live.exposed || replay?.exposed) {
+  if (live.exposed || replay?.exposed || globalPrivateValues !== undefined) {
     reports.push({
       baseline: "shown",
-      failures: ["the stream or thread exposed excluded fixture data"],
+      failures:
+        live.exposed || replay?.exposed
+          ? ["the stream or thread exposed excluded fixture data"]
+          : [],
+      ...(globalPrivateValues !== undefined && {
+        privacy: {
+          guardedValues: globalGuards.length,
+          beforeReloadFrames: live.capturedFrames,
+          afterReloadFrames: replay?.capturedFrames ?? 0,
+          wholeDom: true as const,
+          allFrameKinds: true as const,
+        },
+      }),
       kind: "guarded content",
       operation: "inspect rendered thread",
       phase,

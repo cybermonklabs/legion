@@ -8,7 +8,11 @@ import {
   nativeAttachmentScenarios,
   nativeResourceScenario,
 } from "./lib/live-conversation-native";
-import { nativeClaudePin } from "./lib/live-conversation-native-inputs";
+import {
+  type NativeMentionAdmission,
+  nativeClaudePin,
+} from "./lib/live-conversation-native-inputs";
+import { nativeMentionScenario } from "./lib/live-conversation-native-mentions";
 import {
   type NativePiProviderProof,
   nativePiAppendixScenario,
@@ -30,14 +34,19 @@ async function drive(): Promise<number> {
   });
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
-                                       [--native-attachments plan|normal]
+                                       [--native-attachments plan|normal|mentions]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 2: invalid proof.`);
     return 0;
   }
   const profile = values["native-attachments"];
-  if (profile !== undefined && profile !== "plan" && profile !== "normal") {
-    throw new Error("--native-attachments needs plan or normal");
+  if (
+    profile !== undefined &&
+    profile !== "plan" &&
+    profile !== "normal" &&
+    profile !== "mentions"
+  ) {
+    throw new Error("--native-attachments needs plan, normal or mentions");
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
   if (profile === "normal" && !isAbsolute(omp)) {
@@ -115,6 +124,7 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
   let browserErrors: string[] = [];
   let nativeInventory: NativeAttachmentInventoryEntry[] = [];
   let nativePiProvider: NativePiProviderProof | undefined;
+  let nativeMentionProvider: NativeMentionAdmission | undefined;
   let observedNativePin = false;
   const failures: string[] = [];
   try {
@@ -174,6 +184,34 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
       async (view) => {
         browserErrors = view.errors;
         if (profile === undefined) return scenarios(view, checkedRig, values.baseline === true);
+        const terminalOptions = checkedRig.nativeModelUrl
+          ? {
+              // The Claude mod socket cannot bind below the deeper stack fixture directory.
+              scratch: temp,
+              cli: join(work, "bin/claude"),
+              plugin: join(work, "claude-envoy"),
+              envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+              modelUrl: checkedRig.nativeModelUrl,
+            }
+          : undefined;
+        if (profile === "mentions") {
+          if (!terminalOptions) throw new Error("The fixture's model URL is missing");
+          const mentions = await nativeMentionScenario(
+            view,
+            values.baseline === true,
+            terminalOptions
+          );
+          ({ cases, nativeInventory, provider: nativeMentionProvider } = mentions);
+          // Cover the shared terminal lifecycle without running the normal or Pi profiles.
+          const resource = await nativeResourceScenario(
+            view,
+            values.baseline === true,
+            terminalOptions
+          );
+          nativeInventory.push(...resource.nativeInventory);
+          cases.push(...resource.cases);
+          return cases;
+        }
         const result = await nativeAttachmentScenarios(
           view,
           checkedRig.cc,
@@ -182,15 +220,12 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
         );
         ({ cases, nativeInventory } = result);
         if (profile === "normal") {
-          if (!checkedRig.nativeModelUrl) throw new Error("The fixture's model URL is missing");
-          const resource = await nativeResourceScenario(view, values.baseline === true, {
-            // The Claude mod socket cannot bind below the deeper stack fixture directory.
-            scratch: temp,
-            cli: join(work, "bin/claude"),
-            plugin: join(work, "claude-envoy"),
-            envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
-            modelUrl: checkedRig.nativeModelUrl,
-          });
+          if (!terminalOptions) throw new Error("The fixture's model URL is missing");
+          const resource = await nativeResourceScenario(
+            view,
+            values.baseline === true,
+            terminalOptions
+          );
           nativeInventory.push(...resource.nativeInventory);
           result.cases.push(...resource.cases);
           const pi = await nativePiAppendixScenario(view, values.baseline === true, {
@@ -260,6 +295,7 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
         label,
         plugins: rig?.plugins,
         nativePiProvider,
+        nativeMentionProvider,
         ...(profile !== undefined && {
           nativeAttachments: {
             profile,

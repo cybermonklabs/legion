@@ -19,8 +19,9 @@ import {
 import {
   nativeInstructionsMarker,
   nativeResourceMarker,
+  nativeResourcePrompt,
   nativeResourceReply,
-  startNativeResourceTerminal,
+  startNativeTerminal,
 } from "./live-conversation-native-terminal";
 import {
   blocks,
@@ -40,7 +41,7 @@ export type NativeAttachmentInventoryEntry = {
   rendered: boolean;
 };
 
-function assistantControl(reply: string): Check {
+export function assistantControl(reply: string): Check {
   return {
     kind: "assistant order control",
     operation: reply,
@@ -60,7 +61,7 @@ function assistantControl(reply: string): Check {
   };
 }
 
-function nativeAttachment(
+export function nativeAttachment(
   operation: string,
   attachment: AttachmentExpectation & { source?: string },
   fixture?: (row: TranscriptRow) => boolean
@@ -75,7 +76,7 @@ function nativeAttachment(
     id: claudeAttachmentId,
     testId: "agent-message-user",
     attachment: { ...expectation, version: nativeClaudePin },
-    foldInitially: attachment.fit !== undefined,
+    foldInitially: attachment.fit !== undefined || attachment.mention?.kind === "directory",
     select: (rows) =>
       rows.find(
         (row) =>
@@ -213,7 +214,7 @@ export async function nativeAttachmentScenarios(
   view: ConversationPage,
   runtime: Runtime,
   baseline: boolean,
-  profile: NativeAttachmentProfile
+  profile: Exclude<NativeAttachmentProfile, "mentions">
 ): Promise<{ cases: Report[]; nativeInventory: NativeAttachmentInventoryEntry[] }> {
   const { signal } = view;
   const journal = new Journal(runtime.transcript);
@@ -282,7 +283,10 @@ export async function nativeAttachmentScenarios(
   return { cases, nativeInventory: await inventory(journal, runtime.id) };
 }
 
-async function inventory(journal: Journal, id: string): Promise<NativeAttachmentInventoryEntry[]> {
+export async function inventory(
+  journal: Journal,
+  id: string
+): Promise<NativeAttachmentInventoryEntry[]> {
   return (await journal.read()).flatMap((row) =>
     row.sessionId === id &&
     row.isSidechain !== true &&
@@ -304,12 +308,16 @@ async function inventory(journal: Journal, id: string): Promise<NativeAttachment
 export async function nativeResourceScenario(
   view: ConversationPage,
   baseline: boolean,
-  options: Omit<Parameters<typeof startNativeResourceTerminal>[0], "signal">
+  options: Omit<Parameters<typeof startNativeTerminal>[0], "signal" | "fixture">
 ): Promise<{ cases: Report[]; nativeInventory: NativeAttachmentInventoryEntry[] }> {
-  const terminal = await startNativeResourceTerminal({ ...options, signal: view.signal });
+  const terminal = await startNativeTerminal({
+    ...options,
+    fixture: "resource",
+    signal: view.signal,
+  });
   try {
     await view.open(terminal.id);
-    terminal.submitResource();
+    await terminal.submit(nativeResourcePrompt);
     const cases = await checkPhase({
       baseline,
       journal: terminal.journal,

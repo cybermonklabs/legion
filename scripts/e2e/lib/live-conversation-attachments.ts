@@ -5,6 +5,12 @@ import {
 } from "../../../packages/contracts/src/agent-stream";
 import { blocks, fields, type TranscriptRow, text } from "./live-conversation-runtime";
 
+export type NativeMentionExpectation = { name: string; path: string } & (
+  | { kind: "text"; words: string }
+  | { kind: "directory"; entries: readonly string[] }
+  | { kind: "image"; base64: string }
+);
+
 export type AttachmentExpectation = {
   kind: string;
   version?: string;
@@ -13,6 +19,7 @@ export type AttachmentExpectation = {
   tail?: string;
   fit?: "exact" | "truncated";
   withholdsMetadata?: boolean;
+  mention?: NativeMentionExpectation;
 };
 
 export type AttachmentReceipt = {
@@ -23,6 +30,8 @@ export type AttachmentReceipt = {
   wireId?: string;
   recordedChars?: number;
   publicChars?: number;
+  canonicalChars?: number;
+  authoredFixtureMatched?: boolean;
 };
 
 export type ExpectedClaudeAttachment = {
@@ -93,6 +102,66 @@ function privateFields(attachment: Record<string, unknown>): unknown[] {
   }
 }
 
+/** Check authored fixtures against canonical native fields, independently of saved narration. */
+function canonicalMention(
+  row: TranscriptRow,
+  expected: NativeMentionExpectation
+): { body: string; failures: string[]; privateValues: string[] } {
+  const attachment = fields(row.attachment);
+  const name = text(attachment.displayPath);
+  const content = fields(attachment.content);
+  const file = fields(content.file);
+  const failures: string[] = [];
+  if (name !== expected.name) failures.push("the native mention did not retain its relative name");
+  if (attachment[expected.kind === "directory" ? "path" : "filename"] !== expected.path) {
+    failures.push("the native mention did not refer to the authored fixture");
+  }
+  let words = "";
+  if (expected.kind === "directory") {
+    if (typeof attachment.content !== "string") {
+      failures.push("the native directory has no canonical listing");
+    } else {
+      words = attachment.content;
+      const names = words.split(/\s+/);
+      if (
+        words.length <= 1000 ||
+        expected.entries.some((entry) => names.filter((name) => name === entry).length !== 1)
+      ) {
+        failures.push("the canonical listing does not contain each authored entry once");
+      }
+    }
+  } else {
+    if (attachment.overTokenLimit === true) {
+      failures.push("the native file exceeded the model admission limit");
+    }
+    if (expected.kind === "text") {
+      if (file.filePath !== expected.path) {
+        failures.push("the canonical file path does not match the authored fixture");
+      }
+      words = text(file.content);
+      if (content.type !== "text" || words !== expected.words) {
+        failures.push("the canonical file words do not match the authored fixture");
+      }
+    } else {
+      words = "[image]";
+      if (
+        content.type !== "image" ||
+        file.type !== "image/png" ||
+        file.base64 !== expected.base64
+      ) {
+        failures.push("the canonical image does not match the authored PNG");
+      }
+    }
+  }
+  return {
+    body: `${name}\n${words}`,
+    failures,
+    privateValues: [attachment.filename, attachment.path, file.filePath, file.base64].filter(
+      (value): value is string => typeof value === "string" && value !== ""
+    ),
+  };
+}
+
 /** The oracle works from real journal text and the public wire contract, not the projector. */
 export function expectedClaudeAttachment(
   row: TranscriptRow,
@@ -100,8 +169,9 @@ export function expectedClaudeAttachment(
 ): ExpectedClaudeAttachment {
   const attachment = fields(row.attachment);
   const recorded = recordedAttachmentText(row);
+  const mention = check.mention && canonicalMention(row, check.mention);
   const fallback = check.kind === "model" || check.kind === "total_tokens_reminder";
-  let uncapped = recorded ?? (fallback ? text(attachment.text) : "");
+  let uncapped = mention?.body ?? recorded ?? (fallback ? text(attachment.text) : "");
   const hookName =
     check.kind === "hook_additional_context" ||
     check.kind === "hook_blocking_error" ||
@@ -118,11 +188,13 @@ export function expectedClaudeAttachment(
       removedHookPrefix = true;
     }
   }
-  const privateValues = privateFields(attachment)
+  const privateValues = [...privateFields(attachment), ...(mention?.privateValues ?? [])]
     .filter((value): value is string => typeof value === "string" && value.length > 0)
     .sort((a, b) => b.length - a.length);
   const replacement = check.kind.startsWith("hook_") ? "[hook metadata]" : "[local path]";
-  for (const value of privateValues) uncapped = uncapped.replaceAll(value, replacement);
+  if (!mention) {
+    for (const value of privateValues) uncapped = uncapped.replaceAll(value, replacement);
+  }
   const guarded =
     check.kind === "async_hook_response"
       ? [attachment.hookName, attachment.processId]
@@ -133,7 +205,8 @@ export function expectedClaudeAttachment(
   const cap = AGENT_STREAM_LIMITS.partChars;
   const publicText = capAgentStreamText(uncapped, cap);
 
-  const failures: string[] = [];
+  const failures: string[] = [...(mention?.failures ?? [])];
+  const fixtureWords = mention?.body ?? recorded;
   if (
     !isClaudeAppendUuid(row.uuid) ||
     row.type !== "attachment" ||
@@ -149,13 +222,13 @@ export function expectedClaudeAttachment(
   }
   if (
     check.first !== undefined &&
-    (!recorded?.includes(check.first) || !publicText.includes(check.first))
+    (!fixtureWords?.includes(check.first) || !publicText.includes(check.first))
   ) {
     failures.push("native opening words were not preserved");
   }
   if (
     check.tail !== undefined &&
-    (!recorded?.includes(check.tail) ||
+    (!fixtureWords?.includes(check.tail) ||
       publicText.includes(check.tail) === (check.fit === "truncated"))
   ) {
     failures.push("native terminal marker did not match the expected cut");
@@ -196,6 +269,10 @@ export function expectedClaudeAttachment(
       wireId: isClaudeAppendUuid(row.uuid) ? claudeAttachmentId(row) : undefined,
       recordedChars: recorded?.length ?? 0,
       publicChars: publicText.length,
+      ...(mention && {
+        canonicalChars: mention.body.length,
+        authoredFixtureMatched: mention.failures.length === 0,
+      }),
     },
   };
 }

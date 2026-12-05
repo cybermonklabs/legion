@@ -116,7 +116,7 @@
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
 #       [--resume-plugins-from <rev>]
 #       [--second-followed-issue] [--serve [--log-model-requests] [--conversation-fixtures] [--web-dist <dir>]]
-#       [--native-attachments plan|normal]
+#       [--native-attachments plan|normal|mentions]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
 # instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd and Dispatch
@@ -226,7 +226,7 @@ set -euo pipefail
 for variable in $(compgen -e); do
   case $variable in
     DISPATCH_* | ENVOY_* | NATS_* | OMP* | PI_* | LEGION_* | CLAUDE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE)
-      [ "$variable" = LEGION_TEST_PG_DSN ] || unset "$variable" ;;
+      [[ "$variable" = LEGION_TEST_PG_DSN || "$variable" = LEGION_TEST_CLAUDE ]] || unset "$variable" ;;
   esac
 done
 model_key_file=${SESSION_DELIVERY_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
@@ -280,7 +280,7 @@ while (($#)); do
   --log-model-requests) log_model_requests=1; shift ;;
   --conversation-fixtures) conversation_fixtures=1; shift ;;
   --native-attachments)
-    [[ $# -ge 2 && ($2 == plan || $2 == normal) ]] || refuse "--native-attachments needs plan or normal"
+    [[ $# -ge 2 && ($2 == plan || $2 == normal || $2 == mentions) ]] || refuse "--native-attachments needs plan, normal or mentions"
     native_attachments=$2
     shift 2
     ;;
@@ -1169,7 +1169,7 @@ start_cc() {
       permission=plan
       runtime_env+=(DISABLE_NON_ESSENTIAL_MODEL_CALLS=1 CLAUDE_CODE_ENABLE_TASKS=0 CLAUDE_CODE_ENABLE_TODO_TOOLS=1
         CLAUDE_CODE_TODO_REMINDER_MODE=baseline ENABLE_TOOL_SEARCH=false)
-    else
+    elif [[ "$native_attachments" == normal ]]; then
       runtime_env+=(CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 'CLAUDE_MEMORY_STORES=[]')
       runtime_args+=(--settings "${home[cc]}/config/settings.json" --max-budget-usd 0.50
         --plugin-dir "${home[cc]}/diagnostics")
