@@ -430,7 +430,7 @@ type gitHubStandIn struct {
 // process.
 func (s *gitHubStandIn) runner(t *testing.T) Runner {
 	t.Helper()
-	return NewRunnerIn(merge(merge(os.Environ(), testIdentity), s.Env()), testTimeout, testTools(t))
+	return NewRunnerIn(procgroup.NoReaper, merge(merge(os.Environ(), testIdentity), s.Env()), testTimeout, testTools(t))
 }
 
 // newGitHubStandIn stands one up over a bare repository seeded for this test, accepting token and
@@ -1469,7 +1469,7 @@ func TestFetchScrubsTheTokenFromATransferASignalEnded(t *testing.T) {
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the stand-in git: %v", err)
 	}
-	run := NewRunner(time.Minute, map[string]string{"git": fakeGit})
+	run := NewRunner(procgroup.NoReaper, time.Minute, map[string]string{"git": fakeGit})
 
 	err = Fetch(context.Background(), run, fetchRequest(t))
 

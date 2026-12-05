@@ -2,7 +2,6 @@ package pgmigrate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -957,12 +958,8 @@ func TestExecReadsAMigrationAsTheCensusReadsIt(t *testing.T) {
 			if !ok || len(statements) != 1 {
 				t.Fatalf("the census's parser read %d statements (ok %v), want one", len(statements), ok)
 			}
-			var tree any
-			if err := json.Unmarshal(statements[0].body, &tree); err != nil {
-				t.Fatalf("read the parse tree: %v", err)
-			}
 			var census []string
-			stringConstants(tree, &census)
+			stringConstants(statements[0].tree, &census)
 			if !reflect.DeepEqual(census, []string{row.want}) {
 				t.Fatalf("the census's parser read the string constants %q, want %q", census, row.want)
 			}
@@ -1638,21 +1635,16 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 	}
 }
 
-// stringConstants appends to found every string constant of a parse tree, read from libpg_query's
-// JSON: an A_Const writes one as {"sval": {"sval": "…"}}.
-func stringConstants(node any, found *[]string) {
-	switch node := node.(type) {
-	case map[string]any:
-		for key, value := range node {
-			if s, ok := value.(string); ok && key == "sval" {
-				*found = append(*found, s)
-				continue
-			}
-			stringConstants(value, found)
-		}
-	case []any:
-		for _, value := range node {
-			stringConstants(value, found)
-		}
+// stringConstants appends to found every string constant of a parse tree: the sval of each String
+// message the walk meets.
+func stringConstants(node *pg_query.Node, found *[]string) {
+	_, m, ok := nodeOf(node)
+	if !ok {
+		return
 	}
+	walk(m, func(msg protoreflect.Message) {
+		if s, ok := msg.Interface().(*pg_query.String); ok {
+			*found = append(*found, s.GetSval())
+		}
+	})
 }

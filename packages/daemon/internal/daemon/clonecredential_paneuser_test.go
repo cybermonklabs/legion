@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -47,7 +48,7 @@ func (helperInThisProcess) Host(ctx context.Context, op string, request any, ans
 			broke = answer(raw)
 		}
 	}
-	err := ConfigurePaneUsersCloneCredentials(ctx, workspace.NewRunner(workspace.CommandTimeout, wanted.Tools), wanted.StateDir,
+	err := ConfigurePaneUsersCloneCredentials(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, wanted.Tools), wanted.StateDir,
 		func(clone string) { say(paneuser.ActLine{Kind: paneuser.LineClone, Text: clone}) },
 		func(path, why string) { say(paneuser.ActLine{Kind: paneuser.LinePassed, Text: path, Error: why}) })
 	done := paneuser.ActLine{Kind: paneuser.LineDone}

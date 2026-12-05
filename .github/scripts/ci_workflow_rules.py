@@ -86,7 +86,6 @@ from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader,
 # in anything but such a comparison - startsWith against refs/heads/gh-readonly-queue/, the branch
 # a merge_group run does carry, among them - are left alone.
 def comparison(left: str, right: str) -> str:
-    """The regex of a GitHub expression comparing `left` with `right`, either operand first."""
     return rf"{left}\s*[=!]=\s*{right}|{right}\s*[=!]=\s*{left}"
 
 
@@ -458,8 +457,6 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                        f"nothing what it meant to restore; name a family a save writes "
                        f"({', '.join(sorted(saved_anywhere))})")
             problems.append(error(path, f"job {job_id} restores cache family {family}, {why}"))
-    # One family saved both ways, in one fill workflow or across two: the hazard is the family's,
-    # whichever files hold the two saves.
     refilled_in, bare_in = defaultdict(set), defaultdict(set)
     for where, _, family, key, _ in saves:
         (refilled_in if key.endswith(COMMIT_SUFFIX) else bare_in)[family].add(where)
@@ -707,7 +704,6 @@ def spelt(value) -> str:
 
 
 def if_spelt(step: dict) -> str:
-    """A step's `if:` as the workflow spells it."""
     return spelt(step["if"])
 
 
@@ -821,9 +817,6 @@ def check_binaries_fill(fills: list, problems: list) -> None:
         why = (f"the restore-keys of {reader_path}'s {reader_job} job carry no Go version, so that job restores an "
                f"entry a fill on another Go saved, and every object of it misses, with nothing failing")
         go_mod = "go.mod" if directory == "." else f"{directory}/go.mod"
-        # Each side of the pair: where it is, the job, and what its absence means. The fill's
-        # absence leaves the family unfilled; the reader's leaves the fill saving an entry no job
-        # restores. Each pair's step names are read from the side's own place in the table.
         sides = [
             (CACHE_WORKFLOW, caches, fill_job,
              f"so nothing fills the family {reader_path}'s {reader_job} job restores and that job compiles its "
@@ -867,8 +860,6 @@ def check_binaries_fill(fills: list, problems: list) -> None:
                                                 f"the table with both"))
             if None in found:
                 continue
-            # The Go each step of the pair builds with: its job's last setup-go before it that
-            # installs one. A setup-go with an `if:` of its own may install none.
             setups = [setup_go_for(job, step) for job, step in zip(jobs, found)]
             installs = [setup is not None and setup.get("if") is None for setup in setups]
             for (path, _, job_id, _), setup, name, other_installs in zip(sides, setups, (fill_step, reader_step),
@@ -896,7 +887,6 @@ def check_binaries_fill(fills: list, problems: list) -> None:
                                                           f"with it, gives {setup_go_shown(given[1])}: {why}; give both "
                                                           f"jobs' actions/setup-go steps the same "
                                                           f"{', '.join(SETUP_GO_INPUTS[:-1])} and {SETUP_GO_INPUTS[-1]}"))
-        # A go command of the reader's job (jobs[1]) that no pair names is one the fill does not run.
         paired = {str(reader_step) for reader_step, _, _ in pairs}
         for step in jobs[1].get("steps") or []:
             step = step or {}
@@ -1023,7 +1013,6 @@ CI_RESULTS_PUSH = f"{WORKFLOW_DIR}/ci-results-push.yaml"
 # specgraph's IsFile takes them for spec-check and for Dispatch's results route.
 SPEC_DIR = ".dispatch/spec"
 SPEC_SUFFIX = ".yaml"
-# Rules (a) and (k): the triggers of each file, and the one shape each has.
 RESULTS_TRIGGERS = (WORKFLOW_CALL, "schedule")
 PUSH_TRIGGERS = ("push",)
 RESULTS_BRANCHES_IGNORE = ["main", "gh-readonly-queue/**", "dependabot/**"]
@@ -1034,22 +1023,14 @@ RESULTS_CRON = "23 3 * * *"
 DEPTH_INPUT = "depth"
 DEPTH_KEYS = {"type": "string", "default": "ci"}
 DEPTH = f"(inputs.{DEPTH_INPUT} || 'deep')"
-# Rule (i).
 RESULTS_RUNNER = "ubuntu-24.04"
-# Rule (n).
 GO_CHECKS = "go-checks"
 GO_CHECKS_IF = f"{DEPTH} == 'ci'"
-# Rule (c)'s one admitted save: job formal-models' step corpus-save, the save of the fuzz corpus of
-# the checks of model properties.
 MODELS_JOB = "formal-models"
 CORPUS_SAVE = "corpus-save"
 CORPUS_SAVE_USES = re.compile(r"actions/cache/save@[0-9a-f]{40}")
 CORPUS_FAMILY = "models-fuzz-corpus-"
 CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' }}"
-# Rule (j): the action a job that reports uploads its report with, and the one form of that step:
-# the action pinned by a full commit SHA, the one report it uploads, and the days the artifact is
-# kept. The steps that run in this order with no other step between them, and the one `if:` of
-# each step from tests on.
 UPLOAD_ACTION = "actions/upload-artifact"
 UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
 REPORT_ATTEMPT = "${{ github.run_attempt }}"
@@ -1154,18 +1135,14 @@ SECRETS_CONTEXT = re.compile(r"(?<![\w.'\"-])secrets(?![\w-])", re.I)
 
 
 def results_label(step: dict) -> str:
-    """A step of ci-results.yaml in a message: its id, else step_label's."""
     return str(step.get("id") or step_label(step))
 
 
 def results_steps(job: dict) -> list:
-    """The steps of one job, each a mapping."""
     return [step for step in job.get("steps") or [] if isinstance(step, dict)]
 
 
 def results_step(document: dict, job_id, index: int) -> dict:
-    """The step at `index` of a job's raw list of steps, as strings_of counts them; {} for an
-    entry that is no mapping."""
     job = (document.get("jobs") or {}).get(job_id)
     step = ((job.get("steps") or []) if isinstance(job, dict) else [])[index]
     return step if isinstance(step, dict) else {}
@@ -1178,12 +1155,10 @@ def action_of(step: dict) -> str:
 
 
 def uploads_report(steps) -> bool:
-    """Whether one of a job's steps, each a mapping, uses UPLOAD_ACTION: whether the job reports."""
     return any(action_of(step) == UPLOAD_ACTION for step in steps)
 
 
 def strings_of(node, path: tuple = ()):
-    """Each string of a parsed workflow, with the keys and indexes that lead to it."""
     if isinstance(node, dict):
         for key, value in node.items():
             yield from strings_of(value, path + (key,))
@@ -1238,8 +1213,6 @@ def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
 
 
 def corpus_save_faults(steps: list, index: int) -> list:
-    """What keeps job formal-models' step corpus-save, steps[index], from being the one save rule
-    (c) admits; empty where nothing does."""
     step = steps[index]
     given = step.get("with") if isinstance(step.get("with"), dict) else {}
     ids = [str(s.get("id", "")) for s in steps]
@@ -1348,10 +1321,6 @@ def check_private_inputs(file: str, document: dict, refuse) -> None:
 
 
 def check_results_caller(caller: dict, refuse) -> None:
-    """Rule 27 over ci-results-push.yaml, parsed as caller: (a) it runs on a push alone; (k) its
-    push holds branches-ignore RESULTS_BRANCHES_IGNORE and no other key; (p) it holds exactly one
-    job, whose keys are exactly those of RESULTS_CALL, each with its one value there; and (d) and
-    (q) as check_private_inputs reads them."""
     file = CI_RESULTS_PUSH
     triggers = events(caller)
     for trigger in triggers:
@@ -1389,8 +1358,6 @@ def check_results_caller(caller: dict, refuse) -> None:
 
 
 def check_results_workflow(document: dict, refuse) -> None:
-    """Rule 27 over ci-results.yaml, parsed as document, and over the program checks of the spec
-    files (m): each letter check_ci_results_workflow gives but p, each as that docstring says."""
     jobs = {job_id: job if isinstance(job, dict) else {} for job_id, job in (document.get("jobs") or {}).items()}
     reporting = [job_id for job_id, job in jobs.items() if uploads_report(results_steps(job))]
 
@@ -1562,7 +1529,6 @@ def check_ci_results_workflow(problems: list) -> None:
     else:
         check_results_workflow(document, refuse)
 
-    # (p) a call of ci-results.yaml from another workflow file.
     for name, workflow in workflows.items():
         jobs = workflow.get("jobs") if name != CI_RESULTS_PUSH and isinstance(workflow, dict) else None
         for job_id, job in (jobs if isinstance(jobs, dict) else {}).items():

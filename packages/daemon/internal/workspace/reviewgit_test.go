@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 // plantedPrograms are the programs a head can have git run, each named by the marker file it
@@ -358,7 +359,7 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := NewRunnerIn(setup.Env, testTimeout, map[string]string{"git": git, "jj": jj})
+	run := NewRunnerIn(procgroup.NoReaper, setup.Env, testTimeout, map[string]string{"git": git, "jj": jj})
 	if err := ProvisionReviewClone(context.Background(), run, ReviewRequest{
 		Clone: located.Clone, Dir: reviewDir, Repo: repo, Issue: issue, DefaultBranch: "main",
 	}); err != nil {

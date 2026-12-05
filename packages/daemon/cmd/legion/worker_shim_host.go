@@ -341,7 +341,7 @@ func (s *hostSession) workspace(ctx context.Context, asked paneuser.Request) err
 		return errors.New("the workspace request names no tool: it carries the git and jj the daemon resolved at boot, each by its absolute path, because the PATH a pane gets leads with the launcher directory's wrappers")
 	}
 	daemons := &theDaemonsOwn{session: s, op: paneuser.OpWorkspace, ctx: ctx}
-	run := workspace.NewRunner(workspace.CommandTimeout, wanted.Tools)
+	run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, wanted.Tools)
 	done := paneuser.ActLine{Kind: paneuser.LineDone}
 	var err error
 	switch wanted.Act {
@@ -399,7 +399,7 @@ func (s *hostSession) configureCredential(ctx context.Context, asked paneuser.Re
 		return errors.New("the configure-credential request names no tool: it carries the git the daemon resolved at boot, by its absolute path")
 	}
 	daemons := &theDaemonsOwn{session: s, op: paneuser.OpConfigureCredential, ctx: ctx}
-	run := workspace.NewRunner(workspace.CommandTimeout, wanted.Tools)
+	run := workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, wanted.Tools)
 	done := paneuser.ActLine{Kind: paneuser.LineDone}
 	err := daemon.ConfigurePaneUsersCloneCredentials(ctx, run, wanted.StateDir, daemons.wrote, daemons.passed)
 	return s.finish(done, daemons.broke(), err)

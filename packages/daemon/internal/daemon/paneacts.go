@@ -91,9 +91,9 @@ type ownActs struct {
 // name no PATH, as the acts a test builds with newPaneActs may, run them on this process's own.
 func (a ownActs) runner() workspace.Runner {
 	if a.path == "" {
-		return workspace.NewRunner(workspace.CommandTimeout, a.tools)
+		return workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, a.tools)
 	}
-	return workspace.NewRunnerIn(append(os.Environ(), "PATH="+a.path), workspace.CommandTimeout, a.tools)
+	return workspace.NewRunnerIn(procgroup.NoReaper, append(os.Environ(), "PATH="+a.path), workspace.CommandTimeout, a.tools)
 }
 
 // credentialDir is where a provision's one-shot GitHub credential is made under stateDir: the
