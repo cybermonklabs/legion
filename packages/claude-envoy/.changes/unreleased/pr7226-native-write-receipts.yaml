@@ -10,6 +10,7 @@ body: |-
   Unresolved accepts and recoveries become neither fallback cards nor native turns; their frames return to the listener without holding later Sends in the session's ordered queue.
   Claude Code, Codex and Pi share the acceptance certainty decision, preserving definite token-refusal card boundaries and legacy successful accepts.
   Overlapping recovery no longer discards receipts for accepted user turns.
+  Recovery treats Dispatch's no-acceptance answer as unresolved only while this process's accept of that attempt is open; otherwise it makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code; another accepted attempt stays final.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

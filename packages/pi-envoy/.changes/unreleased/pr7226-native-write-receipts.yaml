@@ -15,6 +15,7 @@ body: |-
   Pi keeps the client's uncertain-write classification even when its last response is an authentication refusal; only a definite first token-check refusal keeps its card.
   Pi now reuses the shared acceptance certainty decision with Claude Code and Codex; unresolved recovery releases the current delivery claim so later Sends can arrive before the original recovers once.
   Overlapping recovery no longer discards receipts for accepted user turns.
+  Recovery treats Dispatch's no-acceptance answer as unresolved only while this process's accept of that attempt is open; otherwise it makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it; another accepted attempt stays final.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226

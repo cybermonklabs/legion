@@ -630,7 +630,10 @@ Acceptance reserves an attempt but does not prove a transcript write.
 New plugins request optional write receipts and send a positive receipt only after a native write signal.
 An accept with an unresolved commit, a lost committed answer or no stored body authorizes neither a fallback card nor a native turn.
 Claude Code and Codex use the shared acceptance boundary to reject that handoff and leave the frame for listener redelivery.
-Recovery uses only the existing acceptance, never a fresh accept.
+Recovery reads the existing acceptance first.
+When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`) and no accept of it is open in this process, the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code.
+After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
+Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 If recovery cannot answer within the existing client call, the current ordered slot ends so later Sends to the same session can arrive.
 A definite first token-check refusal keeps its handled-card boundary; legacy successful accepts without receipt metadata keep their existing behavior.
 Dispatch first reconciles an unresolved reservation one hour after acceptance, using the listener's existing gone horizon.

@@ -271,7 +271,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       // A legacy accept has no receipt recovery. Return its disposition even after closure so
       // the original relay can post its moved-Send reply; handoff still checks before any work.
       if (accepted?.receipt !== "legacy") check()
-      if (accepted === undefined) return recoveringAttempt ? { handoff: startHandoff } : undefined
+      if (accepted === undefined) return undefined
       const { delivery, turn } = accepted
       if (accepted.receipt === "settled" || accepted.receipt === "written") {
         await state.confirmReceipt(handledAttemptKey(delivery.id, delivery.attempt))

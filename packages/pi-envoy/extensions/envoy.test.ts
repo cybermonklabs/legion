@@ -17127,6 +17127,52 @@ console.log(JSON.stringify(args));
       expect(restored.replies).toEqual([]);
     });
 
+    // The handled marker and the write reservation are written before the accept's POST, so a
+    // session that stops between them leaves a reservation Dispatch never accepted. Its recovery
+    // then finds no acceptance, and with no accept of the attempt open in the restored process,
+    // the redelivered frame takes the unaccepted path: one ordinary accept, and its stored body.
+    test("is the user's turn once, through one accept, when a reservation from before its accept finds no acceptance after a restart", async () => {
+      const messageID = "99999999-9999-4999-8999-999999999999";
+      const recoveries: string[] = [];
+      const restored = await bootDirectSession("unaccepted-reservation-restored", {
+        entries: [
+          {
+            type: "custom",
+            customType: HANDLED_ATTEMPT_ENTRY,
+            data: { message_id: messageID, attempt: 1 },
+          },
+          {
+            type: "custom",
+            customType: WRITE_RESERVATION_ENTRY,
+            data: { message_id: messageID, attempt: 1, requested: true },
+          },
+        ],
+        accept: () => ({ accepted: true, writeReceipt: "pending" }),
+        sendUserInput: async () => ({ handled: "prompt" }),
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/recover")) return undefined;
+          recoveries.push(url.pathname);
+          return keyedLayer(
+            () => acceptResponse(1, { status: 409, code: "RECOVER_NO_ACCEPTANCE" }, messageID),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      restored.agent.push(
+        directDispatchEnvelope("steer", "unaccepted-reservation-restored", { messageID })
+      );
+      await restored.delivered(1);
+      await settle();
+      await restored.heartbeat();
+      expect(recoveries).toEqual([`/api/v1/messages/${messageID}/deliveries/1/recover`]);
+      expect(restored.accepts.map(({ path }) => path)).toEqual([
+        `/api/v1/messages/${messageID}/deliveries/1/accept`,
+      ]);
+      expect(restored.inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+      expect(restored.fixture.deliveries).toEqual([]);
+      expect(restored.replies).toEqual([]);
+    });
+
     // A failure that can clear is no answer: the accept asks again under its key, and Dispatch's
     // answer to the retry decides, so a Send whose first answer was lost is still the person's turn.
     test("is the user's turn when the accept's first attempt fails in transport and its retry is accepted", async () => {

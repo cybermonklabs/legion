@@ -3,7 +3,7 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -21,7 +21,10 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
-import { UserTurnAcceptanceUnresolvedError } from "@legion/pi-shared/accept-user-turn"
+import {
+  resetUserTurnAcceptsForTests,
+  UserTurnAcceptanceUnresolvedError,
+} from "@legion/pi-shared/accept-user-turn"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
@@ -46,6 +49,9 @@ import { openDelivery, settled, waitFor } from "./channel-session-harness"
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS)
+// The accept step's records of open accepts and settled unaccepted paths are this process's, and
+// `bun test` runs every row in one process: each row starts as a fresh process does.
+afterEach(resetUserTurnAcceptsForTests)
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
@@ -1316,46 +1322,65 @@ test("only Dispatch's own refusal discards a Claude native receipt after failed 
     409,
     "a proxy's response",
   )
+  const accepting = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  let accepts = 0
   const mod = fakeMod()
   const session = await harness({
     directory: receiptDirectories(),
     link: mod.link,
     dispatch: async () =>
       ({
+        // The Send's own accept, open until the row answers it, and then with no answer back.
+        acceptMessageDelivery: async () => {
+          accepts++
+          accepting.resolve()
+          await answered.promise
+          throw new Error("the accept's answer was lost")
+        },
         recoverMessageDelivery: async () => {
           throw refusal
         },
       }) as unknown as DispatchClient,
   })
   const key = `${MESSAGE}#1`
-  await session.state.handle(key)
-  await expect(
-    session.state.settleNativeWrite(key, async () => {
-      throw new Error("the first receipt was lost")
-    }),
-  ).rejects.toThrow("the first receipt was lost")
-  await session.recover()
-  expect(session.state.receiptAttempts()).toEqual([key])
-  expect(session.state.nativeWritten(key)).toBe(true)
-  refusal = new DispatchServiceError(
-    "ACCEPT_ALREADY_ACCEPTED",
-    409,
-    "no reservation for this session",
-  )
-  await session.recover()
-  expect(session.state.receiptAttempts()).toEqual([key])
-  expect(session.state.nativeWritten(key)).toBe(true)
+  const write = session.router.route(frame(personSends("words"))).catch((error: unknown) => error)
+  try {
+    await accepting.promise
+    await expect(
+      session.state.settleNativeWrite(key, async () => {
+        throw new Error("the first receipt was lost")
+      }),
+    ).rejects.toThrow("the first receipt was lost")
+    await session.recover()
+    expect(session.state.receiptAttempts()).toEqual([key])
+    expect(session.state.nativeWritten(key)).toBe(true)
+    // Dispatch holds no acceptance yet, and the Send's own accept, still open, can commit one.
+    refusal = new DispatchServiceError(
+      "RECOVER_NO_ACCEPTANCE",
+      409,
+      "no acceptance of this attempt by this session",
+    )
+    await session.recover()
+    expect(session.state.receiptAttempts()).toEqual([key])
+    expect(session.state.nativeWritten(key)).toBe(true)
+    expect(accepts).toBe(1)
+  } finally {
+    answered.resolve()
+  }
+  expect(await write).toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
   refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")
   await session.recover()
   expect(session.state.receiptAttempts()).toEqual([])
   expect(session.state.nativeWritten(key)).toBe(false)
+  expect(accepts).toBe(1)
   expect(mod.calls).toEqual([])
 })
 
 test("a recovery pass while a Send's accept is in flight keeps its reservation and confirms its write", async () => {
   // The channel runs `recover()` at restore and on every heartbeat. Dispatch answers a recover of
-  // an attempt whose accept has not committed yet with 409 ACCEPT_ALREADY_ACCEPTED ("this session
-  // has no accepted reservation to recover", message_delivery.go). That refusal is about an accept
+  // an attempt whose accept has not committed yet with 409 RECOVER_NO_ACCEPTANCE (the session has
+  // no acceptance of this attempt, message_delivery.go). That refusal is about an accept
   // still on its way, not one that will never commit: the reservation must survive it, or the
   // written receipt is never posted and Dispatch shows the Send as not delivered.
   const releaseAccept = Promise.withResolvers<void>()
@@ -1376,7 +1401,7 @@ test("a recovery pass while a Send's accept is in flight keeps its reservation a
         recoverMessageDelivery: async () => {
           modes.push("recover")
           throw new DispatchServiceError(
-            "ACCEPT_ALREADY_ACCEPTED",
+            "RECOVER_NO_ACCEPTANCE",
             409,
             "this session has no accepted reservation to recover",
           )
@@ -1414,8 +1439,8 @@ test("a Send whose accept never reached Dispatch before the process died still r
   // acceptUserTurn persists the handled marker and the receipt reservation before its accept
   // POST. A process that dies in between (or an accept that fails before reaching Dispatch)
   // leaves a reservation Dispatch never accepted. The listener redelivers the frame after the
-  // resume, and Dispatch answers its recover with 409 ACCEPT_ALREADY_ACCEPTED ("this session has
-  // no accepted reservation to recover", message_delivery.go) on every try. R2: a Send the session
+  // resume, and Dispatch answers its recover with 409 RECOVER_NO_ACCEPTANCE (the session has no
+  // acceptance of this attempt, message_delivery.go) on every try. R2: a Send the session
   // did not take before the stop still reaches it after the resume, once (a turn or a card), and
   // is never deferred without end.
   const requests: string[] = []
@@ -1428,7 +1453,7 @@ test("a Send whose accept never reached Dispatch before the process died still r
     recoverMessageDelivery: async () => {
       requests.push("recover")
       throw new DispatchServiceError(
-        "ACCEPT_ALREADY_ACCEPTED",
+        "RECOVER_NO_ACCEPTANCE",
         409,
         "this session has no accepted reservation to recover",
       )
@@ -1453,5 +1478,38 @@ test("a Send whose accept never reached Dispatch before the process died still r
     })
   expect(deferred).toBeUndefined()
   // A native turn (true) or a card (false): either way the Send reached the session once.
-  expect(reached === true ? mod.madeOf("session.message").length : reached === false ? 1 : 0).toBe(1)
+  expect(reached === true ? mod.madeOf("session.message").length : reached === false ? 1 : 0).toBe(
+    1,
+  )
+})
+
+test("Dispatch's word that another attempt was accepted retires a died process's reservation, and its frame stays a card", async () => {
+  // A reservation the died process left, built as the row above builds it, whose recover
+  // Dispatch answers with 409 ACCEPT_ALREADY_ACCEPTED: another attempt of the message was
+  // accepted, so this attempt never becomes the session's turn and no accept is asked for.
+  const requests: string[] = []
+  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
+  const client = {
+    acceptMessageDelivery: async () => {
+      requests.push("accept")
+      return { ...accepted("words of a refused attempt"), write_receipt: "pending" }
+    },
+    recoverMessageDelivery: async () => {
+      requests.push("recover")
+      throw new DispatchServiceError(
+        "ACCEPT_ALREADY_ACCEPTED",
+        409,
+        "another attempt of this message was accepted",
+      )
+    },
+  } as unknown as DispatchClient
+  const input = { directory: receiptDirectories(), link: mod.link, dispatch: async () => client }
+  const died = await harness(input)
+  await died.state.handle(`${MESSAGE}#1`)
+  const resumed = await harness(input)
+  await resumed.recover()
+  expect(resumed.state.receiptAttempts()).toEqual([])
+  expect(await resumed.router.route(frame(personSends("words of a refused attempt")))).toBe(false)
+  expect(requests).toEqual(["recover"])
+  expect(mod.madeOf("session.message")).toEqual([])
 })

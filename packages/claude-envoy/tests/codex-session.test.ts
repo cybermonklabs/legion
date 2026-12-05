@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -26,7 +26,10 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import { UserTurnAcceptanceUnresolvedError } from "@legion/pi-shared/accept-user-turn"
+import {
+  resetUserTurnAcceptsForTests,
+  UserTurnAcceptanceUnresolvedError,
+} from "@legion/pi-shared/accept-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -70,6 +73,9 @@ import { FakeNatsServer } from "./fake-nats-server"
 // The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS)
+// The accept step's records of open accepts and settled unaccepted paths are this process's, and
+// `bun test` runs every row in one process: each row starts as a fresh process does.
+afterEach(resetUserTurnAcceptsForTests)
 
 const directory = temporaryDirectory("codex-session")
 
@@ -1214,19 +1220,27 @@ for (const capability of ["missing", "disabled", "untrusted", "unknown"] as cons
 test("only Dispatch's own final refusal ends a Codex receipt recovery", async () => {
   const file = userTurnStateFile(directory, "recovery-refused")
   const state = userTurnState(file, await readUserTurnState(file))
-  await state.handle(`${MESSAGE}#1`)
-  await state.queuedAtHost(`${MESSAGE}#1`)
+  const accepting = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
   let refusal: Error = new DispatchProxyRefusalError(
     "ACCEPT_ALREADY_ACCEPTED",
     409,
     "a proxy's page",
   )
+  let accepts = 0
   let queued = 0
   const router = createCodexUserTurnRouter({
     sessionId: () => "s1",
     state,
     dispatch: async () =>
       ({
+        // The Send's own accept, open until the row answers it, and then with no answer back.
+        acceptMessageDelivery: async () => {
+          accepts++
+          accepting.resolve()
+          await answered.promise
+          throw new Error("the accept's answer was lost")
+        },
         recoverMessageDelivery: async () => {
           throw refusal
         },
@@ -1244,15 +1258,150 @@ test("only Dispatch's own final refusal ends a Codex receipt recovery", async ()
     },
     warn: () => undefined,
   })
-  await router.recover()
-  expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
-  refusal = new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "not accepted by this session")
-  await router.recover()
-  expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+  const preparing = router
+    .prepare(
+      frame("steer", "frame"),
+      () => undefined,
+      () => undefined,
+    )
+    .catch((error: unknown) => error)
+  try {
+    await accepting.promise
+    await router.recover()
+    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+    // Dispatch holds no acceptance yet, and the Send's own accept, still open, can commit one.
+    refusal = new DispatchServiceError("RECOVER_NO_ACCEPTANCE", 409, "not accepted by this session")
+    await router.recover()
+    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
+    expect(accepts).toBe(1)
+  } finally {
+    answered.resolve()
+  }
+  expect(await preparing).toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
   refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")
   await router.recover()
   expect(state.receiptAttempts()).toEqual([])
+  expect(accepts).toBe(1)
   expect(queued).toBe(0)
+})
+
+test("a Codex reservation whose accept never reached Dispatch is accepted and queued once, by recovery alone", async () => {
+  const file = userTurnStateFile(directory, "never-accepted")
+  const died = userTurnState(file, await readUserTurnState(file))
+  // What acceptUserTurn persists before its first POST; the process ends before that POST.
+  await died.handle(`${MESSAGE}#1`)
+  const state = userTurnState(file, await readUserTurnState(file))
+  const requests: string[] = []
+  const queued: CodexInboxItem[] = []
+  let acceptedHere = false
+  const stored = {
+    body: "stored words",
+    delivery: "steer",
+    message_id: MESSAGE,
+    write_receipt: "pending",
+  }
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    dispatch: async () =>
+      ({
+        // Dispatch holds no acceptance of the attempt until this session's accept commits one.
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          if (acceptedHere) return stored
+          throw new DispatchServiceError(
+            "RECOVER_NO_ACCEPTANCE",
+            409,
+            "this session has no acceptance of this attempt",
+          )
+        },
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          acceptedHere = true
+          return stored
+        },
+      }) as unknown as DispatchClient,
+    nativeAdmission: { ready: () => true, held: () => false },
+    expect: () => undefined,
+    deliver: async (item) => {
+      queued.push(item)
+    },
+    reply: async () => {
+      throw new Error("a plain Send has no reply")
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  await router.recover()
+  expect(requests).toEqual(["recover", "accept"])
+  expect(queued.map(({ content }) => content)).toEqual(["stored words"])
+  // The next heartbeat asks Dispatch nothing more about the settled attempt.
+  await router.recover()
+  expect(requests).toEqual(["recover", "accept"])
+  // The listener's redelivered frame is the same turn, which the session already queued.
+  const replay = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  await replay?.handoff()
+  expect(requests).toEqual(["recover", "accept", "accept"])
+  expect(queued).toHaveLength(1)
+})
+
+test("a Codex frame whose accept after no acceptance Dispatch refuses for good is the card", async () => {
+  const file = userTurnStateFile(directory, "never-accepted-refused")
+  const died = userTurnState(file, await readUserTurnState(file))
+  await died.handle(`${MESSAGE}#1`)
+  const state = userTurnState(file, await readUserTurnState(file))
+  const requests: string[] = []
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    dispatch: async () =>
+      ({
+        recoverMessageDelivery: async () => {
+          requests.push("recover")
+          throw new DispatchServiceError(
+            "RECOVER_NO_ACCEPTANCE",
+            409,
+            "this session has no acceptance of this attempt",
+          )
+        },
+        acceptMessageDelivery: async () => {
+          requests.push("accept")
+          throw new DispatchServiceError("ACCEPT_STALE", 409, "the attempt is not the latest")
+        },
+      }) as unknown as DispatchClient,
+    nativeAdmission: { ready: () => true, held: () => false },
+    expect: () => {
+      throw new Error("a card expects no native row")
+    },
+    deliver: async () => {
+      throw new Error("a card became a native turn")
+    },
+    reply: async () => {
+      throw new Error("a card is no command")
+    },
+    ask: async () => {
+      throw new Error("no side question")
+    },
+    warn: () => undefined,
+  })
+  expect(
+    await router.prepare(
+      frame("steer", "frame"),
+      () => undefined,
+      () => undefined,
+    ),
+  ).toBeUndefined()
+  expect(requests).toEqual(["recover", "accept"])
+  expect(state.handled(`${MESSAGE}#1`)).toBe(true)
+  expect(state.receiptAttempts()).toEqual([])
+  await router.recover()
+  expect(requests).toEqual(["recover", "accept"])
 })
 
 test("the Codex server's lost-accept deferral keeps native identity and recovers without a second Send", async () => {

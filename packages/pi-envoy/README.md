@@ -274,7 +274,10 @@ Restore reads custom receipt records on both sides of a compaction cut without o
 Old transcripts with only a tag and a reservation must first recover that exact accepted attempt from Dispatch.
 A refused attempt that kept its card cannot become a user turn through a later frame.
 An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
-After restart, that handled attempt uses only the dedicated recovery route, never a fresh accept.
+After restart, that handled attempt first uses the dedicated recovery route.
+When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`) and no accept of it is open in this process, the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it.
+After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
+Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.
 All three hosts use the shared acceptance boundary and the client's write certainty: a handler's echoed 401, or an authentication refusal after a potentially committed presentation, remains deferred.
 Pi persists that card boundary separately from retiring a reservation.
