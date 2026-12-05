@@ -951,7 +951,8 @@ func (p *Pool) ArmLeaseExit(deadline time.Time) {
 // come back, except for cancelled lease callbacks still running at the armed exit deadline.
 // Healthy answers while Close waits, because Close closes the health probe's pool last. Use
 // keeps counting the closing pools' connections. No other separate pool opens or is handed
-// out once Close has begun.
+// out once Close has begun. Under the class census, Close last has the census close its own
+// connection to the database (txrecord.Census.Release).
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {
@@ -982,6 +983,7 @@ func (p *Pool) Close() {
 	if health != nil {
 		health.Close()
 	}
+	releaseCensus(p.pool.Config().ConnConfig)
 }
 
 // Config returns a copy of the pool's configuration.
@@ -1217,7 +1219,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 		return guardedBatch{p.sendBatchAtCut(ctx, cut, batch), attempt}
 	}
 	if observingCensus() {
-		return guardedBatch{sampleBatch(batch, func(b *pgx.Batch) pgx.BatchResults { return p.pool.SendBatch(ctx, b) }, true), attempt}
+		return guardedBatch{p.sampleBareBatch(ctx, classCensus, batch), attempt}
 	}
 	return guardedBatch{p.pool.SendBatch(ctx, batch), attempt}
 }

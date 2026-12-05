@@ -237,7 +237,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		return guardedBatch{&cutBatchResults{ctx: ctx, tx: t.inner, statements: bound}, s.attempt}
 	}
 	if observingCensus() {
-		return guardedBatch{sampleBatch(batch, func(b *pgx.Batch) pgx.BatchResults { return t.inner.SendBatch(ctx, b) }, false), s.attempt}
+		return guardedBatch{sampleBatch(ctx, classCensus, batch, t.inner, false, nil), s.attempt}
 	}
 	return guardedBatch{t.inner.SendBatch(ctx, batch), s.attempt}
 }

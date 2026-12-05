@@ -546,6 +546,7 @@ packages/envoy:
       - internal/dispatch/store/internal/sqlclass
       - internal/dispatch/store/internal/sqlparse
       - internal/dispatch/store/internal/txrecord
+      - internal/dispatch/store/internal/txsample
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord"
+	"github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample"
 )
 
 // InnerConn returns the connection hidden by a store transaction for use by a fixture.
@@ -136,17 +137,28 @@ func observeTransactions() func(int) int {
 	}
 	dir := os.Getenv("DISPATCH_TEST_CLASSED_TEXTS")
 	var capture *classCensus
+	var sampler *txsample.Sampler
 	if dir != "" {
 		capture = &classCensus{texts: make(map[string][]txrecord.Observation)}
 		c := &txrecord.Census{Record: capture.record}
 		if os.Getenv("DISPATCH_TEST_CLASSED_OBSERVE") == "1" {
-			c.Sample = sampleLocks
-			c.SampleSQL = sampleSQL
+			sampler = txsample.New()
+			c.Sample = sampler.Sample
+			c.Release = func(config *pgx.ConnConfig) {
+				if err := sampler.Release(config); err != nil {
+					capture.releaseFailed(config.Database, err)
+				}
+			}
 			c.Failed = capture.failed
 		}
 		store.SetClassCensusForTest(c)
 	}
 	return func(code int) int {
+		if sampler != nil {
+			if err := sampler.Close(); err != nil {
+				capture.releaseFailed("each database", err)
+			}
+		}
 		if capture != nil {
 			if err := capture.write(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "class census: %v\n", err)
@@ -155,7 +167,7 @@ func observeTransactions() func(int) int {
 				}
 			}
 			if failures := capture.sampleFailures(); failures != 0 {
-				fmt.Fprintf(os.Stderr, "class census: %d statements were not observed because their lock sample failed (each named above)\n", failures)
+				fmt.Fprintf(os.Stderr, "class census: %d statements were not observed, or connections of the census's own not closed, because a sample or a close failed (each named above)\n", failures)
 				if code == 0 {
 					code = 1
 				}
@@ -186,6 +198,16 @@ func (c *classCensus) failed(statement txrecord.Statement, err error) {
 	defer c.mu.Unlock()
 	c.failures++
 	fmt.Fprintf(os.Stderr, "class census: %q: %v\n", statement.SQL, err)
+}
+
+// releaseFailed reports a connection of the census's own that it could not close, or whose
+// backend it could not see end, and counts it, as failed counts a sample: that connection can make
+// a copy or a drop of its database wait or fail.
+func (c *classCensus) releaseFailed(database string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failures++
+	fmt.Fprintf(os.Stderr, "class census: close its own connection to %s: %v\n", database, err)
 }
 
 func (c *classCensus) sampleFailures() int {
@@ -247,32 +269,4 @@ func (c *classCensus) write(dir string) (err error) {
 		}
 	}
 	return w.Flush()
-}
-
-const sampleSQL = txrecord.CensusComment + `
-	select txid_current_if_assigned() is not null, coalesce(l.locktype, ''), coalesce(l.mode, ''),
-	       coalesce(c.relname::text, ''), coalesce(c.relkind::text, ''),
-	       concat_ws('/', l.database, l.relation, l.page, l.tuple, l.classid, l.objid, l.objsubid)
-	from (select 1) as present
-	left join pg_locks l on l.pid = pg_backend_pid() and l.granted and l.locktype in ('relation', 'tuple', 'advisory')
-	left join pg_class c on c.oid = l.relation
-	order by 2, 3, 4, 5, 6`
-
-func sampleLocks(ctx context.Context, conn *pgx.Conn) (bool, []txrecord.Lock, error) {
-	results, err := conn.PgConn().Exec(ctx, sampleSQL).ReadAll()
-	if err != nil {
-		return false, nil, err
-	}
-	var xid bool
-	var locks []txrecord.Lock
-	for _, fields := range results[0].Rows {
-		xid = string(fields[0]) == "t"
-		if len(fields[1]) != 0 {
-			locks = append(locks, txrecord.Lock{
-				Type: string(fields[1]), Mode: string(fields[2]), Relation: string(fields[3]),
-				RelKind: string(fields[4]), Identity: string(fields[5]),
-			})
-		}
-	}
-	return xid, locks, nil
 }

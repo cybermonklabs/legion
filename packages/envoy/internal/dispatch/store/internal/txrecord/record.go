@@ -38,9 +38,15 @@ type Oracle func(context.Context, pgx.Tx, bool, []Statement) error
 // Census receives each classified SQL text and, when enabled and available, what it did.
 type Census struct {
 	Record func(Statement, *Observation)
+	// Sample reads what the backend behind the connection holds: whether it holds a transaction ID,
+	// and its granted locks. It reads them through a connection of the census's own and sends
+	// nothing on the connection it observes, so a statement there meets no statement of the
+	// census's, under whatever statement_timeout its transaction set.
 	Sample func(context.Context, *pgx.Conn) (bool, []Lock, error)
-	// SampleSQL reads the same fields inside a pgx batch, between statements.
-	SampleSQL string
+	// Release closes the census's own connection to the database the configuration names, if it
+	// holds one, and returns once that connection's backend has ended: the store calls it as a pool
+	// closes, since Postgres neither copies nor drops a database a session is connected to.
+	Release func(*pgx.ConnConfig)
 	// Failed receives a statement whose sample failed, with the sample's error. A census with a
 	// Sample needs it: the store never drops a sample's failure, and the census run fails on it.
 	Failed func(Statement, error)
