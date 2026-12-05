@@ -32,6 +32,10 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 		{name: "an empty entry", key: "models: [\"\"]\n", refusal: "models[0] is empty"},
 		{name: "white space", key: "models: [\"a b\"]\n", refusal: `models[0] is "a b", which holds white space: a model's name is one word`},
 		{name: "a missing comma", key: "models: [m-a m-b]\n", refusal: `models[0] is "m-a m-b", which holds white space: a model's name is one word`},
+		{name: "an option", key: "models: [m-one, \"--resume=x\"]\n",
+			refusal: `models[1] is "--resume=x", which a launch cannot pass as the one argument after --model: a model's name does not begin with "-" and holds no control or format character`},
+		{name: "a format character", key: "models: [\"m\\u202eone\"]\n",
+			refusal: `models[0] is "m\u202eone", which a launch cannot pass as the one argument after --model: a model's name does not begin with "-" and holds no control or format character`},
 		{name: "a model named twice", key: "models: [m, m]\n", refusal: "models names m twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

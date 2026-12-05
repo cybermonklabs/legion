@@ -75,7 +75,6 @@ func TestPlanRolesLive(t *testing.T) {
 	l.on(runs)
 	l.check("plan-role-refused", l.planRoleRefusedAtThisBuild)
 	l.check("plan-role-creatable", func() {
-		// This models a store whose manifest creates plan_role at its own version, not a real build that creates it.
 		version := l.makePlanRoleCreatable()
 		l.note("creatable_since %d written on the plan_role supertag node of Dispatch's database; GET /api/v1/schema/blocks serves plan_role as a type it creates",
 			version)

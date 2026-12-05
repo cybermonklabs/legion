@@ -702,16 +702,12 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 	}
 	// A role the plan of the claim's issue defines takes none of the settings the deployment keys
-	// by its name (runtime.SpawnSpec.PlanRole), so its pane names none of the overlays
+	// by its name (runtime.SpawnSpec.OwnConfigFiles), so its pane names none of the overlays
 	// role_config_files names for a deployment role of that name.
-	roleFiles := r.roleConfigFiles[spec.Role]
-	if spec.PlanRole {
-		roleFiles = nil
-	}
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
-		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: roleFiles,
+		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 		GitHubSessionRESTBudget: r.gitHubSessionRESTBudget,
 	}, files)

@@ -484,8 +484,9 @@ func TestALaunchOfADroppedRoleBuildsThePodWithoutItsOwnSlot(t *testing.T) {
 }
 
 // A plan agent's slot that the launching claim runs in holds the App of the agent's first step, not
-// the claim's role, when that role names no App (a role the deployment does not define): builtSlotApp
-// returns the holder's role only where it names an App, so the build does not fail minting it.
+// the claim's role, when that role names no App (a role the deployment does not define):
+// builtSlotBundle builds the holder's role's bundle only where that role names an App, so the build
+// does not fail minting it.
 func TestABuiltSlotAppOfALaunchingPlanSlotWithNoAppRoleUsesTheAgentsFirstStep(t *testing.T) {
 	t.Parallel()
 	g := deploymentRig(t)

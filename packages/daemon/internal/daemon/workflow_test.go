@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // linger_hours and production_check_hours reach the workflow engine as the durations they name, a
@@ -68,17 +69,16 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 // and each role of `roles`, each with its type, which a step of that role is stored with where the
 // plan defines no role of its name (the deployment also carries each role's model and harness and
 // the listed models, which this test does not read).
-// The package names its resolved configuration plan, so the types are written as their words.
 func TestTheDeploymentReachesTheEngine(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}},
 		Roles: []config.Role{{Name: "checker", Type: "testing"}}}
 	deployment := engineConfig(cfg, "legion-reviewer[bot]", nil).Deployment
-	if got := deployment.Roles["checker"].Type; got != "testing" {
-		t.Fatalf("the engine's type of checker = %q, want testing", got)
+	if got := deployment.Roles["checker"].Type; got != stepplan.TypeTesting {
+		t.Fatalf("the engine's type of checker = %q, want %s", got, stepplan.TypeTesting)
 	}
-	if got := deployment.Roles["implementer"].Type; got != "implementation" {
-		t.Fatalf("the engine's type of implementer = %q, want implementation", got)
+	if got := deployment.Roles["implementer"].Type; got != stepplan.TypeImplementation {
+		t.Fatalf("the engine's type of implementer = %q, want %s", got, stepplan.TypeImplementation)
 	}
 }
 

@@ -2222,9 +2222,9 @@ type ConflictRead struct {
 // after it ended; and, to the merger, at a move into merging (workflow's askMergerAtEntry), since
 // a row of its ask that ended while the issue stood outside merging reached no launch. It is
 // stored as the jsonb of pull_requests.merge_forward (migration 20261119003157), null for nil; the
-// jsonb takes Earlier, Role, Own, Withdrawn and SentLaunch with no migration of their own, and
-// leaves each out while it is empty, and a release before them reads the jsonb without them.
-// Migration 20261205150818 marks Own on each ask the release before recorded in implementing.
+// jsonb takes Earlier, Role, Withdrawn and SentLaunch with no migration of their own, and Own,
+// which migration 20261205150818 marks on each ask the release before recorded in implementing;
+// it leaves each out while it is empty, and a release before them reads the jsonb without them.
 type MergeForward struct {
 	Head       string               `json:"head"`
 	Base       string               `json:"base"`

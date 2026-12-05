@@ -502,20 +502,18 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 	if got == m.deps.PluginContract {
 		return m.endCurrentPluginRound(ctx)
 	}
-	if m.deps.NoPluginInstall != nil {
-		none, err := m.deps.NoPluginInstall(ctx, m.claim)
-		if err != nil {
-			if ctx.Err() == nil {
-				m.log.Warn("supervise: a registration on another plugin contract stands unjudged: the read of whether this claim's launch installs a plugin failed; the stale-plugin lane reads it again at its next sweep",
-					"pluginContract", got, "daemonApiVersion", m.deps.PluginContract, "error", err)
-			}
-			return nil
+	installs, err := InstallsPlugin(ctx, m.claim, m.deps.NoPluginInstall)
+	if err != nil {
+		if ctx.Err() == nil {
+			m.log.Warn("supervise: a registration on another plugin contract stands unjudged: the read of whether this claim's launch installs a plugin failed; the stale-plugin lane reads it again at its next sweep",
+				"pluginContract", got, "daemonApiVersion", m.deps.PluginContract, "error", err)
 		}
-		if none {
-			m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
-				"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
-			return nil
-		}
+		return nil
+	}
+	if !installs {
+		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
+			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
+		return nil
 	}
 	if !m.deps.PluginRelaunchable {
 		m.log.Error(NoPluginSourceMessage,
@@ -532,7 +530,6 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 	// back stale and names OutcomeStalePlugin, which the policy charges to the launch budget. Any
 	// other stale registration is no failure of the claim's — its process predates the relaunch
 	// that will move it — and is the lane's uncharged relaunch (relaunchStale).
-	var err error
 	if m.claim.PluginRelaunchFor == m.deps.PluginContract {
 		err = m.relaunchAfterFailure(ctx, runtime.OutcomeStalePlugin, endStalePlugin, nil)
 	} else {

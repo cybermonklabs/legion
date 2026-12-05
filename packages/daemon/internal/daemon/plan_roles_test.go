@@ -256,7 +256,6 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 
 	r.on(runs)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	// This models a store whose manifest creates plan_role at its own version, not a real build that creates it.
 	r.makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", runs, status, body)
@@ -309,7 +308,6 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 
 	r.on(listed)
 	r.planRoleRefused("plan.md", critic(deploymentCheckerModel))
-	// This models a store whose manifest creates plan_role at its own version, not a real build that creates it.
 	r.makePlanRoleCreatable()
 	addressing := lastLaunch(t, r.rt, r.token(claim.RoleArchitect)).Prompt.Addressing
 	if want := ModelsFragment([]string{deploymentCheckerModel}); !strings.Contains(addressing, want) {
@@ -336,9 +334,9 @@ func TestARoleOfTheDeploymentListsItsModel(t *testing.T) {
 // role, takes the deployment's prober: its prompt, its model and the implement App, and a spawn
 // spec that says it is no role of a plan. The boot logs one line naming prober and A, and not B.
 //
-// The control is the order this replaces, run by hand: the deployment's role read before the
-// plan's for every issue (specs.rolePromptPaths, appauth.AppRoleFor). A's prober then launches on
-// the deployment's model, and the check of A's launch fails.
+// The control is the deployment's role read before the plan's for every issue, run by hand
+// (specs.rolePromptPaths, appauth.AppRoleFor). A's prober then launches on the deployment's model,
+// and the check of A's launch fails.
 func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *testing.T) {
 	t.Parallel()
 	const deploymentProberModel = "deployment-prober-model"
@@ -350,7 +348,6 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 
 	r.on(kept)
 	r.planRoleRefused("plan.md", planWithProber(planProberModel, true))
-	// This models a store whose manifest creates plan_role at its own version, not a real build that creates it.
 	r.makePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", kept, status, body)

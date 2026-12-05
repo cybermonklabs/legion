@@ -30,6 +30,19 @@ import (
 // role is told its App reaches no owner.
 func noAppOwners(appauth.AppRole, claim.Role) []string { return nil }
 
+// planRoleOn is the reader of a role of a plan (planRoleReader) over a store whose one role of a
+// plan is defined, of the plan in force of issue: it answers defined, with issue as its issue, for
+// the role defined names on issue, and no role for any other role or issue.
+func planRoleOn(issue string, defined record.PlanRole) planRoleReader {
+	defined.Issue = issue
+	return func(_ context.Context, asked string, role claim.Role) (record.PlanRole, bool, error) {
+		if asked != issue || role != claim.Role(defined.Role) {
+			return record.PlanRole{}, false, nil
+		}
+		return defined, true, nil
+	}
+}
+
 // A role an owner's plan defines launches with the plan's prompt, kept as the claim's own copy in
 // the secrets directory (planRolePromptName), between the headless mechanics and Legion's worker
 // part, and with the model the plan gives it. The test plants a marker of its own in Legion's
@@ -56,12 +69,7 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	const prompt = "# Prober\n\nProbe the change."
 	stateDir := t.TempDir()
 	s := specs{stateDir: stateDir, project: "s1", prompts: composer,
-		planRole: func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-			if issue != "LEGION-43" || role != "prober" {
-				return record.PlanRole{}, false, nil
-			}
-			return record.PlanRole{Issue: issue, Role: "prober", Type: "testing", Model: "m-one", Prompt: prompt}, true, nil
-		}}
+		planRole: planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: "m-one", Prompt: prompt})}
 	launch := func(issue string, role claim.Role) (runtime.SpawnSpec, error) {
 		token, err := claim.NewToken("s1", issue, role)
 		if err != nil {
@@ -202,8 +210,8 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 // install can move it; LEGION-44's prober is the deployment's, launches on Claude Code and is the
 // claim no install moves under Kubernetes.
 //
-// The control is the order this replaces, run by hand: roleBackends reading worker_backends alone.
-// noPluginInstall then finds LEGION-43's prober a claim no install moves, and its check fails.
+// The control is roleBackends reading worker_backends alone, run by hand: noPluginInstall then
+// finds LEGION-43's prober a claim no install moves, and its check fails.
 func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -217,12 +225,7 @@ func TestARoleOfAPlanShadowedByADeploymentRoleOnClaudeCodeRunsOnOhMyPi(t *testin
 	cfg := config.Config{Runtime: config.Runtime{Name: "kubernetes"},
 		Roles:          []config.Role{{Name: "prober", Type: "testing", PromptFile: prompt, GitHubApp: config.RoleAppReview}},
 		WorkerBackends: map[claim.Role]runtime.Backend{"prober": runtime.BackendClaude}}
-	planRole := func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-		if issue != "LEGION-43" || role != "prober" {
-			return record.PlanRole{}, false, nil
-		}
-		return record.PlanRole{Issue: issue, Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."}, true, nil
-	}
+	planRole := planRoleOn("LEGION-43", record.PlanRole{Role: "prober", Type: "testing", Model: "m-one", Prompt: "# Prober\n\nProbe the change."})
 	backends := roleBackends(cfg.BackendFor, planRole)
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roleOf: cfg.RoleOf, planRole: planRole, backendFor: cfg.BackendFor, appOwners: noAppOwners}
 	for _, tc := range []struct {
@@ -1192,8 +1195,8 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 // A Claude Code claim gets no stale-plugin install, whatever its recorded contract: that install
 // is the two npm plugins, and a Claude worker's plugin is the worker image's, so a plugin-contract
 // change for such a role is answered by a new image. No stale-plugin lane relaunches such a claim
-// (noPluginInstall): the update round over its pod brings the new image, and the image probe is
-// what refuses a wrong plugin. An Oh My Pi claim of
+// under Kubernetes (noPluginInstall): the update round over its pod brings the new image, and the
+// image probe is what refuses a wrong plugin. An Oh My Pi claim of
 // the same shape is installed for as before, the daemon's own controller among them: it runs on
 // Oh My Pi whatever worker_backends names for a phase worker.
 func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {

@@ -242,12 +242,13 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 // own name, so no start ends another agent's process. The controller's pod keeps its one slot,
 // and reads no plan.
 //
-// The plan read is bounded (call). A plan that cannot be read fails nothing, as the stored claims'
-// failed read fails nothing in gitHubBundles: the pod gets the slots of the kind's roles and of l's
-// own claim, the launch is not charged to the claim's launch budget for an outage of the store, and
-// its update round adds any other agent's slot once the plan reads again (slotsDrift). That holds
-// of a read of the plan's agents and of a read of the role of an agent's first step that the plan
-// defines (agentSlots).
+// The read of the plan's agents is bounded (call, PlanAgents); the reads of the roles of their
+// first steps (agentSlots) and of l's own role (namesApp) run on ctx. A plan that cannot be read
+// fails nothing, as the stored claims' failed read fails nothing in gitHubBundles: the pod gets the
+// slots of the kind's roles and of l's own claim, the launch is not charged to the claim's launch
+// budget for an outage of the store, and its update round adds any other agent's slot once the
+// plan reads again (slotsDrift). That holds of a read of the plan's agents and of a read of the
+// role of an agent's first step that the plan defines (agentSlots).
 func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if _, issue := l.kind.(issuePod); !issue {
 		return
@@ -260,7 +261,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		slots, err = r.agentSlots(ctx, l.spec.Issue, l.roles, agents)
 	}
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read the agents of its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
 			"claim", l.spec.Claim, "err", err)
 	}
 	// The kind's roles are the runtime's own slice (issuePod.roles), so the pod's slots are a copy.

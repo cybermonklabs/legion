@@ -64,7 +64,7 @@ type specs struct {
 	// their order, which every architect's addressing lists (ModelsFragment). Nil is a deployment
 	// that lists none.
 	models []string
-	// planRole is the daemon's one reader of a role an issue's plan in force defines (planRoleOf),
+	// planRole is the reader of a role an issue's plan in force defines (run's planRole, planRoleOf),
 	// which resolveClaimRole reads once for a launch: a role the plan defines that is none of
 	// Legion's launches with the plan's prompt and model, where the deployment defines a role of
 	// its name too. Nil in a test whose specs literal leaves it out, and such a specs launches no

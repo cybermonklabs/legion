@@ -18,9 +18,13 @@ const mergeForwardOwnRelease = "the release that marks an ask made at the task's
 // as made at the task's implementation step (record.MergeForward.Own): that release asked the
 // implementer alone, and in implementing it asked it at its own step, so the ask covers that step
 // alone, and the move on from it asks again. An ask it recorded in another phase stays unmarked, as
-// does a pull request that holds no ask. The way back deletes the migration's version row alone:
-// the release before reads the record leniently and drops the mark at its next write of the ask,
-// so the roll forward marks again each ask in implementing that release wrote in between.
+// does a pull request that holds no ask. The way back first deletes each queued row this release
+// writes that the release before refuses at every attempt: a merge_forward ask or withdrawal to a
+// role none of Legion's six, and a phase_ended row whose dropped merge forward names such a role;
+// it keeps every other queued row of those kinds, a hold to such a role among them, which that
+// release sends too. It then deletes the migration's version row alone: the release before reads
+// the record leniently and drops the mark at its next write of the ask, so the roll forward marks
+// again each ask in implementing that release wrote in between.
 func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementationStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -61,7 +65,27 @@ func TestAnAskTheReleaseBeforeMadeInImplementingIsMarkedAsMadeAtTheImplementatio
 		t.Fatalf("the marks after the migration = %v, want %v: the ask in implementing alone is made at its agent's own step", got, want)
 	}
 
+	// The rows this release queues for a merge forward and a phase's end, each named by its kind,
+	// its step and its role, or the role of the merge forward a phase's end drops.
+	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at) values
+		('merge_forward', 'LEGION-208', '{"role": "coder", "step": "ask", "head": "h1", "base": "main", "phase": "step", "pullRequest": 208}', 0, now(), '', now()),
+		('merge_forward', 'LEGION-208', '{"role": "coder", "step": "withdrawn", "head": "h1", "base": "main", "phase": "merging", "pullRequest": 208}', 0, now(), '', now()),
+		('merge_forward', 'LEGION-208', '{"role": "implementer", "step": "ask", "head": "h1", "base": "main", "phase": "implementing", "pullRequest": 208}', 0, now(), '', now()),
+		('merge_forward', 'LEGION-208', '{"role": "implementer", "step": "withdrawn", "head": "h1", "base": "main", "phase": "merging", "pullRequest": 208}', 0, now(), '', now()),
+		('merge_forward', 'LEGION-208', '{"role": "coder", "step": "hold", "head": "h1", "base": "main", "phase": "step", "pullRequest": 208}', 0, now(), '', now()),
+		('phase_ended', 'LEGION-208', '{"role": "tester", "from": "testing", "to": "awaiting_children", "reason": "LEGION-211 is open.", "mergeForward": {"head": "h1", "base": "main", "role": "coder"}}', 0, now(), '', now()),
+		('phase_ended', 'LEGION-208', '{"role": "tester", "from": "testing", "to": "awaiting_children", "reason": "LEGION-211 is open.", "mergeForward": {"head": "h1", "base": "main", "role": "merger"}}', 0, now(), '', now()),
+		('phase_ended', 'LEGION-208', '{"role": "tester", "from": "testing", "to": "awaiting_children", "reason": "LEGION-211 is open."}', 0, now(), '', now())`)
+	const queued = `select kind || ' ' || coalesce(payload->>'step' || ' ' || (payload->>'role'), 'drops ' || (payload->'mergeForward'->>'role'), 'drops none')
+		from outbox where kind in ('merge_forward', 'phase_ended') order by id`
+	if got := rowsAsText(t, store, queued); len(got) != 8 {
+		t.Fatalf("the queued rows of a merge forward and a phase's end before the way back = %v, want the eight just queued", got)
+	}
 	exec(wayBackOf(t, mergeForwardOwnVersion, mergeForwardOwnRelease))
+	kept := []string{"merge_forward ask implementer", "merge_forward withdrawn implementer", "merge_forward hold coder", "phase_ended drops merger", "phase_ended drops none"}
+	if got := rowsAsText(t, store, queued); !reflect.DeepEqual(got, kept) {
+		t.Fatalf("the queued rows of a merge forward and a phase's end after the way back = %v, want %v: the release before refuses an ask or a withdrawal to a role none of Legion's six, and a phase's end that drops one, and takes every other", got, kept)
+	}
 	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261205150818`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
 	}

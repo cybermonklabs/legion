@@ -20,15 +20,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The boot builds the one reader of a claim's App once its store is open (roleApps) and hands it
-// to the runtime it builds (runtimeFactory), whose gh bundle function and walks read it
-// (tmux.Options.RoleApps, sandbox.Options.RoleApps): the App each role of the deployment acts as,
-// and a role of an issue's plan read from the daemon's store, so one walk builds a role of the
-// deployment's bundle once per repository, over every issue whose plan does not define its name
-// (appauth.NewBundles), and builds a role of a plan once for each App it acts as. Of the two issues
-// read here, the first has no plan, so its plan defines no role; the plan of the second defines
-// coder, of the type implementation, so coder acts there as the implement App, the App of its type.
-func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeployment(t *testing.T) {
+// The boot builds the one reader of a claim's App once its store is open (run's claimApps,
+// roleApps) and hands it to the runtime it builds (openSupervision, runtimeFactory), whose gh
+// bundle source and walks read it (appauth.GitHubBundles, sandbox.Options.RoleApps): the App each
+// role of the deployment acts as, and a role of an issue's plan read from the daemon's store, so
+// one walk builds a role of the deployment's bundle once per repository, over every issue whose
+// plan does not define its name (appauth.Bundles), and builds a role of a plan once for each App
+// it acts as. Of the two issues read here, the first has no plan, so its plan defines no role; the
+// plan of the second defines coder, of the type implementation, so coder acts there as the
+// implement App, the App of its type.
+func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	// Boot reads each role's prompt file (config.ReadRolePrompt), so each role names one.
@@ -84,12 +85,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	for _, app := range appauth.Roles {
 		p.installed.RecordProof(app, source.installed[app])
 	}
-	planRole := func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-		if issue == "LEGION-43" && role == "coder" {
-			return record.PlanRole{Issue: issue, Role: "coder", Type: "implementation", Prompt: "# Coder\n\nWrite the change."}, true, nil
-		}
-		return record.PlanRole{}, false, nil
-	}
+	planRole := planRoleOn("LEGION-43", record.PlanRole{Role: "coder", Type: "implementation", Prompt: "# Coder\n\nWrite the change."})
 	ctx := context.Background()
 	for _, issue := range []string{"LEGION-43", "LEGION-44"} {
 		resolved, err := resolveClaimRole(ctx, planRole, nil, nil, issue, "coder")

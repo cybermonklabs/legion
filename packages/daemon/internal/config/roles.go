@@ -88,13 +88,9 @@ func roleEntryAt(key string, index int, what string) error {
 var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
 // legionNames are the names Legion gives roles of its own, which no role of the deployment takes,
-// as plan.LegionNames lists them: its six roles of a claim (claim.Roles), the controller's, the
-// sub-owner's of a task (claim.RoleSubOwner), each other role of a step (plan.BuiltinRoles:
-// acceptance), then each name an issue pod uses for itself (claim.PodNames: its log's own prefixes
-// and its roles directory's own entries), in that order. `owner` is none: it is the key of a task's
-// owner, and the name of no role, claim, token or slot. readRoles refuses each of them
-// (plan.IsLegionName), as plan.Validate refuses each as the name of a role of a plan, and the key
-// table lists them (codeWords).
+// as and in the order plan.LegionNames lists them, whose doc names each part. readRoles refuses
+// each of them (plan.IsLegionName), as plan.Validate refuses each as the name of a role of a plan,
+// and the key table lists them (codeWords).
 var legionNames = func() []claim.Role {
 	names := plan.LegionNames()
 	roles := make([]claim.Role, len(names))
@@ -208,8 +204,10 @@ func readRole(value *yaml.Node, field string) (Role, error) {
 // launch passes it after `--model`: it does not begin with "-", which the command would read as an
 // option of its own (`--resume=…`), and holds no white space, no control character, NUL among them,
 // and no format character, such as U+202E, which turns the text after it around where the model is
-// printed (unicode.IsSpace, unicode.IsControl, unicode.Cf). A model that is not is refused by its
-// key alone, never as written; the reader takes every other word there, a token among them.
+// printed (unicode.IsSpace, unicode.IsControl, unicode.Cf). A role's model that is not is refused
+// by its key alone, never as written (readRole), and an entry of `models` by its key and index, its
+// value quoted, which escapes each such character (readModels); the reader takes every other word
+// there, a token among them.
 func modelArgument(model string) bool {
 	return !strings.HasPrefix(model, "-") && !strings.ContainsFunc(model, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)

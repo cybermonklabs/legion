@@ -738,11 +738,11 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	if drift.reading == podRead && (drift.recordUnread || drift.plans.err() != nil) && !drift.reasons.OpensRound() && open != "" && s.bootRoundUnread(group, open) {
 		// The first reading since the boot of a round found open then, where nothing the reading
 		// holds breaks or is waited on by a start, and the repository the issue's record holds
-		// cannot be read, or whether the issue's plan defines the role of a start or a claim that
-		// waits on the pod cannot (podDrift.plans): the issue may have left the pod's repository, a
-		// drift that breaks the pod (runtime.DriftRepository), or that wait may need the pod
-		// replaced, so the round is not ended as one over drift that drains. It is read as an
-		// unread pod is, and the next sweep reads it again.
+		// cannot be read, or whether the issue's plan defines the role of a start that waits on the
+		// pod cannot (podDrift.plans): the issue may have left the pod's repository, a drift that
+		// breaks the pod (runtime.DriftRepository), or that wait may need the pod replaced, so the
+		// round is not ended as one over drift that drains. It is read as an unread pod is, and the
+		// next sweep reads it again.
 		drift.reading = podUnread
 	}
 	if drift.reading != podRead {
@@ -4389,11 +4389,13 @@ type podDrift struct {
 // It reads podUnread when the runtime could not be asked at all: an error is never a statement
 // that something drifted, and a round must neither open nor end on one. A failed read of whether
 // the plan defines a waiting start's role is not such an error: that start's wait in a slot of
-// another name (podPlanRoles.judged) adds no reason and is dated nowhere, and the reading carries
-// the failure (podDrift.plans), as an unread record is. So a round found open at the boot is not
-// ended on it, and no round over drift that does not break opens at this sweep, since a decline
-// may hold such a round back and the waits it is read against are not all dated
-// (reconcileIssuePodUpdate); a round over drift that breaks opens as on any reading.
+// another name (podPlanRoles.judged) adds no reason of what the pod lacks of its slot or role, and
+// is dated only by the reason of a task's branch the pod cannot adopt, where it has one
+// (waitReasons); the reading carries the failure (podDrift.plans), as an unread record is. So a
+// round found open at the boot is not ended on it, and no round over drift that does not break
+// opens at this sweep, since a decline may hold such a round back and the waits it is read against
+// are not all dated (reconcileIssuePodUpdate); a round over drift that breaks opens as on any
+// reading.
 //
 // The pod the claims record not being there is the one error of its own (runtime.ErrPodGone),
 // and it reads podGone, which is a statement rather than a failure: nothing more can be read of
@@ -4546,12 +4548,11 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 		return nil
 	}
 	var reasons runtime.DriftReasons
-	if podRoles, ok := rt.(runtime.IssuePodRoles); ok {
-		if judged, read := plans.judged(start.Slot, start.Role); read {
-			live, lack := podRoles.PodLacks(issue, start.Slot, judged)
-			if lack.Any() && live == pod {
-				reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, judged, lack, pod)})
-			}
+	judged, read := plans.judged(start.Slot, start.Role)
+	if podRoles, ok := rt.(runtime.IssuePodRoles); ok && read {
+		live, lack := podRoles.PodLacks(issue, start.Slot, judged)
+		if lack.Any() && live == pod {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, judged, lack, pod)})
 		}
 	}
 	podBranches, ok := rt.(runtime.IssuePodTaskBranches)
@@ -4573,10 +4574,13 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 // bootIssuePodDrift) and hands it to every reader of that sweep (podDrift.plans), so no two of them
 // judge one wait apart. The zero value is a reading that asked nothing.
 type podPlanRoles struct {
-	// planned is each role read whose plan defines it.
+	// planned is each role whose read answered, with its answer: true where the plan defines it,
+	// false where it does not.
 	planned map[claim.Role]bool
 	// unread is each role whose read failed: a wait of such a role in a slot of another name is
-	// judged by nothing in this reading, so it adds no reason and is dated nowhere (judged).
+	// judged by nothing in this reading, so it adds no reason of what the pod lacks of its slot or
+	// role, and is dated only by the reason of a task's branch, where it has one (judged,
+	// waitReasons).
 	unread map[claim.Role]bool
 	// errs is each failed read's error, in the order the roles were read.
 	errs []error
@@ -4588,7 +4592,7 @@ type podPlanRoles struct {
 // A wait named for its role, whose slot is its role or none, needs no read, so it is judged by
 // role, read or not. A role the reading did not ask about is read as no role of the plan.
 func (p podPlanRoles) judged(slot claim.Agent, role claim.Role) (judged claim.Role, read bool) {
-	if slot == "" || claim.Role(slot) == role {
+	if !runtime.OtherSlot(slot, role) {
 		return role, true
 	}
 	return runtime.JudgedRole(p.planned[role], slot, role), !p.unread[role]
@@ -4607,7 +4611,7 @@ func (p podPlanRoles) err() error {
 func readPodPlanRoles(ctx context.Context, read planRoleReader, issue string, waiting []record.WaitingStart) podPlanRoles {
 	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}}
 	for _, w := range waiting {
-		if w.Slot == "" || claim.Role(w.Slot) == w.Role {
+		if !runtime.OtherSlot(w.Slot, w.Role) {
 			continue
 		}
 		if _, asked := plans.planned[w.Role]; asked || plans.unread[w.Role] {

@@ -96,7 +96,7 @@ func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervi
 func (s *supervision) stallBackstopOf(ctx context.Context, c supervise.Claim) (time.Duration, error) {
 	bound, named := s.cfg.WorkerStallBackstops[c.Role]
 	if !named {
-		return s.cfg.StallBackstopFor(c.Role), nil
+		return s.cfg.UnnamedStallBackstopFor(c.Role), nil
 	}
 	_, planned, err := s.planRole.of(ctx, c.Issue, c.Role)
 	if err != nil {

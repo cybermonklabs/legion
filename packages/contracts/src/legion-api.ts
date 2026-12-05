@@ -1570,19 +1570,15 @@ const legionCapabilityState = z.object({
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
  * credential file path left out (contract 35). Its keys are legion.yaml's own; the two the spec
- * names are typed, and so is `models` (the plan roles' contract entry): the listed models, the
- * names of the key `models` and then each model a role of `roles` names that `models` lacks, each
- * as the file writes it or, where it holds a token's run, as the key that holds it (`models entry
- * <n>`, `roles.<name>.model`), absent where the deployment lists none. The rest ride as the daemon
- * writes them, so a new legion.yaml key is no contract change. `max_fix_attempts` was typed here
- * until contract 59 removed the key. `review_round_cap` moves nothing: after that many counted
- * review rounds (the daemon's `recordRound` counts them, less the conflict rounds), the daemon
- * posts a message on the issue and sends the architect a `pr-blocked` notice, once for each value
- * the cap holds; the work goes on, and the architect decides what to do. */
+ * names are typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
+ * contract change. `max_fix_attempts` was typed here until contract 59 removed the key.
+ * `review_round_cap` moves nothing: after that many counted review rounds (the daemon's
+ * `recordRound` counts them, less the conflict rounds), the daemon posts a message on the issue
+ * and sends the architect a `pr-blocked` notice, once for each value the cap holds; the work goes
+ * on, and the architect decides what to do. */
 const legionSettings = z.looseObject({
   review_round_cap: z.number().int().positive().optional(),
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
-  models: z.array(nonEmptyString).optional(),
 });
 
 /** `api.CacheView` — a repository cache as the Kubernetes runtime shows it: its repository and
@@ -2981,10 +2977,12 @@ export function legionPlanRatingLoneField(
  * neither commit nor record (nothing was pushed), so all three are optional here, and the daemon
  * requires each where it applies. A named check report with any of these phase fields is refused
  * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
- * `verdict` is `pass`
- * or `fail` for the tester's completion, `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * `verdict` is `pass` or `fail` for the tester's completion and for the completion of a step of a
+ * role outside Legion's six, a role of the deployment or of the issue's plan
+ * (`STEP_VERDICT_REQUIRED`), which also carries the commit it read (`MISSING_FIELD`) and no
+ * handoff record; `pass`, `pending` or `fail` for a check report (`CHECK_VERDICT_REQUIRED`); and
+ * the empty string for every other completion; it stays a string on the wire, as the Go field is.
+ * `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:

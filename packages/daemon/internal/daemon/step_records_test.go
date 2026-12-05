@@ -264,8 +264,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The ways back run newest first, as the guide gives them (docs/kubernetes.md): the roles a plan
-	// defines' first of all, which drops plan_roles, then the stacked merge snapshots', which deletes
+	// The ways back run newest first, as the guide gives them (docs/kubernetes.md), but for that of
+	// 20261205150818_merge_forward_own, the newest, which this walk does not run: the roles a plan
+	// defines' first, which drops plan_roles, then the stacked merge snapshots', which deletes
 	// only its version row, then the tree run's, which writes step_run_witness back as the step
 	// records' release wrote it, so the witness the step records' way back keeps below is that
 	// release's; then the delivery branch's, which takes branch off each queued start and drops a
@@ -432,8 +433,9 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 
 // rollBackPlanRoles runs the way back of the roles a plan defines, in the header of the migration
 // whose name ends _plan_roles.up.sql (planRolesMigration), as an operator runs it with the daemon
-// stopped, before every other way back of the rollback, since that migration stands above every
-// other (docs/kubernetes.md, docs/rollbacks/20261205150814_plan_roles.md): it drops plan_roles, a
+// stopped, before every other way back this walk runs, since that migration stands above every
+// other but 20261205150818_merge_forward_own, whose way back the walk does not run
+// (docs/kubernetes.md, docs/rollbacks/20261205150814_plan_roles.md): it drops plan_roles, a
 // table whose foreign key stands on issue_plans, so the drop of issue_plans in the plan rows' way
 // back (rollBackOwnersPlans) is not refused, and deletes its version row, so the roll forward
 // creates the table again. It touches no other table, which the ways back after it read.
@@ -445,7 +447,8 @@ func (r *stepRecordsRig) rollBackPlanRoles() {
 // rollBackStackedSnapshotsAndTreeRun runs the ways back of this release's two migrations as an
 // operator runs them with the daemon stopped, newest first, after the roles a plan defines'
 // (rollBackPlanRoles) and before every other way back of the rollback, since they stand above
-// every other but that one (docs/kubernetes.md,
+// every other but that one and 20261205150818_merge_forward_own, whose way back the walk does not
+// run (docs/kubernetes.md,
 // docs/rollbacks/20261204000500_stacked_merge_snapshots.md, docs/rollbacks/20261204000400_tree_run.md):
 // the stacked merge snapshots', in the header of the migration whose name ends
 // _stacked_merge_snapshots.up.sql, which deletes only its version row, then the tree run's, in the
@@ -464,7 +467,8 @@ func (r *stepRecordsRig) rollBackStackedSnapshotsAndTreeRun() {
 // whose name ends _delivery_branch.up.sql, as an operator runs it with the daemon stopped, after
 // the roles a plan defines' (rollBackPlanRoles) and the stacked merge snapshots' and tree run's
 // (rollBackStackedSnapshotsAndTreeRun) and before every other way back of the rollback, since that
-// migration stands above every other but those three (docs/kubernetes.md,
+// migration stands above every other but those three and 20261205150818_merge_forward_own's,
+// which the walk does not run (docs/kubernetes.md,
 // docs/rollbacks/20261204000300_delivery_branch.md): it takes branch off each queued supervise
 // start, drops pending_task_deliveries.branch and deletes its version row, so the roll forward adds
 // the column again. It touches no plan row, no phases row and no count of starts, which the ways

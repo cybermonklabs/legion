@@ -76,7 +76,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // The walk builds each bundle once: it takes one memo from the daemon's source
 // (Options.GitHubBundles), which answers from the App role the pane's claim role runs as on its
 // issue (appauth.RoleApps.Of) and the pane's repository alone, and each build opens with a live
-// read of every page of its App's installations under a fresh JWT (appauth.GitHubCredential), so
+// read of every page of its App's installations under a fresh JWT (appauth.GitHubBundles' mint), so
 // the panes of one issue running as one App cost the tick one read rather than one apiece. The
 // memo is the walk's and is dropped at its end, so every tick reads GitHub for what its bundles
 // hold (INFRA-2543 R2).

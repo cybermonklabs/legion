@@ -229,9 +229,9 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 // moves nor a relaunch follows from it. The registration stands, charged nothing, and one line
 // names the read's own error; the stale-plugin lane reads the claim again at its next sweep.
 //
-// The control is the rule before this, run by hand: a failed read answered that no install moves
-// the claim. The registration then logs that the claim's launch installs no plugin, a cause no
-// read established, and names no error.
+// The control is staleRegistration taking a failed read as an answer that no install moves the
+// claim, run by hand. The registration then logs that the claim's launch installs no plugin, a
+// cause no read established, and names no error.
 func TestAStaleRegistrationWhoseInstallReadFailsNamesTheReadAndDecidesNothing(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract-1)
 	h.reach(StateReady)

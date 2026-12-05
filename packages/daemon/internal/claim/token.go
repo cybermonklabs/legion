@@ -234,12 +234,20 @@ func (t Token) Cut() (issue string, agent Agent, ok bool) {
 // token alone, such as the tmux runtime's refresh of a pane it adopted, names the issue whose plan
 // can define the claim's role. ok is false where Cut's is.
 func (t Token) IssueKey() (string, bool) {
+	_, key, ok := t.issueParts()
+	return strings.ToUpper(key), ok
+}
+
+// issueParts is the issue's part of t (Cut) split at its first hyphen after `legion-`: the project
+// token t was built from and the issue key as AgentToken lowercased it. ok is false where Cut's is,
+// with both parts empty.
+func (t Token) issueParts() (project, key string, ok bool) {
 	issue, _, ok := t.Cut()
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	_, key, _ := strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
-	return strings.ToUpper(key), true
+	project, key, _ = strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
+	return project, key, true
 }
 
 // isAgentName reports whether name can name an agent of an issue. It uses the role grammar
@@ -253,12 +261,8 @@ func isAgentName(name Agent) bool {
 // claim of it with NewToken or AgentToken, which check what they build. ok is false for a token
 // that is no claim of an issue's agent (Cut).
 func (t Token) Project() (project string, ok bool) {
-	issue, _, ok := t.Cut()
-	if !ok {
-		return "", false
-	}
-	project, _, _ = strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
-	return project, true
+	project, _, ok = t.issueParts()
+	return project, ok
 }
 
 // Slot is the slot of its pod that the process of t's claim runs in: the name of the agent a claim

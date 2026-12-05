@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -873,13 +874,14 @@ const (
 //
 // A role the plan of the launch's issue defines (runtime.SpawnSpec.PlanRole) takes none of the
 // settings the deployment keys by its name: it has no own entries, neither the configuration's
-// nor those the record holds for a deployment role of that name, and the record is read for the
-// slot it runs in, the key the pod's build wrote for it (settingsOverlaysRecord over its slots).
+// (runtime.SpawnSpec.OwnConfigFiles) nor those the record holds for a deployment role of that name,
+// and the record is read for the slot it runs in, the key the pod's build wrote for it
+// (settingsOverlaysRecord over its slots).
 func (r *Runtime) keptOverlays(kept *keptPod, s *sandbox, podUID string, seen []corev1.VolumeMount, l launch) {
 	role, recordFor := l.spec.Role, l.spec.Role
-	operator, own := r.operatorOverlays(), r.roleConfigFiles[role]
+	operator, own := r.operatorOverlays(), l.spec.OwnConfigFiles(r.roleConfigFiles)
 	if l.spec.PlanRole {
-		own, recordFor = nil, launcherOf(l.slot())
+		recordFor = launcherOf(l.slot())
 	}
 	configured := make([]overlayEntry, 0, len(operator)+len(own))
 	for _, file := range operator {
@@ -1914,7 +1916,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // name can sort first and be taken; a controller works no repository, so its every directory is
 // read-only.
 //
-// An issue pod's slot's bundle is for the role builtSlotApp gives it. The launch spec supplies the
+// An issue pod's slot's bundle is the one builtSlotBundle gives it. The launch spec supplies the
 // role of the starting claim. One memo shares a bundle between slots that use
 // the same App and repository. Each is asked for on the launch's issue, whose plan can define the
 // slot's role and then decides its App (appauth.RoleApps.Of).
@@ -1943,10 +1945,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			var holds claim.Role
-			if holds, err = r.builtSlotApp(minting, l, holders, role); err == nil {
-				bundle, err = memo.Bundle(minting, l.spec.Issue, holds, l.spec.Repository)
-			}
+			bundle, err = r.builtSlotBundle(minting, memo, l, holders, role)
 		}
 		cancel()
 		switch {
@@ -1982,29 +1981,27 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	return bundles, nil
 }
 
-// builtSlotApp is the role whose App the slot of role's name holds in the pod l builds: the role of
-// the stored claim that runs in it where that role names an App on l's issue (namesApp, which
-// reads the plan in force there: a role that plan defines holds its slot as the App of its type),
-// else the App of a plan agent's first step (l.agentRoles), else its own name's. A launching claim
-// whose role names no App — a claim of a role that neither the deployment nor the issue's plan
-// defines — holds no slot built for its role: a plan agent's slot it runs in holds its agent's
-// first step's App instead, so the build does not fail for it. A read of the plan that fails is
-// the error, which fails the build naming the slot, as the slot's own bundle would.
-func (r *Runtime) builtSlotApp(ctx context.Context, l *launch, holders map[slotKey]slotHolder, role claim.Role) (claim.Role, error) {
+// builtSlotBundle is the bundle, from memo, that the slot of role's name holds in the pod l builds:
+// that of the role of the stored claim that runs in it where that role names an App on l's issue
+// (memo.Bundle reads the plan in force there: a role that plan defines holds its slot as the App of
+// its type), else that of a plan agent's first step (l.agentRoles), else its own name's. A
+// launching claim whose role names no App (appauth.ErrRoleNotDefined) — a claim of a role that
+// neither the deployment nor the issue's plan defines — holds no slot built for its role: a plan
+// agent's slot it runs in holds its agent's first step's App instead, so the build does not fail
+// for it. A read of the plan that fails is the error, which fails the build naming the slot, as the
+// slot's own bundle would; so is a mint that fails.
+func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l *launch, holders map[slotKey]slotHolder, role claim.Role) (ghconfig.Bundle, error) {
 	slot := slotOf(role)
 	if h, held := holders[slotKey{sandbox: l.name, slot: slot}]; held {
-		names, err := r.namesApp(ctx, l.spec.Issue, h.role)
-		if err != nil {
-			return "", err
-		}
-		if names {
-			return h.role, nil
+		bundle, err := memo.Bundle(ctx, l.spec.Issue, h.role, l.spec.Repository)
+		if !errors.Is(err, appauth.ErrRoleNotDefined) {
+			return bundle, err
 		}
 	}
 	if first, planned := l.agentRoles[slot]; planned {
-		return first, nil
+		role = first
 	}
-	return role, nil
+	return memo.Bundle(ctx, l.spec.Issue, role, l.spec.Repository)
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles

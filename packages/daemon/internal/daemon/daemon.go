@@ -654,9 +654,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines (dispatch://INFRA-3759).
 	//
-	// The one reader of a claim's App (roleApps) is built here, over the store just opened, and
-	// handed to the workflow and, through supervision, to the runtime: each reads this one value.
-	claimApps := roleApps(plan.deploymentApps, planRoleOf(st))
+	// The reader of a role of a plan that the workflow and supervision read (planRoleOf), and the
+	// one reader of a claim's App over it (roleApps), are built here, over the store just opened:
+	// the workflow takes the second, and supervision both (openSupervision), handing the second to
+	// the runtime.
+	planRole := planRoleOf(st)
+	claimApps := roleApps(plan.deploymentApps, planRole)
 	workflow, err := openWorkflow(ctx, cfg, st, plan.project, dispatchTransport, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls)
 	if err != nil {
 		st.Close()
@@ -829,7 +832,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 	}
-	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		listener.Close()
 		workflow.stop()
@@ -2257,8 +2260,9 @@ type supervision struct {
 	// (resolveClaimRole). Nil, in a supervision a test builds by hand, reaches the API as nil, which
 	// answers Oh My Pi for every role; only noPluginInstall reads worker_backends alone for it.
 	backends roleBackend
-	// planRole is the daemon's one reader of a role an issue's plan defines (planRoleOf), which the
-	// stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf);
+	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
+	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
+	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
 	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
@@ -2547,10 +2551,11 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 
 // openSupervision reads the claims the store holds and their sessions' capability reports, takes
 // the worker stream, and builds the runtime over it, for supervision's lifetime, with the
-// workflow's App tokens (nil without a workflow) and the boot's one reader of a claim's App
-// (roleApps, which run builds once and hands the workflow too): every step of supervision that can
-// refuse, so a daemon that cannot supervise refuses before it is ready: before a daemon without the
-// workflow records its boot, and after one with it did, which then stamps that boot (Run).
+// workflow's App tokens (nil without a workflow), the boot's one reader of a claim's App
+// (claimApps, which run builds once and hands the workflow too) and the reader of a role of a plan
+// it is built over (planRole): every step of supervision that can refuse, so a daemon that
+// cannot supervise refuses before it is ready: before a daemon without the workflow records its
+// boot, and after one with it did, which then stamps that boot (Run).
 //
 // pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
 // the two queues every paced launch and catch-up takes a place in, and nil while the operator
@@ -2571,7 +2576,7 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // (Deps.PauseStopped), stamp each paced launch's let-out moment through it (Deps.WakeLetOut) and
 // tell it each paced launch that begins to wait (Deps.WakeQueued); it reads the machines this
 // supervisor holds for its catch-up and its resume.
-func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, roleApps appauth.RoleApps,
+func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
 	claims, err := st.Claims(boot)
 	if err != nil {
@@ -2615,7 +2620,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		// A daemon with no workflow has no records to read, so it keeps no repository cache.
 		cached = func() []ghrepo.Repository { return nil }
 	}
-	rt, err := p.newRuntime(supervising, listener, dial, apps, roleApps, p.repository, st, cached)
+	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached)
 	if err != nil {
 		cancel()
 		endDrain()
@@ -2624,9 +2629,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
-	// The daemon's one reader of a role of a plan, which the launch's one resolution of a claim's
-	// role (resolveClaimRole), the stall backstop and a role's harness (roleBackends) read alike.
-	planRole := planRoleOf(st)
+	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
+	// role's harness (roleBackends) read the plan through planRole alike.
 	backends := roleBackends(cfg.BackendFor, planRole)
 	sup.deps = supervise.Deps{
 		Runtime:                   rt,
@@ -2732,8 +2736,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 // daemon's own wiring. hostWorkspaces, variants and planRole are the parts that need
 // supervision's runtime and store: whether the runtime leaves each claim's workspace to the
 // daemon's host (runtime.Runtime.ProvisionsWorkspaces false), the arms a launch reads from the
-// store (launchVariants), and the daemon's one reader of a role an issue's plan defines
-// (planRoleOf; nil reads no plan), which a launch's resolution of its claim's role reads
+// store (launchVariants), and the reader of a role an issue's plan defines (run's planRole,
+// planRoleOf; nil reads no plan), which a launch's resolution of its claim's role reads
 // (resolveClaimRole).
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error), planRole planRoleReader) specs {

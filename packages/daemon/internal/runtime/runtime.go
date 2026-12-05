@@ -573,16 +573,25 @@ type IssuePodTaskBranches interface {
 
 // JudgedRole is the role a pod is judged by (PodLacks) for a launch whose claim runs in slot on a
 // step of role: the slot itself where the issue's plan defines role (planned) and the claim runs in
-// a slot of another name, since a role of a plan has no launcher, Secret or volume of its own in a
-// pod and acts in the slot it runs in, so no pod is built with a slot named for it and no drift
-// gives it one; else role. Every reader of what a pod lacks asks it: internal/daemon's outbox
-// start (roleWaitsForItsPod), each reader of internal/daemon's pod-update walk, and the Sandbox
-// runtime's launch into a kept pod (SpawnSpec.PlanRole).
+// a slot of another name (OtherSlot), since a role of a plan has no launcher, Secret or volume of
+// its own in a pod and acts in the slot it runs in, so no pod is built with a slot named for it and
+// no drift gives it one; else role. Every reader of what a pod lacks asks it: internal/daemon's
+// outbox start (roleWaitsForItsPod), each reader of internal/daemon's pod-update walk, and the
+// Sandbox runtime's launch into a kept pod (SpawnSpec.PlanRole).
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
-	if planned && slot != "" && claim.Role(slot) != role {
+	if planned && OtherSlot(slot, role) {
 		return claim.Role(slot)
 	}
 	return role
+}
+
+// OtherSlot says whether a claim that runs in slot on a step of role runs in a slot of another name
+// than role: a keyed agent's in the slot of another role, or a second agent's of one role
+// (`implementer-2`). A claim named for its role, whose slot is its role or none, does not. Each
+// reader that judges a wait by the plan's roles asks it (JudgedRole, and internal/daemon's outbox
+// start and pod-update walk), and reads the plan only where it holds.
+func OtherSlot(slot claim.Agent, role claim.Role) bool {
+	return slot != "" && claim.Role(slot) != role
 }
 
 // IssuePodDriftReader reads the drift of the pod issue's Sandbox holds, asked by the issue alone,
@@ -1046,6 +1055,17 @@ func (s SpawnSpec) OhMyPiModel() string {
 		return s.Model
 	}
 	return OhMyPiDefaultModel
+}
+
+// OwnConfigFiles is the overlays `role_config_files` names for the launch's role (byRole, a
+// runtime's copy of that setting): none for a role the plan in force of Issue defines (PlanRole),
+// which takes none of the settings the deployment keys by its name. Each runtime takes a launch's
+// own entries of PI_CONFIG_FILES from it.
+func (s SpawnSpec) OwnConfigFiles(byRole map[claim.Role][]string) []string {
+	if s.PlanRole {
+		return nil
+	}
+	return byRole[s.Role]
 }
 
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the

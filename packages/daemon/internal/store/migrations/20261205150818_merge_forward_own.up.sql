@@ -6,25 +6,42 @@
 -- asks: implementing on today's steps, or a step of the type implementation under another role's
 -- name. Such an ask covers that step alone, so once the task stands elsewhere at the same head the
 -- daemon asks again, with the hold and the notice the ask at that step did not send, and the ask
--- tells its agent that its own assignment and its completion stand. The daemon now reads that from
--- the mark and no longer from the phase alone, which cannot tell the implementation step from
--- another step that runs as the same phase.
+-- tells its agent that its own assignment and its completion stand. The daemon reads that from the
+-- mark, not from the phase alone, which cannot tell the implementation step from another step that
+-- runs as the same phase.
 --
 -- The release before asked the implementer alone, and every ask it recorded in implementing it
 -- made at the implementer's own step, so this file marks each such ask. An ask it recorded in
 -- another phase was made away from that step and stays unmarked, as before, and a pull request that
 -- holds no ask stays null.
 --
+-- This release also asks the agent of a step of the type implementation whose role the deployment
+-- or the plan defines, and tells that agent when its ask is withdrawn (record.MergeForwardReaches):
+-- it queues merge_forward rows of the step `ask` or `withdrawn` to such a role, and phase_ended
+-- rows whose dropped merge forward (`mergeForward`) names such a role. The release before checks
+-- each outbox row it decodes against its own list (validateOutboxPayload), which sends the ask, and
+-- the merge forward a phase-ended row drops, to Legion's implementer or merger alone, and the
+-- withdrawal to the implementer alone, so it refuses such a row at every attempt, and no refusal
+-- ends a merge_forward or phase_ended row (the outbox's permanentRefusal): the row would retry for
+-- ever.
+--
 -- The release before reads the column into a struct that knows no `own` and decodes it leniently,
 -- so it reads a marked ask as it wrote it, and its next write of an ask leaves the mark out. There
 -- is no down file. This directory keeps none — migrations here are forward-only and no .down.sql
 -- file exists — so the way back is the one transaction that closes this header, its last paragraph
 -- (migrations.WayBack), run before the release before starts, through
--- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. It deletes this migration's
--- version row alone, which is owed to the roll-forward: that runs this file again and marks each
--- ask the release before recorded in implementing in between.
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. Its first statement deletes
+-- each of those queued rows, the rows whose role is none of Legion's six, which is owed to the
+-- release before: each deleted ask or withdrawal costs its agent that message, and each deleted
+-- phase-ended row costs its worker the message that its phase ended. Its second deletes this
+-- migration's version row alone, which is owed to the roll-forward: that runs this file again and
+-- marks each ask the release before recorded in implementing in between.
 --
 -- begin;
+-- delete from outbox where (kind = 'merge_forward' and payload->>'step' in ('ask', 'withdrawn')
+--     and payload->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger'))
+--   or (kind = 'phase_ended'
+--     and payload->'mergeForward'->>'role' not in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger'));
 -- delete from schema_version where version = 20261205150818;
 -- commit;
 update pull_requests set merge_forward = merge_forward || '{"own": true}'::jsonb

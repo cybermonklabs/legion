@@ -6056,10 +6056,11 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // (planRoleReader.of) only where the slot names another role than the step's, and the pod is
 // judged by the role runtime.JudgedRole answers, as the pod-update walk judges each wait it reads
 // (podPlanRoles.judged) and the Sandbox runtime a launch into a kept pod. A read that fails
-// decides nothing: a start that waits on its pod keeps the text of its wait, by which the walk
-// lists it (record.Store.StartsWaitingForPod), as a wait (wait.ErrWaiting) that is not
-// runtime.ErrAwaitsPodUpdate, which no caller of this start reads, and its next try reads the plan
-// again; a start that does not wait yet fails with the read's error.
+// decides nothing: a start whose row waits on its pod (record.OutboxRow.AwaitsPodSince) answers
+// the wait its last try left, in that try's text and as runtime.ErrAwaitsPodUpdate (heldPodWait),
+// so the row's retry keeps its wait and its date (retryAt), by which the walk lists it
+// (pods.StartWaitsForPodSQL), and its next try reads the plan again; a start that does not wait yet
+// fails with the read's error.
 //
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod. Where the walk owns the pod,
 // the walk decides what becomes of the wait, so the fence tells nothing: no notice of the fence
@@ -6088,16 +6089,16 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		return nil
 	}
 	judged := role
-	if slot != "" && claim.Role(slot) != role {
+	if runtime.OtherSlot(slot, role) {
 		_, defined, err := planRoleOf(r.supervisor.store).of(ctx, issue.Key, role)
 		if err != nil {
 			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
-			if !strings.HasPrefix(row.LastError, pods.StartWaitsForPodPrefix) {
+			if row.AwaitsPodSince == nil {
 				return err
 			}
 			r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
 				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
-			return wait.New(row.LastError)
+			return wait.Errorf("%w", heldPodWait(row.LastError))
 		}
 		judged = runtime.JudgedRole(defined, slot, role)
 	}
@@ -6129,6 +6130,15 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	}
 	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
+
+// heldPodWait is the wait for its pod a start's last try left (record.OutboxRow.LastError), which
+// a try that cannot judge the pod answers again (roleWaitsForItsPod): its text is that wait's, and
+// it is runtime.ErrAwaitsPodUpdate, so the row's retry keeps the wait (retryAt).
+type heldPodWait string
+
+func (w heldPodWait) Error() string { return string(w) }
+
+func (heldPodWait) Unwrap() error { return runtime.ErrAwaitsPodUpdate }
 
 // podMade is how a wait on an issue's pod says the pod was made, from what runtime.PodLacks found
 // it was built without (lack): "without " its names where the pod lacks the slot of the claim's

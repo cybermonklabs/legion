@@ -171,7 +171,7 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 				t.Fatalf("waits = %v, behind %v, waitsFor %v; want each holding: %v", err, pods.behind(tc.c), pods.waitsFor(podUpdateIssue, "pod-a"), tc.holding)
 			}
 			if taken, err := staleForTheLane(context.Background(), tc.c, nil, pods.behind); err != nil || taken == tc.holding {
-				t.Fatalf("the stale-plugin lane takes the claim: %v, want %v", taken, !tc.holding)
+				t.Fatalf("the stale-plugin lane takes the claim: %v, %v; want %v and no error", taken, err, !tc.holding)
 			}
 			if !tc.holding {
 				return

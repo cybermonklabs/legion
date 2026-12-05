@@ -157,15 +157,12 @@ func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c
 	if floorRole(c.Role) || pluginContract >= first {
 		return false
 	}
-	noInstall := false
-	if s.noPluginInstall != nil {
-		none, err := s.noPluginInstall(r.Context(), c)
-		if err != nil && r.Context().Err() == nil {
-			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so its registration is not refused as one no relaunch moves",
-				"claim", c.Token, "role", c.Role, "pluginContract", pluginContract, "error", err)
-		}
-		noInstall = err == nil && none
+	installs, err := supervise.InstallsPlugin(r.Context(), c, s.noPluginInstall)
+	if err != nil && r.Context().Err() == nil {
+		s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so its registration is not refused as one whose launch installs no plugin",
+			"claim", c.Token, "role", c.Role, "pluginContract", pluginContract, "error", err)
 	}
+	noInstall := err == nil && !installs
 	var remedy string
 	switch {
 	case noInstall:

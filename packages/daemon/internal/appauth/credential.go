@@ -25,13 +25,16 @@ import (
 var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App is installed on")
 
 // RoleCredential is a role's gh bundle for repo on issue, the claim's issue key, minted as the App
-// the role acts as there (RoleApps.Of). The daemon's is GitHubCredential, whose doc is the
-// contract; a runtime reaches it only through a walk's memo (Bundles.Bundle), and a test's stub
-// through BundlesOf or BundlesOver.
+// the role acts as there (RoleApps.Of). GitHubCredential is its one-call form, which tests use;
+// the daemon's runtimes reach a bundle only through a walk's memo (Bundles.Bundle), which
+// GitHubBundles builds over mintAs, the mint GitHubCredential wraps, and a test's stub through
+// BundlesOf or BundlesOver.
 type RoleCredential func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
 
-// GitHubCredential is the one function every role's gh files come from (RoleCredential)
-// over source: a bundle whose directories (GitHubDirs, built from the same description) each hold
+// GitHubCredential is every role's gh files (RoleCredential) over source in the form with no memo,
+// which tests call; the daemon's runtimes mint the same files through GitHubBundles, a walk's memo
+// over mintAs, the mint this wraps. A role's files are a bundle whose directories (GitHubDirs, built
+// from the same description) each hold
 // one lease of the role's App — apps.Of on the claim's issue (RoleApps, AppRoleFor), so a role of
 // the deployment's acts as the App its github_app names, a role of the issue's plan as the App of
 // its type there, and a role nothing defines is refused before anything is minted — rendered as
@@ -198,7 +201,7 @@ func memosOver(mint appMint, apps RoleApps) func() *Bundles {
 // claim role runs as on its issue (RoleApps.Of, AppRoleFor) and the repository it is built for.
 // The six roles of an issue pod are therefore two bundles, and a role of the deployment or of the
 // issue's plan shares the bundle of its App's roles, where each build opens with a live read of
-// every page of its App's installations under a fresh JWT (GitHubCredential) — the walk of a
+// every page of its App's installations under a fresh JWT (mintAs) — the walk of a
 // twenty-pod project made 120 of those reads a minute where 40 answer every bundle it needs, and a
 // pod's launch made six serial round trips to GitHub before its first role could start.
 //

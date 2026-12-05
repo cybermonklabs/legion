@@ -9,14 +9,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// readModels is `models`: the models a role may name, in the file's order. A value that is not a
-// list, an entry that is not a string, an empty entry, an entry holding white space and a model
-// named twice are each refused naming the key and the entry: a model's name is the one word a
-// launch passes to its harness, so a list that names one twice, or a name that is two words, is
-// an operator's mistake rather than a model. A file that names no models, or an empty list, lists
-// none (nil). None of them is taken with a warning first: the release before refuses the key
-// `models` itself, so no file an earlier release took holds one, and a load that left a bad entry
-// out would list fewer models, so the boot would stop each task whose plan role names one
+// readModels is `models`: the models the file lists, in the file's order, which open the models a
+// role of an owner's plan may name (ListedModels). A value that is not a list, an entry that is not
+// a string, an empty entry, an entry holding white space, an entry a launch cannot pass as the one
+// argument after `--model` (modelArgument, the rule `roles.<name>.model` takes) and a model named
+// twice are each refused naming the key and the entry: a model's name is the one word a launch
+// passes to its harness, so a list that names one twice, or a name that is two words or reads as
+// an option, is an operator's mistake rather than a model. A file that names no models, or an empty
+// list, lists none (nil). None of them is taken with a warning first: the release before refuses
+// the key `models` itself, so no file an earlier release took holds one, and a load that left a bad
+// entry out would list fewer models, so the boot would stop each task whose plan role names one
 // (workflow's stopLostRoles).
 func readModels(value *yaml.Node, key string) ([]string, error) {
 	if value.Tag == "!!null" {
@@ -39,6 +41,8 @@ func readModels(value *yaml.Node, key string) ([]string, error) {
 			return nil, fmt.Errorf("%s[%d] is empty", key, index)
 		case strings.ContainsFunc(model, unicode.IsSpace):
 			return nil, fmt.Errorf("%s[%d] is %q, which holds white space: a model's name is one word", key, index, model)
+		case !modelArgument(model):
+			return nil, fmt.Errorf("%s[%d] is %q, which a launch cannot pass as the one argument after --model: a model's name does not begin with %q and holds no control or format character", key, index, model, "-")
 		case slices.Contains(models, model):
 			return nil, fmt.Errorf("%s names %s twice", key, model)
 		}

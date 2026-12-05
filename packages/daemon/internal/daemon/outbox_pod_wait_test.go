@@ -868,23 +868,25 @@ func unreadablePlanRoles(t *testing.T, pool *store.Pool) func() {
 	}
 }
 
-// A start that waits on its pod keeps the text of its wait while the outbox cannot read whether
-// the issue's plan defines a role it judges a wait by: the walk lists a waiting start by that text
-// alone (record.Store.StartsWaitingForPod), and reads the same failure, so the start must stay in
-// that list. Two reads can fail. The fence's: a start of the checker waits behind a decline read
-// after it was queued, of a pod a claim records a process in, and another start waits on the pod,
-// a keyed agent's of prober in the reviewer's slot, whose role the fence must read to date the
-// oldest wait (startHeldByDecline). The start keeps its own wait while the read fails and once it
-// answers, and nobody is told either way: the fence tells only of the decline of a pod no claim
-// records a process in (TestAStartThatWaitsBehindAStandingDeclineIsToldOnce), and the walk decides
-// this pod's round. And the
-// start's own: a keyed agent's start of prober in the implementer's slot, whose role decides what
-// the pod lacks of it (roleWaitsForItsPod), keeps the wait its last try left, and a start that does
-// not wait yet fails with the read's error.
+// A start that waits on its pod keeps its wait while the outbox cannot read whether the issue's
+// plan defines a role it judges a wait by: the walk lists a waiting start by its row's wait alone
+// (awaits_pod_since, pods.StartWaitsForPodSQL), which the row's retry keeps only for a try that
+// ends in runtime.ErrAwaitsPodUpdate (retryAt, record.Store.RetryOutbox), so the start must stay in
+// that list. Two starts wait. A start of the checker waits behind a decline read after it was
+// queued, of a pod a claim records a process in, beside another start that waits on the pod, a
+// keyed agent's of prober in the reviewer's slot, whose role only the walk reads
+// (readPodPlanRoles): the fence reads no plan for it, since the walk owns the pod (walkOwnsPod).
+// The checker's start keeps its own wait while the read fails and once it answers, and nobody is
+// told either way: the fence tells only of the decline of a pod no claim records a process in
+// (TestAStartThatWaitsBehindAStandingDeclineIsToldOnce), and the walk decides this pod's round.
+// And the start's own read: a keyed agent's start of prober in the implementer's slot, whose role
+// decides what the pod lacks of it (roleWaitsForItsPod), keeps the wait its row holds, its date
+// and its text, through its settle, and a start that does not wait yet fails with the read's
+// error, whatever its last error says.
 //
-// The fault it guards: the failed read's error replaces the row's wait, the walk no longer lists
-// the start, and a boot reading then ends a round only that start opened, as one over drift that
-// drains.
+// The fault it guards: the failed read's error, or a wait that is not runtime.ErrAwaitsPodUpdate,
+// clears the row's wait, the walk no longer lists the start, and a boot reading then ends a round
+// only that start opened, as one over drift that drains.
 func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -899,7 +901,7 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	queued := time.Now().UTC().Add(-time.Hour)
 	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
 
-	t.Run("the fence's read of another wait", func(t *testing.T) {
+	t.Run("another start's wait, which the fence reads no plan for", func(t *testing.T) {
 		t.Parallel()
 		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
 		runner.idleReleases = true
@@ -911,8 +913,8 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 			t.Fatal(err)
 		}
 		probe := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "prober", Claim: reviewer, Task: "Probe it.", Generation: issue.Generation}, queued)
-		if _, err := runner.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
-			values ($1, $2, $3, 1, now() + interval '1 day', $4, $5)`, string(probe.Kind), probe.Issue, probe.Payload,
+		if _, err := runner.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since, created_at)
+			values ($1, $2, $3, 1, now() + interval '1 day', $4, $5, $5)`, string(probe.Kind), probe.Issue, probe.Payload,
 			pods.StartWaitsForPodPrefix+"prober of "+issue.Key+": the pod pod-1 was built without reviewer, the slot of the claim's agent; its update round or its release replaces it", queued); err != nil {
 			t.Fatalf("store the waiting start of prober: %v", err)
 		}
@@ -948,17 +950,32 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Run("the start's own read", func(t *testing.T) {
 		t.Parallel()
 		runner, _, _, issue := podWaitRunner(t, map[claim.Role]string{"prober": "pod-1", claim.RoleImplementer: "pod-1"})
+		waits := pods.StartWaitsForPodPrefix + "prober of " + issue.Key + ": the pod pod-1 was built without implementer, the slot of the claim's agent; its update round or its release replaces it"
+		since := queued.Truncate(time.Second)
+		start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "prober", Claim: implementer, Task: "Probe it.", Generation: issue.Generation}, queued)
+		var id int64
+		if err := runner.pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since, created_at)
+			values ($1, $2, $3, 1, $4, $5, $4, $4) returning id`, string(start.Kind), start.Issue, start.Payload, since, waits).Scan(&id); err != nil {
+			t.Fatalf("store the waiting start of prober: %v", err)
+		}
 		restore := unreadablePlanRoles(t, runner.pool)
 		defer restore()
-		waits := pods.StartWaitsForPodPrefix + "prober of " + issue.Key + ": the pod pod-1 was built without implementer, the slot of the claim's agent; its update round or its release replaces it"
-		row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: "prober", Claim: implementer, Task: "Probe it.", Generation: issue.Generation}, queued)
-		row.ID, row.LastError = 98, waits
-		if err := runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || err.Error() != waits {
-			t.Errorf("the try of a start that waits = %v, want the wait its last try left, %q", err, waits)
+		if err := runner.runRow(ctx, record.OutboxRow{ID: id, Kind: start.Kind, Issue: start.Issue}); err != nil {
+			t.Fatalf("run the start of prober: %v", err)
 		}
-		row.LastError = ""
+		var kept *time.Time
+		var lastError string
+		if err := runner.pool.QueryRow(ctx, `select awaits_pod_since, last_error from outbox where id = $1`, id).Scan(&kept, &lastError); err != nil {
+			t.Fatalf("read the start of prober after its try: %v", err)
+		}
+		if kept == nil || !kept.Equal(since) || lastError != waits {
+			t.Errorf("after the try that cannot read the plan the row waits for its pod since %v with the last error %q, want the wait it held, since %s with %q",
+				kept, lastError, since, waits)
+		}
+		row := start
+		row.ID, row.LastError = id, waits
 		if err := runner.execute(ctx, row); err == nil || errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "read whether its plan defines the role prober") {
-			t.Errorf("the first try of the start = %v, want the read's error, which is no wait", err)
+			t.Errorf("the try of a start that does not wait yet, its last error the text of a wait = %v, want the read's error, which is no wait", err)
 		}
 	})
 }

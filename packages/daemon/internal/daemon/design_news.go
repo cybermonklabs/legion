@@ -605,10 +605,11 @@ type startNews struct {
 // (workflow.NamesTheRound) queued for news alone carries no task, so the workflow's queue named no
 // round on it. Where it carries news, its task is named here, in the same read: the daemon's
 // sentences of the round, read from the phase the issue stands in and the role's row
-// (workflow.RoundTask), which the news goes before
-// and which the delivery then carries as named, so the claim's send adds no second pair
-// (supervise's Delivery.message). A record that holds no reviewed commit or no entry's task names
-// `none` for it, as the queue does.
+// (workflow.RoundTask), which the news goes before and which the delivery then carries as named, so
+// the claim's send adds no second pair (supervise's Delivery.message). As the queue does, the
+// reviewer is told `none` where the record holds no reviewed commit or no entry's task, and a role
+// the deployment or the plan defines is told no `none`: where its row holds no commit, and no other
+// agent's review step on the task read one, it gets no commit sentence.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}

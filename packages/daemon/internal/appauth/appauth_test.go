@@ -236,7 +236,7 @@ func TestAppRoleForEveryRole(t *testing.T) {
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			if got, err := AppRoleFor(tc.role, nil, Planned{}); err != nil || got != tc.want {
-				t.Errorf("AppRoleFor(%q, nil) = %q, %v; want %q", tc.role, got, err, tc.want)
+				t.Errorf("AppRoleFor(%q, nil, Planned{}) = %q, %v; want %q", tc.role, got, err, tc.want)
 			}
 		})
 	}
@@ -381,14 +381,14 @@ func TestARoleOfAPlansBundleIsMintedAsTheAppOfItsType(t *testing.T) {
 	}
 }
 
-// One walk's memo builds once for each App a role acts as on the repository, a role of a plan
-// among them: two issues can define one name with two types, so coder of LEGION-43
-// (implementation) and coder of LEGION-45 (review) on one repository are two bundles of two Apps,
-// and every later role of either App on that repository - a role of Legion's, the deployment's
-// checker, which acts as one App on every issue whose plan does not define its name, and the
-// checker LEGION-46's plan defines of the type review, which wins over the deployment's for that
-// issue - is served the bundle of its App.
-func TestAWalksBundlesOfARoleOfAPlanAreTheirIssues(t *testing.T) {
+// One walk's memo shares a bundle by App, not by issue or role: it builds once for each App a role
+// acts as on the repository, a role of a plan among them. Two issues can define one name with two
+// types, so coder of LEGION-43 (implementation) and coder of LEGION-45 (review) on one repository
+// are two bundles of two Apps, and every later role of either App on that repository - a role of
+// Legion's, the deployment's checker, which acts as one App on every issue whose plan does not
+// define its name, and the checker LEGION-46's plan defines of the type review, which wins over the
+// deployment's for that issue - is served the bundle of its App.
+func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 	repo := ghrepo.MustParse("sjawhar/legion")
 	plans := func(ctx context.Context, issue string, role claim.Role) (Planned, error) {
 		if (issue == "LEGION-45" && role == "coder") || (issue == "LEGION-46" && role == "checker") {

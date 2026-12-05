@@ -926,8 +926,7 @@ func TestAWalkBuildsARoleOfTheDeploymentOnceForEveryIssue(t *testing.T) {
 
 	f.refreshGitHubCredentials(ctx)
 
-	checkers := slices.DeleteFunc(slices.Clone(built), func(b string) bool { return !strings.HasSuffix(b, "/checker") })
-	if len(built) != 2 || len(checkers) > 1 || !slices.Contains(built, "LEGION-45/coder") {
+	if len(built) != 2 || !slices.Contains(built, "LEGION-45/coder") {
 		t.Errorf("the walk built %v, want one build of each App for the repository: the checker at most once for both issues, and the coder of LEGION-45 as the review App", built)
 	}
 	for token, lease := range want {
