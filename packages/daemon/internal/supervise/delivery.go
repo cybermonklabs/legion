@@ -1294,8 +1294,7 @@ const (
 // (currentNews), a rewrite of the task that only a task of news alone can end in nothing. The
 // error is a fence's read, with no drop decided. It is the one statement of these drops: the
 // launch that goes on for a held task over a start its issue left asks it too, and so does a start
-// that gives the claim another role, for the earlier role's task, and that start's held suspension
-// (pendingWorkHolds, ReroleWaits, heldLands).
+// that gives the claim another role (pendingWorkHolds, untakenRoleWorkStands).
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
 	if _, asks := updateRoundOf(p.ID); asks {
 		return dropUpdateAsk, nil

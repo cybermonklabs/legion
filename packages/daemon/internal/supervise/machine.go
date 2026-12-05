@@ -4241,9 +4241,8 @@ func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func
 // its send would deliver rather than drop (pendingDrop, the drops sendPending makes). A launch that
 // went on for a task its send then drops would start a process for work that is gone. An
 // operator's own task, which no drop names, holds. A claim that holds no such task answers false.
-// A start that gives the claim another role reads it too, for a task of the earlier role's work,
-// whose turn it waits for where this holds (ReroleWaits), and the suspension that start asks gives
-// way where this holds (heldLands). The error is a drop's read.
+// A start that gives the claim another role reads it too, through untakenRoleWorkStands. The error
+// is a drop's read.
 func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 	p := m.claim.Pending
 	if !HoldsWork(p) || !p.ConfirmedAt.IsZero() {
@@ -4502,16 +4501,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 	}
 }
 
-// due is whether a report last told at *last (the zero time for never) is due again now, at most
-// once every every, and marks it told now where it is: the gate of tellPodRefused and
-// tellStoreFault, counted from the last report.
-func (m *Machine) due(last *time.Time, every time.Duration) bool {
-	now := m.deps.Clock.Now()
-	if !last.IsZero() && now.Sub(*last) < every {
-		return false
-	}
-	*last = now
-	return true
+// reportDue is whether a report last told at last (the zero time for never) is due again at now,
+// at most once every every: the gate of tellPodRefused and tellStoreFault, counted from the last
+// report, each of which marks its report told when it tells it.
+func reportDue(last, now time.Time, every time.Duration) bool {
+	return last.IsZero() || now.Sub(last) >= every
 }
 
 // heldTryWake is the wake that holds a try of launch l the wake gate let past, so it has had its
@@ -4871,9 +4865,11 @@ func (m *Machine) tellStoreFault(cause error) {
 	if m.deps.SessionStoreFault == nil {
 		return
 	}
-	if !m.due(&m.storeFaultTold, sessionStoreReport) {
+	now := m.deps.Clock.Now()
+	if !reportDue(m.storeFaultTold, now, sessionStoreReport) {
 		return
 	}
+	m.storeFaultTold = now
 	m.deps.SessionStoreFault(m.current(), storetext.FarSideError(cause.Error()))
 }
 
@@ -5376,7 +5372,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
 		return err
 	}
-	if m.heldLands(ctx) {
+	m.giveWayToRoleWork(ctx)
+	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
 	}
 	o := m.endOutcome(runtime.OutcomeProcessDied, "died")

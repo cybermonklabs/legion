@@ -320,10 +320,8 @@ func TestAReroleWaitForTheCredentialWithNoIdleReleaseIsToldOnce(t *testing.T) {
 				if len(notices) != 1 {
 					t.Fatalf("after the %s try the outbox holds %d pod-wait-held notices, want the one", attempt, len(notices))
 				}
-				for _, want := range []string{"tester", "LEGION-208", "pod-1", "launchers waited", "idle_minutes: 0", "can hold work that a role did not push"} {
-					if !strings.Contains(notices[0], want) {
-						t.Errorf("the notice's reason %q does not name %q", notices[0], want)
-					}
+				if want := podWaitWithNoReleaseWords(issueKey, "pod-1", claim.RoleTester, "before "+launchersWaitedForCredential); notices[0] != want {
+					t.Errorf("the notice's reason is %q, want %q", notices[0], want)
 				}
 			}
 			if got := machine.Claim().Role; got != claim.RoleImplementer {

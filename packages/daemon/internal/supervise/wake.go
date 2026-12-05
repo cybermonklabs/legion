@@ -453,7 +453,8 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 	if let, out := waiting.letOut(); out {
 		m.wakeLetOut(let.At)
 	}
-	if m.heldLands(ctx) {
+	m.giveWayToRoleWork(ctx)
+	if m.held != nil {
 		// Every kind a machine parks today starts a process (StartsProcess), and this hold is
 		// ended for one (endHeld): the process that launch would replace is stopped by the
 		// suspension instead. The branch is what keeps a kind added later that starts no process

@@ -100,9 +100,11 @@ func (m *Machine) tellPodRefused(cause error) {
 	if m.deps.PodRefused == nil {
 		return
 	}
-	if !m.due(&m.podRefusedTold, podRefusedReport) {
+	now := m.deps.Clock.Now()
+	if !reportDue(m.podRefusedTold, now, podRefusedReport) {
 		return
 	}
+	m.podRefusedTold = now
 	m.deps.PodRefused(m, m.current(), m.refusedPod, storetext.FarSideError(cause.Error()))
 }
 

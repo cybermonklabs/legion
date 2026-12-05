@@ -489,15 +489,17 @@ func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func
 
 // relaunchAgain is the relaunch relaunchLater left waiting (TimerRelaunch). A suspension held
 // meanwhile ends here, with no process left to stop, rather than in a relaunch — a stop that meets
-// the relaunch it ends, which a project pause's stop owes the role (suspendedFor); otherwise the
-// relaunch is tried again as it was first made, charged as that call charges it. Either way the
-// retry is taken off the machine first, so the end of this decision holds the credit of a launch
-// of the stale-plugin lane only for what this retry leaves owed: the wake its launch leaves on the
-// machine, in the pacing or held by a gate, or a retry of its own (laneLaunchOwed).
+// the relaunch it ends, which a project pause's stop owes the role (suspendedFor) — unless it is a
+// re-role's that gives way (giveWayToRoleWork); otherwise the relaunch is tried again as it was
+// first made, charged as that call charges it. Either way the retry is taken off the machine
+// first, so the end of this decision holds the credit of a launch of the stale-plugin lane only
+// for what this retry leaves owed: the wake its launch leaves on the machine, in the pacing or
+// held by a gate, or a retry of its own (laneLaunchOwed).
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	relaunch := m.relaunch
 	m.relaunch = nil
-	if m.heldLands(ctx) {
+	m.giveWayToRoleWork(ctx)
+	if m.held != nil {
 		return m.suspendedFor(ctx, *m.held, true, stopOwed)
 	}
 	return relaunch.retry(ctx)
@@ -641,8 +643,8 @@ var ErrRunsAProcess = errors.New("the claim still runs a process")
 // The task the claim holds of the earlier role's work goes with that role, in the same decision
 // and before the role is written: a phase entry's task, a look's of the issue's production check
 // (Delivery.CheckLook) and the retro's after its close (Delivery.RetroRun), confirmed or not
-// (earlierRolesWork), each of which a claim that runs nothing keeps through its let-go to send
-// again, and each the work of the role whose start gave it. Kept, it would reach the agent in the
+// (roleWork), each of which a claim that runs nothing keeps through its let-go to send again, and
+// each the work of the role whose start gave it. Kept, it would reach the agent in the
 // new role, acting as the new role's App. A look's or a retro's task that still holds would be sent
 // before the new role's own, which queue refuses behind an untaken task. A phase entry's task would
 // be read as the new role's start's own work wherever the two name one phase — a step of a role the
@@ -653,22 +655,18 @@ var ErrRunsAProcess = errors.New("the claim still runs a process")
 // record that still tells, the role change's among them (relaunchAfterDrop), which the new role's
 // task takes the place of (queue).
 //
-// A task of that work that no turn has taken and whose work still stands reaches this retirement
-// only on a claim that failed or retired, which sends it only when a start retries it, and the
-// start that retries it is the new role's. Two rules keep every other such task: the start waits,
-// with nothing of the claim changed, while the claim holds one (ReroleWaits), and the suspension it
-// asks of a running claim gives way to one that reaches the claim after it was asked rather than
-// land over it (RequestSuspend.Rerole, heldLands), so the claim runs nothing here only once that
-// task's turn has run in the role it holds. The work of a task retired here comes back, if at all,
-// by its own road. A step's comes back by the start of that step's next entry, which a move into
-// the step raises. A look's does not come back as that look: its bound ends it unreported (the
-// workflow's checkLookEnded, through endLook), which names the next look a look's bound out
-// (nameWake), and that look starts when its wake comes due (checkWakeDue), its start giving the
-// claim the check's role again; the last look's end closes the check as not run instead. A retro's
-// task is handed once, at the close, so its retro ends at its bound with no rating (the workflow's
-// retroBoundEnded). A task of no role's work is left where it is: an operator's own, the daemon's
-// delivery of a relaunch's record, a wake's that names no retro. No send of the task can be in
-// flight: the let-go that left the claim running nothing forgot the send (letGo).
+// A task untakenRoleWorkStands names reaches this retirement only on a claim that failed or
+// retired, which sends it only when a start retries it, and the start that retries it is the new
+// role's. Two rules keep every other such task: the start waits, with nothing of the claim changed,
+// while the claim holds one (ReroleWaits), and the suspension it asks of a running claim gives way
+// to one that reaches the claim after it was asked rather than land over it (giveWayToRoleWork),
+// so the claim runs nothing here only once that task's turn has run in the role it holds. The work
+// of a task retired here comes back, if at all, by its own road. A step's comes back by the start
+// of that step's next entry, which a move into the step raises. A look's comes back, if at all, as
+// a later look of the check (the workflow's checkLookEnded), and a retro's task is handed once. A
+// task of no role's work is left where it is: an operator's own, the daemon's delivery of a
+// relaunch's record, a wake's that names no retro. No send of the task can be in flight: the
+// let-go that left the claim running nothing forgot the send (letGo).
 func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -687,7 +685,7 @@ func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	}
 	m.log.Info("supervise: the claim takes the role of its agent's next work", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
 	retired := false
-	if d := m.claim.Pending; earlierRolesWork(d) {
+	if d := m.claim.Pending; roleWork(d) {
 		m.log.Info("supervise: the task of the earlier role's work goes with that role; it is retired rather than kept",
 			"delivery", d.ID, "issue", m.claim.Issue, "role", m.claim.Role, "phase", d.Phase, "entry", d.Entry,
 			"look", d.CheckLook.Look, "retro", d.RetroRun, "confirmed", !d.ConfirmedAt.IsZero())
@@ -708,35 +706,44 @@ func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	return m.relaunchAfterDrop(ctx)
 }
 
-// earlierRolesWork is whether d, the task a claim holds, is the work of the role whose start gave
-// it: a phase entry's task (Delivery.Phase), a look's of the issue's production check
-// (Delivery.CheckLook) or the retro's after its close (Delivery.RetroRun). A re-role waits for
-// such a task's turn where no turn has taken it and its work stands (ReroleWaits), its held
-// suspension gives way to such a task (heldLands), and it retires such a task with the earlier role
-// otherwise (Rerole). nil is no task.
-func earlierRolesWork(d *Delivery) bool {
+// roleWork is whether d, the task a claim holds, is work of the role the claim holds: a phase
+// entry's task (Delivery.Phase), a look's of the issue's production check (Delivery.CheckLook) or
+// the retro's after its close (Delivery.RetroRun), each the work of the role whose start gave it,
+// which a re-role retires with that role (Rerole). nil is no task.
+func roleWork(d *Delivery) bool {
 	return d != nil && (d.Phase != "" || d.CheckLook.Look > 0 || d.RetroRun != 0)
 }
 
+// untakenRoleWorkStands is whether the claim holds a task of the role it holds (roleWork) that no
+// turn has taken and whose work the record still holds, read as the task's send reads it
+// (pendingWorkHolds: the phase entry is still its role's, the look is still the check's current
+// look, the retro is still open). It is the one statement of the task a start that gives the claim
+// another role lets go first: that start waits while the claim holds one (ReroleWaits), and the
+// suspension it asked gives way to one (giveWayToRoleWork). The error is the record's read.
+func (m *Machine) untakenRoleWorkStands(ctx context.Context) (bool, error) {
+	if !roleWork(m.claim.Pending) {
+		return false, nil
+	}
+	return m.pendingWorkHolds(ctx)
+}
+
 // ReroleWaits is the wait a start that gives the claim another role, role, meets before it asks
-// anything of the claim (the daemon's readyClaimForStart): the claim holds a task of its role's
-// work (earlierRolesWork) that no turn has taken and whose work still stands, read from the record
-// as the task's send reads it (pendingWorkHolds: the phase entry is still its role's, the look is
-// still the check's current look, the retro is still open), and the claim has not failed or
-// retired. That task's turn runs first, in the role the claim holds: the answer is a wait
-// (wait.ErrWaiting), with nothing of the claim changed, and the start tries again on its row's
-// backoff once a turn has taken the task. Asked to go on instead, the start would re-role a claim
-// that runs nothing at once, retiring the task unsent (Rerole), and would suspend a ready or idle
-// claim whose send holds the task back at once too: a retro's task is handed once, at the close,
-// and a look's comes back only as a later look, where one is left. A claim that runs nothing keeps
-// the task to send when it is next brought back, by the start that gave it, whose resume can wait
-// for its pod, or by the role's next wake, so the start waits for that. A claim that failed or
-// retired sends the task it kept only when a start retries it, and the start that asks is that
-// start, so it does not wait, and its re-role retires the task. A task a turn has taken is no
-// wait: the suspension the start asks is held for that turn's end. A suspension asked of a
-// launching or working claim would give way to the task (heldLands), so the wait also keeps the
-// start from asking a hold only to have it dropped; a task that reaches the claim after this let
-// the suspension be asked is the hold's to give way to.
+// anything of the claim (the daemon's readyClaimForStart): the claim holds the task
+// untakenRoleWorkStands names and has not failed or retired. That task's turn runs first, in the
+// role the claim holds: the answer is a wait (wait.ErrWaiting), with nothing of the claim changed,
+// and the start tries again on its row's backoff once a turn has taken the task. Asked to go on
+// instead, the start would re-role a claim that runs nothing at once, retiring the task unsent
+// (Rerole), and would suspend a ready or idle claim whose send holds the task back at once too: a
+// retro's task is handed once, at the close, and a look's comes back only as a later look, where
+// one is left. A claim that runs nothing keeps the task to send when it is next brought back, by
+// the start that gave it, whose resume can wait for its pod, or by the role's next wake, so the
+// start waits for that. A claim that failed or retired sends the task it kept only when a start
+// retries it, and the start that asks is that start, so it does not wait, and its re-role retires
+// the task. A task a turn has taken is no wait: the suspension the start asks is held for that
+// turn's end. A suspension asked of a launching or working claim would give way to the task
+// (giveWayToRoleWork), so the wait also keeps the start from asking a hold only to have it
+// dropped; a task that reaches the claim after this let the suspension be asked is the hold's to
+// give way to.
 //
 // It is judged under the machine's lock, and an error of the record's read (Deps.PhaseHolds,
 // Deps.LookHolds, Deps.RetroAfterCloseHolds) is the start's error. A claim that holds role already
@@ -747,20 +754,19 @@ func (m *Machine) ReroleWaits(ctx context.Context, role claim.Role) error {
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	d := m.claim.Pending
-	if m.claim.Role == role || FailedOrRetired(m.claim.State) || !earlierRolesWork(d) {
+	if m.claim.Role == role || FailedOrRetired(m.claim.State) {
 		return nil
 	}
-	stands, err := m.pendingWorkHolds(ctx)
+	stands, err := m.untakenRoleWorkStands(ctx)
 	if err != nil {
 		return fmt.Errorf("give claim %s the role %s for its agent's next work: read whether the work of its %s's task %s stands: %w",
-			m.claim.Token, role, m.claim.Role, d.ID, err)
+			m.claim.Token, role, m.claim.Role, m.claim.Pending.ID, err)
 	}
 	if !stands {
 		return nil
 	}
 	return wait.Errorf("give claim %s the role %s for its agent's next work: it is %s holding the %s's task %s, which no turn has taken and whose work stands, so that task's turn runs first",
-		m.claim.Token, role, m.claim.State, m.claim.Role, d.ID)
+		m.claim.Token, role, m.claim.State, m.claim.Role, m.claim.Pending.ID)
 }
 
 // EntriesCount is the rule of the numbers a claim keeps of the phase entries it was handed

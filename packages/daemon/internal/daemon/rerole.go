@@ -26,20 +26,21 @@ import (
 // (workflow.RetroAgentRole), whatever role the start names (startRole).
 //
 // A re-role waits first, with nothing of the claim changed, while the claim holds a task of the
-// work of the role it holds that no turn has taken and whose work the record still holds — a phase
-// entry's, a look's or the retro's (supervise.Machine.ReroleWaits): that task's turn runs first, in
-// that role, rather than the re-role retiring it unsent. It waits too where the claim's slot in the
-// issue's live pod runs a launcher runtime.DriftCredentialWait names (reroleWaitsForCredential). It
-// then asks a claim that still runs a process to suspend, as a re-role's suspension, whose hold
-// gives way to such a task that reaches the claim later (reroleForStep), and is a wait
-// (wait.ErrWaiting) until the claim runs nothing. It judges the
+// role it holds that no turn has taken and whose work the record still holds — a phase entry's, a
+// look's or the retro's (supervise.Machine.ReroleWaits, the rule of supervise's
+// untakenRoleWorkStands): that task's turn runs first, in that role, rather than the re-role
+// retiring it unsent. A claim that failed or retired does not wait: it sends the task it kept only
+// when a start retries it, this start is that start, and its re-role retires the task. It waits
+// too where the claim's slot in the issue's live pod runs a launcher runtime.DriftCredentialWait
+// names (reroleWaitsForCredential). It then asks a claim that still runs a process to suspend, as a
+// re-role's suspension, whose hold gives way to such a task that reaches the claim later
+// (reroleForStep), and is a wait (wait.ErrWaiting) until the claim runs nothing. It judges the
 // start's standing again under the machine's lock, and work the record no longer asks of the claim
 // there is supervise.ErrStepLeft with nothing of the claim's role changed: the outbox's start then
 // finishes the row without acting, since the start of the step the issue stands in now readies its
-// claim in the same way, a look that has ended is one its check has answered (workflow's
-// checkReported) or ended unreported, which names the next look a look's bound out or, at the last
-// look, closes the check as not run (checkLookEnded, endLook), and a retro that has ended is one
-// its report, its bound or a todo ended.
+// claim in the same way, a look that has ended was answered or comes back, if at all, as a later
+// look of the check with a start of its own (the workflow's checkLookEnded), and a retro that has
+// ended is one its report, its bound or a todo ended.
 //
 // The leave of another agent's session is prepareClaimForStep's own rule, judged on the fences'
 // read with no standing, and it comes before the re-role's suspension: a running claim whose
@@ -125,15 +126,18 @@ func startRole(payload record.SuperviseRequest) claim.Role {
 // with, so the start asks it to suspend, as the daemon and keeping its session (suspendClaim), and
 // the start waits on the row's backoff: a claim in a turn holds the suspension for the turn's end
 // and a launching one until its agent is ready (supervise's suspend rows), as stopElsewhere's
-// suspension is held, so the work before it is not cut off mid-turn. A task of the work of the role
-// the claim holds that no turn has taken and whose work stands goes first, in that role: the start
-// asks no suspension while the claim holds one (readyClaimForStart, supervise.Machine.ReroleWaits),
-// and the suspension it asks is marked a re-role's (supervise.RequestSuspend.Rerole), so a hold of
-// it gives way where such a task reaches the claim after it was asked, by another start's queue or
-// a death's take-back: it is dropped rather than landed (supervise's heldLands), the task is sent,
-// and this start, tried again, waits for that task's turn and asks again. Once the claim runs
-// nothing it takes the role (supervise.Machine.Rerole), and the start resumes it on its session
-// with that role. This is the one place a claim's role changes.
+// suspension is held, so the work before it is not cut off mid-turn. A task of the role the claim
+// holds that no turn has taken and whose work stands goes first, in that role (supervise's
+// untakenRoleWorkStands): the start asks no suspension while the claim holds one
+// (readyClaimForStart, supervise.Machine.ReroleWaits), and the suspension it asks is marked a
+// re-role's (supervise.RequestSuspend.Rerole), so a hold of it gives way where such a task reaches
+// the claim after it was asked, by another start's queue or a death's take-back: it is dropped
+// rather than landed (supervise's giveWayToRoleWork), the task is sent, and this start, tried
+// again, waits for that task's turn and asks again. A claim that failed or retired is the one
+// exception: it sends the task it kept only when a start retries it, this start is that start, so
+// it does not wait, and the re-role retires the task. Once the claim runs nothing it takes the role
+// (supervise.Machine.Rerole), and the start resumes it on its session with that role. This is the
+// one place a claim's role changes.
 //
 // The suspension and the re-role are asked with the start's standing (supervise.Standing,
 // stepStands, lookStands, retroStands): each is judged under the machine's lock, the first of them

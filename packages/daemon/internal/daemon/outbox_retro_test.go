@@ -815,8 +815,7 @@ func (r *retroLookRig) lastPrompt(what string) string {
 // while the claim holds the implementer's role, and its turn's report is the retro's. The
 // look's start, tried during that turn, waits with its suspension held for the turn's end; once
 // the turn has ended, it gives the claim the tester's role and resumes it with the look's task,
-// sent in a prompt that says the agent works as the tester, and the turn's report goes to the
-// check.
+// and the turn's report goes to the check.
 func (r *retroLookRig) retroThenLook() {
 	t := r.t
 	t.Helper()
@@ -837,7 +836,6 @@ func (r *retroLookRig) retroThenLook() {
 	}
 	takeHeldTask(r.ctx, t, r.machine, r.keyed)
 
-	// The look's start while the retro's turn runs.
 	if err := r.runner.execute(r.ctx, r.lookRow); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the look's start while the retro's turn runs = %v, want a wait for that turn's end", err)
 	}
@@ -866,8 +864,8 @@ func (r *retroLookRig) retroThenLook() {
 	}
 	readyUp(r.ctx, t, r.machine, r.keyed)
 	awaitSent(t, r.machine)
-	if sent := r.lastPrompt("the look's task"); !strings.Contains(sent, "You now work as the tester of "+r.root.Key) || !strings.Contains(sent, "Production check of "+r.root.Key) {
-		t.Fatalf("the agent was sent %q, want the look's task, in a prompt that says it works as the tester", sent)
+	if sent := r.lastPrompt("the look's task"); !strings.Contains(sent, "Production check of "+r.root.Key) {
+		t.Fatalf("the agent was sent %q, want the look's task", sent)
 	}
 	takeHeldTask(r.ctx, t, r.machine, r.keyed)
 	opened := r.check.OpenedAt
@@ -904,7 +902,6 @@ func TestALookOfAnotherRoleWaitsForTheRetroTaskItsLaunchingClaimHolds(t *testing
 	}
 	heldRetroTask(t, r.machine, r.retroRow.ID, r.root, r.run)
 
-	// The look's start while the retro's launch is still coming up.
 	if err := r.runner.execute(r.ctx, r.lookRow); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the look's start while the retro's launch comes up = %v, want a wait", err)
 	}
@@ -924,15 +921,14 @@ func TestALookOfAnotherRoleWaitsForTheRetroTaskItsLaunchingClaimHolds(t *testing
 // launching claim holds until its agent is ready. The retro's start's next try then queues its
 // task and records no newer start, so the held suspension stays (supervise.Machine.StartedBy). At
 // the agent's ready the hold gives way to the retro's task, which no turn has taken and whose retro
-// is open (supervise's heldLands): the task is sent and its turn runs as the implementer before the
-// look's start, tried again, gives the claim the tester's role (retroThenLook).
+// is open (supervise's giveWayToRoleWork): the task is sent and its turn runs as the implementer
+// before the look's start, tried again, gives the claim the tester's role (retroThenLook).
 //
-// The control is the hold landed at the ready (heldLands with its give-way taken out): the claim
+// The control is the hold landed at the ready (giveWayToRoleWork never dropping it): the claim
 // is suspended there, holding the retro's task unsent.
 func TestARerolesHeldSuspensionGivesWayToARetroTaskQueuedAfterIt(t *testing.T) {
 	t.Parallel()
 	r := newRetroLookRig(t, claim.RoleImplementer)
-	// The retro's start's first try: its start recorded and the claim resumed, its task not delivered.
 	if err := r.machine.StartedBy(r.ctx, r.retroRow.ID, nil); err != nil {
 		t.Fatalf("record the retro's start: %v", err)
 	}

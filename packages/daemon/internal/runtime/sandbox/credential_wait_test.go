@@ -112,8 +112,6 @@ func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testin
 			if !errors.As(err, &refusal) || refusal.Pod != loc.Sandbox.PodUID {
 				t.Errorf("the refusal %v names the pod %q, want a runtime.PodRefusal of the pod %s", err, refusal.Pod, loc.Sandbox.PodUID)
 			}
-			// The refusal's locator is the claim's own in the pod, at the launch's generation
-			// (runtime.PodRefusal.Locator).
 			if at := refusal.Locator; at.Claim != keyed || at.Sandbox == nil || at.Sandbox.PodUID != loc.Sandbox.PodUID ||
 				at.Sandbox.Name != loc.Sandbox.Name || at.Sandbox.Generation != again.Generation {
 				t.Errorf("the refusal's locator is %+v, want the claim's own locator in the pod %s at the launch's generation %d", at, loc.Sandbox.PodUID, again.Generation)

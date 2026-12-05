@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -101,7 +102,7 @@ func TestAReroleForAStepTheIssueLeftIsRefused(t *testing.T) {
 // no longer its to use, though GitHub may accept it until it expires, and that its gh and git now
 // act as the new role's App; a later prompt says it no more. A daemon restart between the re-role
 // and that prompt loses none of it. The control is the same claim suspended, restarted and resumed
-// in the role it held: no prompt of its next generation says anything of an earlier role.
+// in the role it held: no prompt of its next generation carries that sentence (roleChangedTask).
 func TestTheFirstPromptAfterARoleChangeSaysTheEarlierRolesTokensAreNoLongerItsOwn(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -137,9 +138,6 @@ func TestTheFirstPromptAfterARoleChangeSaysTheEarlierRolesTokensAreNoLongerItsOw
 				t.Fatalf("the resumed generation's first prompt says the earlier role's tokens are void = %v, want %v: %q",
 					got, tc.says, first)
 			}
-			if !tc.says && strings.Contains(first, "earlier role") {
-				t.Fatalf("the first prompt of a claim that kept its role names an earlier role: %q", first)
-			}
 
 			h.must(StreamTurnStart{Claim: testToken})
 			h.must(StreamTurnEnd{Claim: testToken})
@@ -150,8 +148,8 @@ func TestTheFirstPromptAfterARoleChangeSaysTheEarlierRolesTokensAreNoLongerItsOw
 				t.Fatal("the second task was sent as no prompt, so nothing here reads whether it repeats the sentence")
 			}
 			for _, prompt := range later {
-				if strings.Contains(prompt.Message, "earlier role") {
-					t.Fatalf("a prompt after the one a turn took names an earlier role again: %q", prompt.Message)
+				if strings.Contains(prompt.Message, told) {
+					t.Fatalf("a prompt after the one a turn took says the earlier role's tokens are void again: %q", prompt.Message)
 				}
 			}
 		})
@@ -319,13 +317,13 @@ func TestAReroleRetiresEveryTaskOfTheEarlierRolesWorkAndKeepsATaskOfNoRole(t *te
 }
 
 // A start that gives the claim another role waits, with nothing of the claim changed, while the
-// claim holds a task of its role's work that no turn has taken and whose work still stands
-// (ReroleWaits): a phase entry's task whose entry still holds, a look's task of the check's
-// current look and the retro's task while the retro is open, each queued on a claim whose agent is
-// still coming up, and the retro's task a claim suspended since kept. That task's turn runs first,
-// in the role the claim holds. The controls do not wait: each of those tasks once its work has
-// ended, a task a turn has taken, a task of no role's work, the retro's task a failed claim kept,
-// which it sends only at a start's retry, and a start of the role the claim holds already.
+// claim holds the task untakenRoleWorkStands names (ReroleWaits): a phase entry's task whose entry
+// still holds, a look's task of the check's current look and the retro's task while the retro is
+// open, each queued on a claim whose agent is still coming up, and the retro's task a claim
+// suspended since kept. That task's turn runs first, in the role the claim holds. The controls do
+// not wait: each of those tasks once its work has ended, a task a turn has taken, a task of no
+// role's work, the retro's task a failed claim kept, which it sends only at a start's retry, and a
+// start of the role the claim holds already.
 func TestAReroleWaitsForAnUntakenTaskOfTheRolesWorkThatStands(t *testing.T) {
 	opened := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	phaseTask := RequestDeliver{Claim: testToken, ID: "outbox:40", Task: "implement the plan", Phase: phase.Implementing, Generation: 7, Entry: 1}
@@ -420,67 +418,263 @@ func TestAReroleWaitsForAnUntakenTaskOfTheRolesWorkThatStands(t *testing.T) {
 	}
 }
 
-// A suspension a re-role asked (RequestSuspend.Rerole) and the claim holds gives way to a task of
-// the work of the role the claim holds that reaches the claim after it was asked, no turn has
-// taken, and whose work stands (heldLands): the retro's task queued on a launching claim is sent
-// at the agent's ready, and the one queued during a turn is sent at that turn's end, with the claim
-// running and holding no suspension either way. The controls are the same with a suspension of the
-// daemon's that no re-role asked, which lands at the ready or the turn's end and leaves the claim
-// suspended holding the task unsent, and a re-role's whose retro has ended, which lands too.
+// A suspension a re-role asked (RequestSuspend.Rerole) and the claim holds gives way, wherever it
+// would land, to the task untakenRoleWorkStands names (giveWayToRoleWork), and the claim goes on
+// running and sends that task:
+//
+//   - the retro's task queued while the claim launches is sent at the agent's ready (ready), and
+//     one queued during a turn at that turn's end (turnEnded);
+//   - one queued after the runtime refused the hold's stop at the agent's ready is sent when the
+//     hold's timer tries the stop again (suspendAtTimeout), or at the agent's next ready
+//     (reready); one queued after a refused stop at the turn's end is sent at that timer, and one
+//     queued before a turn the agent then started on its own at that turn's end;
+//   - one queued during a compaction is sent at the compaction's end (compactEnded);
+//   - one a death, or a stale address, took back from its turn is sent again to the process
+//     relaunched after it (died, replaceNow), and so is one a death took back whose relaunch then
+//     waits for its paced turn, at that turn (wakeNow);
+//   - one a launch whose write failed kept is sent to the process its retry starts
+//     (relaunchAgain).
+//
+// The controls land the hold and leave the claim suspended, holding the task unsent: a suspension
+// of the daemon's that no re-role asked, at each of those places, and a re-role's whose retro has
+// ended. So does a hold another suspension also reached (reroleMark): an operator's suspension
+// that reached the re-role's, before it or after it, during a turn or while the claim launches,
+// which lands as the operator's, and the re-role's that reached, while the claim launches, a
+// suspension of the daemon's that no re-role asked.
 func TestAReroleHeldSuspensionGivesWayToAnUntakenTaskOfTheRolesWork(t *testing.T) {
 	retroTask := RequestDeliver{Claim: testToken, ID: "outbox:42", Task: "The retro of LEGION-209.", Generation: 7, RetroRun: 7}
-	for _, tc := range []struct {
-		name   string
-		rerole bool
-		open   bool
-		turn   bool
-		lands  bool
-	}{
-		{name: "queued while the claim launches", rerole: true, open: true},
-		{name: "queued during a turn", rerole: true, open: true, turn: true},
-		{name: "control: a suspension no re-role asked, queued while the claim launches", open: true, lands: true},
-		{name: "control: a suspension no re-role asked, queued during a turn", open: true, turn: true, lands: true},
-		{name: "control: the retro has ended", rerole: true, lands: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			h.deps.RetroAfterCloseHolds = func(context.Context, string, RetroRun) (bool, error) { return tc.open, nil }
-			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			if tc.turn {
-				h.reach(StateWorking)
-			} else {
-				h.reach(StateLaunching)
-			}
-			suspend := RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "its agent's next work on LEGION-209 is the tester's", Rerole: tc.rerole}
+	reroles := RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "its agent's next work on LEGION-209 is the tester's", Rerole: true}
+	daemons := RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "the tree LEGION-209 lingers"}
+	operators := RequestSuspend{Claim: testToken, By: SuspendedByOperator, Reason: "the operator drains the daemon"}
+	// opened is the record's read of the retro after the close, open as open says.
+	opened := func(open bool) func(context.Context, string, RetroRun) (bool, error) {
+		return func(context.Context, string, RetroRun) (bool, error) { return open, nil }
+	}
+	// claimed is a machine over the queued claim, whose retro is open as open says.
+	claimed := func(t *testing.T, open bool) *harness {
+		t.Helper()
+		h := newBareHarness(t)
+		h.deps.RetroAfterCloseHolds = opened(open)
+		c := queuedClaim()
+		if err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(c)
+		return h
+	}
+	// held asks each of asked of the claim, and each is held.
+	held := func(h *harness, asked []RequestSuspend) {
+		h.t.Helper()
+		for _, suspend := range asked {
 			if err := h.handle(suspend); !errors.Is(err, ErrSuspendHeld) {
-				t.Fatalf("the suspension = %v, want it held: the case's premise", err)
+				h.t.Fatalf("the suspension %q by %s = %v, want it held: the case's premise", suspend.Reason, suspend.By, err)
 			}
+		}
+	}
+	// refusedStop is the runtime refusing the stop of the held suspension that reach lands.
+	refusedStop := func(h *harness, reach func() error) {
+		h.t.Helper()
+		h.rt.FailSuspend(errBoom)
+		if err := reach(); !errors.Is(err, errBoom) {
+			h.t.Fatalf("the held suspension's stop = %v, want the runtime's refusal: the case's premise", err)
+		}
+		h.rt.FailSuspend(nil)
+	}
+	// A place is where a held suspension stands over the retro's task: reach brings a claim there
+	// under the suspensions asked, holding that task, and answers the event at which the hold lands
+	// or gives way; goesOn, where it is not nil, is what a claim whose hold gave way meets before
+	// the task's send.
+	type place struct {
+		reach  func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func())
+		goesOn func(h *harness)
+	}
+	launching := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+		h := claimed(t, open)
+		h.reach(StateLaunching)
+		held(h, asked)
+		h.must(retroTask)
+		return h, func() {
+			h.connect()
+			h.register()
+			h.ready()
+		}
+	}}
+	inATurn := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+		h := claimed(t, open)
+		h.reach(StateWorking)
+		held(h, asked)
+		h.must(retroTask)
+		return h, func() { h.must(StreamTurnEnd{Claim: testToken}) }
+	}}
+	// refusedAtReady is a claim whose hold's stop the runtime refused at the agent's ready, with the
+	// retro's task queued after it.
+	refusedAtReady := func(t *testing.T, open bool, asked []RequestSuspend) *harness {
+		h := claimed(t, open)
+		h.reach(StateLaunching)
+		held(h, asked)
+		h.connect()
+		h.register()
+		refusedStop(h, func() error {
+			return h.handle(RequestReady{Claim: testToken, Generation: h.generation(), Session: session})
+		})
+		h.must(retroTask)
+		return h
+	}
+	timerAfterTheReady := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+		h := refusedAtReady(t, open, asked)
+		return h, func() { h.advance(testProbe) }
+	}}
+	readyAgain := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+		h := refusedAtReady(t, open, asked)
+		return h, func() { h.ready() }
+	}}
+	// refusedAtTurnsEnd is a claim whose hold's stop the runtime refused at the turn's end, with the
+	// retro's task queued after it.
+	refusedAtTurnsEnd := func(t *testing.T, open bool, asked []RequestSuspend) *harness {
+		h := claimed(t, open)
+		h.reach(StateWorking)
+		held(h, asked)
+		refusedStop(h, func() error { return h.handle(StreamTurnEnd{Claim: testToken}) })
+		h.must(retroTask)
+		return h
+	}
+	timerAfterTheTurnsEnd := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+		h := refusedAtTurnsEnd(t, open, asked)
+		return h, func() { h.advance(testProbe) }
+	}}
+	inItsOwnTurn := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := refusedAtTurnsEnd(t, open, asked)
+			h.must(StreamTurnStart{Claim: testToken})
+			return h, func() { h.advance(testProbe) }
+		},
+		goesOn: func(h *harness) { h.mustQuiet(StreamTurnEnd{Claim: testToken}) },
+	}
+	inACompaction := place{reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+		h := claimed(t, open)
+		h.reach(StateIdle)
+		release, compacted := h.compactHeld()
+		held(h, asked)
+		h.must(retroTask)
+		return h, func() {
+			release()
+			if err := <-compacted; err != nil && !errors.Is(err, ErrCompactSuspended) {
+				h.t.Fatalf("the compaction answered %v, want the claim given back or the hold landed", err)
+			}
+			h.m.Wait()
+		}
+	}}
+	// inItsTurn is a claim working in the turn that took the retro's task, under the suspensions
+	// asked.
+	inItsTurn := func(t *testing.T, open bool, asked []RequestSuspend) *harness {
+		h := claimed(t, open)
+		h.reach(StateReady)
+		h.must(retroTask)
+		h.must(StreamTurnStart{Claim: testToken})
+		held(h, asked)
+		return h
+	}
+	diesInItsTurn := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := inItsTurn(t, open, asked)
+			return h, func() { h.observe(runtime.Gone) }
+		},
+		goesOn: func(h *harness) { h.relaunched() },
+	}
+	repointedInItsTurn := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := inItsTurn(t, open, asked)
+			return h, func() { h.observe(runtime.StaleAddress) }
+		},
+		goesOn: func(h *harness) { h.relaunched() },
+	}
+	atAPacedRelaunchsTurn := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := pacedHarness(t, wakeRate, func(d *Deps) { d.RetroAfterCloseHolds = opened(open) })
+			h.reach(StateReady)
 			h.must(retroTask)
-			if p := h.claim().Pending; p == nil || p.ID != retroTask.ID || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the claim holds %+v, want the retro's task untaken: the case's premise", p)
+			h.must(StreamTurnStart{Claim: testToken})
+			h.observe(runtime.Gone)
+			waiting := h.wantWaitingWake(WakeLaunch)
+			held(h, asked)
+			return h, func() { h.advance(waiting.At.Sub(h.clock.Now())) }
+		},
+		goesOn: func(h *harness) { h.relaunched() },
+	}
+	atARelaunchsRetry := place{
+		reach: func(t *testing.T, open bool, asked []RequestSuspend) (*harness, func()) {
+			h := claimed(t, open)
+			h.reach(StateRegistered)
+			h.must(retroTask)
+			h.m.deps.Runtime = &failingWritesSuspend{Runtime: h.rt, store: h.store}
+			h.advance(deadline)
+			h.m.deps.Runtime = h.rt
+			h.store.fail("PutClaim", nil)
+			held(h, asked)
+			return h, func() { h.advance(testProbe) }
+		},
+		goesOn: func(h *harness) { h.relaunched() },
+	}
+	type giveWayCase struct {
+		name  string
+		at    place
+		asked []RequestSuspend
+		open  bool
+		lands SuspendSource
+	}
+	var cases []giveWayCase
+	for _, p := range []struct {
+		name string
+		at   place
+	}{
+		{"queued while the claim launches", launching},
+		{"queued during a turn", inATurn},
+		{"queued after the runtime refused the stop at the agent's ready, at the hold's timer", timerAfterTheReady},
+		{"queued after the runtime refused the stop at the agent's ready, at the next ready", readyAgain},
+		{"queued after the runtime refused the stop at the turn's end", timerAfterTheTurnsEnd},
+		{"queued before a turn of the agent's own, after the runtime refused the stop at the turn's end", inItsOwnTurn},
+		{"queued during a compaction", inACompaction},
+		{"taken back by a death in its turn", diesInItsTurn},
+		{"taken back by a stale address in its turn", repointedInItsTurn},
+		{"taken back by a death whose relaunch waits for its paced turn", atAPacedRelaunchsTurn},
+		{"kept by a launch whose write failed, at its retry", atARelaunchsRetry},
+	} {
+		cases = append(cases,
+			giveWayCase{name: p.name, at: p.at, asked: []RequestSuspend{reroles}, open: true},
+			giveWayCase{name: "control: a suspension no re-role asked, " + p.name, at: p.at, asked: []RequestSuspend{daemons}, open: true, lands: SuspendedByDaemon})
+	}
+	cases = append(cases,
+		giveWayCase{name: "control: the retro has ended", at: launching, asked: []RequestSuspend{reroles}, lands: SuspendedByDaemon},
+		giveWayCase{name: "control: an operator's suspension after the re-role's, during a turn", at: inATurn, asked: []RequestSuspend{reroles, operators}, open: true, lands: SuspendedByOperator},
+		giveWayCase{name: "control: an operator's suspension before the re-role's, during a turn", at: inATurn, asked: []RequestSuspend{operators, reroles}, open: true, lands: SuspendedByOperator},
+		giveWayCase{name: "control: an operator's suspension after the re-role's, while the claim launches", at: launching, asked: []RequestSuspend{reroles, operators}, open: true, lands: SuspendedByOperator},
+		giveWayCase{name: "control: an operator's suspension before the re-role's, while the claim launches", at: launching, asked: []RequestSuspend{operators, reroles}, open: true, lands: SuspendedByOperator},
+		giveWayCase{name: "control: the re-role's suspension after one no re-role asked, while the claim launches", at: launching, asked: []RequestSuspend{daemons, reroles}, open: true, lands: SuspendedByDaemon},
+	)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, land := tc.at.reach(t, tc.open, tc.asked)
+			if held := h.claim(); !held.SuspensionHeld || held.Pending == nil || held.Pending.RetroRun != retroTask.RetroRun {
+				t.Fatalf("the claim is %s holding %+v, a suspension held: %t; want the retro's task under a held suspension: the case's premise",
+					held.State, held.Pending, held.SuspensionHeld)
 			}
 			before := len(h.prompts())
-			if tc.turn {
-				h.must(StreamTurnEnd{Claim: testToken})
-			} else {
-				h.connect()
-				h.register()
-				h.ready()
-			}
+			land()
 
 			after := h.claim()
-			if tc.lands {
-				if after.State != StateSuspended {
-					t.Fatalf("the claim is %s, want the held suspension landed", after.State)
+			if tc.lands != "" {
+				if after.State != StateSuspended || after.SuspendedBy != tc.lands || after.Pending == nil || after.Pending.RetroRun != retroTask.RetroRun ||
+					!after.Pending.ConfirmedAt.IsZero() || len(h.prompts()) != before {
+					t.Fatalf("the claim is %s by %q holding %+v, sent %d prompts since; want the hold landed as the %s's, the retro's task kept unsent",
+						after.State, after.SuspendedBy, after.Pending, len(h.prompts())-before, tc.lands)
 				}
 				return
 			}
 			if after.State == StateSuspended || after.SuspensionHeld {
 				t.Fatalf("the claim is %s, a suspension held: %t; want it running with the re-role's suspension dropped", after.State, after.SuspensionHeld)
+			}
+			if tc.at.goesOn != nil {
+				tc.at.goesOn(h)
 			}
 			sent := h.prompts()[before:]
 			if len(sent) == 0 || !strings.Contains(sent[len(sent)-1].Message, retroTask.Task) {

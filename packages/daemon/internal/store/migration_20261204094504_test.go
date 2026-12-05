@@ -39,7 +39,6 @@ func TestARoleChangeIsRecordedOnTheClaimRow(t *testing.T) {
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
-		// A claim that records none writes null, not an empty record.
 		want.RoleChange = supervise.RoleChange{}
 		if err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the claim with no record: %v", err)

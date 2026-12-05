@@ -649,11 +649,10 @@ type RequestSuspend struct {
 	// Claim.StepSuspended owns.
 	StepSuspend bool
 	// Rerole marks the suspension as the one a start asks so the claim can take the role of the
-	// work the start is for (the daemon's reroleForStep, Machine.Rerole). Held, it gives way to a
-	// task of the work of the role the claim holds that no turn has taken and whose work stands: it
-	// is dropped rather than landed over that task (heldLands), and the start asks it again on its
-	// row's next try. A hold another suspension also asks carries no mark (holdSuspension,
-	// holdSuspendUntilReady).
+	// work the start is for (the daemon's reroleForStep, Machine.Rerole). Held, it gives way to the
+	// task untakenRoleWorkStands names: it is dropped rather than landed over that task
+	// (giveWayToRoleWork), and the start asks it again on its row's next try. A hold another
+	// suspension also reached carries no mark (reroleMark).
 	Rerole bool
 }
 
@@ -2725,13 +2724,14 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // answer made of the turn (busyTurn): the turn it stood for is over, however its end came — its
 // agent_end, or the agent's answer to the sweep that it is in no prompt (askTurnOver).
 //
-// A suspension held for the turn runs here, now that the turn is over (holdSuspension). Its stop
-// cuts off no turn, so what the let-go records reads the claim as idle, the state this end gives
-// it (suspendHeldAtEnd): the next process is told it was in no turn, and the task the turn
-// confirmed is no task cut off in its turn (recordEnd). A project pause's hold waits instead
-// while the answer to the turn's prompt is still to come, and stopWaitsForResult says what ends
-// that wait: only the answer says whether the turn finished its task or a provider refused it,
-// and a stop made first would retire a refused task the role is still owed.
+// A suspension held for the turn runs here, now that the turn is over, unless it is a re-role's
+// that gives way (holdSuspension, giveWayToRoleWork). Its stop cuts off no turn, so what the
+// let-go records reads the claim as idle, the state this end gives it (suspendHeldAtEnd): the next
+// process is told it was in no turn, and the task the turn confirmed is no task cut off in its turn
+// (recordEnd). A project pause's hold waits instead while the answer to the turn's prompt is still
+// to come, and stopWaitsForResult says what ends that wait: only the answer says whether the turn
+// finished its task or a provider refused it, and a stop made first would retire a refused task
+// the role is still owed.
 //
 // Every end this records is counted (TurnsEnded), the compaction's below included, so the daemon
 // can post it to the issue's other claims once this decision is published (its wakeIssue): a phase
@@ -2762,7 +2762,8 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
-	if m.heldLands(ctx) && !m.stopWaitsForResult() {
+	m.giveWayToRoleWork(ctx)
+	if m.held != nil && !m.stopWaitsForResult() {
 		if err := m.suspendHeldAtEnd(ctx, StateIdle); err != nil {
 			if m.held == nil {
 				// The stop landed and let the process go; only its write failed, and the claim is
@@ -3415,7 +3416,8 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
 	m.disarm(TimerRegistration)
-	if m.heldLands(ctx) {
+	m.giveWayToRoleWork(ctx)
+	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}
 	return finishReady(m, ctx)
@@ -3445,10 +3447,12 @@ func finishReady(m *Machine, ctx context.Context) error {
 
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's
 // claim write may have failed after the machine made the transition. A retained launch-time
-// suspension still wins: the retry completes that suspension instead of publishing ready and
-// releasing notices to a claim the operator or workflow is stopping.
+// suspension still wins, unless it is a re-role's that gives way (giveWayToRoleWork): the retry
+// completes that suspension instead of publishing ready and releasing notices to a claim the
+// operator or workflow is stopping.
 func reready(m *Machine, ctx context.Context, _ Event) error {
-	if m.heldLands(ctx) {
+	m.giveWayToRoleWork(ctx)
+	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}
 	return finishReady(m, ctx)
