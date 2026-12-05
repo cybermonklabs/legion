@@ -523,13 +523,13 @@
 #      trigger, with the caller's permissions.
 #      In ci-results.yaml: (n) its job go-checks carries `if: (inputs.depth || 'deep') == 'ci'`,
 #      so the schedule starts no run of it; (i) its job formal-models runs on ubuntu-24.04-arm,
-#      the runner ci-caches.yaml fills the elan home on and INFRA-6551's own formal-models job
-#      runs the same checks on, and each other job on ubuntu-24.04, each a GitHub-hosted runner,
-#      which ends with its job, so nothing a branch's code wrote outlives it, the refusal naming
-#      the job and the runner it runs on; (c) no step saves a cache (actions/cache,
-#      actions/cache/save, a setup-go whose cache is not false, or a local action whose steps
-#      save one), since a save carries what a step wrote, a branch's test code among them, into
-#      an entry later runs restore, but job formal-models' step corpus-save,
+#      the runner ci-caches.yaml fills the elan home on and ci.yaml's formal-models job
+#      (ci-job-formal-models.yaml) runs the same checks on, and each other job on ubuntu-24.04,
+#      each a GitHub-hosted runner, which ends with its job, so nothing a branch's code wrote
+#      outlives it, the refusal naming the job and the runner it runs on; (c) no step saves a
+#      cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, or a local
+#      action whose steps save one), since a save carries what a step wrote, a branch's test code
+#      among them, into an entry later runs restore, but job formal-models' step corpus-save,
 #      an actions/cache/save pinned by SHA under a key that starts with models-fuzz-corpus-, with
 #      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`, after step upload, so it
 #      saves at the depth deep alone, the schedule's, which runs main's commit. Each job that
@@ -548,7 +548,9 @@
 #      the word test, but a comment, a line of ci_report_rule.py's REPORT_FORMS, and one of them
 #      such a line, naming the step, the line and the list, as rule 26 reads a job
 #      (ci_report_rule.report_lines), since a -v replaces the -test.v=test2json of go test -json
-#      and a test could then print a line that reads as its own pass. In either file: (d) no
+#      and a test could then print a line that reads as its own pass, and job formal-models' line
+#      runs the models command, which writes those go test -json events itself, with `--` before
+#      the model ids so no id a spec file names is read as a flag. In either file: (d) no
 #      expression reads the vars context, since GitHub prints a variable's value unmasked; and (q)
 #      no expression reads the secrets context, in any spelling (secrets.X, secrets['X'],
 #      toJSON(secrets), in any case), no `permissions:` of the file or of a job grants

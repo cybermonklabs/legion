@@ -1106,8 +1106,8 @@ RESULTS_WHY = {
           f"code wrote outlives it into a later run, main's scheduled run among them, and a label that names another "
           f"image, ubuntu-latest among them, can move to one the jobs' steps were never run on; job {MODELS_JOB} runs "
           f"on {MODELS_RUNNER}, since ci-caches.yaml fills the elan home its Lean models read on that runner alone, "
-          f"and INFRA-6551's own {MODELS_JOB} job runs the same checks there, where each model's limit was measured, "
-          f"and every other job on {RESULTS_RUNNER}"),
+          f"and ci.yaml's {MODELS_JOB} job (ci-job-formal-models.yaml) runs the same checks there, where each "
+          f"model's limit was measured, and every other job on {RESULTS_RUNNER}"),
     "j": (f"GitHub lists a run's artifacts for the run, not for an attempt, so a rerun that uploads nothing would "
           f"leave an earlier attempt's report to be read for it; Dispatch reads each job's report for the attempt "
           f"from the artifact spec-report--<job id>--{REPORT_ATTEMPT} and takes a check's result only from the "
@@ -1117,7 +1117,9 @@ RESULTS_WHY = {
           f"that could change the report, and with no check to run each is skipped, so a push no check names uploads "
           f"nothing; and each go test of the job is a line of ci_report_rule.py's REPORT_FORMS, and one is, since "
           f"go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a -v "
-          f"replaces it, so a test could print a line that reads as its own pass"),
+          f"replaces it, so a test could print a line that reads as its own pass; job {MODELS_JOB}'s line runs the "
+          f"models command, which writes those go test -json events itself, with `--` before the model ids so no id "
+          f"a spec file names is read as a flag"),
     "k": (f"a call that passes no depth runs at the input's default, ci, and a scheduled run, which has no inputs, at "
           f"the depth deep, so another input, key or default changes what a run runs, and a secrets key declares a "
           f"stored secret for the jobs (rule (q)); the schedule is the one daily run on main; and Dispatch takes a "

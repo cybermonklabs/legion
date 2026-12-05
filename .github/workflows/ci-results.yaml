@@ -152,14 +152,14 @@ jobs:
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
 
-  # The checks whose test is a property of a model (runner models), run with INFRA-6551's models
-  # command at the run's depth: ci on a push and deep on the schedule, so this job runs at both
-  # depths. The job has no name: its check run is named by its id, `ci-results / formal-models` on
-  # a push run and `formal-models` on a scheduled run, and Dispatch reads that name as the job of
-  # each result it writes, from the report of artifact
+  # The checks whose test is a property of a model (runner models), run with the models command
+  # (tools/models/cmd/models) at the run's depth: ci on a push and deep on the schedule, so this
+  # job runs at both depths. The job has no name: its check run is named by its id,
+  # `ci-results / formal-models` on a push run and `formal-models` on a scheduled run, and Dispatch
+  # reads that name as the job of each result it writes, from the report of artifact
   # spec-report--formal-models--${{ github.run_attempt }}. It runs on ubuntu-24.04-arm: the runner
-  # ci-caches.yaml fills the elan home for, and the runner INFRA-6551's own formal-models job runs
-  # the same checks on, where each model's limit was measured.
+  # ci-caches.yaml fills the elan home for, and the runner ci.yaml's formal-models job
+  # (ci-job-formal-models.yaml) runs the same checks on, where each model's limit was measured.
   formal-models:
     runs-on: ubuntu-24.04-arm
     # Measured on no run yet: the probe runs of this pull request set both numbers.
@@ -168,6 +168,7 @@ jobs:
       contents: read
     env:
       JOB_TIMEOUT_MINUTES: ${{ (inputs.depth || 'deep') == 'deep' && 360 || 30 }}
+      MODELS_DEPTH: ${{ inputs.depth || 'deep' }}
     steps:
       # The start of the job, which step tests reads to name the job's time in the summary.
       - name: Note when the job started
@@ -195,28 +196,24 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
       # The program checks that name this job, as one JSON array, and the model of each, the first
-      # word of its selector (`<model id> <property>`), one per line. With a check, it builds the
-      # models command; with a model, it asks `models select` for the legs of those models at the
-      # run's depth, and gives as outputs whether a leg needs Lean, Java or a fuzz corpus. It stands
-      # here, before the steps that install those tools, since rule 27 (j) puts no step between
-      # checks, tests and upload. A leg that needs Postgres or Bun is refused, naming its model:
-      # this job holds no Postgres service, and setup-bun saves Bun to the Actions cache on main,
-      # while rule 27 (c) admits one save in this file, the fuzz corpus. A check that names this job
-      # with a runner other than models is refused too, naming its id and its runner: the job runs
-      # only checks whose runner is models, and such a check gives it no model to run, while
-      # `models run` with no model refuses to run.
+      # word of its selector (`<model id> <property>`), one per line. With a model, it builds the
+      # models command and asks `models select` for the legs of those models at the run's depth,
+      # and gives as outputs whether a leg needs Lean, Java or a fuzz corpus. It stands here, before
+      # the steps that install those tools, since rule 27 (j) puts no step between checks, tests and
+      # upload. A leg that needs Postgres or Bun is refused, naming its model: this job holds no
+      # Postgres service, and setup-bun saves Bun to the Actions cache on main, while rule 27 (c)
+      # admits one save in this file, the fuzz corpus. A check that names this job with a runner
+      # other than models is refused too, naming its id and its runner: the job runs only checks
+      # whose runner is models, and such a check gives it no model to run, while `models run` with
+      # no model refuses to run.
       - id: select
-        env:
-          MODELS_DEPTH: ${{ inputs.depth || 'deep' }}
         run: |
           go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job formal-models > "$RUNNER_TEMP/checks.json"
           jq -r 'map(select(.runner == "models") | .selector | split(" ")[0]) | unique | .[]' "$RUNNER_TEMP/checks.json" > "$RUNNER_TEMP/models.txt"
-          if [ "$(jq length "$RUNNER_TEMP/checks.json")" != 0 ]; then
-            go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
-          fi
           mapfile -t models < "$RUNNER_TEMP/models.txt"
           legs='[]'
           if [ "${#models[@]}" != 0 ]; then
+            go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models
             args=()
             for model in "${models[@]}"; do args+=("--model=$model"); done
             legs=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")
@@ -239,7 +236,8 @@ jobs:
         if: steps.select.outputs.lean == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here and in ci-caches.yaml's elan job.
+        # add its key here, in ci-job-formal-models.yaml's elan-cache step and in ci-caches.yaml's
+        # elan job.
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
@@ -276,12 +274,11 @@ jobs:
       # property, and its Markdown summary, which names each failed model, property, planted fault
       # and witness, to the step summary. `--` ends its flags, so a model id a spec file names is
       # never read as one; the line is one of rule 27 (j)'s list. A failed property fails the step,
-      # so the job and the run fail, as INFRA-6551's R5 asks. The last line of the summary names
-      # the job's time so far, its timeout and the depth.
+      # so the job and the run fail, as R5 of dispatch://INFRA-6551/spec asks. The last line of the
+      # summary names the job's time so far, its timeout and the depth.
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
         env:
-          MODELS_DEPTH: ${{ inputs.depth || 'deep' }}
           MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools
           MODELS_JAVA: ${{ steps.select.outputs.java == 'true' && '1' || '0' }}
         run: |

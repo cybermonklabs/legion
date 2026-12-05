@@ -1724,8 +1724,9 @@ It selects only `formal_models` among filtered jobs.
 The router's always-run jobs and final checks still run.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 
-The daily deep run of the models is ci-results.yaml's scheduled run, at 03:23 UTC on main
-([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input)).
+ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
+names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
+any other model runs at deep only on such a dispatch.
 Each deep router dispatch has its own workflow-level group. At deep depth each leg has a
 concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
 leg of a depth's `legs`), with `cancel-in-progress: false`. A newer run can replace a pending run
@@ -4146,7 +4147,8 @@ unit tests run in text-checks, not here. Model selection compares paths with
 [the router's base](#the-commit-a-change-is-measured-against), uses the dispatch's model
 IDs, or selects every model. A change to a Go comparison's package or import selects the
 model too. When `go list` cannot resolve a comparison's packages, select includes that model
-and prints why. An empty matrix skips the legs. The select job reports ci-ok only for the router.
+and prints why. An empty matrix skips the legs. Like every job ci.yaml calls, the select job ends
+with its ci-ok report.
 
 Each entry of the selected matrix runs in a leg of its own.
 A model has one entry, or, where its depth has `legs`, one entry for each leg, which runs with `--leg <name>`.
@@ -4830,10 +4832,11 @@ has no push trigger of its own, since a push run of it would run the branch's co
 schedule runs main's newest commit once a day.
 
 ci-results.yaml's job formal-models runs the checks of model properties: the model each program
-check that names it gives as the first word of its selector, run with INFRA-6551's models
-command and --enforce-limit at the run's depth, ci on a push and deep on the daily schedule, so
-the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner ci-caches.yaml fills the
-elan home for and the runner [INFRA-6551's own job](#what-formal-models-runs) runs the same
+check that names it gives as the first word of its selector, run with the models command
+(tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
+daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
+ci-caches.yaml fills the elan home for and the runner
+[ci.yaml's formal-models job](#what-formal-models-runs) (ci-job-formal-models.yaml) runs the same
 checks on, where each model's limit was measured. Its select step asks the models command for
 the legs of those models before step checks, since rule 27 (j) puts no step between checks,
 tests and upload, and the job installs what a leg needs from that answer: the elan home for a
