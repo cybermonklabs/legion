@@ -59,8 +59,9 @@ func roundSteps(task string, n int) []record.PlanStep {
 // roundIssue is roundKey with a plan of three tasks (roundSteps): a, whose steps are each role's
 // first agent's, running at the step at place aAt, b, whose steps are each role's second agent's,
 // at the step at place bAt, each on a branch of its own, and c, which needs both and waits, so
-// claims go by task. The record stands at the phase its tasks derive (issuePhaseOfTasks), with a's
-// and b's steps as its running steps (record.RunningOf).
+// claims go by task, which the record says with the issue too (record.Issue.ClaimsByTask, as the
+// store reads it for a plan of several tasks). The record stands at the phase its tasks derive
+// (issuePhaseOfTasks), with a's and b's steps as its running steps (record.RunningOf).
 func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 	t.Helper()
 	stored := &record.StoredPlan{
@@ -76,7 +77,7 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 		t.Fatal(err)
 	}
 	at, hold := issuePhaseOfTasks(walks)
-	issue := record.Issue{Key: roundKey, Project: "legion", Phase: at, Hold: hold, Generation: 1}
+	issue := record.Issue{Key: roundKey, Project: "legion", Phase: at, Hold: hold, Generation: 1, ClaimsByTask: true}
 	var running []pods.RunningRow
 	for _, task := range stored.Tasks[:2] {
 		step := stored.Steps[task.Task][task.Place.Position-1]

@@ -288,7 +288,9 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 // ReviewerTask is the task of start, a start of the reviewer of issue, as the reviewer is given it
 // now: its task followed by the daemon's two sentences of its review round (namingTheReviewRound),
 // read from a phase and the reviewer's phases row as tx holds them, on stored, the plan of issue's
-// run where the caller read it, nil to read it here. Where claims go by task (record.ClaimsByTask:
+// run where the caller read it, nil to read it here, where the issue says claims go by task
+// (record.Issue.ClaimsByTask, which the record reads with the issue by record.ClaimsByTask's rule:
+// more than one task of the plan at its generation). Where claims go by task (record.ClaimsByTask:
 // a plan of several tasks) they are the phase the copy of the start's own task stands in and the
 // reviewer's row where that task stands (startTaskScope, taskReviewer): the reviewer's row now is
 // the row of whichever task's reviewer entered last, and the issue stands at the phase of whichever
@@ -312,7 +314,7 @@ func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue stri
 		if err != nil {
 			return "", err
 		}
-		if stored == nil {
+		if stored == nil && standing.ClaimsByTask {
 			if stored, err = store.Plan(ctx, tx, issue, standing.Generation); err != nil {
 				return "", err
 			}

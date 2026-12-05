@@ -32,15 +32,19 @@ func (e *Engine) technicalReviewReadOwed(issue record.Issue, reviewer record.Pha
 // as the workflow weighs the conflict it confirms (mergeability): the issue stands at the phase of
 // whichever running task comes first, and the reviewer's row now is the row of whichever task's
 // reviewer entered last. Otherwise they are the issue's phase and the reviewer's row now
-// (record.PhaseRowOf), as for a plan of one task and a run with no plan rows.
+// (record.PhaseRowOf), as for a plan of one task and a run with no plan rows. The plan is read only
+// where the issue says claims go by task (record.Issue.ClaimsByTask, which the record reads with
+// the issue by record.ClaimsByTask's rule: more than one task of the plan at its generation).
 func ConflictReviewer(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (record.PhaseRow, bool, error) {
 	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
 		return record.PhaseRow{}, false, err
 	}
-	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return record.PhaseRow{}, false, err
+	var stored *record.StoredPlan
+	if issue.ClaimsByTask {
+		if stored, err = store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return record.PhaseRow{}, false, err
+		}
 	}
 	byTask := record.ClaimsByTask(stored)
 	at := issue.Phase
