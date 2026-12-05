@@ -11,12 +11,15 @@ import { fileURLToPath } from "node:url";
 
 import type {
   DeliveryMeasuresResponse,
+  EvalDetailResponse,
   EvalListItem,
   EvalListResponse,
   LiveClientFrame,
   LiveServerFrame,
   ProjectTimelineResponse,
 } from "../web/src/api/types";
+import { NO_DATA } from "../web/src/features/evals/chart-model";
+import { isLogged } from "../web/src/features/evals/logged";
 import { baseUrl, getArtifactText, getProjectArtifact, mintAgentToken, registerEval } from "./api";
 import {
   chartFigure,
@@ -84,6 +87,7 @@ import {
   watchFirstFootMeasure,
 } from "./foot-probe";
 import { sql } from "./psql";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, test, type WebSocketRoute } from "./test";
 
 /** The section ids the tab draws, in the order it draws them (`data-section`). */
@@ -659,10 +663,17 @@ test("a reading and a register write reach the open tab within 2 s on one subscr
 const METHOD = "Count the widgets each hour and take the day's median of the hourly counts.";
 const NEW_METHOD = "Count the widgets each minute and take the day's mean of the minute counts.";
 
-// SLOW(>=2s): seeds every source and a logged eval with a method, opens its panel and writes it.
+/** The tab's sections that draw evals in boxes, in the order it draws them: the target cards
+ *  (`data-card`, `TargetCards.tsx`) and the boxes of the Legion, CI, Deploys and Logged sections
+ *  (`data-eval`), among them the computed evals no section draws by name (`UnnamedEvals`). Where a
+ *  box draws a chart, its title is the button that opens its eval's panel (`EvalTitle`). */
+const EVAL_BOX_SECTIONS = ["cards", "legion", "ci", "deploys", "logged"] as const;
+
+// SLOW(>=2s): seeds every source and a logged eval with a method, opens the panel of each box of a
+// computed eval and the logged eval's panel, and writes the logged eval's method.
 test("the panel's method is the eval's evals-md section, and a write of it reaches the panel @evals k15", async ({
   page,
-}) => {
+}, testInfo) => {
   await seedLiveEval();
   await registerEval(EVERY_SOURCE, {
     doc_text: METHOD,
@@ -673,6 +684,90 @@ test("the panel's method is the eval's evals-md section, and a write of it reach
   expect((await getArtifactText(document.id)).markdown).toContain(METHOD);
 
   await openTab(page, EVERY_SOURCE, TAB_QUERY);
+
+  // Each computed eval's panel, opened from the title of every box of it the tab draws: its
+  // method is, whole, the one the eval's detail route answers (`doc_text`), which is the eval's
+  // section of evals-md (`Store.Method`), and evals-md's own text holds it. Whether an eval is
+  // computed is the list route's answer (`isLogged`), so the row names no eval but
+  // legion-phase-time, which it requires among them. A box whose title is no button draws no data
+  // (`NoData`, or a card with no chart), and is named with that reason. The counts and those
+  // names are the row's "k15 methods" annotation and log line, written however the walk ends.
+  for (const id of EVAL_BOX_SECTIONS) await paintedSection(page, id);
+  const answered = await listEvals(EVERY_SOURCE, TAB_WINDOW);
+  const listed = new Map((answered.items ?? []).map((item) => [item.definition.slug, item]));
+  const evalsMd = (await getArtifactText(document.id)).markdown;
+  const stored = new Map<string, string | null>();
+  const shown = page.locator("[data-eval-panel]");
+  const walked = new Set<string>();
+  const record = {
+    compared: 0,
+    evals: [] as string[],
+    matched: 0,
+    notOpened: [] as string[],
+    opened: 0,
+  };
+  try {
+    for (const id of EVAL_BOX_SECTIONS) {
+      const boxes = evalsSection(page, id).locator("article[data-card], article[data-eval]");
+      const slugs = await boxes.evaluateAll((found) =>
+        found.map((one) => one.getAttribute("data-card") ?? one.getAttribute("data-eval") ?? "")
+      );
+      for (const [index, slug] of slugs.entries()) {
+        const where = `the ${id} section's box of ${slug}`;
+        const item = listed.get(slug);
+        expect.soft(item, `${where}: the list route answers its eval`).toBeDefined();
+        if (item === undefined || isLogged(item)) continue;
+        walked.add(slug);
+        const each = boxes.nth(index);
+        const title = each.locator('button[aria-haspopup="dialog"]').first();
+        const drawn = await settledState(`${where}: its title`, [
+          ["title", title],
+          ["no data", each.getByText(NO_DATA, { exact: true }).first()],
+        ]);
+        if (drawn === "no data") {
+          record.notOpened.push(`${where}: it draws ${NO_DATA}, and its title is no button`);
+          continue;
+        }
+        await title.click();
+        await expect(shown, `${where}: its title opens its eval's panel`).toHaveAttribute(
+          "data-eval-panel",
+          slug
+        );
+        record.opened += 1;
+        if (!record.evals.includes(slug)) record.evals.push(slug);
+        const method = shown.locator("[data-method-text]");
+        await expect(method, `${where}: the panel draws a method`).toBeVisible();
+        const text = await method.textContent();
+        if (!stored.has(slug)) {
+          const detail = await getJson<EvalDetailResponse>(
+            `/api/v1/projects/${EVERY_SOURCE}/evals/${encodeURIComponent(slug)}?limit=1`
+          );
+          stored.set(slug, detail.doc_text);
+        }
+        const want = stored.get(slug) ?? null;
+        record.compared += 1;
+        expect.soft(text, `${where}: the panel's method is the detail route's`).toBe(want);
+        const held = want !== null && evalsMd.includes(want);
+        expect.soft(held, `${where}: evals-md holds that method`).toBe(true);
+        if (held && text === want) record.matched += 1;
+        await shown.getByRole("button", { name: "Close the panel" }).click();
+        await expect(shown, `${where}: its panel closes`).toHaveCount(0);
+      }
+    }
+  } finally {
+    testInfo.annotations.push({ description: JSON.stringify(record), type: "k15 methods" });
+    console.log(`k15 methods ${JSON.stringify(record)}`);
+  }
+  expect(record.evals, "the evals whose panels k15 opened").toContain("legion-phase-time");
+  expect(record.compared, "a method compared for each panel opened").toBe(record.opened);
+  expect(record.matched, "the compared methods that matched").toBe(record.compared);
+  // What decides the walk's scope: every computed eval the list route answers is one it walked.
+  const computed = [...listed.values()].filter((item) => !isLogged(item));
+  expect(
+    computed.map((item) => item.definition.slug).filter((slug) => !walked.has(slug)),
+    "the computed evals the list route answers that no box of the tab draws"
+  ).toEqual([]);
+
   const box = await liveEvalBox(page);
   await box.getByRole("button", { exact: true, name: LIVE_EVAL.name }).click();
   const panel = page.getByRole("dialog", { name: LIVE_EVAL.name });

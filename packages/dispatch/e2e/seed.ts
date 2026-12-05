@@ -96,6 +96,14 @@ const keptTables: readonly { table: string; why: string }[] = [
 //   Unlike the four rows above, it is read as one row or none: the fill deletes it once it is
 //   done, and an empty table owes no fill (store.FillSessionTitles), as that migration says of
 //   this reset, which empties session_titles and events beside it.
+// - issue_sessions_fill, a migration's own row too (20261204124952), which says that the fill of
+//   issue_sessions for the events stored before 20261204124951's triggers is owed and how far it
+//   has got. It is read as one row or none, as session_titles_backfill is: the migration inserts
+//   it only where events already held a row, the fill's last batch deletes it, and an empty table
+//   owes no fill (store.FillIssueSessions reads that first and returns, locking nothing). The
+//   reset empties issue_sessions and events beside it, so no stored event is left without its
+//   pair, and 20261204124951's triggers write the pair of each session event the next scenario
+//   stores as that write commits.
 // - eval_days_cursor, where the eval day-row refresher stands in the delivery change log and in
 //   the event log, and where the stored figures stand in the change log. With no row, the
 //   refresher's next pass reads the database as one no pass has committed on
@@ -455,11 +463,16 @@ async function resetDatabaseOnce(): Promise<void> {
         END LOOP;
         RAISE LOG 'reset: lock % ms, % tries', ${elapsedMs}, tries;
         phase_start := clock_timestamp();
-        -- Unlike TRUNCATE, a DELETE fires the row triggers, and the delivery tables' log their
-        -- own deletions into delivery_changes. So a pass that emptied a table whose deletion
-        -- fires one (pg_trigger's tgtype bit 8) probes again; the log table itself has no such
-        -- trigger, so the second pass ends it. Nothing else in this schema deletes into another
-        -- table, so a reset of rows no delivery spec wrote pays one pass.
+        -- Unlike TRUNCATE, a DELETE fires the delete triggers, and some of them write another
+        -- table as the row goes: the delivery tables log their own deletions into
+        -- delivery_changes. So a pass that emptied a table whose deletion fires one (pg_trigger's
+        -- tgtype bit 8) probes again; the log table itself has no such trigger, so the second
+        -- pass ends it. A deferred trigger writes later, at the block's commit, after every pass,
+        -- so no pass sees what it writes: events_issue_sessions_deleted (20261204124951)
+        -- recomputes the issue_sessions row of each session event a pass deleted, and with no
+        -- event of that issue and session left it deletes the row, so issue_sessions is as empty
+        -- at the commit as the passes left it. Its table, events, still counts as one whose
+        -- deletion fires a trigger, so a reset that empties events probes a second time.
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
