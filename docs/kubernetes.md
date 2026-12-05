@@ -3532,7 +3532,8 @@ The drop of the column and the delete of the version row go together.
 The release before needs neither, since it never names the column.
 The store reports its highest remaining version row.
 If the rollback leaves `20261129055642_idle_release_declines_work_key` or another later compatible migration recorded, the reported version does not fall past that row.
-`20261203194600_status_count_owners` remains recorded. The store still reports the highest version left in the database.
+`20261203194600_status_count_owners` remains recorded.
+The store still reports the highest version left in the database.
 [Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree) says how Dispatch reads the daemon whole even when the version does not change.
 At the roll-forward, the store finds no row of this version and runs the migration again, which adds the column again, null on every issue.
 
@@ -3574,7 +3575,8 @@ commit;
 Where a daemon of another project stays on this release, leave the columns and the version row as they are: the release before names none of the three columns, and its inserts take their defaults.
 Then start the release before.
 A rollback from the release that stores no tree takes that release's own steps first ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)), and the steps above only to go further back.
-`20261203194600_status_count_owners` stays recorded after the way back. The store reports the highest version left in the database.
+`20261203194600_status_count_owners` stays recorded after the way back.
+The store reports the highest version left in the database.
 
 The rollback loses two things:
 
@@ -4918,7 +4920,7 @@ Its migration `20261122154645_issue_facts` adds seven columns of `issues` (`reta
 It also adds three functions that this release uses to read design news for the gate root on the Dispatch chain: `design_news_counts`, `design_news_credits_under` and `design_news_openings_under`.
 The release before does not call these functions.
 `20261203194600_status_count_owners` adds `issues.status_owner`, `issues.status_unlink` and `issues.gate_mark_owner`.
-`issues.status_replay` keeps a later caller's decision while a request it dropped can still write to Dispatch.
+`issues.status_replay` keeps a later caller's decision while an earlier request may still write to Dispatch.
 The way back clears that decision and the markers for open plain status attempts.
 Its partial index `issues_gate_mark_owner` contains only issues with a provisional gate mark.
 The columns let the daemon take back only the status or gate mark a refused row still owns.
@@ -4983,7 +4985,8 @@ An earlier daemon reads this much of the release:
 - **The trees Dispatch shows of the project.**
   This release's state events name each issue's tree as its Dispatch chain gives it (`record.ObservedTrees`), where a release from `20261126163320_state_events` on named the tree the record stores.
   The database step below removes version `20261203194500`, but leaves `20261203194600_status_count_owners` recorded.
-  The store reports `20261204000300` if the rollback keeps all four task migrations. If it removes all four, it reports `20261203194600`, even if the rollback also removes the session agent, phase step key or outbox kinds.
+  The store reports `20261204000300` if the rollback keeps all four task migrations.
+  If it removes all four, it reports `20261203194600`, even if the rollback also removes the session agent, phase step key or outbox kinds.
   Dispatch reads the daemon whole at a boot where the schema version differs from the version Dispatch last read.
   To refresh even when the reported version does not change, `PUT` the project's Legion setting with its same URL after the earlier image starts, so Dispatch reads that daemon whole and holds the trees it names.
   After this release starts again, `PUT` it once more.
@@ -5003,8 +5006,11 @@ Turning it on again runs no second fix (`packages/envoy/cmd/dispatch/README.md`,
 For any of the four task migrations that the database records and the target release lacks, run the way back in the header of its migration file, in this order:
 
 1. [20261204000300_delivery_branch](rollbacks/20261204000300_delivery_branch.md)
+
 2. [20261204000201_waited_starts](rollbacks/20261204000201_waited_starts.md)
+
 3. [20261204000200_step_wait](rollbacks/20261204000200_step_wait.md)
+
 4. [20261204000100_task_held](rollbacks/20261204000100_task_held.md)
 
 Leave all four in place when rolling back to `main` at `fa7a102e`.
@@ -5142,6 +5148,10 @@ What each costs:
 - a deleted reparent seed that names no parent: no architect is told that the issue's parent was taken away, as the earlier release tells none;
 
 - a deleted status write with an option: a person makes that write again;
+
+- a saved status decision: the rollback clears it.
+  A request still in flight may write while no daemon runs or while the earlier release runs; that release handles the write as it does today.
+  Keeping the decision until the roll forward could replay it over a person's move made during the rollback;
 
 - a held session write the step sets back: an architect above makes its write again once the earlier release runs, which judges it by its own rule, and a session with no claim of the issue's tree, or a person, makes again a write on a child that the earlier release takes as a person's move;
 
@@ -5779,13 +5789,15 @@ A migration added after it that neither block touches adds one to every count fr
 Every migration recorded above 20261114031356 that neither block deletes stays standing, and the store reports the highest version it records after the two blocks (`schemaVersion` in `internal/store/store.go`); the ways back of the later releases below each delete no version row but their own migration's, where they delete one.
 `internal/admit`'s `TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward` first folds the phases rows using the phase step key's way back so the architect upgrade can upsert on `(issue, role)` again.
 The test then runs the two blocks and checks every embedded version but the six in `wayBackVersions`.
-The current store reports `20261204000300` after migration. `20261203194600_status_count_owners` remains recorded on rollback.
+The current store reports `20261204000300` after migration.
+`20261203194600_status_count_owners` remains recorded on rollback.
 For a rollback from this release, follow [the steps for the release that stores no tree](#rolling-back-the-release-that-stores-no-tree), including the four task migrations where crossed, then the applicable older ways back.
 A rollback of a store that #4903's release migrated runs the way back in the header of `20261121170714_dispatch_issue_applied_seq.up.sql` first, which deletes that version's row.
 A rollback past #6728 also runs [Rolling back the release that reads the slots](#rolling-back-the-release-that-reads-the-slots), which removes its version row and queued tick notices carrying `slots`.
 `20261123165139_experiment_assignment_plan`, of #4930's release, keeps its version row: that release's rollback ([Rolling back the release whose experiment sets how each issue is done](#rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done)) runs no statement.
 `20261123212127_claim_start_failure_after_ready.up.sql`, of #5278's release, carries no way back, since an earlier release reads the start failures it emptied as none recorded.
-Of dispatch://INFRA-4730's migrations, the rollback deletes only `20261203194500_retention_end` from the version table. It keeps `20261122154644_issue_holds_gate`, `20261122154645_issue_facts` and `20261203194600_status_count_owners` recorded.
+Of dispatch://INFRA-4730's migrations, the rollback deletes only `20261203194500_retention_end` from the version table.
+It keeps `20261122154644_issue_holds_gate`, `20261122154645_issue_facts` and `20261203194600_status_count_owners` recorded.
 `20261124060500_issue_priority.up.sql`, of #5365's release, carries no way back, since an earlier release names the columns of `issues` in each statement and leaves `priority` alone.
 `20261124073512_claim_cause_times.up.sql`, of #5349's release, carries no way back either, since an earlier release names none of the four columns it adds.
 What that rollback costs is the two times: the earlier release rewrites a claim's cause and leaves standing the time and the digest of the cause before it, and #5349's release serves a time only while its digest is the digest of the cause the claim holds, and a start failure's time before the claim's `lastReady` as none (the migration's header).
@@ -5815,7 +5827,8 @@ A rollback of a store that the held task's release of dispatch://INFRA-4113 migr
 A rollback of a store that the step wait's release of dispatch://INFRA-4113 migrated, one that recorded `20261204000200_step_wait`, runs the way back in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above `20261204000100_task_held`: it drops `plan_tasks.step_wait`, `plan_tasks.step_wait_since` and `plan_tasks.start_reason` with their checks and deletes that version's row.
 A rollback of a store that the waited starts' release of dispatch://INFRA-4113 migrated, one that recorded `20261204000201_waited_starts`, runs the way back in the header of `20261204000201_waited_starts.up.sql` ([`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above `20261204000200_step_wait`: it drops `plan_tasks.step_wait_from`, `plan_tasks.start_report`, `plan_tasks.start_task` and `plan_tasks.start_moved_back` and deletes that version's row.
 A rollback of a store that the delivery branch's release of dispatch://INFRA-4113 migrated, one that recorded `20261204000300_delivery_branch`, runs the way back in the header of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above `20261204000201_waited_starts` and every migration below: it takes `branch` off each queued supervise start, drops `pending_task_deliveries.branch` and deletes that version's row, and the earlier release adopts the issue's working copy for each delivery.
-On a rollback from the release that stores no tree, run [its steps](#rolling-back-the-release-that-stores-no-tree) between the held task's and the session agent's ways back. Run the per-project cleanup even if the retention end version is already gone.
+On a rollback from the release that stores no tree, run [its steps](#rolling-back-the-release-that-stores-no-tree) between the held task's and the session agent's ways back.
+Run the per-project cleanup even if the retention end version is already gone.
 A rollback of a store that the release whose owner does a step migrated runs the statement of [Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step) for each project that rolls back, with that project's daemon stopped, which deletes the queued `owner-step` notices of that project; where every daemon of the database rolls back, it then runs the way back in the header of `20261128211638_step_owner_told.up.sql`, which drops `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at` and deletes that version's row.
 A rollback of a store that the release with `20261129151407_pod_replacement_pause_hold.up.sql` migrated runs that migration's rollback before dropping `pod_replacements`, while a rollback that keeps the table can keep the nullable column and its version row.
 `20261120210000_issue_release_committed.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its column in place and the release before writes none of it (the migration's header).

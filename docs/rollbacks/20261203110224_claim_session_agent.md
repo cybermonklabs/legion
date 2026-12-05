@@ -1,5 +1,6 @@
 20261203110224_claim_session_agent adds the column `claims.session_agent`, the agent whose session a claim holds, and the function `claim_agent_from_steps`.
-Its way back runs after the four task ways back and the no-tree rollback where applicable, and before `20261203085337_phase_step_key`. It removes `agent` from queued `supervise` rows and drops the function, column and version row.
+Its way back runs after the four task ways back and the no-tree rollback where applicable, and before `20261203085337_phase_step_key`.
+It removes `agent` from queued `supervise` rows and drops the function, column and version row.
 
 #### Rolling back the release that records the agent of a claim's session
 
@@ -19,7 +20,8 @@ An earlier release names each column of `claims` it reads and writes, so the col
 The migration writes no queued row, so a daemon on the earlier release, of any project on the database, reads each row it finds at the upgrade as that release wrote it;
 it fills the claims of every project, as a migration runs once for each database and names no project, and the earlier release reads no column it does not name.
 
-When crossing the release that stores no tree, follow [its rollback steps](../kubernetes.md#rolling-back-the-release-that-stores-no-tree) after the held task's way back and before this one. Run the steps for every project that has not finished them.
+When crossing the release that stores no tree, follow [its rollback steps](../kubernetes.md#rolling-back-the-release-that-stores-no-tree) after the held task's way back and before this one.
+Run the steps for every project that has not finished them.
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes the key `agent` off each queued `supervise` row and leaves every other key, drops the function `claim_agent_from_steps` and the column, and deletes the migration's version row, so the roll-forward's `Migrate` adds the column and the function again and records the agents again.
 A rollback runs the ways back of the migrations it goes past newest first, so run this one after the way back of each migration above it that the store recorded (`20261204000300_delivery_branch`, then `20261204000201_waited_starts`, then `20261204000200_step_wait` and then `20261204000100_task_held`) and before that of `20261203085337_phase_step_key.up.sql` ([Rolling back the release that keys a phases row by its step](20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), and each older migration's rollback after them, in descending version order.
 What the way back costs is the record of each claim's agent and each stripped start's agent: the earlier release resumes the session a claim holds for whichever step's agent it starts next, and after the roll-forward a claim records only the agent its latest kept start or the plan's rows give it, or none, so the next start of that agent, or of any agent where it records none, resumes the session it holds and records that agent.
