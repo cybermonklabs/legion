@@ -2626,6 +2626,26 @@
     },
     {
       "kind": "provider-error-note",
+      "variant": "code",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1060",
+      "text": "kind: provider-error-note\nissue: ALPHA-1060\nhttp_status: 400\ncode: cyber_policy"
+    },
+    {
+      "kind": "provider-error-note",
+      "variant": "code",
+      "sample": 2,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2060",
+      "text": "kind: provider-error-note\nissue: BRAVO-2060\ncode: cost_cap"
+    },
+    {
+      "kind": "provider-error-note",
       "variant": "no-status",
       "sample": 1,
       "reader": "merger",

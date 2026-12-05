@@ -211,8 +211,8 @@ func OwnerStoppedNotice(issue, task string, at phase.Phase, role claim.Role, by 
 
 // LostRoleStoppedNotice is the task-stopped notice of task of issue, stopped because its step at
 // place names role, which the deployment no longer defines (texts.TaskStoppedLostRole), while the
-// issue stands at phase at: as an earlier release's reason said ("task %s of %s was stopped: step
-// %d names the role %s, which the deployment no longer defines").
+// issue stands at phase at. The stop itself records its sentence as the task's reason and the
+// Dispatch status write's (lostStop).
 func LostRoleStoppedNotice(issue, task string, place int, role claim.Role, at phase.Phase) texts.TaskStoppedRecord {
 	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: role, Phase: at, Task: task,
 		Cause: texts.TaskStoppedLostRole, Step: place}

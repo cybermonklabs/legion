@@ -716,10 +716,11 @@ func earlierStart(begun record.WaitedStart) bool {
 // release kept for after its step's wait for its agent tells (startTaskOf, earlierStart): report is
 // that release's prose report of the step before and the pull request, which names no field, so
 // the record gives it whole in its own field (texts.PhaseAssignmentRecord.EarlierReleaseReport),
-// trimmed of the space each of its sentences opened with; and reason is the reason that release
-// kept beside it, a move back's or a restart's, another author's words, which go in the reason
-// block as every carried reason does, with no author and no time, since that release kept
-// neither. It is the builder of the samples the daemon's golden file holds of the field.
+// trimmed of the space its first sentence opened with; and reason is the reason that release kept
+// beside it, the move back's or the restart's as that release kept it: the daemon's own sentence or
+// another author's words, which that release did not tell apart, so it goes in the reason block
+// with no author and no time, since that release kept neither. It is the builder of the samples
+// the daemon's golden file holds of the field.
 func EarlierReleaseStart(issue record.Issue, at Standing, report, reason string) texts.PhaseAssignmentRecord {
 	rec := PhaseAssignment(issue, at, record.PhaseRow{}, nil, PhaseMove{})
 	rec.EarlierReleaseReport, rec.Reason = strings.TrimSpace(report), wordsOf(reason, "", time.Time{})

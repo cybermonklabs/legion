@@ -934,4 +934,12 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 	status := []int{529, 503}[r.n-1]
 	b.task(r, "status", claim.RolePlanner, issue, supervise.ProviderErrorNote(issue, status, ""), goldenWant("issue", issue, "http_status", status))
 	b.task(r, "no-status", claim.RoleMerger, r.key(62), supervise.ProviderErrorNote(r.key(62), 0, ""), goldenWant("issue", r.key(62)))
+	// A class the daemon names: OpenAI's cyber_policy refusal at 400 (sample 1) and the session's
+	// cost cap with no status (sample 2).
+	code, codeStatus := []string{"cyber_policy", "cost_cap"}[r.n-1], []int{400, 0}[r.n-1]
+	codeWant := goldenWant("issue", issue, "code", code)
+	if codeStatus != 0 {
+		codeWant["http_status"] = strconv.Itoa(codeStatus)
+	}
+	b.task(r, "code", claim.RoleImplementer, issue, supervise.ProviderErrorNote(issue, codeStatus, code), codeWant)
 }

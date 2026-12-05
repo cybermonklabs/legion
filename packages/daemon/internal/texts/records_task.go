@@ -114,9 +114,11 @@ const (
 // a later tag before this release; workflow's startTaskOf, record.WaitedStart) kept its report as
 // that release's prose, which names no field: the report of the step before (its handoff, its
 // commit, the tester's verdict or the report of a role the deployment defines) and the pull request,
-// each a sentence. The start after the wait gives it whole, as that release wrote it, in
-// EarlierReleaseReport, and the reason that release kept beside it, a move back's or a restart's,
-// in the reason block, with no author and no time, since that release kept neither.
+// each a sentence. The start after the wait gives it as that release wrote it, trimmed of the
+// space its first sentence opened with, in EarlierReleaseReport, and the reason that release kept
+// beside it, the move back's or the restart's as that release kept it (the daemon's own sentence or
+// another author's words, which that release did not tell apart), in the reason block, with no
+// author and no time, since that release kept neither.
 type PhaseAssignmentRecord struct {
 	TaskHead
 	Title  string      `json:"title"`
