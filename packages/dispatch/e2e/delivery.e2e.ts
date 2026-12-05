@@ -199,7 +199,7 @@ test("hovering a deploy names its run, and clicking it lists what it shipped and
   await expect(details.getByRole("heading", { name: "Deploy: run #500" })).toBeVisible();
   await expect(details.getByText("acme/widgets#1 — feat: a shipped widget")).toBeVisible();
   await expect(details.getByText("widgets-release / widgets-release")).toBeVisible();
-  await expect(details.getByText("success (480s)")).toBeVisible();
+  await expect(details.getByText("success (8.0m)")).toBeVisible();
   await details.getByRole("button", { name: "Close details" }).click();
   await expect(details).toHaveCount(0);
   await context.close();
@@ -491,7 +491,7 @@ test("the freshness row shows a named reconcile failure, distinct from mere stal
 
   await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
   await expect(
-    page.getByText(/^PRs \d+ h ago: the installation lacks Actions: read on acme\/widgets$/)
+    page.getByText(/^PRs \d+ d ago: the installation lacks Actions: read on acme\/widgets$/)
   ).toBeVisible();
   // Never the never-checked wording once a pass has succeeded.
   await expect(page.getByText("PRs never checked")).toHaveCount(0);

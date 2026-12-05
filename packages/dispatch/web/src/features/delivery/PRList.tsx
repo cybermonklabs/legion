@@ -41,11 +41,11 @@ import {
   REWORK_LABELS,
   type ReworkFacet,
 } from "./lib/facets";
+import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";
 import {
   buildPRListRows,
   compareIssueSort,
-  formatMinutes,
   type IssueSortKey,
   type PRListRow,
   ROW_HEIGHT_PX,

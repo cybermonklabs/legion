@@ -242,6 +242,25 @@ test("a deployed row's 'deployed' opens its deploy run, and the row's own click 
   }
 });
 
+test("the list shows merge-to-production lead times in minutes and hours", () => {
+  const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
+  try {
+    renderList(
+      prs(2).map((pr) => ({
+        ...pr,
+        merged_at: "2024-06-01T01:00:00Z",
+        deployed_at: pr.number === 1 ? "2024-06-01T01:05:00Z" : "2024-06-01T03:00:00Z",
+        deployed_status: "deployed",
+      }))
+    );
+    const times = screen.getAllByTitle("Merge to production");
+    expect(times.map((time) => time.textContent)).toEqual(["5.0m", "2.0h"]);
+  } finally {
+    cleanup();
+    restore();
+  }
+});
+
 // The rows' hover: the row carried it, but each cell of an unselected row painted the surface,
 // and a cell's background covers its row's, so the hover never showed. The row paints the surface
 // and its hover, and only a selected row's cells paint, in the selected colour.
