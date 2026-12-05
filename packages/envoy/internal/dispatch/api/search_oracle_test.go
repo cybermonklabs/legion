@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -2768,6 +2769,16 @@ func searchResultsVectorSQL(dimension, n string) string {
 // kind's query: a search for one kind's word meets no other kind's window above
 // searchMeaningFloor. The issues' windows are the rows the issues' own trigger enqueued, given
 // their vectors; the other kinds' are written as crowdCommentWindows writes its own.
+//
+// Each document has one block, searchResultsDocumentBlock, the block its window covers. This
+// build's lexical document arm reads node_search, the rows of the nodes that hold text, and answers
+// the node that matched (R17 of the issue-tree spec), where main's read document_search, which
+// 20261101182454's trigger fills from a version alone. A version written as SQL states no node, so
+// the fixture states each document's block as a node of the store holding the version's text, and
+// writes the block's node_search row through the projection's own writer
+// (graphstore.QueueNodeSearch, the statement a block pass's head write and the backfill run).
+// Main's statements read neither the node nor its row but for the visibility of a block a hit
+// names, which a node of the project's visibility leaves as it was with no node.
 func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -2808,6 +2819,17 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 			       '[]', a.created_at
 			from artifacts a where a.slug like 'ibex-notes-%'
 		`, nil, searchResultsItems},
+		{"their blocks' nodes", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'block', a.ref_key || '#' || $1, 'paragraph', 'project', 'live', a.created_at, a.created_by, 0
+			from artifacts a where a.slug like 'ibex-notes-%'
+		`, []any{searchResultsDocumentBlock}, searchResultsItems},
+		{"their blocks' texts", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select 'block', a.ref_key || '#' || $1, 'text', 'value', v.markdown, v.created_at, a.created_by, 0, true
+			from artifacts a join artifact_versions v on v.artifact_id = a.id
+			where a.slug like 'ibex-notes-%'
+		`, []any{searchResultsDocumentBlock}, searchResultsItems},
 		{"the comments", `
 			insert into comments (issue_key, artifact_id, author, body, created_at)
 			select case when n % 4 <> 3 then item.key || '-' || n end, a.id, item.author,
@@ -2858,6 +2880,27 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 			t.Fatalf("writing %s wrote %d rows, want %d", step.what, written.RowsAffected(), step.rows)
 		}
 	}
+	var searchRows int64
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select a.ref_key || '#' || $1 from artifacts a where a.slug like 'ibex-notes-%' order by 1`,
+			searchResultsDocumentBlock)
+		if err != nil {
+			return err
+		}
+		blocks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			graphstore.QueueNodeSearch(b, blocks, &searchRows)
+			return nil
+		})
+	}); err != nil {
+		t.Fatalf("write the node_search rows of the documents' blocks: %v", err)
+	}
+	if searchRows != searchResultsItems {
+		t.Fatalf("writing the node_search rows of the documents' blocks wrote %d rows, want %d", searchRows, searchResultsItems)
+	}
 	var issue, document, comment, ask, message string
 	if err := database.Pool.QueryRow(ctx, `
 		select (select key from issues where number = 1),
@@ -2887,11 +2930,21 @@ type statementAnswer struct {
 // reads its answer. A page past the last row is one row of totals and no item.
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
 	t.Helper()
+	return readMendedStatementAnswer(t, ctx, database, statement, arguments, settings, nil)
+}
+
+// readMendedStatementAnswer is readStatementAnswer with mend, where it is not nil, given each
+// row's values before the row is read.
+func readMendedStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string, mend func([]any)) statementAnswer {
+	t.Helper()
 	answer := statementAnswer{rows: []string{}}
 	runSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
 		values, err := row.Values()
 		if err != nil {
 			return err
+		}
+		if mend != nil {
+			mend(values)
 		}
 		answer.rows = append(answer.rows, fmt.Sprint(values...))
 		// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
@@ -2908,6 +2961,29 @@ func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Stor
 		return nil
 	})
 	return answer
+}
+
+// searchResultsDocumentBlock is the one block of each document of R3's fixture: the block its
+// window covers (the windows step's covers, array['b1']) and the block whose node holds the
+// document's text (newSearchResultsFixture).
+const searchResultsDocumentBlock = "b1"
+
+// searchHitBlockColumn is the column of a search statement's row that names the block its hit
+// matched (hit.block_id, searchPageAndTailReading): the seventeenth, after the row's own block.
+const searchHitBlockColumn = 16
+
+// withMatchedDocumentBlock mends the values of a row of main's answer over R3's fixture into the
+// row this build answers under R17 of the issue-tree spec, where the lexical document arm answers
+// the node that matched: a document row names the block of its document whose node holds the
+// word, which in the fixture is searchResultsDocumentBlock. Main's keyword arm matched a document's
+// vector in document_search and covered no block, so main names a block only for a document a
+// meaning window reached, the window's own, which is that block too, and names none for a document
+// its keyword list alone reached. Only the hit block of a document row that names none moves;
+// every other column, and every row of another kind, is main's as it answered it.
+func withMatchedDocumentBlock(values []any) {
+	if values[2] == "document" && values[searchHitBlockColumn] == nil {
+		values[searchHitBlockColumn] = searchResultsDocumentBlock
+	}
 }
 
 // searchFilterTotal is what a filter row of R3 requires of the total its answer counts.
@@ -2989,7 +3065,9 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
 // (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. The two answers must be
-// the same rows in the same order. A search narrowed by nothing, or by kinds that include the
+// the same rows in the same order, main's read as R17 of the issue-tree spec has this build answer
+// them: a document row names the block whose node matched (withMatchedDocumentBlock), and every
+// other column and row is main's. A search narrowed by nothing, or by kinds that include the
 // word's own, must count all 1,500 of the kind's matches, or the 750 of one project; a search
 // naming only other kinds must count none and page none, and is read at offset 0 alone, since
 // no later page holds anything. The first page of a search whose filters keep the oldest item
@@ -3066,7 +3144,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								}
 								live := statement.selectText(parameters.kinds.statements())
 								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, settings)
+								want := readMendedStatementAnswer(t, ctx, fixture.database, main, arguments, settings, withMatchedDocumentBlock)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 								if !slices.Equal(got.rows, want.rows) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
