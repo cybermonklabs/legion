@@ -1017,8 +1017,10 @@ async function writeFromAnOpenIssue(
 // well inside it.
 test("the new page carries every element of the old one: open at 1440 px", async ({ browser }) => {
   // Measured in an e2e-rows Job, one worker, alone: 1.5 min on chromium, which loads the page
-  // 12 times and makes the open writes; the bound is four times that, for a slow leg.
-  test.setTimeout(360_000);
+  // 12 times and makes the open writes. Its slowest run under four workers on 4 CPUs was 228 s,
+  // on chromium, in builds Job `e2e-rows-44b7c`; the bound is at least twice that, rounded up to
+  // ten seconds.
+  test.setTimeout(460_000);
   await carryEveryElement(browser, "open-1440", writeFromAnOpenIssue);
 });
 

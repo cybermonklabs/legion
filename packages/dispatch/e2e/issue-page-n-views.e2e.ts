@@ -231,6 +231,9 @@ async function expectDetailsFollowsRow(
 // SLOW(>=2s): four views of a seeded issue, each opened at its address beside Details, and four
 // rows read in each.
 test("Details follows the focused row of every view", async ({ browser }) => {
+  // Its slowest run under four workers on 4 CPUs was 37.2 s, on chromium, in builds Job
+  // `e2e-rows-5qzmn`; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(80_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
     for (const preset of VIEWS_FOCUS) {

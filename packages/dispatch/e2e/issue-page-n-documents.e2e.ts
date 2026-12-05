@@ -374,9 +374,10 @@ test("the first node starts on the first screen, with six nodes in full at 1440 
 // Documents' list with the focus on its first row and the box with the caret in it (part N's R4).
 test("the filter row is one line at every width @phone", async ({ browser }) => {
   // Measured in the issue pod, alone: 47.0 s on chromium, which reads nine widths of three
-  // controls, and 13.4 s on iphone, which reads one; the bound is about three times the longer,
-  // for a slow leg.
-  test.setTimeout(150_000);
+  // controls, and 13.4 s on iphone, which reads one. Its slowest run under four workers on
+  // 4 CPUs was 198 s, on chromium, in builds Job `e2e-rows-tphw7`; the bound is at least twice
+  // that, rounded up to ten seconds.
+  test.setTimeout(400_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const desktopProject = test.info().project.name !== "iphone";
     const names = PRESET_ORDER.map((one) => PRESET_NAMES[one]);
@@ -2518,8 +2519,10 @@ test("documents open from Documents and are never rows of the outline @phone", a
 }) => {
   // Measured in the issue pod, alone: 41.5 s on chromium and 40.6 s on iphone, for the views and
   // Documents' list at two widths, a document opened and left four ways, 25 versions and 25
-  // documents seeded and read; the bound is three times that, for a slow leg.
-  test.setTimeout(150_000);
+  // documents seeded and read. Its slowest run under four workers on 4 CPUs was 180 s, on
+  // chromium, in builds Job `e2e-rows-tphw7`; the bound is at least twice that, rounded up to ten
+  // seconds.
+  test.setTimeout(360_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const artifacts = (await getIssue(seeded.key)).artifacts ?? [];
     const slugs = new Set(artifacts.map((artifact) => artifact.slug));
@@ -3758,8 +3761,9 @@ test("every address of the old page still resolves and each new one opens its vi
   browser,
 }) => {
   // About forty cold loads of the issue page, each one a navigation and its reads: the source's
-  // eighteen took 28 s, so the row carries a deadline of its own rather than the 60 s default.
-  test.setTimeout(300_000);
+  // eighteen took 28 s. Its slowest run under four workers on 4 CPUs was 222 s, on iphone, in
+  // builds Job `e2e-rows-z9bpp`; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(450_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const seed = await addressSeed(seeded);
     const desktopProject = test.info().project.name !== "iphone";
@@ -3905,6 +3909,9 @@ function blocksReadsOf(traffic: ApiRequests, document: SeededDocument): string[]
 
 // c-requests.
 test("the first load stays inside its request budget", async ({ browser }) => {
+  // Its slowest run under four workers on 4 CPUs was 60 s, on chromium, in builds Job
+  // `e2e-rows-tphw7`; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(120_000);
   let baseline: { byRoute: string; total: number } | null = null;
 
   await phase(browser, withLongDocument(seedRequestBaseline), async (page, seeded) => {
@@ -4223,6 +4230,9 @@ test("an address lands the focus once on a gone node", async ({ browser }) => {
 test("Escape and t c turn a view off and leave the node the reader was on focused in the outline", async ({
   browser,
 }) => {
+  // Its slowest run under four workers on 4 CPUs was 52.2 s, on chromium, in builds Job
+  // `e2e-rows-z9bpp`; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(110_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
     for (const preset of VIEWS_FOCUS) {

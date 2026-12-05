@@ -1135,6 +1135,9 @@ async function focusedRow(page: Page): Promise<string | null> {
 test("every chord the page bound before the redesign brings a target on screen with the focus in it", async ({
   browser,
 }) => {
+  // Its slowest run under four workers on 4 CPUs was 35.5 s, on chromium, in builds Job
+  // `e2e-rows-slqr6`; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(80_000);
   const { context, page, seeded } = await seedTreeContext(browser);
   try {
     // The run `t e` opens Details at, recorded before the page's first load: the issue's steps
@@ -1865,9 +1868,10 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
   browser,
 }) => {
   // The row moves each page's held clock through its load in steps, so its real time is the
-  // steps' and Dispatch's, not the page's. Its slowest run measured took 40.5 s alone on 2 CPUs and
-  // 37.8 s under four workers on 4 CPUs, and the bound is more than twice that.
-  test.setTimeout(90_000);
+  // steps' and Dispatch's, not the page's. Its slowest run measured alone on 2 CPUs took 40.5 s.
+  // Its slowest run under four workers on 4 CPUs was 66 s, on firefox, in builds Job
+  // `e2e-rows-6bw2n`; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(140_000);
   await createProject({ key: "CORE", name: "Core" });
   const baselineIssue = await createIssue({ project: "CORE", title: "Comment request control" });
 
@@ -2712,6 +2716,9 @@ test("each Download version link names the download address and each picture the
 test("a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox", async ({
   page,
 }) => {
+  // Its slowest run under four workers on 4 CPUs was 33.7 s, on firefox, in builds Job
+  // `e2e-rows-6bw2n`; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(70_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Report downloads" });
   await loadDocumentsList(page, issue.key);
@@ -3617,9 +3624,10 @@ async function expectFirstLabelWhole(page: Page, width: number): Promise<FirstLa
 // SLOW(>=2s): two loads of the issue, and its header's labels read at 446 widths - 441 of them a
 // pixel apart - each until two reads a poll apart agree.
 test("the header draws its first label whole at every width", async ({ page }) => {
-  // Measured in an e2e-rows Job (e2e-rows-8bj2g), alone on chromium: 1.8 min. The bound is about
-  // three times that, for a slow leg of the browser lane.
-  test.setTimeout(330_000);
+  // Measured in an e2e-rows Job (e2e-rows-8bj2g), alone on chromium: 1.8 min. Its slowest run
+  // under four workers on 4 CPUs was 204 s, on chromium, in builds Job `e2e-rows-6bw2n`; the
+  // bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(410_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "One line, three labels" });
   await patchIssue(issue.key, { labels: [...THREE_LABELS] });
@@ -4179,9 +4187,9 @@ test("a reply under a resolved question stands under the question at every width
 test("every act of a tall focused row stays above the box and takes a press where it is drawn @phone", async ({
   page,
 }, testInfo) => {
-  // Not measured in a browser yet: on `chromium`, 8 widths x 2 views = 16 loads and 64 act
-  // readings and raw presses; sized generously for a slow leg.
-  test.setTimeout(360_000);
+  // Its slowest run under four workers on 4 CPUs was 204 s, on chromium, in builds Job
+  // `e2e-rows-6bw2n`; the bound is at least twice that, rounded up to ten seconds.
+  test.setTimeout(410_000);
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await createProject({ key: "ACT", name: "Tall row acts" });
   const issue = await createIssue({
@@ -4858,10 +4866,10 @@ async function followSheetLink(
 // SLOW(>=2s): the whole issue seeded, then for each link a load of the issue with Details opened
 // and read, and the move that the press makes.
 test("a link pressed in phone Details is followed in the page @phone", async ({ browser }) => {
-  // Not measured in a browser yet: the seed, and a bound for each press of the two named links
-  // and for the open that reads the sheet's links. The bound grows below, when the row knows how
-  // many links it presses.
-  test.setTimeout(DETAILS_LINK_SEED_MS + 3 * DETAILS_LINK_PRESS_MS);
+  // Its slowest run under four workers on 4 CPUs was 186 s, on iphone, in builds Job
+  // `e2e-rows-6bw2n`; this first bound is at least twice that, rounded up to ten seconds. The
+  // bound grows below, when the row knows how many links it presses.
+  test.setTimeout(380_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     await page.setViewportSize({ height: 844, width: 390 });
     const navigations: string[] = [];
