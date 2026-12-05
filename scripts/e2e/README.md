@@ -4722,7 +4722,7 @@ Do not attach the raw stack directory or its credentials.
 ### Focused Claude Code attachment proof
 
 Use the same setup above, but no model key or gateway is needed for these four commands.
-For both `normal` commands, use Oh My Pi release `18.18.6-sami.20261203-095017`, the pin in this checkout's `.omp-pin`.
+For both `normal` commands, use the Oh My Pi release selected by this checkout's `.omp-pin`.
 Set `SESSION_DELIVERY_OMP` to the absolute path of that release's `bin/omp`.
 Use that same binary for the head and baseline, even if the pod's `LEGION_OMP_PATH` points to an older build.
 With mise, set the path from the checkout before running the commands:
@@ -4798,6 +4798,27 @@ On the baseline, the same native journal appends occur, but the two rows are abs
 Both runs check live frames and replay after reload.
 They require the private section name and words and the three state records to stay off the wire and page.
 The receipt records the provider request count and added tool names, not the private section.
+
+### Native file and directory mentions
+
+The `mentions` profile uses the same pinned Claude Code binary and scripted loopback model.
+It needs no model key or gateway.
+Run the head and baseline in sequence, with the same Oh My Pi binary selected above:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments mentions --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --native-attachments mentions             # expect exit 0
+```
+
+A real Claude Code terminal submits `@` mentions for an exact-cap text file, a longer text file, a directory, and a PNG.
+The local model provider accepts the turn only after it receives both complete files, all 32 authored directory entries, and the exact PNG.
+The browser joins each mention to its distinct native attachment UUID.
+It checks relative names, exact public text, the picture placeholder, folding, truncation, neighboring replies, and order live and after reload.
+Whole-page and all-frame checks exclude all four absolute attachment paths and the PNG bytes.
+The shared terminal's resource and instructions cases run too.
+
+Each run writes `<head|baseline>-native-mentions-receipt.json` and `<head|baseline>-native-mentions-trace.zip`.
+The receipt includes the model-admission result, attachment UUIDs, and privacy-check counts without copying private content.
 
 ## envoy-session-delivery.sh
 
