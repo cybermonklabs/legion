@@ -89,7 +89,7 @@ type CIResults struct {
 	github  *githubapp.Client
 	renames refs.Renames
 	// clock is what every GitHub page read of a Read waits on between its tries (readGitHubPage):
-	// clock.Real, which NewCIResults gives it.
+	// clock.Real, which NewCIResults gives it, or the clock an option sets (WithPageClock).
 	clock pageClock
 	reads specresults.Reads
 	// ignoreCallerShape turns the test of the caller's shape (callerShape) off: the negative
@@ -99,9 +99,27 @@ type CIResults struct {
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
 // github, reading each project's default repository under renames, and whose page reads wait
-// between their tries on the real clock.
-func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renames) *CIResults {
-	return &CIResults{pool: pool, github: github, renames: renames, clock: clock.Real()}
+// between their tries on the real clock, or on the clock an option sets (WithPageClock). Each
+// option is applied after those defaults, in order, so an option replaces a default.
+func NewCIResults(
+	pool *store.Pool, github *githubapp.Client, renames refs.Renames, options ...CIResultsOption,
+) *CIResults {
+	reader := &CIResults{pool: pool, github: github, renames: renames, clock: clock.Real()}
+	for _, option := range options {
+		option(reader)
+	}
+	return reader
+}
+
+// CIResultsOption sets a part of the reader NewCIResults makes in place of its default.
+type CIResultsOption func(*CIResults)
+
+// WithPageClock makes c the clock the reader's GitHub page reads wait on between their tries
+// (CIResults.clock), in place of the real clock. A test that moves a fake clock past each wait
+// uses it, so a read asked again after GitHub's 502 holds the test for none of the real clock's
+// seconds; production passes none, and its reads wait on the real clock.
+func WithPageClock(c clock.Clock) CIResultsOption {
+	return func(reader *CIResults) { reader.clock = c }
 }
 
 // Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
