@@ -41,7 +41,7 @@ of the code that already exists. Two things still reach you, so do not claim oth
 
 - A plugin device of the pod stays available, so an indexed workspace can still be read through
   one.
-- A subagent inherits the caller's repository guide, which in this repository imports the whole
-  of `AGENTS.md`. So you may already hold that guide and the design principles in it.
+- A subagent inherits the caller's repository guide.
+  So you may already hold that guide and the design principles in it.
 
 Where you used either, say so in your answer.

@@ -13,13 +13,13 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Act on each wake as your role prompt, or its row in `skill://legion-architect/references/wake-routing.md`, says; build no wait loop.
 
-- Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell every reader you dispatch to do the same.
+- Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell each reader you dispatch to do the same.
 
 - Before you end a turn that waits on a person, make sure their question is open: a decision block, a `dispatch ask` or `dispatch request-approval`.
   A root's questions go on the root: one on a child starts no wait, and the tree stands still.
   A child's own architect opens none; it sends each question to the architect above it with `envoy_publish`.
 
-- Message a role with `envoy_publish` to `notifications.role.<token>`, with a token from your addressing line or from `roleToken` in `@legion/contracts`: a typed token may reach nobody.
+- Message a role with `envoy_publish` to `notifications.role.<token>`, with a token from your addressing line or from `roleToken` in cybermonklabs/legion's `@legion/contracts`: a typed token may reach nobody.
 
 - The deployment instructions override this skill where they conflict.
 
@@ -29,7 +29,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 ## 1. Decompose or adopt
 
-1. Read `STRATEGY.md` where the repository has one, and its design principles (`AGENTS.md` here).
+1. Read `STRATEGY.md` where the repository has one, and its design principles.
    Find the standard solution (a web search, and how two or three well-regarded projects solve it) and cite it in the spec's `Design`.
    Ask a person only what neither settles.
 
@@ -80,7 +80,8 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
 - While the work is built, a role runs the application from the issue's branch and uses it as its user would:
   a passing check does not show that a person can do their job with it.
 
-- For a page or a tool a person uses, offer a running build before the reviewer step, or the last if none. The deployment instructions say how a pod runs one.
+- For a page or a tool a person uses, offer a running build before the reviewer step, or the last if none.
+  The deployment instructions say how a pod runs one.
 
 ## 5. Retro
 
@@ -110,7 +111,7 @@ nothing after it is yours (`skill://legion-architect/references/acceptance.md`, 
 - Send the controller a child serving no criterion of the root and a need for admission slots.
   Two trees changing the same code: mention the other tree's architect on its issue (`skill://legion-worker/references/findings.md`).
 
-- Carry a clear defect another role writes to you in this tree, in its own pull request from `main`, or in a child.
+- Carry a clear defect another role writes to you in this tree, in its own pull request from the default branch, or in a child.
 
 - An action on an agent is the controller's: ask it in a `dispatch comment` on that agent's issue mentioning its role, never by `envoy_publish`.
 
