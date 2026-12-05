@@ -18,7 +18,9 @@
 # ci-ok-classes.jq's reading of each job's class must be the if:'s own and no job's if: may test
 # two outputs of changes, ci.yaml's env may bind no list of the classes, every job but changes and
 # those CI_OK_EXEMPT names must end with the ci-ok
-# report step, the ci-ok job must need every job but itself and the exempt ones, each check
+# report step, the ci-ok job must need every job but itself and the exempt ones, on each event the
+# repository's own ci.yaml runs on one job alone carries ci-ok (ci-ok-merge-group on a merge group,
+# ci-ok on any other run, none on a dispatch not read as one of main), each check
 # main's ruleset requires must be the ci.yaml job of that name, carrying the one name that sets a
 # dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
 # job's reconcile step must carry its one if:, the changes job's ref step must test the ref with
@@ -2975,6 +2977,54 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
   "$(contains "$out" "this file has no ci-ok job, the check main's ruleset requires")"
+
+# I3, over the repository's own ci.yaml and large-pr-lanes.yaml rather than this file's fixture:
+# the one job that carries ci-ok on each event check_ci_ok reads. ci_filter_coverage.py's
+# ci_ok_carriers(documents) takes the documents check_ci_ok takes, each workflow file loaded by its
+# repository-relative path, .github/workflows/ci.yaml and .github/workflows/large-pr-lanes.yaml
+# among them, and returns, for each event by its label, the sorted names of the jobs that can carry
+# ci-ok there: a job of ci.yaml by its id, and under large-pr-lanes.yaml's call of ci.yaml,
+# `<caller> / <job id>`. The labels, exactly: pull_request, pull_request (draft), merge_group
+# (attempt 1), merge_group (attempt 2), workflow_dispatch (main), workflow_dispatch (other ref),
+# workflow_dispatch (changes failed), schedule and pull_request_review (large-pr-lanes.yaml). A
+# merge group's carrier, on both attempts, is ci-ok-merge-group, the verdict that needs no job;
+# every other run's is ci-ok, as approval / ci-ok under large-pr-lanes.yaml's call; and a dispatch
+# of another ref, or one whose changes job failed and so wrote no ref_is_main, has none, since
+# ci-ok is `ci-ok (dispatch)` there.
+echo "case: I3, the one job of the repository's ci.yaml that carries ci-ok on each event"
+set +e
+carriers=$(cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - 2>&1 <<'PY'
+import json
+
+import ci_filter_coverage as engine
+
+documents = engine.workflow_documents([])
+lanes = ".github/workflows/large-pr-lanes.yaml"
+documents[lanes] = engine.load_repository_yaml(engine.REPO / lanes)
+print(json.dumps(engine.ci_ok_carriers(documents)))
+PY
+)
+carriers_status=$?
+set -e
+check "ci_ok_carriers reads the repository's ci.yaml and large-pr-lanes.yaml" "$(is "$carriers_status" 0)"
+[ "$carriers_status" = 0 ] || printf '      %s\n' "${carriers##*$'\n'}"
+events=(
+  'pull_request|["ci-ok"]'
+  'pull_request (draft)|["ci-ok"]'
+  'merge_group (attempt 1)|["ci-ok-merge-group"]'
+  'merge_group (attempt 2)|["ci-ok-merge-group"]'
+  'workflow_dispatch (main)|["ci-ok"]'
+  'workflow_dispatch (other ref)|[]'
+  'workflow_dispatch (changes failed)|[]'
+  'schedule|["ci-ok"]'
+  'pull_request_review (large-pr-lanes.yaml)|["approval / ci-ok"]'
+)
+check "it reads these nine events and no other" "$(is \
+  "$(jq -r 'keys[]' <<<"$carriers" 2>/dev/null | sort)" "$(printf '%s\n' "${events[@]}" | cut -d'|' -f1 | sort)")"
+for event in "${events[@]}"; do
+  check "${event%%|*}: carried by ${event#*|}" \
+    "$(is "$(jq -c --arg event "${event%%|*}" '.[$event]' <<<"$carriers" 2>/dev/null)" "${event#*|}")"
+done
 
 echo "case: a push workflow's paths miss a pattern of its filter"
 root=$(fixture push-paths-missing)
