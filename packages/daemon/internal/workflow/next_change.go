@@ -412,7 +412,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	for _, w := range walks {
 		if !w.State.Over() {
 			s := TaskScope{issue: ended, plan: plan, walk: w}
-			if err := e.moveTask(ctx, tx, &s, phase.Verifying, record.TaskDone); err != nil {
+			if err := e.moveTask(ctx, tx, &s, phase.Verifying, w.Place, record.TaskDone); err != nil {
 				return err
 			}
 		}

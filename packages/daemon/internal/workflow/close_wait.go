@@ -398,7 +398,7 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		issue.CloseWaitSince = &since
 	}
 	s.issue = issue
-	_, written, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, nil, handoff, pr, "")
+	_, written, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, s.walk.Place, nil, handoff, pr, "")
 	if err != nil {
 		return err
 	}
@@ -926,7 +926,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.publishWait(ctx, tx, issue); err != nil {
 		return err
 	}
-	row, ok := todaysWalk().row(issue.Phase, TriggerChecksPassed, "", Snapshot{Phase: issue.Phase})
+	row, ok := todaysWalk().row(issue.Phase, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: issue.Phase})
 	if !ok {
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, issue.Phase)
 	}

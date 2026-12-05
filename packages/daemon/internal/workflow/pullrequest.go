@@ -848,7 +848,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 		return err
 	}
 	if !lingers {
-		return e.transition(ctx, tx, s, TriggerPullRequestMerged, "", record.PhaseRow{}, pr, "")
+		return e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 	}
 	last, err := e.lastToFinish(ctx, tx, s)
 	if err != nil {
@@ -857,7 +857,8 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	if last {
 		return e.enterVerifying(ctx, tx, s, TriggerPullRequestMerged, record.PhaseRow{}, pr)
 	}
-	_, _, err = e.arrive(ctx, tx, &s, TriggerPullRequestMerged, phase.Done, nil, record.PhaseRow{}, pr, "")
+	// The task ends at its merge, done: the merge row's own place (Row.ToPlace, TableOf).
+	_, _, err = e.arrive(ctx, tx, &s, TriggerPullRequestMerged, phase.Done, record.TaskPlace{Kind: record.PlaceMerge}, nil, record.PhaseRow{}, pr, "")
 	return err
 }
 

@@ -233,10 +233,10 @@ func (runs *factRuns) named() []string {
 }
 
 // nameMoveEnd names the end of the run issue stands in on w, the walk of its run, that a move on
-// trigger into to ends: the table's own result for the trigger, the step the work returns to, and
-// the report handoff names (endOfTransition). The move names it on the issue as it stood, before
-// the write that moves it.
-func (e *Engine) nameMoveEnd(ctx context.Context, w Walk, issue record.Issue, trigger TriggerKind, to phase.Phase, handoff record.PhaseRow) error {
+// trigger into to, the place of the move's row, ends: the table's own result for the trigger, the
+// step the work returns to, and the report handoff names (endOfTransition). The move names it on
+// the issue as it stood, before the write that moves it.
+func (e *Engine) nameMoveEnd(ctx context.Context, w Walk, issue record.Issue, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
 	step, ok := standingStep(w, issue)
 	if !ok {
 		return nil
@@ -407,10 +407,7 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 		}
 		stood.Generation = row.Generation
-		w, onPlan, err := walkOfRunEnd(stood.Key, ranPlan, row.Place.Task, merging)
-		if err != nil {
-			return err
-		}
+		w, onPlan := walkOfRunEnd(stood.Key, ranPlan, row.Place.Task, merging)
 		stood.Hold = nil
 		var onWalk bool
 		if onPlan {
@@ -422,7 +419,8 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 			continue
 		}
-		if err := e.endStep(ctx, tx, stood, w, runs.endOf(run)); err != nil {
+		site := placeNamed(record.TaskPlace{Kind: row.Place.Kind, Position: row.Place.Place}, stood.Phase)
+		if err := e.endStep(ctx, tx, stood, w, site, runs.endOf(run)); err != nil {
 			return err
 		}
 	}
@@ -431,16 +429,15 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 
 // walkOfRunEnd reads the walk of the run that ends. A planned step needs no
 // merge slots; a retro or merge uses the slots the run holds.
-func walkOfRunEnd(key string, stored *record.StoredPlan, task string, merging []string) (Walk, bool, error) {
+func walkOfRunEnd(key string, stored *record.StoredPlan, task string, merging []string) (Walk, bool) {
 	if stored == nil {
-		return todaysWalk(), true, nil
+		return todaysWalk(), true
 	}
 	row, ok := stored.TaskOf(task)
 	if !ok {
-		return Walk{}, false, nil
+		return Walk{}, false
 	}
-	w, err := walkOfTask(key, stored, row, merging)
-	return w, true, err
+	return walkOfTask(key, stored, row, merging), true
 }
 
 const offWalkEndLine = "workflow: a run on no step of the walk of its run is ended"
@@ -510,16 +507,13 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if now.Generation != run.generation {
 		return true, nil
 	}
-	s, onPlan, err := scopeOrNoPlan(now, stored, run.place.Task)
-	if err != nil {
-		return false, err
-	}
+	s, onPlan := scopeOrNoPlan(now, stored, run.place.Task)
 	if !onPlan {
 		return true, nil
 	}
 	if run.place.Kind == record.PlaceMerge {
-		s, err = e.scopeAtRecordedMerge(ctx, tx, s)
-		if err != nil {
+		var err error
+		if s, err = e.scopeAtRecordedMerge(ctx, tx, s); err != nil {
 			return false, err
 		}
 	}
@@ -621,10 +615,11 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 }
 
 // phaseAt is the phase whose step runs at place on w, the walk of the run: of its line (Walk.Line,
-// phase.Order for a run with no plan rows), the phase whose step (placeOnWalk) is at place.
+// phase.Order for a run with no plan rows), the phase of the position whose step (placeOnWalk) is
+// at place, so of two steps that run as step, each its own.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
-	for _, p := range w.Line {
-		if at, _, _, ok := placeOnWalk(w, p); ok && at == place {
+	for at, p := range w.Line {
+		if step, _, _, ok := placeOnWalk(w, placeNamed(placeAt(w.Line, at), p)); ok && step == place {
 			return p, true
 		}
 	}

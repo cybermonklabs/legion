@@ -79,17 +79,11 @@ func (e *Engine) acceptWherePastSteps(ctx context.Context, tx pgx.Tx, issue reco
 		return nil
 	}
 	row := stored.Tasks[i]
-	s, err := scopeOfRow(issue, stored, row, stored.Merging())
-	if err != nil {
-		return err
-	}
+	s := scopeOfRow(issue, stored, row, stored.Merging())
 	if !acceptsIssue(s) {
 		return nil
 	}
-	walks, err := walksOf(issue.Key, stored)
-	if err != nil {
-		return err
-	}
+	walks := walksOf(issue.Key, stored)
 	at, hold := derivedStanding(issue, walks, heldBeforeOver(walks))
 	if issue.Phase != at || !sameHold(issue.Hold, hold) {
 		// Use the aggregate as the old standing, so putStanding writes the new status too.
@@ -123,19 +117,13 @@ func (e *Engine) leaveWhereDone(ctx context.Context, tx pgx.Tx, issue record.Iss
 		}
 		return e.enterVerifying(ctx, tx, merged, TriggerPullRequestMerged, record.PhaseRow{}, pr)
 	}
-	s, err := scopeOfRow(issue, stored, stored.Tasks[0], stored.Merging())
-	if err != nil {
-		return err
-	}
+	s := scopeOfRow(issue, stored, stored.Tasks[0], stored.Merging())
 	status := PhaseStatus(phase.Done)
 	if err := e.status(ctx, tx, issue, status, ""); err != nil {
 		return err
 	}
 	s.issue.Status = status
-	at, hold, err := tasksStandingOn(s, stored)
-	if err != nil {
-		return err
-	}
+	at, hold := tasksStandingOn(s, stored)
 	closed, err := e.putStanding(ctx, tx, &s, at, hold, stored)
 	if err != nil {
 		return err
@@ -159,8 +147,7 @@ func (e *Engine) doneTaskOfMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 	if !ok || task.State != record.TaskDone || task.Place.Kind != record.PlaceMerge {
 		return TaskScope{}, nil, false, nil
 	}
-	s, err := scopeOfRow(issue, stored, task, []string{task.Task})
-	return s, pr, err == nil, err
+	return scopeOfRow(issue, stored, task, []string{task.Task}), pr, true, nil
 }
 
 // addGiver adds fact's giver to the givers of held, the version in force that fact gives again
@@ -422,7 +409,7 @@ func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, gi
 	if len(started) == 0 {
 		return nil, nil
 	}
-	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.now())
+	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	next := record.StoredPlan{Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
 	for i, task := range next.Tasks {
 		if before, ok := given.stored.TaskOf(task.Task); ok {
@@ -476,7 +463,7 @@ type writtenVersion struct {
 // (record.NameAgents), so a step keeps the name its place had; while no plan names a key but the
 // owner's, each step is named for its role. It answers what it read of the version before.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
-	version, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.now())
+	version, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return writtenVersion{}, err
@@ -541,10 +528,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 		if recordsSteps(issue) {
 			// The node is read on the plan's first task, on its scope (scopesOn).
-			scopes, err := scopesOn(issue, stored)
-			if err != nil {
-				return err
-			}
+			scopes := scopesOn(issue, stored)
 			if err := e.writePlanOn(ctx, tx, issue, scopes[0].walk); err != nil {
 				return err
 			}
@@ -718,8 +702,9 @@ func heldPlan(stored *record.StoredPlan) plan.Plan {
 // to the generation waits at no act (PutPlan keeps where a task the generation holds stands). A
 // task the version leaves as it was keeps its stored steps; any other task takes the steps its
 // block names (StepsOf), or, for a block that names none, defaults, the project's default steps
-// (Config.DefaultSteps), each with the type of its role (planSteps).
-func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+// (Config.DefaultSteps), each with the type its role has in d, the engine's deployment
+// (planSteps).
+func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
 		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now}
 	var tasks []record.PlanTask
@@ -732,7 +717,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			steps = append(steps, given.stored.Steps[task.ID]...)
 			continue
 		}
-		steps = append(steps, planSteps(fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
+		steps = append(steps, planSteps(d, fact.Issue, fact.Generation, task.ID, plan.StepsOf(task, defaults))...)
 	}
 	return version, tasks, steps
 }

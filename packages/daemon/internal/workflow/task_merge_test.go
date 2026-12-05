@@ -63,7 +63,7 @@ func completeTaskAct(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, trigger, "", row, pr, "")
+		return engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, row, pr, "")
 	})
 }
 
@@ -506,7 +506,7 @@ func TestAnEarlyRetroAndMergeKeepRunningWhileTheIssueIsHeldOrAdmitted(t *testing
 		}
 		ask := messages[0]
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, _, why, err := MergeForwardAt(ctx, engine.store, tx, root.Key, ask.PullRequest, ask.Role, ask.Step, ask.Head)
+			_, _, why, err := MergeForwardAt(ctx, engine.store, tx, engine.Deployment(), root.Key, ask.PullRequest, ask.Role, ask.Step, ask.Head)
 			if err == nil && why != "" {
 				t.Errorf("b's merge-forward ask is fenced out while c waits: %s", why)
 			}

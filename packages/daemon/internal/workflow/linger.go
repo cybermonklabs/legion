@@ -358,7 +358,7 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 	}
 	for i := range scopes {
 		s := &scopes[i]
-		if err := e.moveTask(ctx, tx, s, phase.Done, leaveState(s.walk, status)); err != nil {
+		if err := e.moveTask(ctx, tx, s, phase.Done, s.walk.Place, leaveState(s.walk, status)); err != nil {
 			return err
 		}
 		// The issue stands where the last move left its running steps, read fresh after it.
@@ -559,10 +559,7 @@ func (e *Engine) mergedPullRequestForClose(ctx context.Context, tx pgx.Tx, issue
 		if !ok || row.State.Over() || row.Place.Kind != record.PlaceMerge {
 			continue
 		}
-		s, err := scopeOfRow(issue, stored, row, merging)
-		if err != nil {
-			return TaskScope{}, nil, err
-		}
+		s := scopeOfRow(issue, stored, row, merging)
 		if awaitsMerge(s.issue) {
 			return s, pr, nil
 		}

@@ -177,7 +177,7 @@ func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNames
 				to      phase.Phase
 				trigger TriggerKind
 			}{{phase.Reviewing, TriggerTesterPassed}, {phase.Accepting, TriggerReviewApproved}, {phase.Retro, TriggerSignOff}} {
-				move(t, r.pool, r.engine, "LEGION-210", step.trigger, "", record.PhaseRow{})
+				move(t, r.pool, r.engine, "LEGION-210", step.trigger, record.TaskPlace{}, record.PhaseRow{})
 				issueStandsIn(t, r.pool, "LEGION-210", step.to)
 			}
 
