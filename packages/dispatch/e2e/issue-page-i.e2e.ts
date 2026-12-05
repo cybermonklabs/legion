@@ -24,7 +24,6 @@ import {
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
-import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,
@@ -51,7 +50,7 @@ import {
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
-import { loadsAt, nextFrames, openAt } from "./frames";
+import { nextFrames, openAt } from "./frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -133,7 +132,6 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { expectIssueReference } from "./reference-surfaces";
-import { spendPageClock } from "./round-trips";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -991,14 +989,9 @@ async function expectPhoneBulletGaps(page: Page, spec: string, where: string): P
 // depth, its words whole.
 //
 // It sets the width itself, as every row of this file does: `phase` starts every page at the
-// desktop size in every project, the `iphone` project included. It loads at 320 px and at each
-// width across a breakpoint of the page from the width before it (`acrossABreakpoint`), 761 and
-// 768 px, and reaches 390 and 760 px by a resize of the page read at the width before (`openAt`):
-// the width before each of them presses nothing, since a branch is opened only at 760 and 761 px
-// after their readings, and a folded line is cut from its node's words (`firstLineOf`), not from
-// a measure of the width.
-// SLOW(>=2s): the whole issue seeded, then five widths, three by a cold load and two by a resize,
-// each read row by row and measured for its fit, and a branch opened at two of them.
+// desktop size in every project, the `iphone` project included.
+// SLOW(>=2s): the whole issue seeded, then five cold loads at five widths, each read row by row
+// and measured for its fit, and a branch opened at two of them.
 test("a folded branch's line is its first line, cut at a word @phone @phone-only", async ({
   browser,
 }) => {
@@ -1007,16 +1000,15 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
     const nodeId = blockNodeId(specSlug, requirementBlockId(1));
     const questionId = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
     const question = (await getAsk(seeded.openQuestion.askId)).ask.question;
-    for (const [index, width] of ONE_LINE_WIDTHS.entries()) {
+    for (const width of ONE_LINE_WIDTHS) {
       // Every read of the load settles before the rows are measured: the comments and messages
       // come by reads of their own, and the phone's bullet reading below reads every row drawn.
-      // A resize waits the same, so a read the new width sends is answered before the reading.
       const settling = watchApiRequests(page);
       await openAt(
         page,
         { height: PHONE.height, width },
         `/issues/${seeded.key}/conversation`,
-        loadsAt(ONE_LINE_WIDTHS, index)
+        true
       );
       await expectLoadSettled(settling);
       await expectIssuePageDrawn(page);
@@ -2992,9 +2984,8 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
 // row is a guard that passes at the commit before the outline as well. The outline's own reading
 // is the one before it: a thread the outline folds is not read, however long the page stays
 // open, until the reader opens it.
-// SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for
-// two seconds of the page's clock, spent at once, then the thread opened and waited on for the
-// dwell that marks it read.
+// SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for a
+// fixed two seconds, then the thread opened and waited on for the dwell that marks it read.
 test("a thread read on the outline is read in the Inbox", async ({ browser }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     // An agent replies in alice's thread, which makes the thread unread in her Inbox.
@@ -3010,10 +3001,6 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
       );
     await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
 
-    // The page's own clock from the first load, which `install()` leaves running at real speed:
-    // the dwell that marks a thread read is a page timer (`DWELL_MS`), so it is the clock's, and
-    // the span below spends it.
-    await page.clock.install();
     // The page opens at 1440 by 900 with the thread folded, since it holds no open question.
     // The load is let settle first, so the tree the span reads and the one opened after it hold
     // every node the reads draw, and no branch drawn late is left shut by the opening.
@@ -3023,19 +3010,9 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
     await expectLoadSettled(settling);
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
-    // A mark's absence is the claim, so the span is the page's own: twice the dwell that marks a
-    // thread read, spent at once (`runFor`), which fires every page timer due in it, a dwell's
-    // among them. The round trip after the jump comes back only once a mark those timers started
-    // has reached `settling` (`requestRoundTrip`), and the poll waits until nothing the page sent
-    // is still out (`quietFor(0)`), so the folded thread is read as unread once a mark that was
-    // coming has landed.
-    await spendPageClock(
-      page,
-      2 * DWELL_MS,
-      () => settling.quietFor(0),
-      true,
-      "a request the page sent in the span never ended"
-    );
+    // A mark's absence is the claim, so the wait is a span: two seconds, twice the dwell that
+    // marks a thread read, after which the folded thread is still unread.
+    await page.waitForTimeout(2_000);
     expect(await unread(), "the thread was marked read before the reader opened it").toBe(true);
     expect(
       rowOf(await drawnRows(page), seeded.head)?.expanded,
@@ -3057,22 +3034,19 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
 // Found by the tester on 2026-11-09 at 39649c0f269d, where the Spec preset's requirement list
 // drew that run in a span that neither wrapped it nor gave it its own line, and the whole page
 // scrolled sideways: 884 px of page in a 390 px viewport. Read here on the outline, with no view
-// on. 390 px is on the same side of every breakpoint of the page as 320 px (`acrossABreakpoint`),
-// and nothing is pressed between them, so it is reached by a resize of the page loaded at 320 px
-// (`openAt`); 1440 px loads.
-// SLOW(>=2s): a seeded issue loaded cold at 320 and 1440 px and resized to 390 px, each width
-// waited on until its words draw and measured for its fit.
+// on.
+// SLOW(>=2s): a seeded issue loaded cold at three widths, each waited on until its words draw and
+// measured for its fit.
 test("a statement whose words hold an unbroken run keeps the outline inside its viewport @phone", async ({
   browser,
 }) => {
   await phase(browser, seedUnbrokenWords, async (page, seeded) => {
-    const widths = [320, 390, 1440];
-    for (const [index, width] of widths.entries()) {
+    for (const width of [320, 390, 1440]) {
       await openAt(
         page,
         { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
         `/issues/${seeded.key}/conversation`,
-        loadsAt(widths, index)
+        true
       );
       await expectIssuePageDrawn(page);
       // The words are on the page before it is measured, so a fit read before the rows draw
@@ -3089,20 +3063,19 @@ test("a statement whose words hold an unbroken run keeps the outline inside its 
 // c-reflow again, on the other surface the same run reaches: a child's own title, which is the
 // words of the child's row of the outline. Measured at 320 px with the same 108 character path
 // on 2026-11-09 at 454f2a3107a6, in the children's section the page drew then: 807 px of text in
-// a 288 px box and a page 823 px wide. Its widths are loaded and resized as the row above's are.
-// SLOW(>=2s): a seeded issue and its child, loaded cold at 320 and 1440 px and resized to 390 px,
-// each width waited on until the child's row draws and measured for its fit.
+// a 288 px box and a page 823 px wide.
+// SLOW(>=2s): a seeded issue and its child, loaded cold at three widths, each waited on until the
+// child's row draws and measured for its fit.
 test("a child whose title holds an unbroken run keeps the page inside its viewport @phone", async ({
   browser,
 }) => {
   await phase(browser, seedUnbrokenChildTitle, async (page, seeded) => {
-    const widths = [320, 390, 1440];
-    for (const [index, width] of widths.entries()) {
+    for (const width of [320, 390, 1440]) {
       await openAt(
         page,
         { height: width < 1024 ? PHONE.height : DESKTOP.height, width },
         `/issues/${seeded.key}/conversation`,
-        loadsAt(widths, index)
+        true
       );
       await expectIssuePageDrawn(page);
       // The title is on the page before it is measured, so a fit read before the rows draw

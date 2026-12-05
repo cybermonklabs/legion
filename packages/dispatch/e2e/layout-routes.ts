@@ -126,16 +126,8 @@ export async function openCappedGroups(
 
 /** What the page draws once the reader has acted on it: a drawer open, rows selected, a group
  *  expanded. `act` runs on the settled page, with the seed the row read it from, and returns once
- *  what it opened is drawn.
- *
- *  A state may continue the state just before it in its route's list: `after` names that state
- *  and `rest` is the act that is left after that state's act, the two given together or not at
- *  all (`continuing` below builds both from the earlier state). `checkLayout`
- *  (`e2e/layout-check.ts`) then runs `rest` alone on the page the earlier state's reading has
- *  just read, in place of a fresh load and the whole `act`. A route's first state acts on the
- *  page its plain reading has just read, and every other state acts on a page loaded fresh.
- *  `act` still reaches the state from the plain page on its own, a continuing state's too. */
-export type LayoutState = {
+ *  what it opened is drawn. */
+export interface LayoutState {
   /** The state's own name, which a failing reading names it by. */
   readonly name: string;
   readonly act: (page: Page, seed: LayoutSeed) => Promise<void>;
@@ -143,18 +135,7 @@ export type LayoutState = {
    *  state draws on the page its route loads, so a state reading requires the route's groups
    *  (`LayoutRoute.requiredGroups`) and these (`requiredGroupsOf` in `e2e/layout-check.ts`). */
   readonly requiredGroups?: readonly string[];
-} & (
-  | { readonly after?: never; readonly rest?: never }
-  | {
-      /** The name of the state just before this one in its route's list, whose act this
-       *  state's act begins with. `checkLayout` refuses a state whose `after` names any other. */
-      readonly after: string;
-      /** The act that is left after the earlier state's act. It leaves that act out: where the
-       *  act toggles - a Details control that a second press closes - running it again would
-       *  read another page. */
-      readonly rest: (page: Page, seed: LayoutSeed) => Promise<void>;
-    }
-);
+}
 
 export interface LayoutRoute {
   /** The route's own name, which a row's title and a failing reading name it by. */
@@ -183,24 +164,6 @@ export interface LayoutRoute {
    *  fresh at every width, which is what a new route does until its page is checked; a route with
    *  states never carries it (`checkLayout` refuses that). */
   readonly reuseWide?: true;
-}
-
-/** The steps of a state that continues `earlier`: its act is `earlier`'s act and then `rest`, so
- *  `rest` is the act that is left after `earlier`'s by construction, and it names `earlier` as
- *  the state it continues (`LayoutState.after`). Such a state stands just after `earlier` in its
- *  route's list. */
-function continuing(
-  earlier: LayoutState,
-  rest: LayoutState["act"]
-): { readonly act: LayoutState["act"]; readonly after: string; readonly rest: LayoutState["act"] } {
-  return {
-    act: async (page, seed) => {
-      await earlier.act(page, seed);
-      await rest(page, seed);
-    },
-    after: earlier.name,
-    rest,
-  };
 }
 
 /** The Peek drawer, the Inbox over the page it is opened from: the compact header's Peek below
@@ -294,16 +257,15 @@ const sessionGroupsEdited: LayoutState = {
   requiredGroups: ["group-sessions"],
 };
 
-/** That editor with every group's sessions opened by its "+N". It continues
- *  `sessionGroupsEdited`, whose act opens the editor, so it opens the groups of the editor that
- *  state's reading left open. */
+/** That editor with every group's sessions opened by its "+N". */
 const sessionGroupsOpened: LayoutState = {
-  ...continuing(sessionGroupsEdited, async (page) => {
+  act: async (page, seed) => {
+    await sessionGroupsEdited.act(page, seed);
     await openCappedGroups(page.getByRole("dialog", { name: "Session groups" }), {
       atLeast: 1,
       group: "group-sessions",
     });
-  }),
+  },
   name: "session-groups-opened",
   requiredGroups: ["group-sessions"],
 };
@@ -370,11 +332,10 @@ const inboxApprovalOpened: LayoutState = {
 
 /** That row opened and left again by the reading view's own Inbox control, which brings the
  *  list back at the row: below the wide layout alone, where the list gave way to the view; from
- *  it up the list never left, so this reads the opened row beside it. It continues
- *  `inboxItemOpened`, whose act opens the row, so it leaves the row that state's reading left
- *  open. */
+ *  it up the list never left, so this reads the opened row beside it. */
 const inboxBackToList: LayoutState = {
-  ...continuing(inboxItemOpened, async (page) => {
+  act: async (page, seed) => {
+    await inboxItemOpened.act(page, seed);
     if (hasReadingPane(page)) return;
     await page
       .getByTestId("inbox-reading-view")
@@ -382,7 +343,7 @@ const inboxBackToList: LayoutState = {
       .click();
     await page.getByTestId("inbox-reading-view").waitFor({ state: "detached" });
     await page.getByTestId("inbox-list").waitFor();
-  }),
+  },
   name: "back-to-list",
 };
 
@@ -418,18 +379,17 @@ const issueDetailsOpen: LayoutState = {
 };
 
 /** Details open, and every capped group on the page opened by its "+N", each then showing every
- *  entry by the reader's own choice (`data-layout-open`). It continues `issueDetailsOpen`, whose
- *  act opens Details, so it opens the groups of the Details that state's reading left open. */
+ *  entry by the reader's own choice (`data-layout-open`). */
 const issueGroupsExpanded: LayoutState = {
-  ...continuing(issueDetailsOpen, async (page) => {
+  act: async (page) => {
+    await openIssueHeaderDetails(page);
     await openCappedGroups(page, { atLeast: 1 });
-  }),
+  },
   name: "groups-expanded",
   requiredGroups: ISSUE_DETAILS_GROUPS,
 };
 
-/** The states every route of today's issue page is read in, after its plain load: the second
- *  continues the first, and a route that copies them keeps that (`issue-children`). */
+/** The states every route of today's issue page is read in, after its plain load. */
 const ISSUE_STATES = [issueDetailsOpen, issueGroupsExpanded];
 
 /** The names of Dashboard's four Progress tiles, in their order (`DASHBOARD_WORDS.tiles`,
