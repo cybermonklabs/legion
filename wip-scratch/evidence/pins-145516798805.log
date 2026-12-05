@@ -1,0 +1,184 @@
+﻿2026-12-05T02:54:55.3029920Z Current runner version: '2.338.2'
+2026-12-05T02:54:55.3050515Z ##[group]Runner Image Provisioner
+2026-12-05T02:54:55.3051280Z Hosted Compute Agent
+2026-12-05T02:54:55.3051857Z Version: 20261111.635
+2026-12-05T02:54:55.3052420Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-05T02:54:55.3053027Z Build Date: 2026-11-11T01:49:01Z
+2026-12-05T02:54:55.3053714Z Worker ID: {7e1f2f74-7426-4086-a8ef-d55abd4a794f}
+2026-12-05T02:54:55.3054309Z Region: westus2
+2026-12-05T02:54:55.3054802Z Cloud: Azure
+2026-12-05T02:54:55.3055463Z ##[endgroup]
+2026-12-05T02:54:55.3056563Z ##[group]Operating System
+2026-12-05T02:54:55.3057168Z Ubuntu
+2026-12-05T02:54:55.3057612Z 24.04.5
+2026-12-05T02:54:55.3058030Z LTS
+2026-12-05T02:54:55.3058526Z ##[endgroup]
+2026-12-05T02:54:55.3058994Z ##[group]Runner Image
+2026-12-05T02:54:55.3059589Z Image: ubuntu-24.04
+2026-12-05T02:54:55.3060075Z Version: 20261129.29.1
+2026-12-05T02:54:55.3061166Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+2026-12-05T02:54:55.3062409Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+2026-12-05T02:54:55.3063277Z ##[endgroup]
+2026-12-05T02:54:55.3064160Z ##[group]GITHUB_TOKEN Permissions
+2026-12-05T02:54:55.3065900Z Contents: read
+2026-12-05T02:54:55.3066401Z Metadata: read
+2026-12-05T02:54:55.3066862Z ##[endgroup]
+2026-12-05T02:54:55.3068577Z Secret source: Actions
+2026-12-05T02:54:55.3069363Z Cache mode: write
+2026-12-05T02:54:55.3070009Z Prepare workflow directory
+2026-12-05T02:54:55.3405583Z Prepare all required actions
+2026-12-05T02:54:55.3461963Z Getting action download info
+2026-12-05T02:54:55.6362974Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-05T02:54:55.8185307Z Complete job name: pins (ubuntu-24.04, zsh, real)
+2026-12-05T02:54:55.8718574Z ##[group]Checking docker version
+2026-12-05T02:54:55.8729178Z ##[command]/usr/bin/docker version --format '{{.Server.APIVersion}}'
+2026-12-05T02:54:56.0761438Z '1.48'
+2026-12-05T02:54:56.0775859Z Docker daemon API version: '1.48'
+2026-12-05T02:54:56.0776474Z ##[command]/usr/bin/docker version --format '{{.Client.APIVersion}}'
+2026-12-05T02:54:56.0992484Z '1.48'
+2026-12-05T02:54:56.1004709Z Docker client API version: '1.48'
+2026-12-05T02:54:56.1009046Z ##[endgroup]
+2026-12-05T02:54:56.1010966Z ##[group]Clean up resources from previous jobs
+2026-12-05T02:54:56.1015203Z ##[command]/usr/bin/docker ps --all --quiet --no-trunc --filter "label=cf4f80"
+2026-12-05T02:54:56.1156449Z ##[command]/usr/bin/docker network prune --force --filter "label=cf4f80"
+2026-12-05T02:54:56.1281532Z ##[endgroup]
+2026-12-05T02:54:56.1281958Z ##[group]Create local container network
+2026-12-05T02:54:56.1289760Z ##[command]/usr/bin/docker network create --label cf4f80 github_network_baa4e2ea1ed24c39acccb00bdd836772
+2026-12-05T02:54:56.1818383Z f93fa58b0751935aa238903057d0856a4c35b042a93716b2f0491567bc04bfde
+2026-12-05T02:54:56.1834364Z ##[endgroup]
+2026-12-05T02:54:56.1855498Z ##[group]Starting job container
+2026-12-05T02:54:56.1872700Z ##[command]/usr/bin/docker pull buildpack-deps:noble-curl
+2026-12-05T02:54:57.0546619Z noble-curl: Pulling from library/buildpack-deps
+2026-12-05T02:54:57.3106821Z 245c91b0e5fd: Pulling fs layer
+2026-12-05T02:54:57.3107545Z 76da91fea88e: Pulling fs layer
+2026-12-05T02:54:57.6437495Z 76da91fea88e: Verifying Checksum
+2026-12-05T02:54:57.6438079Z 76da91fea88e: Download complete
+2026-12-05T02:54:57.6641144Z 245c91b0e5fd: Verifying Checksum
+2026-12-05T02:54:57.6641677Z 245c91b0e5fd: Download complete
+2026-12-05T02:54:58.3952964Z 245c91b0e5fd: Pull complete
+2026-12-05T02:55:00.7767148Z 76da91fea88e: Pull complete
+2026-12-05T02:55:00.7855080Z Digest: sha256:9d38392ec93554af0b1f49f41242ae448c70c847bf18503e3f425041bedb12f4
+2026-12-05T02:55:00.7865591Z Status: Downloaded newer image for buildpack-deps:noble-curl
+2026-12-05T02:55:00.7872285Z docker.io/library/buildpack-deps:noble-curl
+2026-12-05T02:55:00.7943443Z ##[command]/usr/bin/docker create --name 5a16223ca6f14923b5cbc3c929ab8067_buildpackdepsnoblecurl_daff9d --label cf4f80 --workdir /__w/legion/legion --network github_network_baa4e2ea1ed24c39acccb00bdd836772  -e "HOME=/github/home" -e GITHUB_ACTIONS=true -e CI=true -v "/var/run/docker.sock":"/var/run/docker.sock" -v "/home/runner/work":"/__w" -v "/home/runner/actions-runner/cached/2.338.2/externals":"/__e":ro -v "/home/runner/work/_temp":"/__w/_temp" -v "/home/runner/work/_actions":"/__w/_actions" -v "/opt/hostedtoolcache":"/__t" -v "/home/runner/work/_temp/_github_home":"/github/home" -v "/home/runner/work/_temp/_github_workflow":"/github/workflow" --entrypoint "tail" buildpack-deps:noble-curl "-f" "/dev/null"
+2026-12-05T02:55:00.8847095Z b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f
+2026-12-05T02:55:00.8870585Z ##[command]/usr/bin/docker start b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f
+2026-12-05T02:55:01.1482276Z b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f
+2026-12-05T02:55:01.1501967Z ##[command]/usr/bin/docker ps --all --filter id=b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f --filter status=running --no-trunc --format "{{.ID}} {{.Status}}"
+2026-12-05T02:55:01.1616162Z b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f Up Less than a second
+2026-12-05T02:55:01.1633774Z ##[command]/usr/bin/docker inspect --format "{{range .Config.Env}}{{println .}}{{end}}" b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f
+2026-12-05T02:55:01.1763714Z HOME=/github/home
+2026-12-05T02:55:01.1764072Z GITHUB_ACTIONS=true
+2026-12-05T02:55:01.1764288Z CI=true
+2026-12-05T02:55:01.1764562Z PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+2026-12-05T02:55:01.1782283Z ##[endgroup]
+2026-12-05T02:55:01.1790505Z ##[group]Waiting for all services to be ready
+2026-12-05T02:55:01.1792241Z ##[endgroup]
+2026-12-05T02:55:01.2032878Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-05T02:55:01.2033466Z with:
+2026-12-05T02:55:01.2033687Z   persist-credentials: false
+2026-12-05T02:55:01.2033949Z   repository: cybermonklabs/legion
+2026-12-05T02:55:01.2036425Z   token: ***
+2026-12-05T02:55:01.2036641Z   ssh-strict: true
+2026-12-05T02:55:01.2036850Z   ssh-user: git
+2026-12-05T02:55:01.2037051Z   clean: true
+2026-12-05T02:55:01.2037267Z   sparse-checkout-cone-mode: true
+2026-12-05T02:55:01.2037507Z   fetch-depth: 1
+2026-12-05T02:55:01.2037702Z   fetch-tags: false
+2026-12-05T02:55:01.2037907Z   show-progress: true
+2026-12-05T02:55:01.2038112Z   lfs: false
+2026-12-05T02:55:01.2038301Z   submodules: false
+2026-12-05T02:55:01.2038521Z   set-safe-directory: true
+2026-12-05T02:55:01.2038759Z   allow-unsafe-pr-checkout: false
+2026-12-05T02:55:01.2039169Z ##[endgroup]
+2026-12-05T02:55:01.2088970Z ##[command]/usr/bin/docker exec  b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f sh -c "cat /etc/*release | grep ^ID"
+2026-12-05T02:55:01.7787737Z Syncing repository: cybermonklabs/legion
+2026-12-05T02:55:01.7788896Z ##[group]Getting Git version info
+2026-12-05T02:55:01.7789177Z Working directory is '/__w/legion/legion'
+2026-12-05T02:55:01.7789586Z ##[endgroup]
+2026-12-05T02:55:01.7789790Z Deleting the contents of '/__w/legion/legion'
+2026-12-05T02:55:01.7790114Z The repository will be downloaded using the GitHub REST API
+2026-12-05T02:55:01.7790490Z To create a local Git repository instead, add Git 2.18 or higher to the PATH
+2026-12-05T02:55:01.7790862Z Downloading the archive
+2026-12-05T02:55:15.3212847Z Writing archive to disk
+2026-12-05T02:55:15.3516193Z Extracting the archive
+2026-12-05T02:55:15.3742154Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /__w/legion/legion/7445df75-51b6-425c-b29b-de8aca5d8243 -f /__w/legion/legion/7445df75-51b6-425c-b29b-de8aca5d8243.tar.gz
+2026-12-05T02:55:17.4041105Z Resolved version cybermonklabs-legion-e3e902c
+2026-12-05T02:55:17.4572542Z ##[group]Run echo "arch=$(dpkg --print-architecture) uid=$(id -u)"
+2026-12-05T02:55:17.4572997Z [36;1mecho "arch=$(dpkg --print-architecture) uid=$(id -u)"[0m
+2026-12-05T02:55:17.4573611Z [36;1mcommand -v zsh tmux || echo "neither zsh nor tmux is on PATH"[0m
+2026-12-05T02:55:17.4574057Z [36;1mls -la --time-style=full-iso /var/lib/apt/lists | tee "$RUNNER_TEMP/lists-before"[0m
+2026-12-05T02:55:17.4577587Z shell: bash --noprofile --norc -e -o pipefail {0}
+2026-12-05T02:55:17.4577874Z ##[endgroup]
+2026-12-05T02:55:17.5071540Z arch=amd64 uid=0
+2026-12-05T02:55:17.5072884Z neither zsh nor tmux is on PATH
+2026-12-05T02:55:17.5086493Z total 644
+2026-12-05T02:55:17.5089608Z drwxr-xr-x 1 root root   4096 2026-12-02 05:04:55.000000000 +0000 .
+2026-12-05T02:55:17.5090107Z drwxr-xr-x 1 root root   4096 2026-12-02 05:04:51.000000000 +0000 ..
+2026-12-05T02:55:17.5090676Z -rw-r--r-- 1 root root 126173 2026-12-01 09:58:32.000000000 +0000 archive.ubuntu.com_ubuntu_dists_noble-backports_InRelease
+2026-12-05T02:55:17.5091339Z -rw-r--r-- 1 root root 126125 2026-12-01 23:43:39.000000000 +0000 archive.ubuntu.com_ubuntu_dists_noble-updates_InRelease
+2026-12-05T02:55:17.5092175Z -rw-r--r-- 1 root root 255850 2024-04-25 15:11:21.000000000 +0000 archive.ubuntu.com_ubuntu_dists_noble_InRelease
+2026-12-05T02:55:17.5092815Z drwxr-xr-x 2 _apt root   4096 2026-12-02 05:04:47.000000000 +0000 auxfiles
+2026-12-05T02:55:17.5093340Z -rw-r----- 1 root root      0 2026-12-02 05:04:47.000000000 +0000 lock
+2026-12-05T02:55:17.5093865Z drwx------ 2 _apt root   4096 2026-12-02 05:04:49.000000000 +0000 partial
+2026-12-05T02:55:17.5094542Z -rw-r--r-- 1 root root 126127 2026-12-01 17:59:20.000000000 +0000 security.ubuntu.com_ubuntu_dists_noble-security_InRelease
+2026-12-05T02:55:17.5234099Z Prepare all required actions
+2026-12-05T02:55:17.5524421Z ##[group]Run ./.github/actions/install-zsh
+2026-12-05T02:55:17.5524668Z ##[endgroup]
+2026-12-05T02:55:17.5568613Z ##[start-action display=Install zsh;id=zsh.__run]
+2026-12-05T02:55:17.6141296Z ##[group]Run "$GITHUB_ACTION_PATH/../../scripts/install-noble-packages.sh" zsh
+2026-12-05T02:55:17.6141763Z [36;1m"$GITHUB_ACTION_PATH/../../scripts/install-noble-packages.sh" zsh[0m
+2026-12-05T02:55:17.6142222Z shell: bash --noprofile --norc -e -o pipefail {0}
+2026-12-05T02:55:17.6142469Z ##[endgroup]
+2026-12-05T02:55:19.3104043Z /__w/_temp/noble-zsh.Z42lmh/zsh-common_5.9-6ubuntu2_all.deb: OK
+2026-12-05T02:55:19.9148094Z /__w/_temp/noble-zsh.Z42lmh/zsh_5.9-6ubuntu2_amd64.deb: OK
+2026-12-05T02:55:19.9914344Z Selecting previously unselected package zsh-common.
+2026-12-05T02:55:19.9965978Z (Reading database ... 5731 files and directories currently installed.)
+2026-12-05T02:55:19.9968686Z Preparing to unpack .../zsh-common_5.9-6ubuntu2_all.deb ...
+2026-12-05T02:55:20.0012483Z Unpacking zsh-common (5.9-6ubuntu2) ...
+2026-12-05T02:55:20.2149234Z Selecting previously unselected package zsh.
+2026-12-05T02:55:20.2160523Z Preparing to unpack .../zsh_5.9-6ubuntu2_amd64.deb ...
+2026-12-05T02:55:20.2203040Z Unpacking zsh (5.9-6ubuntu2) ...
+2026-12-05T02:55:20.2415251Z Setting up zsh-common (5.9-6ubuntu2) ...
+2026-12-05T02:55:20.2559176Z Setting up zsh (5.9-6ubuntu2) ...
+2026-12-05T02:55:20.2787944Z Processing triggers for debianutils (5.17build1) ...
+2026-12-05T02:55:20.3152062Z zsh 5.9 (x86_64-ubuntu-linux-gnu)
+2026-12-05T02:55:20.3214115Z ##[end-action id=zsh.__run;outcome=success;conclusion=success;duration_ms=2764]
+2026-12-05T02:55:20.3259480Z ##[group]Run echo "install outcome: $OUTCOME"
+2026-12-05T02:55:20.3259779Z [36;1mecho "install outcome: $OUTCOME"[0m
+2026-12-05T02:55:20.3260117Z [36;1mls -la --time-style=full-iso /var/lib/apt/lists > "$RUNNER_TEMP/lists-after"[0m
+2026-12-05T02:55:20.3260529Z [36;1mif diff "$RUNNER_TEMP/lists-before" "$RUNNER_TEMP/lists-after"; then[0m
+2026-12-05T02:55:20.3260871Z [36;1m  echo "apt's lists are unchanged: no index was read"[0m
+2026-12-05T02:55:20.3261124Z [36;1melse[0m
+2026-12-05T02:55:20.3261318Z [36;1m  echo "::error::apt's lists changed"; exit 1[0m
+2026-12-05T02:55:20.3261545Z [36;1mfi[0m
+2026-12-05T02:55:20.3261923Z [36;1mdpkg -l | grep -E '^ii +(zsh|zsh-common|tmux|libevent-core|libutempter0)' || echo "none of the pinned packages is installed"[0m
+2026-12-05T02:55:20.3262564Z [36;1mcase $TOOL in zsh) version=(zsh --version) ;; tmux) version=(tmux -V) ;; esac[0m
+2026-12-05T02:55:20.3262889Z [36;1mif [ "$PIN" = real ]; then[0m
+2026-12-05T02:55:20.3263201Z [36;1m  [ "$OUTCOME" = success ] || { echo "::error::the install failed"; exit 1; }[0m
+2026-12-05T02:55:20.3263510Z [36;1m  "${version[@]}"[0m
+2026-12-05T02:55:20.3263691Z [36;1melse[0m
+2026-12-05T02:55:20.3263975Z [36;1m  [ "$OUTCOME" = failure ] || { echo "::error::the changed pin did not fail the step"; exit 1; }[0m
+2026-12-05T02:55:20.3264465Z [36;1m  if "${version[@]}" 2>/dev/null; then echo "::error::$TOOL was installed despite the changed pin"; exit 1; fi[0m
+2026-12-05T02:55:20.3265178Z [36;1m  echo "the changed pin failed the step and $TOOL is not installed"[0m
+2026-12-05T02:55:20.3265488Z [36;1mfi[0m
+2026-12-05T02:55:20.3265811Z shell: bash --noprofile --norc -e -o pipefail {0}
+2026-12-05T02:55:20.3266045Z env:
+2026-12-05T02:55:20.3266210Z   TOOL: zsh
+2026-12-05T02:55:20.3266370Z   PIN: real
+2026-12-05T02:55:20.3266518Z   OUTCOME: success
+2026-12-05T02:55:20.3266681Z ##[endgroup]
+2026-12-05T02:55:20.3725269Z install outcome: success
+2026-12-05T02:55:20.3746029Z apt's lists are unchanged: no index was read
+2026-12-05T02:55:20.3776960Z ii  zsh                       5.9-6ubuntu2                      amd64        shell with lots of features
+2026-12-05T02:55:20.3777869Z ii  zsh-common                5.9-6ubuntu2                      all          architecture independent files for Zsh
+2026-12-05T02:55:20.3787195Z zsh 5.9 (x86_64-ubuntu-linux-gnu)
+2026-12-05T02:55:20.3897934Z Post job cleanup.
+2026-12-05T02:55:20.3904171Z ##[command]/usr/bin/docker exec  b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f sh -c "cat /etc/*release | grep ^ID"
+2026-12-05T02:55:20.5625543Z Stop and remove container: 5a16223ca6f14923b5cbc3c929ab8067_buildpackdepsnoblecurl_daff9d
+2026-12-05T02:55:20.5629647Z ##[command]/usr/bin/docker rm --force b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f
+2026-12-05T02:55:23.7699673Z b6e82d787d33abf300326d848f7ac774355a62ffb01b6d18162854982631547f
+2026-12-05T02:55:23.7728369Z Remove container network: github_network_baa4e2ea1ed24c39acccb00bdd836772
+2026-12-05T02:55:23.7731970Z ##[command]/usr/bin/docker network rm github_network_baa4e2ea1ed24c39acccb00bdd836772
+2026-12-05T02:55:23.8439914Z github_network_baa4e2ea1ed24c39acccb00bdd836772
+2026-12-05T02:55:23.8503377Z Cleaning up orphan processes
