@@ -24,13 +24,14 @@ func HasIAPAssertion(r *http.Request) bool {
 // each request (IAPAssertionHeader, oidc.IAPVerifier). It never reads
 // X-Goog-Authenticated-User-Email, or any other header IAP writes unsigned: a request that reached
 // Dispatch around IAP can carry any of them, and only the signature tells IAP's word from a
-// caller's. Rule decides who may use Dispatch, as it decides for a sign-in (DomainRule: an account
-// of the Workspace domain, by the assertion's hd). IAP signs a fresh assertion for every request,
-// so each request is decided on its own, and no session or refresh token is kept. Every person it
-// admits is recorded as having signed in.
+// caller's. Rule decides who may use Dispatch: an account of the Workspace domain, by the
+// assertion's hd (WorkspaceRule), and never a person an invitation admits, since IAP runs no
+// Dispatch sign-in of its own. IAP signs a fresh assertion for every request, so each request is
+// decided on its own, and no session or refresh token is kept. Every person it admits is recorded
+// as having signed in.
 type IAPIdentity struct {
 	Verifier *oidc.IAPVerifier
-	Rule     SignInRule
+	Rule     WorkspaceRule
 	People   auth.PeopleStore
 }
 
@@ -70,7 +71,7 @@ func (i IAPIdentity) Login(r *http.Request) (string, error) {
 		slog.Warn("dispatch: IAP assertion refused", "reason", oidc.Reason(err))
 		return "", ErrNoIdentity
 	}
-	email, refused := i.Rule.Person(claims)
+	admission, refused := i.Rule.Person(r.Context(), claims)
 	if refused != nil {
 		slog.Warn("dispatch: IAP person refused", append(i.Rule.RefusalLogFields(claims), "reason", refused)...)
 		return "", ErrNoIdentity
@@ -79,8 +80,8 @@ func (i IAPIdentity) Login(r *http.Request) (string, error) {
 		slog.Debug("dispatch: IAP assertion expired", "error", err)
 		return "", ErrCredentialExpired
 	}
-	if err := i.People.Record(r.Context(), email); err != nil {
+	if err := i.People.Record(r.Context(), admission.Email); err != nil {
 		return "", err
 	}
-	return email, nil
+	return admission.Email, nil
 }

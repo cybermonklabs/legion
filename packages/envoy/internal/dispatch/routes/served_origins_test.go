@@ -19,7 +19,7 @@ import (
 // server must.
 func newServedRig(t *testing.T) *signInRig {
 	t.Helper()
-	rig := newSignInRigFor(t, tableCanonical, identity.DomainRule{Domain: rigDomain}, rigDomain)
+	rig := newSignInRigFor(t, tableCanonical, identity.WorkspaceRule{Domain: rigDomain}, rigDomain)
 	rig.issuer.EnableCodeFlow(rig.issuer.PublishKey(t, "served-signing-key"), rigClientID, "dispatch-secret", tableCanonical+"/auth/callback", tableServed+"/auth/callback")
 	rig.options.ServedOrigins = []string{tableServed}
 	rig.options.FormerOrigins = []string{tableFormer}

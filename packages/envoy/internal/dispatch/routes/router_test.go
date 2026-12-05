@@ -287,7 +287,7 @@ func newSignInRig(t *testing.T, serverURL string) *signInRig {
 // fake issuer that mints Google's claims.
 func newDomainSignInRig(t *testing.T) *signInRig {
 	t.Helper()
-	return newSignInRigFor(t, "", identity.DomainRule{Domain: rigDomain}, rigDomain)
+	return newSignInRigFor(t, "", identity.WorkspaceRule{Domain: rigDomain}, rigDomain)
 }
 
 func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, hostedDomain string) *signInRig {
@@ -2081,7 +2081,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
 			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
-			Rule:     identity.DomainRule{Domain: "d.example"},
+			Rule:     identity.WorkspaceRule{Domain: "d.example"},
 			People:   people,
 		},
 		AgentTokens: sharedAgentTokens(t, "agent-token"),

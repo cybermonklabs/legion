@@ -54,7 +54,7 @@ func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) i
 	keys.Publish(signing)
 	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
 		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
-		Rule:     identity.DomainRule{Domain: "example.com"},
+		Rule:     identity.WorkspaceRule{Domain: "example.com"},
 		People:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
 }
@@ -197,7 +197,7 @@ var iapChanges = []iapChange{
 	}},
 	{"the person no longer admitted", func(t *testing.T, iap iapSocketKeys) identity.IAPIdentity {
 		changed := iap.identity
-		changed.Rule = identity.DomainRule{Domain: "other.example"}
+		changed.Rule = identity.WorkspaceRule{Domain: "other.example"}
 		return changed
 	}},
 }

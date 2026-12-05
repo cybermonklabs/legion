@@ -75,9 +75,9 @@ type AppContext struct {
 	// the request store, through the API's dependencies.
 	Store *store.Store
 	// SignIn is the sign-in issuer's authorization code flow and SignInRule who it admits: the
-	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
-	// is a test/local header-identity or dev sign-in server, whose /auth/start and /auth/callback
-	// answer 503.
+	// members of a Cognito pool's group, or the people of a Google Workspace domain and the people
+	// outside it an invitation admits. A nil SignIn is a test/local header-identity or dev sign-in
+	// server, whose /auth/start and /auth/callback answer 503.
 	SignIn     *oidc.CodeFlow
 	SignInRule identity.SignInRule
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
@@ -517,11 +517,17 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 // authCallback completes a sign-in the issuer redirected back: it exchanges the code for the
 // person's ID token and signs in only a person SignInRule admits (SignInRule.Person), keeping the
 // issuer's refresh token to confirm that hourly. Under a group the person is named by the email
-// their pool username carries; under a domain, by the email of a Google account of the domain,
-// and the account's subject is recorded with the sign-in, which ends the address's sessions when
-// another account held it (auth.PeopleStore.SignInSubject). The callback URL the exchange names is
-// the one of the origin the issuer sent the browser back to (hostOrigins.callbackURL), the one
-// authStart sent the issuer from that origin.
+// their pool username carries; under a domain, by the email of a Google account of the domain, or
+// of a verified Google account outside the Workspace whom an invitation admits, and the account's
+// subject is recorded with the sign-in, which ends the address's sessions when another account
+// held it (auth.PeopleStore.SignInSubject, access.Invitations.SignIn). A refusal (an error that
+// matches identity.ErrRefused), whether Person answers it or the sign-in's write does, since the
+// write reads an invitation again and refuses one withdrawn since Person read it, is the 403
+// refusal page and a `dispatch: sign-in refused` line; any other error of Person, such as
+// invitations that could not be read, decides nothing and answers through identity.WriteError,
+// and any other error of the write answers 500 SIGNIN_RECORD_FAILED; neither sets a cookie. The
+// callback URL the exchange names is the one of the origin the issuer sent the browser back to
+// (hostOrigins.callbackURL), the one authStart sent the issuer from that origin.
 //
 // The sign-in must be one this browser started: its state cookie verifies under a key of the set,
 // has not lapsed, and names the state the issuer returned in the URL. Nothing records that a
@@ -566,23 +572,38 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusBadGateway, "sign-in failed: "+err.Error(), codeSigninFailed)
 		return
 	}
-	email, err := r.ctx.SignInRule.Person(session.Claims)
+	admission, err := r.ctx.SignInRule.Person(req.Context(), session.Claims)
+	if errors.Is(err, identity.ErrRefused) {
+		r.refuseSignIn(w, session.Claims, admission.Email, err)
+		return
+	}
 	if err != nil {
-		slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(session.Claims), "reason", err)...)
-		writeSignInRefusedPage(w, email, err)
+		slog.Error("dispatch: sign-in not decided: whether the rule admits the person could not be read", "email", admission.Email, "error", err)
+		identity.WriteError(w, err)
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
-	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken); err != nil {
-		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
+	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, admission, subject, session.RefreshToken); err != nil {
+		if errors.Is(err, identity.ErrRefused) {
+			r.refuseSignIn(w, session.Claims, admission.Email, err)
+			return
+		}
+		slog.Error("dispatch: record sign-in failed", "email", admission.Email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 		return
 	}
-	if !r.issueSession(w, req, email, subject) {
+	if !r.issueSession(w, req, admission.Email, subject) {
 		return
 	}
-	accesslog.Note(req.Context(), accesslog.KindUser, email)
+	accesslog.Note(req.Context(), accesslog.KindUser, admission.Email)
 	http.Redirect(w, req, sanitizeNext(pending.Next), http.StatusFound)
+}
+
+// refuseSignIn answers a sign-in SignInRule refused, reason, with the refusal page naming email,
+// the person the claims name, and logs the refusal with the fields the rule names.
+func (r *router) refuseSignIn(w http.ResponseWriter, claims oidc.Claims, email string, reason error) {
+	slog.Warn("dispatch: sign-in refused", append(r.ctx.SignInRule.RefusalLogFields(claims), "reason", reason)...)
+	writeSignInRefusedPage(w, email, reason)
 }
 
 // issueSession ensures the person's session generation and sets the session cookie a sign-in
@@ -1484,9 +1505,9 @@ func underAPIV1(path string) bool {
 
 // writeSignInRefusedPage answers the sign-in callback, a top-level browser navigation back from
 // the issuer where JSON would be unreadable, for a person the issuer vouched for but Dispatch does
-// not admit, with the reason: one outside the group or the domain, or whose email Google has not
-// verified, each named by email; a Google sign-in that carries no email; or a sign-in that names
-// nobody by email.
+// not admit, with the reason: one outside the group or the domain, whose email Google has not
+// verified, or whose verified email outside the Workspace nothing invites, each named by email; a
+// Google sign-in that carries no email; or a sign-in that names nobody by email.
 func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 	message := "This sign-in does not name a person by email. Sign in again, or with a different account."
 	switch {
@@ -1498,6 +1519,8 @@ func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 		message = html.EscapeString(email) + ": email not verified. Google has not verified this account's email address, so Dispatch cannot name you by it."
 	case errors.Is(reason, identity.ErrNoEmail):
 		message = "No email: this sign-in carries no email address Dispatch can name you by. Sign in with your Google Workspace account."
+	case errors.Is(reason, identity.ErrNotInvited):
+		message = html.EscapeString(email) + " is not invited to Dispatch. Ask a project's owner to invite this address, or sign in with your Google Workspace account."
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

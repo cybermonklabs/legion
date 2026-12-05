@@ -58,7 +58,8 @@ func (s *testSessionStore) generation(login string) int64 {
 // holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does. now
 // stands in for the database's clock: it dates each sign-in and confirmation, and Membership
 // answers a confirmation's age by it; nil is time.Now. EndSubject and ConfirmSubject change a row
-// only while it records the sign-in they are handed, as store.PgPeopleStore's do.
+// only while it records the sign-in they are handed, as store.PgPeopleStore's do. stubInvitations
+// writes an invited sign-in and its check through signInSubject and confirmInvited.
 type testPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]testPerson
@@ -68,7 +69,7 @@ type testPeopleStore struct {
 
 // testPerson is one person's row in testPeopleStore: ConfirmedAt is the store clock's time of
 // the last confirmation, zero for none; SignedInAt is the store clock's time of the last sign-in,
-// and InvitedSignIn whether an invitation admitted it, which no sign-in of this store does.
+// and InvitedSignIn whether an invitation admitted it (stubInvitations' sign-in).
 type testPerson struct {
 	RefreshToken  string
 	Subject       string
@@ -119,6 +120,13 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) 
 }
 
 func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+	return s.signInSubject(ctx, email, subject, refreshToken, false)
+}
+
+// signInSubject records a sign-in under the Google account subject, confirmed now, as one an
+// invitation admitted when invited is set, and ends the address's sessions first when another
+// account held it, as store.PgPeopleStore.SignInSubjectIn does.
+func (s *testPeopleStore) signInSubject(ctx context.Context, email, subject, refreshToken string, invited bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]
@@ -129,9 +137,37 @@ func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, ref
 	}
 	now := s.clock()
 	person.Subject = subject
-	person.RefreshToken, person.ConfirmedAt, person.SignedInAt, person.InvitedSignIn = refreshToken, now, now, false
+	person.RefreshToken, person.ConfirmedAt, person.SignedInAt, person.InvitedSignIn = refreshToken, now, now, invited
 	s.people[email] = person
 	return nil
+}
+
+// confirmInvited is access.Invitations.Confirm's one transaction over email's row: it answers a
+// miss while the row no longer records the sign-in checked names; else it reads the invitation
+// (invited), and a read that fails changes nothing, none standing ends the sign-in (the session
+// generation rises, the refresh token goes) and answers ErrNotInvited, and one standing records
+// refreshToken confirmed now.
+func (s *testPeopleStore) confirmInvited(ctx context.Context, email string, checked auth.PersonMembership, refreshToken string, invited func() (bool, error)) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	person, found := s.people[email]
+	if !found || !person.records(checked) {
+		return false, nil
+	}
+	stands, err := invited()
+	if err != nil {
+		return false, err
+	}
+	if !stands {
+		if err := s.sessions.RevokeSessions(ctx, email); err != nil {
+			return false, err
+		}
+		s.people[email] = person.ended()
+		return false, ErrNotInvited
+	}
+	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	s.people[email] = person
+	return true, nil
 }
 
 func (s *testPeopleStore) Membership(_ context.Context, email string) (auth.PersonMembership, bool, error) {

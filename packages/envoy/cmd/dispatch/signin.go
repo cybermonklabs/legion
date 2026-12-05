@@ -269,19 +269,31 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 	return nil
 }
 
-// signInRule is who boot's sign-in admits: the members of a Cognito pool's group, or the people of
-// a Google Workspace domain, whether Google signs them in to Dispatch or Identity-Aware Proxy signs
-// them in to the load balancer in front of it; nil when boot configures neither (header identity,
-// dev sign-in, or a cookie server with no DISPATCH_SIGNIN_* setting, which admits nobody at all),
-// matching signInFlow.
-func signInRule(boot bootConfig) identity.SignInRule {
+// signInRule is who boot's sign-in admits, which main builds once and hands to the request
+// identity (requestIdentityFor), the router (routes.AppContextOptions.SignInRule) and the boot
+// line. One fact chooses it, whether Dispatch runs Google sign-in with a domain
+// (DISPATCH_SIGNIN_ISSUER and DISPATCH_SIGNIN_DOMAIN both set): then the people of that Google
+// Workspace domain by hd, and beside them each verified email outside the Workspace that
+// invitations admits (identity.DomainRule). Under DISPATCH_IDENTITY=iap, which sets the domain and
+// no issuer, Identity-Aware Proxy signs people in to the load balancer in front of Dispatch, and the
+// rule is the Workspace's alone (identity.WorkspaceRule), which admits no invitation. Under a
+// Cognito pool's group it is the group's members (identity.GroupRule). It is nil when boot
+// configures none of them (header identity, dev sign-in, or a cookie server with no
+// DISPATCH_SIGNIN_* setting, which admits nobody at all), matching signInFlow.
+func signInRule(boot bootConfig, invitations identity.Invitations) (identity.SignInRule, error) {
 	switch {
+	case boot.SignInIssuer != "" && boot.SignInDomain != "":
+		rule, err := identity.NewDomainRule(boot.SignInDomain, nil, invitations)
+		if err != nil {
+			return nil, err
+		}
+		return rule, nil
 	case boot.SignInDomain != "":
-		return identity.DomainRule{Domain: boot.SignInDomain}
+		return identity.WorkspaceRule{Domain: boot.SignInDomain}, nil
 	case boot.SignInGroup != "":
-		return identity.GroupRule{Group: boot.SignInGroup}
+		return identity.GroupRule{Group: boot.SignInGroup}, nil
 	default:
-		return nil
+		return nil, nil
 	}
 }
 
@@ -337,34 +349,39 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, 
 		})
 }
 
-// requestIdentityFor is how a browser request names its person under boot: a header-identity
-// server takes the header's email; an IAP server verifies the assertion Identity-Aware Proxy signs
-// for each request, against IAP's key set at boot.IAPKeySetURL, and admits the people of
-// DISPATCH_SIGNIN_DOMAIN (signInRule); a cookie server verifies its signed session cookie and, with
-// sign-in configured, confirms at least hourly that the person is still in DISPATCH_SIGNIN_GROUP
-// or DISPATCH_SIGNIN_DOMAIN (signInRule). A cookie server with no sign-in setting names nobody
+// requestIdentityFor is how a browser request names its person under boot, with rule, boot's
+// signInRule: a header-identity server takes the header's email; an IAP server verifies the
+// assertion Identity-Aware Proxy signs for each request, against IAP's key set at
+// boot.IAPKeySetURL, and admits the people of DISPATCH_SIGNIN_DOMAIN by rule, which must be the
+// Workspace's (identity.WorkspaceRule) and so admits no invitation; a cookie server verifies its
+// signed session cookie and, with sign-in configured, confirms at least hourly that rule still
+// admits the person. A cookie server with no sign-in setting names nobody
 // (identity.NoBrowserIdentity): nobody can sign in there, and a cookie minted while sign-in was on
 // would otherwise go on naming its person for its thirty days, signed by the deployment's own
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
 // deployment configured, and not from signIn.
-func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
+func requestIdentityFor(boot bootConfig, rule identity.SignInRule, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) (identity.Identity, error) {
 	if boot.IdentityHeader != "" {
-		return identity.HeaderIdentity{People: people}
+		return identity.HeaderIdentity{People: people}, nil
 	}
 	if boot.IAPAudience != "" {
+		workspace, ok := rule.(identity.WorkspaceRule)
+		if !ok {
+			return nil, fmt.Errorf("DISPATCH_IDENTITY=iap admits the people of DISPATCH_SIGNIN_DOMAIN by the Workspace rule alone, and boot built the sign-in rule %T", rule)
+		}
 		return identity.IAPIdentity{
 			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL)),
-			Rule:     signInRule(boot),
+			Rule:     workspace,
 			People:   people,
-		}
+		}, nil
 	}
 	if boot.SignInIssuer == "" && !boot.DevSignIn {
-		return identity.NoBrowserIdentity{}
+		return identity.NoBrowserIdentity{}, nil
 	}
 	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
+		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: rule}
 	}
-	return cookieIdentity
+	return cookieIdentity, nil
 }
