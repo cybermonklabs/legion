@@ -548,6 +548,10 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.nameWrite: update table":         {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":          {},
 	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
+	// The advance of a boot fill of priority_members' cursor and done flag
+	// (fillPriorityMembersBatch) over its own progress row: priority_members_fill or
+	// priority_members_fields_fill, neither of them projected.
+	"packages/envoy/internal/dispatch/store/priority_members_fill.go#store.*Store.fillPriorityMembersBatch: update pass.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test
