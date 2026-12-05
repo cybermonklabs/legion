@@ -626,16 +626,6 @@ export function markThreadRead(threadId: string, readThrough: string, options: A
   );
 }
 
-/** `POST /api/v1/me/inbox/read`: the Inbox's **Mark all read** - mark every unread thread the
- *  list route answers under the same narrowing whose newest write is at or before
- *  `body.read_through`. Answers how many threads it marked. */
-export function markInboxRead(
-  body: Body<"/api/v1/me/inbox/read", "post">,
-  options: ApiOptions = {}
-) {
-  return post("/api/v1/me/inbox/read", { body }, options);
-}
-
 /** Dismiss or restore the named threads, or dismiss the threads under the reader's narrowing. */
 export function dismissInbox(
   body: Body<"/api/v1/me/inbox/dismiss", "post">,

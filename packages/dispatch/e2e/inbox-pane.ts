@@ -23,7 +23,8 @@ import { expandedState, settledState } from "./settled";
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
  */
 
-/** The list column inside the page or the Inbox drawer. */
+/** The list column, which is the whole Inbox where no row is open below the column's width,
+ *  inside `within`: the page, or a drawer. */
 export function inboxList(within: Page | Locator): Locator {
   return within.getByTestId("inbox-list");
 }

@@ -430,10 +430,10 @@ function renderInboxReply(createReply: CreateReply, Recorded?: Commits<null>["Re
         <InboxOwnSendContext
           value={{
             canLand: () => true,
-            column: undefined,
             onAskSendLanded: (press) => replied.push(press.ask.id),
             onAskSendRefused: () => {},
             onAskSendStart: () => {},
+            settling: () => false,
           }}
         >
           <div data-testid="inbox-pane">

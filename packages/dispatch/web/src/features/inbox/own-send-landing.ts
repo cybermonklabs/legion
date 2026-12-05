@@ -17,6 +17,7 @@ import {
 } from "../../components/focus-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
+import type { AskPress } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,
   INBOX_THREAD_SEND,
@@ -26,15 +27,19 @@ import {
   ROW_SELECTOR,
 } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
-import { type AskPress, outstandingAnswerPress } from "./outstanding-answers";
+import { outstandingAnswerPress } from "./outstanding-answers";
 import type { PlacedRow } from "./pane-selection";
 
 interface InboxOwnSend {
   readonly canLand: (form: HTMLFormElement) => boolean;
+  /** Whether the Inbox still keeps a row for `press`, the reader's own Inbox Send: its write is
+   *  out, or the read of the Inbox after it has not settled here yet (`held`). Its form stays
+   *  drawn and held until then, so the row and the form leave in one commit, which `landed` reads
+   *  as the send's doing. */
+  readonly settling: (press: AskPress) => boolean;
   readonly onAskSendStart: (press: AskPress) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
   readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
-  readonly column: { readonly land: () => void } | undefined;
 }
 
 export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
@@ -66,9 +71,7 @@ interface SendMark {
 
 /** Keeps the Inbox's own writes by the row they can remove, even when their controls unmount. */
 export function useInboxOwnSend({
-  columns,
   inInbox,
-  paneScroller,
   presented,
   readsAdopted,
   release,
@@ -76,9 +79,7 @@ export function useInboxOwnSend({
   retained,
   threads,
 }: {
-  columns: boolean;
   inInbox: (id: string) => boolean;
-  paneScroller: () => HTMLElement | null;
   presented: RefObject<readonly PlacedRow[]>;
   readsAdopted: boolean;
   release: () => void;
@@ -88,7 +89,6 @@ export function useInboxOwnSend({
 }) {
   const pendingAsks = useRef(new Map<string, { press: AskPress; rows: readonly string[] }>());
   const sentHere = useRef(new Map<string, SendMark>());
-  const sendPaneLanding = useRef<string | undefined>(undefined);
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
 
@@ -186,6 +186,13 @@ export function useInboxOwnSend({
     },
     held,
     landed,
+    /** Whether row `id` leaving the list is the reader's own Send's doing, for the list's anchor:
+     *  the read after the send drops the row before that read has settled here, so a row whose
+     *  mark has not settled yet leaves as the send's, as does one whose send has `landed`. */
+    leaving: (id: string): boolean => {
+      const mark = sentHere.current.get(id);
+      return mark !== undefined && (mark.settledAt === undefined || landed(id));
+    },
     contextFor: (subject: InboxListRow | undefined): InboxOwnSend => {
       const paneId = subject === undefined ? undefined : rowId(subject);
       return {
@@ -193,22 +200,20 @@ export function useInboxOwnSend({
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
           return id !== undefined && landed(id);
         },
-        column:
-          columns && paneId !== undefined
-            ? {
-                land: () => {
-                  sendPaneLanding.current = paneId;
-                },
-              }
-            : undefined,
+        settling: (press) =>
+          pendingAsks.current.get(press.ask.id)?.press === press ||
+          [...sentHere.current.values()].some(
+            (mark) => mark.askPress === press && mark.settledAt === undefined
+          ),
         onAskSendStart,
         onAskSendRefused,
         onAskSendLanded,
       };
     },
     // Give the selection one commit to attribute the departed row to the write before dropping
-    // its mark. The form may leave a commit before the next pane has its focus stop.
-    afterSelection: (selectedId: string | undefined) => {
+    // its mark. The reading column's own focus hand-off (`Inbox.tsx`) lands the focus after an
+    // own Send from the column, as after every other way its question leaves.
+    afterSelection: () => {
       for (const [id, mark] of sentHere.current) {
         if (
           mark.settledAt !== undefined &&
@@ -218,41 +223,19 @@ export function useInboxOwnSend({
           sentHere.current.delete(id);
         }
       }
-      const from = sendPaneLanding.current;
-      if (from === undefined) return;
-      if (!columns || !focusLost()) {
-        sendPaneLanding.current = undefined;
-        return;
-      }
-      const stop = paneScroller();
-      if (selectedId !== from && stop !== null) {
-        sendPaneLanding.current = undefined;
-        focusOwnStop(stop);
-      } else if (
-        presented.current.length === 0 ||
-        (selectedId === from && stop !== null && inInbox(from) && !landed(from))
-      ) {
-        sendPaneLanding.current = undefined;
-      }
     },
   };
 }
 
-/** Use the list's old ordinal to find the row after the commit. For a column, let Inbox wait
- * for the replacement pane. A focus already placed elsewhere is never taken back. */
-function landAfterOwnSend(
-  form: HTMLElement,
-  landInColumn: (() => void) | undefined,
-  oldOrdinal: number | undefined
-): void {
+/** Use the list's old ordinal to find the row after the commit. A form in the reading column is
+ * the column's own hand-off's (`Inbox.tsx`). A focus already placed elsewhere is never taken
+ * back. */
+function landAfterOwnSend(form: HTMLElement, oldOrdinal: number | undefined): void {
   const lost = document.activeElement;
   if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
   const list = row?.closest<HTMLElement>(`[${LIST_ATTRIBUTE}]`);
-  if (row === null || list == null) {
-    if (form.closest(INBOX_PANE_SELECTOR) !== null) landInColumn?.();
-    return;
-  }
+  if (row === null || list == null) return;
   const ordinal = oldOrdinal ?? [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
   const own = form.parentElement?.closest<HTMLElement>("[tabindex]");
   queueMicrotask(() => {
@@ -306,7 +289,7 @@ export function useSendFormRef({
     return () => {
       const { landed, host, onOtherRemoval } = latest.current;
       if (landed() && (host?.canLand(form) ?? true)) {
-        landAfterOwnSend(form, host?.column?.land, ordinal.current);
+        landAfterOwnSend(form, ordinal.current);
       } else {
         onOtherRemoval?.(form);
       }

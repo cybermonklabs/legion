@@ -18,7 +18,6 @@ import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordChosenTitle } from "../src/session-state"
 
-// Every line this hook writes passes the scrub of the secrets it holds.
 scrubProcessStreams()
 
 interface ChosenTitlePayload {

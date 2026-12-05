@@ -6,7 +6,7 @@ import { renderOnQueue } from "../../__tests__/query-provider";
 import type { KeyedPress } from "../writes/useKeyedWrite";
 import { answeredAsk } from "./ask-card-fixture";
 import { markAskSendLanded, useAskSendPress } from "./ask-send-press";
-import type { AskPress } from "./outstanding-answers";
+import type { AskPress } from "./ask-writes";
 
 test("an Inbox Reply clears its busy state on success without a read hold subscriber", async () => {
   const ask = answeredAsk();

@@ -36,6 +36,7 @@ import {
   unreadThreadRows,
 } from "./inbox-threads";
 import { chooseShow } from "./inbox-view";
+import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
@@ -118,16 +119,11 @@ async function bandHeadings(page: Page): Promise<string[]> {
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? "").trim()));
 }
 
-/** Every `POST` to the dismiss route this page has made, in order, so a press that must be one
- *  request can be held to it. */
-function watchDismisses(page: Page): Request[] {
-  const posted: Request[] = [];
-  page.on("request", (request) => {
-    if (request.method() === "POST" && new URL(request.url()).pathname === DISMISS_PATH) {
-      posted.push(request);
-    }
-  });
-  return posted;
+/** Every `POST` to the dismiss route this page makes from here on, in order, as body and key. A
+ *  press is one write, under one key, however many requests it takes: the store sends it again
+ *  under the same key when an answer is dropped, so a row counts the keys (`distinctKeys`). */
+function watchDismisses(page: Page) {
+  return watchWrites(page, "POST", DISMISS_PATH);
 }
 
 /** The next `POST` to the dismiss route, as a promise to await before pressing. */
@@ -238,14 +234,13 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
   try {
     const page = await inboxPage(alice);
     const posted = watchDismisses(page);
-    const bar = page.locator("[data-inbox-bar]");
     const rows = page.locator("[data-inbox-row]");
     const replyRow = page.locator(`[data-inbox-row="${replyRowId(seeded.reply)}"]`);
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
-    expect(await typeFilterCount(page, bar, "Reply")).toBe(1);
-    expect(await typeFilterCount(page, bar, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Reply")).toBe(1);
+    expect(await typeFilterCount(page, "Agent message")).toBe(1);
 
     // The selected row draws its Dismiss twice - on the short row and in the column's head -
     // and both name the thread.
@@ -272,13 +267,13 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
 
     // And out of the Filter control's count and the band's.
     expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
-    expect(await typeFilterCount(page, bar, "Reply")).toBe(0);
-    expect(await typeFilterCount(page, bar, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Reply")).toBe(0);
+    expect(await typeFilterCount(page, "Agent message")).toBe(1);
 
     // The server holds the same: one thread dismissed, one left in the Inbox.
     await expect.poll(async () => dismissedThreads()).toBe(1);
     expect(await inboxThreads()).toBe(1);
-    expect(posted).toHaveLength(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
   } finally {
     await alice.close();
   }
@@ -303,7 +298,7 @@ test("on a phone a row is marked from its short row, a thread's reply takes it o
 
     // The mark is the row's own: it opens nothing.
     await askRow.getByRole("checkbox").click();
-    await expect(page.getByRole("group", { name: "Selected rows" })).toContainText("1 selected");
+    await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
     await expect(readingView(page)).toHaveCount(0);
 
     await selectRow(page, replyRowId(seeded.reply));
@@ -444,7 +439,7 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
       await page.keyboard.press("x");
     }
 
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("3 selected");
     const dismiss = bar.getByRole("button", { name: "Dismiss selected threads" });
     await expect(dismiss).toBeVisible();
@@ -467,7 +462,7 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
     await expect(rows.first()).toHaveAttribute("data-inbox-row", drawn[3] ?? "");
     await expect.poll(async () => dismissedThreads()).toBe(3);
     expect(await inboxThreads()).toBe(1);
-    expect(posted).toHaveLength(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
   } finally {
     await alice.close();
   }
@@ -502,7 +497,7 @@ test("Select all dismisses every row of the group in one request that names each
     const checkbox = rows.first().getByRole("checkbox");
     await expect(checkbox).toHaveAttribute("aria-label", /^Select Mirror root \d+$/);
     await checkbox.check();
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     await bar.getByRole("button", { name: "Select all" }).click();
     await expect(bar).toContainText("Every row selected");
@@ -531,7 +526,7 @@ test("Select all dismisses every row of the group in one request that names each
     await expect(rows).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(THREADS);
     expect(await inboxThreads()).toBe(0);
-    expect(posted).toHaveLength(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
 
     // Count loaded rows, not the rows drawn by the window.
     const first = page.waitForResponse((response) => isDismissedPage(response));
@@ -621,7 +616,7 @@ test("Select all under a search dismisses every matching row of a band wider tha
 
     const checkbox = rows.first().getByRole("checkbox");
     await checkbox.check();
-    const bar = page.getByRole("group", { name: "Selected rows" });
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await expect(bar).toContainText("1 selected");
     await bar.getByRole("button", { name: "Select all" }).click();
     await expect(bar).toContainText("Every row selected");
@@ -648,7 +643,7 @@ test("Select all under a search dismisses every matching row of a band wider tha
     await expect(rows).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(MATCHING);
     expect(await inboxThreads()).toBe(OTHERS);
-    expect(posted).toHaveLength(1);
+    expect(distinctKeys(posted)).toEqual([expect.any(String)]);
 
     // What the word hid is untouched, and the Inbox draws it again once the box is empty.
     await page.getByRole("searchbox", { name: "Search asks" }).fill("");

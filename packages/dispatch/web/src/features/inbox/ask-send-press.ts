@@ -2,7 +2,7 @@ import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import type { KeyedPress } from "../writes/useKeyedWrite";
-import type { AskPress } from "./outstanding-answers";
+import type { AskPress } from "./ask-writes";
 
 const landed = new WeakSet<AskPress>();
 const landedListeners = new Map<string, Set<() => void>>();
