@@ -107,8 +107,6 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     ("packages/proof-editor/tests/dom-window.ts", f"{at('envoy-go-build', PMDOC_FIXTURES_STEP)} and "
                                                  f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: tests/marks-editor.ts "
                                                  "runs the harness in its happy-dom window"),
-    ("packages/proof-editor/upstream/**", f"{at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
-                                         "gen/tsconfig.json maps proof-sdk-upstream imports to these declarations"),
     # The web app's display-tree fixture, whose content the fixture step's --check compares the
     # trees it builds with, and whose existence the other test of WEB_FIXTURE_TESTS,
     # `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats in

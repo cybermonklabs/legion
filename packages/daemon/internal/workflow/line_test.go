@@ -78,7 +78,8 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 // taskStands says why key's task does not stand at place in state with issues.phase the phase
 // that place derives, nil when it does. The phase and the task's row are read in one select, so
 // the two are the store's at one moment; want is the phase the move should have reached, which
-// holds the derivation (record.PhaseAt) to the line as well as to itself.
+// holds the derivation (record.PhaseAt) to the line as well as to itself. An issue in verifying
+// stands over its merged task done at its merge, which derives done (writeIssueOn).
 func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, place record.TaskPlace, state record.TaskState, want phase.Phase) error {
 	t.Helper()
 	var got string
@@ -93,7 +94,8 @@ func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, pl
 		return fmt.Errorf("the task of %s stands at %+v, %s; want %+v, %s", key, stood, stoodState, place, state)
 	}
 	derived := record.PhaseAt(walkOf(t, pool, engine, key).Line, stood, stoodState)
-	if phase.Phase(got) != derived || phase.Phase(got) != want {
+	over := phase.Phase(got) == phase.Verifying && derived == phase.Done
+	if phase.Phase(got) != derived && !over || phase.Phase(got) != want {
 		return fmt.Errorf("issues.phase of %s = %s with its task at %+v, %s, which derives %s; want %s", key, got, stood, stoodState, derived, want)
 	}
 	return nil
@@ -230,9 +232,9 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		}
 	})
 
-	// A merge that lands while the tree lingers runs no transition: the close writes the move to
-	// done itself (closeMerged).
-	t.Run("a member of a lingering tree closed at its merge", func(t *testing.T) {
+	// A merge that lands while the tree lingers runs no transition: the move writes the issue into
+	// verifying itself, with its task done at its merge (closeMerged).
+	t.Run("a member of a lingering tree waits in verifying at its merge", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		issue := child(t, pool)
@@ -256,11 +258,10 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, err = engine.closeMerged(ctx, tx, s, pr)
-			return err
+			return engine.closeMerged(ctx, tx, s, pr)
 		})
 
-		if err := taskStands(t, pool, engine, issue.Key, merge, record.TaskDone, phase.Done); err != nil {
+		if err := taskStands(t, pool, engine, issue.Key, merge, record.TaskDone, phase.Verifying); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -496,6 +497,47 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 				t.Errorf("after the move to %s, the moved issue's running steps = %+v and a fresh read's = %+v, want the %s's step there",
 					move.to, s.issue.Running, read.Running, move.role)
 			}
+		}
+		return nil
+	})
+}
+
+// A move to verifying is checked as a move to done (moveTask): record.PhaseAt derives no
+// verifying, so the place and state the move names must derive done. On a stored walk of
+// `implementer`, then Legion's retro and merge, the move to verifying of the task running at its
+// first step is refused with the error that names the phase that place runs as, and the copy
+// stands where it stood; the move to verifying of the task done at its merge, where it already
+// stands, is taken, and the copy stands in verifying. That move writes no task, but the read of
+// the copy's running steps after it reads the store, so the test runs on the package's rig.
+//
+// The faults it catches are a move to verifying checked as a phase no place derives (its control:
+// no mapping of verifying to done, which refuses the move at the merge) and a move to verifying
+// not checked at all (its control: no check, which takes the move at the first step).
+func TestAMoveToVerifyingIsCheckedAsAMoveToDone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	line := record.Line([]record.PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}}, true)
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		running := TaskScope{issue: record.Issue{Key: "LEGION-208", Generation: 1, Phase: phase.Implementing},
+			walk: Walk{Stored: true, Task: "a", Line: line, Merges: true, State: record.TaskRunning, Place: stepPlace(1)}}
+		want := fmt.Sprintf("move task a of LEGION-208 to verifying at %+v: that place of its line %v runs as %q",
+			stepPlace(1), line, phase.Implementing)
+		if err := engine.moveTask(ctx, tx, &running, phase.Verifying, stepPlace(1), record.TaskRunning); err == nil || err.Error() != want {
+			t.Errorf("the move to verifying of the task running at its first step answered %v, want the refusal %q", err, want)
+		}
+		if running.issue.Phase != phase.Implementing {
+			t.Errorf("after the refused move to verifying the copy stands in %s, want implementing", running.issue.Phase)
+		}
+
+		done := TaskScope{issue: record.Issue{Key: "LEGION-208", Generation: 1, Phase: phase.Merging},
+			walk: Walk{Stored: true, Task: "a", Line: line, Merges: true, State: record.TaskDone, Place: merge}}
+		if err := engine.moveTask(ctx, tx, &done, phase.Verifying, merge, record.TaskDone); err != nil {
+			t.Errorf("the move to verifying of the task done at its merge: %v", err)
+		}
+		if done.issue.Phase != phase.Verifying {
+			t.Errorf("after the move to verifying of the task done at its merge the copy stands in %s, want verifying", done.issue.Phase)
 		}
 		return nil
 	})

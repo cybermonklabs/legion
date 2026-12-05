@@ -1,16 +1,17 @@
-import { $prose } from '@milkdown/kit/utils';
-import { Plugin, PluginKey } from '@milkdown/kit/prose/state';
-import type { MarkType, Slice, Node as ProseMirrorNode } from '@milkdown/kit/prose/model';
-
-import { marksPluginKey } from 'proof-sdk-upstream/src/editor/plugins/marks';
-import { getCurrentActor } from 'proof-sdk-upstream/src/editor/actor';
-import { placeTypedRanges, typedRange, type TypedRange } from '../../typed-ranges';
+import type { MarkType, Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { $prose } from "@milkdown/kit/utils";
+import { getCurrentActor } from "proof-sdk-upstream/src/editor/actor";
+import { marksPluginKey } from "proof-sdk-upstream/src/editor/plugins/marks";
+import { placeTypedRanges, type TypedRange, typedRange } from "../../typed-ranges";
 
 type PendingRange = { from: number; to: number; by: string };
 
-const authoredTrackerKey = new PluginKey('authored-tracker');
+const authoredTrackerKey = new PluginKey("authored-tracker");
 
-function getAuthoredMarkType(state: { schema: { marks: Record<string, MarkType> } }): MarkType | null {
+function getAuthoredMarkType(state: {
+  schema: { marks: Record<string, MarkType> };
+}): MarkType | null {
   return state.schema.marks.proofAuthored ?? null;
 }
 
@@ -19,7 +20,7 @@ function sliceHasAuthoredMarks(slice: Slice, markType: MarkType): boolean {
 
   const visit = (node: ProseMirrorNode) => {
     if (found) return;
-    if (node.isText && node.marks.some(mark => mark.type === markType)) {
+    if (node.isText && node.marks.some((mark) => mark.type === markType)) {
       found = true;
       return;
     }
@@ -82,10 +83,10 @@ export const authoredTrackerPlugin = $prose(() => {
 
         if (insertTo > insertFrom) {
           tr = tr.removeMark(insertFrom, insertTo, markType);
-          tr = tr.addMark(insertFrom, insertTo, markType.create({ by: 'unknown:pasted' }));
+          tr = tr.addMark(insertFrom, insertTo, markType.create({ by: "unknown:pasted" }));
         }
 
-        tr = tr.setMeta(marksPluginKey, { type: 'INTERNAL' });
+        tr = tr.setMeta(marksPluginKey, { type: "INTERNAL" });
         view.dispatch(tr);
         return true;
       },
@@ -100,8 +101,10 @@ export const authoredTrackerPlugin = $prose(() => {
         return null;
       }
 
-      const docChanged = transactions.some(tr => tr.docChanged);
-      const skipAuthored = transactions.some(tr => tr.getMeta('ai-authored') || tr.getMeta('document-load'));
+      const docChanged = transactions.some((tr) => tr.docChanged);
+      const skipAuthored = transactions.some(
+        (tr) => tr.getMeta("ai-authored") || tr.getMeta("document-load")
+      );
 
       if (!docChanged || skipAuthored) {
         pendingHumanRanges = [];
@@ -126,7 +129,7 @@ export const authoredTrackerPlugin = $prose(() => {
       pendingHumanRanges = [];
 
       if (tr.steps.length === 0) return null;
-      return tr.setMeta(marksPluginKey, { type: 'INTERNAL' });
+      return tr.setMeta(marksPluginKey, { type: "INTERNAL" });
     },
   });
 });

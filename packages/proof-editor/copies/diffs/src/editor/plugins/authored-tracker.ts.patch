@@ -1,0 +1,49 @@
+# copy: src/editor/plugins/authored-tracker.ts
+# source: sjawhar/proof-sdk:src/editor/plugins/authored-tracker.ts
+# revision: 24a5fc94915cda5704897c497af6312c140db40d
+--- a/src/editor/plugins/authored-tracker.ts
++++ b/src/editor/plugins/authored-tracker.ts
+@@ -1,9 +1,9 @@
+-import { $prose } from "@milkdown/kit/utils";
++import type { MarkType, Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
+ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+-import type { MarkType, Slice, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+-
+-import { marksPluginKey } from "./marks";
+-import { getCurrentActor } from "../actor";
++import { $prose } from "@milkdown/kit/utils";
++import { getCurrentActor } from "proof-sdk-upstream/src/editor/actor";
++import { marksPluginKey } from "proof-sdk-upstream/src/editor/plugins/marks";
++import { placeTypedRanges, type TypedRange, typedRange } from "../../typed-ranges";
+ 
+ type PendingRange = { from: number; to: number; by: string };
+ 
+@@ -53,7 +53,7 @@ function mergeRanges(ranges: PendingRange[]): PendingRange[] {
+ }
+ 
+ export const authoredTrackerPlugin = $prose(() => {
+-  let pendingHumanRanges: PendingRange[] = [];
++  let pendingHumanRanges: TypedRange[] = [];
+ 
+   return new Plugin({
+     key: authoredTrackerKey,
+@@ -64,7 +64,7 @@ export const authoredTrackerPlugin = $prose(() => {
+         if (!markType || !text) return false;
+ 
+         const actor = getCurrentActor();
+-        pendingHumanRanges.push({ from, to: from + text.length, by: actor });
++        pendingHumanRanges.push(typedRange(view.state.doc, from, _to, text, actor));
+         return false;
+       },
+ 
+@@ -112,7 +112,9 @@ export const authoredTrackerPlugin = $prose(() => {
+       }
+ 
+       let tr = newState.tr;
+-      const merged = mergeRanges(pendingHumanRanges);
++      // A mark's input rule takes the keystroke that closes the mark and deletes delimiters before it, so only
++      // the places the transactions put the typed text are the person's (../../typed-ranges.ts)
++      const merged = mergeRanges(placeTypedRanges(pendingHumanRanges, transactions, newState.doc));
+       const docSize = newState.doc.content.size;
+ 
+       for (const range of merged) {
