@@ -59,6 +59,7 @@ import (
 type Ledger struct {
 	service *Service
 	tx      pgx.Tx
+	attempt *store.Attempt
 	// writer is the transaction whose writes this ledger queues: the joined transaction, a
 	// writer's own transaction, or a background pass's (queueFor).
 	writer pgx.Tx
@@ -1009,7 +1010,7 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // Join joins the document operations run with the returned context to tx, recording what they
 // produce in the returned ledger and queueing their writes for its Commit.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, writer: tx}
+	ledger := &Ledger{service: s, tx: tx, writer: tx, attempt: store.AttemptFrom(ctx)}
 	return withLedger(ctx, ledger), ledger
 }
 
@@ -1742,9 +1743,19 @@ func (l *Ledger) publish() {
 // updates the transaction flushed, whose versions their cursors already took in (takeRoomCursors);
 // failed, they reload the durable document, whichever way the commit went.
 func (l *Ledger) fail(cause error) {
+	var seen map[string]struct{}
+	if len(l.flushes) > 1 {
+		seen = make(map[string]struct{}, len(l.flushes))
+	}
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
-			l.service.failRoom(flush.room, fmt.Errorf("commit flushed document updates: %w", cause))
+			if _, failed := seen[flush.room]; failed {
+				continue
+			}
+			if seen != nil {
+				seen[flush.room] = struct{}{}
+			}
+			l.service.failRoomForAttempt(flush.room, fmt.Errorf("commit flushed document updates: %w", cause), l.attempt)
 		}
 	}
 	for _, artifactID := range l.order {
@@ -1753,7 +1764,7 @@ func (l *Ledger) fail(cause error) {
 			continue
 		}
 		if len(write.updates) > 0 {
-			l.service.failRoom(artifactID, fmt.Errorf("commit live document write: %w", cause))
+			l.service.failRoomForAttempt(artifactID, fmt.Errorf("commit live document write: %w", cause), l.attempt)
 		}
 		l.service.finishLiveWrite(write)
 	}

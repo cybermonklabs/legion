@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The stored-order check: whether a document's stored history replays. Folding its stored updates
@@ -176,7 +177,7 @@ type storedVersion struct {
 // history itself breaks is in the report.
 func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, since time.Time) (StoredOrderReport, error) {
 	report := StoredOrderReport{ArtifactID: artifactID}
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := store.SnapshotOn(ctx, db)
 	if err != nil {
 		return report, fmt.Errorf("begin stored-order check: %w", err)
 	}

@@ -873,7 +873,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	approval := approvalAfterRequest(*artifact.Approval, *ask)
 	// A /api/v2 route reads its answer between the write phase, which writes the request it
 	// reads, and the commit (askReadBack).
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(r.Context(), readBack.forCommit(ask.ID)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

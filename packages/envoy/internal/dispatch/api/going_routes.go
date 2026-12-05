@@ -197,7 +197,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.detached.goDetached(func() { s.startGoingRun(answering, origin, request) })
+	s.detached.goDetached(r.Context(), func() { s.startGoingRun(answering, origin, request) })
 	WriteJSON(w, http.StatusCreated, request)
 }
 

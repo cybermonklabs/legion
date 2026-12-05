@@ -6,26 +6,21 @@
 package api
 
 import (
-	"fmt"
 	"go/ast"
 	"go/types"
 	"maps"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
 // a merge or a truncate, anywhere in the statement, a CTE's included.
 var writeStatement = regexp.MustCompile(
 	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
-
-// sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
-var sqlFunctionDefinition = regexp.MustCompile(
-	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
 
 // sharedPool is the shared pool's type: its transactions take the commit step a keyed request's
 // context carries (store.WithBeforeCommit), and its bare statements do not.
@@ -111,43 +106,8 @@ type keyedWriteGuard struct {
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*types.Func]int
 	// writingCall matches a call of any SQL function the migrations define to write a row
-	// (writingFunctions): a statement that selects one writes as an insert does.
+	// (store.WritingSQLFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
-}
-
-// writingFunctions is every SQL function the module's migrations create whose body, as the latest
-// migration to define it leaves it, writes a row - a write statement of its own, or a call of
-// another such function - read from the migrations under root.
-func writingFunctions(root string) ([]string, error) {
-	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
-	if err != nil {
-		return nil, err
-	}
-	if len(paths) == 0 {
-		return nil, fmt.Errorf("no migrations under %s", root)
-	}
-	slices.Sort(paths)
-	bodies := map[string]string{}
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
-			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
-		}
-	}
-	writing := map[string]bool{}
-	for changed := true; changed; {
-		changed = false
-		calls := writingCallOf(slices.Collect(maps.Keys(writing)))
-		for name, body := range bodies {
-			if !writing[name] && (writeStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
-				writing[name], changed = true, true
-			}
-		}
-	}
-	return slices.Sorted(maps.Keys(writing)), nil
 }
 
 // writingCallOf matches a call of any of functions, nil when there are none.
@@ -155,7 +115,11 @@ func writingCallOf(functions []string) *regexp.Regexp {
 	if len(functions) == 0 {
 		return nil
 	}
-	return regexp.MustCompile(`\b(?:` + strings.Join(functions, "|") + `)\s*\(`)
+	patterns := make([]string, 0, len(functions))
+	for _, name := range functions {
+		patterns = append(patterns, regexp.QuoteMeta(name))
+	}
+	return regexp.MustCompile(`\b(?:` + strings.Join(patterns, "|") + `)\s*\(`)
 }
 
 // TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks enforces what KEY_COMMITTED rests on
@@ -279,11 +243,7 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
 	}
-	writing, err := writingFunctions(graph.root)
-	if err != nil {
-		t.Fatalf("read the SQL functions the migrations define: %v", err)
-	}
-	guard.writingCall = writingCallOf(writing)
+	guard.writingCall = writingCallOf(store.WritingSQLFunctions())
 	keyed := keyedRouteNames()
 	for _, row := range tableRowsInSource(t, graph) {
 		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !keyed[name] })
@@ -322,12 +282,52 @@ type sourceRow struct {
 	handler ast.Expr
 }
 
+// returnedExpression reads a factory whose entire body returns one value. Other shapes
+// must be handled explicitly rather than silently leaving a handler out of the guards.
+func returnedExpression(body *ast.BlockStmt) ast.Expr {
+	if len(body.List) == 1 {
+		if ret, ok := body.List[0].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+			return ret.Results[0]
+		}
+	}
+	return nil
+}
+
+// recoveryHandlerInSource follows a typed binding to the handler its writer factory returns.
+// The v1 declaration wraps the binding in a function; the v2 row holds the binding itself.
+func recoveryHandlerInSource(graph *lockGraph, binding ast.Expr) ast.Expr {
+	if wrapper, ok := ast.Unparen(binding).(*ast.FuncLit); ok {
+		binding = returnedExpression(wrapper.Body)
+	}
+	call, ok := ast.Unparen(binding).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		method := graph.functionValue(selector)
+		if len(method) != 1 || method[0] != graph.named["api.recoveryRoute.onlyWhen"] {
+			return nil
+		}
+		call, ok = ast.Unparen(selector.X).(*ast.CallExpr)
+		if !ok {
+			return nil
+		}
+	}
+	binder := graph.functionValue(call.Fun)
+	if len(binder) != 1 || binder[0] != graph.named["api.bindRecoveryRoute"] || len(call.Args) != 4 {
+		return nil
+	}
+	factory := graph.functionValue(call.Args[1])
+	if len(factory) != 1 {
+		return nil
+	}
+	return returnedExpression(factory[0].body)
+}
+
 // tableRowsInSource reads the table's routes from the source that declares them, since a handler
 // read at run time is a function value and what these guards ask is what that function's source
-// runs: each route file's routeDecl, whose method, pattern and handler fields name an http.Method
-// constant, a pattern and a method expression of the server, and each routeRow, whose method,
-// pattern and handler columns name an http.Method constant, a version-free pattern and a method
-// of the server. A route is named by every route the server mounts it as, read off the table with
+// runs: each routeDecl or routeRow gives a method, pattern and a handler or typed recovery binding.
+// A route is named by every route the server mounts it as, read off the table with
 // its test hooks in: a route file at its pattern, a hook at its /api/v1 and its /api/v2/_test
 // path, a routeRow at /api/v1 and /api/v2 where it is mounted there. Every route the table mounts
 // is named by one route read here, so a declaration the read misses fails rather than leaving its
@@ -385,7 +385,7 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 					}
 				}
 			}
-			if columns["Method"] == nil || columns["Pattern"] == nil || columns["Handler"] == nil {
+			if columns["Method"] == nil || columns["Pattern"] == nil {
 				return
 			}
 			method, ok := methodOf(columns["Method"])
@@ -397,15 +397,23 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 				t.Errorf("%s holds a %s %s whose pattern the guard cannot read", source.path, method, kind)
 				return
 			}
+			handler := columns["Handler"]
+			if binding := columns["Recovery"]; binding != nil {
+				handler = recoveryHandlerInSource(graph, binding)
+			}
+			if handler == nil || len(graph.functionValue(handler)) == 0 {
+				t.Errorf("%s holds a %s %s whose handler the guard cannot read", source.path, method, pattern)
+				return
+			}
 			if kind == "routeRow" {
-				add(source.path, method, columns["Handler"], true, "/api/v1"+pattern, "/api/v2"+pattern)
+				add(source.path, method, handler, true, "/api/v1"+pattern, "/api/v2"+pattern)
 				return
 			}
 			patterns := []string{pattern}
 			if hook, ok := columns["TestHook"].(*ast.Ident); ok && hook.Name == "true" {
 				patterns = append(patterns, testHookV2Pattern(pattern))
 			}
-			add(source.path, method, columns["Handler"], false, patterns...)
+			add(source.path, method, handler, false, patterns...)
 		}
 		ast.Inspect(source.file, func(node ast.Node) bool {
 			literal, ok := node.(*ast.CompositeLit)

@@ -458,6 +458,7 @@
   - TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone  # 1.3 s
   - TestXidAssigningSQLKnowsWhatTakesATransactionId  # 0.0 s
 2:
+  - TestALedgersFailedRoomsAreAwaitedOutsideTheTransaction
   - TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing  # 1.4 s
   - TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails  # 1.9 s
   - TestABrowserAppendLandsWhileACompactionIsInsideItsFold  # 0.6 s

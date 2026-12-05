@@ -909,12 +909,13 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // exit closes them, and a database whose drop the server never read stays on the server under the
 // name Run printed.
 func Run(run func() int) int {
+	finishObservations := observeTransactions()
 	shared.main = true
 	started := time.Now()
 	code := run()
 	clones.print(os.Stderr, time.Since(started))
 	if shared.admin == nil {
-		return code
+		return finishObservations(code)
 	}
 	templates.Lock()
 	names := make([]string, 0, len(templates.byKey))
@@ -930,7 +931,7 @@ func Run(run func() int) int {
 	if awaitDrops(started, testdb.TeardownDeadline(started)) {
 		shared.admin.Close()
 	}
-	return withDropFails(code)
+	return finishObservations(withDropFails(code))
 }
 
 // MainEager is Main for a package whose tests should not pay for its templates: before the tests

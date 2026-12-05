@@ -70,7 +70,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	// Resolve visibility and read the binding from the same fresh snapshot.
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

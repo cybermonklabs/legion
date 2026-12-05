@@ -126,10 +126,10 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 	for _, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		ran := 0
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 			ran++
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		// Through a mux of the row's own pattern, as register mounts it, so the chain reads the
 		// path values its project check and its handler read (r.PathValue).
 		mux := http.NewServeMux()

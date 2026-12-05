@@ -669,13 +669,16 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	record(shotRoomChannel, seen)
 
 	// The planted edit: a person's keystroke in the room is named by the room and its table.
-	stored := storedUpdateCount(t, database, corpus.spec)
 	statements.watch()
 	page.connect(t)
+	updatesBeforeEdit := storedUpdateCount(t, database, corpus.spec)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
-	// Closing the socket does not wait for settlement once the room's timer has fired.
-	awaitStoredUpdates(t, database, corpus.spec, stored+1)
+	// Closing the socket does not wait for settlement once the room's timer has fired, so the
+	// control waits for the edit's stored doc_updates row before it stops watching: the read it
+	// checks then covers the edit's whole write. The count is read after the connect, so only the
+	// edit's row meets it.
+	awaitStoredUpdates(t, database, corpus.spec, updatesBeforeEdit+1)
 	served.detached.wait()
 	nothingOwed(t, database)
 	edited := statements.stop()

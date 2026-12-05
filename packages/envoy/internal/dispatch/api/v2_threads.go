@@ -708,15 +708,17 @@ func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner
 
 // createIssueCommentV2 answers POST /api/v2/issues/{key}/comments: the comment POST
 // /api/v1/issues/{key}/comments writes (writeComment).
-func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) createIssueCommentV2(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		key := r.PathValue("key")
+		if !s.requireIssueV2(w, r, key) {
+			return
+		}
+		s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r), handle)
 	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
-		return
-	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
 }
 
 // getMessageV2 answers GET /api/v2/messages/{id}: the conversation the message belongs to, under
@@ -921,16 +923,18 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 
 // createIssueMessageV2 answers POST /api/v2/issues/{key}/messages: the message POST
 // /api/v1/issues/{key}/messages posts (postIssueMessage).
-func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
+func (s *server) createIssueMessageV2(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if !s.requireIssueV2(w, r, r.PathValue("key")) {
+			return
+		}
+		s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r), handle)
 	}
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r))
 }
 
 // listAgentMessagesV2 answers GET /api/v2/agents/{session_id}/messages: the session's
@@ -979,12 +983,14 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 // createAgentMessageV2 answers POST /api/v2/agents/{session_id}/messages: the send POST
 // /api/v1/agents/{session_id}/messages makes (sendAgentMessage), by the person the row's scope
 // holds the caller to.
-func (s *server) createAgentMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createAgentMessageV2(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r), handle)
 	}
-	s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r))
 }
 
 // listBroadcastsV2 answers GET /api/v2/broadcasts: one page of the broadcasts GET
@@ -1009,13 +1015,15 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 
 // createBroadcastV2 answers POST /api/v2/broadcasts: the send POST /api/v1/broadcasts makes
 // (sendBroadcast), by the person the row's scope holds the caller to.
-func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createBroadcastV2(handle recoveryHandle[broadcastRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		input := v2Body[createBroadcastV2Input](r)
+		s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, handle)
 	}
-	input := v2Body[createBroadcastV2Input](r)
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
 }
 
 // getHandoffV2 answers GET /api/v2/handoffs/{id}: the handoff GET /api/v1/handoffs/{id} reads

@@ -714,7 +714,7 @@ func TestTheShapeRulesRefuseTheV1Rows(t *testing.T) {
 	var actions, lists, bare, slugAddresses, slugs []string
 	for _, row := range v1Declarations() {
 		name := row.Method + " " + row.Pattern
-		route := v1Route(&server{}, row, nil)
+		route := v1Route(&server{}, row)
 		route.Pattern = "/api/v2" + strings.TrimPrefix(row.Pattern, "/api/v1")
 		if refuses("action-words", route, shapeTable{}) {
 			actions = append(actions, name)

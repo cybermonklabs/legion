@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI schemas list `503 WRITE_CONFLICT` for write routes. Dispatch tries an
+  eligible write at most three times and sends `Retry-After: 1` when it returns this response.
+  The page and the `dispatch` command already retry this response under the same idempotency key.
+time: 2026-12-02T15:37:54Z
+custom:
+    Issue: pr6820

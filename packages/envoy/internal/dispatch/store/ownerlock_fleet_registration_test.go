@@ -54,7 +54,7 @@ func TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testi
 	if err := LockOwner(ctx, holder, owners.issueA); err != nil {
 		t.Fatal(err)
 	}
-	if gate, granted := gateLock(t, s, holder.Conn().PgConn().PID()); gate != "ShareLock" || !granted {
+	if gate, granted := gateLock(t, s, InnerConnForTest(holder).PgConn().PID()); gate != "ShareLock" || !granted {
 		t.Fatalf("the transaction in flight holds the gate as %q (granted %t), want it held shared", gate, granted)
 	}
 
@@ -84,7 +84,7 @@ func TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testi
 		t.Fatalf("%s behind a transaction holding the gate past the bound ended with %v, want 55P03 lock_not_available inside owner_lock_legacy_registration", registration.name, err)
 	}
 	t.Logf("%s was refused: %s (%s)", registration.name, pgErr.Message, pgErr.Where)
-	if gate, granted := gateLock(t, s, holder.Conn().PgConn().PID()); gate != "ShareLock" || !granted {
+	if gate, granted := gateLock(t, s, InnerConnForTest(holder).PgConn().PID()); gate != "ShareLock" || !granted {
 		t.Fatalf("when %s was refused the transaction it waited for holds the gate as %q (granted %t), want it still held shared: only the function's bound can have refused it", registration.name, gate, granted)
 	}
 	if err := testwait.Receive(t, "this build's heartbeat to go through once "+registration.name+" was refused", beat); err != nil {

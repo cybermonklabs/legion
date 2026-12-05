@@ -759,15 +759,17 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
 // /api/v1/artifacts/{id}/comments writes (writeComment).
-func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) createArtifactCommentV2(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		owner, ok := s.documentOwnerForHandler(w, r)
+		if !ok {
+			return
+		}
+		s.writeComment(w, r, owner, v2Body[commentInput](r), handle)
 	}
-	owner, ok := s.documentOwnerForHandler(w, r)
-	if !ok {
-		return
-	}
-	s.writeComment(w, r, owner, v2Body[commentInput](r))
 }
 
 // editArtifactV2 answers POST /api/v2/artifacts/{id}/edits: the edit POST

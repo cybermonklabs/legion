@@ -662,7 +662,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind
 		return nil, err
 	}
 	defer conn.Close(ctx)
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := store.SnapshotOn(ctx, conn)
 	if err != nil {
 		return nil, fmt.Errorf("open the census snapshot: %w", err)
 	}

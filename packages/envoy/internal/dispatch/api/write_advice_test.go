@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -874,7 +875,7 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 				return fmt.Errorf("lift statement_timeout for the count: %w", err)
 			}
-			probe.next.Store(tx.Conn())
+			probe.next.Store(storetest.InnerConn(tx))
 		case "your_open_asks":
 			// Explain the exact SQL and parameters the preceding count sent, on its savepoint.
 			statement := probe.count.Load()

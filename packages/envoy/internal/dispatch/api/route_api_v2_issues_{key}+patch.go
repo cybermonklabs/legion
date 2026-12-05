@@ -101,7 +101,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+
 			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),
-		Handler:  s.patchIssueV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[statusChangeRecovery]{server: s, resumes: true}, s.patchIssueV2, s.replayStatusChange, s.refuseStatusChangeKey).
+			onlyWhen(patchIssueHasStatusChange),
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
 		Shape: routeShape{
@@ -129,7 +130,6 @@ var _ = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		KeyedFor: s.patchIssueKeyedRoute,
 		// A close or a reopen writes the state of its asks into their blocks (docs.WriteIssueAskStates).
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,

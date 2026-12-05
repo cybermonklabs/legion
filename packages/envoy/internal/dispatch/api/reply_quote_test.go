@@ -618,7 +618,7 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 // direct message to it and a broadcast's copy to it - each holding quotedWord twice in its first
 // block, with replies to them through every route of R8 that quote its second match. Each reply
 // is written under an Idempotency-Key of its own, so a repeat of the key answers it as it stands
-// now (keyedReplays, keyedRereads).
+// now (the route's recovery binding or keyedRereads).
 type quotedPosts struct {
 	handler   http.Handler
 	database  *store.Store

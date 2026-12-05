@@ -7,6 +7,7 @@ package api
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"maps"
 	"slices"
@@ -35,6 +36,7 @@ var rawQueryReaders = map[string]string{
 		"which keeps its /api/v1 rules",
 	"api.server.serveLiveSocket": "GET /ws/live, no /api/v2 route: a browser sets no header on a websocket, so a page names " +
 		"its build in the one query parameter web_build (contracts.LiveSocketWebBuildParam), which retiredBuild reads",
+	"api.server.readWriteAttempts": "GET /_test/write-attempts is a private test hook mounted outside the route table, not a /api/v2 handler",
 }
 
 // v1OnlyWriters are the response writers of package api that only a /api/v1 route's chain wraps an
@@ -77,6 +79,25 @@ func rawQueryRead(info *types.Info, selector *ast.SelectorExpr) bool {
 	switch selection.Obj().Pkg().Path() + "." + selection.Obj().Name() {
 	case "net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm":
 		return true
+	}
+	return false
+}
+
+// clearsRawQuery distinguishes clearing a parsed field from reading it. A field on
+// the right, or nested on the left (for example r.Form["key"] = nil), is still read.
+func clearsRawQuery(info *types.Info, selector *ast.SelectorExpr, stack []ast.Node) bool {
+	if len(stack) == 0 {
+		return false
+	}
+	assign, ok := stack[len(stack)-1].(*ast.AssignStmt)
+	if !ok || assign.Tok != token.ASSIGN || len(assign.Lhs) != len(assign.Rhs) {
+		return false
+	}
+	for i, lhs := range assign.Lhs {
+		if lhs == selector {
+			value, ok := ast.Unparen(assign.Rhs[i]).(*ast.Ident)
+			return ok && info.Uses[value] == types.Universe.Lookup("nil")
+		}
 	}
 	return false
 }
@@ -200,13 +221,13 @@ func TestNoV2HandlerReadsTheRawQuery(t *testing.T) {
 			continue
 		}
 		var reads []string
-		ast.Inspect(fn.body, func(node ast.Node) bool {
+		ast.PreorderStack(fn.body, nil, func(node ast.Node, stack []ast.Node) bool {
 			switch n := node.(type) {
 			case *ast.FuncLit:
 				// A function literal is a function of its own in the graph, read on its own.
 				return false
 			case *ast.SelectorExpr:
-				if rawQueryRead(graph.info, n) {
+				if rawQueryRead(graph.info, n) && !clearsRawQuery(graph.info, n, stack) {
 					reads = append(reads, graph.line(fn.source, n)+" ("+n.Sel.Name+")")
 				}
 			}

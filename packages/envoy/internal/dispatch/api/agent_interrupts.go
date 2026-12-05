@@ -67,7 +67,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := detachedFrom(ctx)
-		s.detached.goDetached(func() {
+		s.detached.goDetached(ctx, func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -128,7 +128,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	// An unbuffered handoff gives the HTTP handler ownership only if it is
 	// still waiting. Otherwise the coordinator owns any withdrawal write.
 	answers := make(chan result)
-	s.detached.goDetached(func() {
+	s.detached.goDetached(ctx, func() {
 		defer cancelReply()
 		var answer result
 		select {
@@ -163,6 +163,9 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, started, cutoff)
 		}
 	})
+	// Nothing joins the transport goroutine, so the attempt records it as a launch that names
+	// the stop request. goDetached has already recorded the coordinator's launch.
+	store.AttemptFrom(ctx).RecordLaunch("agent stop request")
 	go func() {
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
 		transport <- result{frame, err}
@@ -187,9 +190,11 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	var counts withdrawalCounts
 	var err error
 	if answer.Outcome == agentstream.Stopped {
-		// This is not the keyed handler's commit. It must not share the
-		// handler's connection mark or try to change its already decided answer.
-		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
+		// This is not the request's write: ctx comes from detachedFrom, which carries no write
+		// attempt, and the key's commit step marks only a transaction of the request's attempt
+		// (markRequestKeyCommitted), so the commit marks no Idempotency-Key and leaves the
+		// request's answer as decided. It must not share the handler's connection mark either.
+		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(ctx), s.keyedRunLimit())
 		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn)
 		cancelWrite()
 	}

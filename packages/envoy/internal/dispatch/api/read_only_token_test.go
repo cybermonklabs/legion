@@ -116,6 +116,15 @@ func readOnlyTable() []apiRoute {
 	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 }
 
+// replaceHandler instruments a copy of a mounted route without changing its keyed readers.
+func (route *apiRoute) replaceHandler(handler http.HandlerFunc) {
+	if route.Recovery.handler != nil {
+		route.Recovery.handler = handler
+	} else {
+		route.Handler = handler
+	}
+}
+
 // readOnlyWalkToken is one read-only token the walks below send: what a failure calls it, the
 // token, the cut it carries (empty for none), the credential Dispatch makes of it, and whether it
 // is a personal token, which its agent presents as a bearer, rather than one the stub broker
@@ -337,10 +346,10 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			ran := 0
-			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 				ran++
 				w.WriteHeader(http.StatusNoContent)
-			}
+			})
 			response := httptest.NewRecorder()
 			rig.served.routeHandler(route).ServeHTTP(response, token.probe(t, caller, route))
 			want := readOnlyAnswer(route, token)

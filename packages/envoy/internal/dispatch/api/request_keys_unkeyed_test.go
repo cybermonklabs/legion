@@ -203,10 +203,10 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			name := route.Method + " " + route.Pattern
 			walked++
 			var ran atomic.Int32
-			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 				ran.Add(1)
 				w.WriteHeader(http.StatusNoContent)
-			}
+			})
 			// On a mux of its own, as register mounts it, so the path's values reach every layer.
 			alone := http.NewServeMux()
 			alone.HandleFunc(name, served.routeHandler(route))
