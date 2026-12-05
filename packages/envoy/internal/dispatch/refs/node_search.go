@@ -18,40 +18,43 @@ func NodeSearchOwnerSQL(alias string) string {
 	return `split_part(` + alias + `.node_address, '#', 1)`
 }
 
-// NodeSearchOwnersSQL is the body of a CTE over artifacts, alias owner, answering id, ref_key and
-// kind, as this build answers it (model.ArtifactKindSQL), of each artifact whose ref_key can be the
-// owner part of a node the reader answers: every tree artifact (an issue room, model.IssueTreeSQL),
-// and every doc that docs, an SQL condition over owner, admits. It
-// leaves out a document converted into its issue's room (document_rooms): its own ref_key is the
-// old owner's address, which this build's search reads none of (R17 of the issue-tree spec).
+// NodeSearchOwnerFilterSQL is true of the artifacts row aliased owner when its ref_key can be
+// the owner part of a block node the reader answers: an issue room (model.IssueTreeSQL), or a
+// doc that docs, an SQL condition over owner, admits, and not a document converted into its
+// issue's room (document_rooms), whose own ref_key is the old owner's address, which this build's
+// search reads none of (R17 of the issue-tree spec).
 //
-// The readers join a node to its owner here once per owner rather than probing artifacts once per
-// node: a common word matches tens of thousands of nodes of a few thousand documents. docs may
-// narrow the docs by a column of the document itself, because a node whose owner is a doc is a
-// block of that doc (NodeSearchDocumentSQL), so the reader applies the same condition to the
-// node's document again and no row moves. A tree is never narrowed here: its nodes are blocks of
-// the documents of its fragments, which only the reader's own test of the document decides.
-func NodeSearchOwnersSQL(docs string) string {
-	return `select owner.id, owner.ref_key, ` + model.ArtifactKindSQL("owner") + ` as kind from artifacts owner
-		where (` + model.IssueTreeSQL("owner") + ` or owner.kind = 'doc' and ` + docs + `)
-		  and not exists (select 1 from document_rooms moved where moved.artifact_id = owner.id)`
+// The reader joins each matched node_search row to artifacts on owner.ref_key = NodeSearchOwnerSQL
+// through the unique index artifacts_ref_key_key and filters the probed row here, rather than
+// materializing every eligible artifact first (which read artifacts whole with no index condition,
+// refused by TestEverySearchStatementReadsEachGrowingTableThroughAnIndex). Its document_rooms
+// check ends in `offset 0`, as DecisionsQuerySQL's does, so Postgres keeps it a keyed probe of
+// document_rooms_pkey rather than hashing the table. docs may narrow the docs by a column of the
+// document itself, because a node whose owner is a doc is a block of that doc
+// (NodeSearchDocumentSQL), so the reader applies the same condition to the node's document again
+// and no row moves. A tree is never narrowed here: its nodes are blocks of the documents of its
+// fragments, which only the reader's own test of the document decides.
+func NodeSearchOwnerFilterSQL(owner, docs string) string {
+	return `((` + model.IssueTreeSQL(owner) + ` or (` + owner + `.kind = 'doc' and (` + docs + `)))
+		  and not exists (select 1 from document_rooms moved where moved.artifact_id = ` + owner + `.id offset 0))`
 }
 
-// NodeSearchDocumentSQL is the document of node_search row alias whose owner is the row owner of
-// NodeSearchOwnersSQL, whose kind is tree for an issue's tree, as SQL text answering a uuid: for a
-// node of an issue room, the
-// document whose fragment of the room holds the block (graphstore.RoomBlockRowSQL), and the tree
-// itself for a block of the room's own fragment; for any other owner, the owner. issue_room_blocks
-// keys a row only by a tree artifact (migration 20261117045607_issue_tree_rooms: one row per
-// document_blocks row of an issue's tree artifact; its writers, refs' queueRoomBlocks and
-// planRoomTypedBlocks, both key by the room's tree), so for an owner of another kind
-// RoomBlockRowSQL answers null and the owner is the document, which the case answers without the
-// probe and without the block_id_key digest the probe computes for every node it reads.
+// NodeSearchDocumentSQL is the document of node_search row alias whose owner is the artifacts row
+// owner that passed NodeSearchOwnerFilterSQL, as SQL text answering a uuid: for a node of an
+// issue room (whose stored artifacts.kind is 'file', the only 'file' row NodeSearchOwnerFilterSQL
+// admits, since model.IssueTreeSQL already tested issue_trees on it), the document whose fragment
+// of the room holds the block (graphstore.RoomBlockRowSQL), and the tree itself for a block of
+// the room's own fragment; for a doc owner, the owner. issue_room_blocks keys a row only by a
+// tree artifact (migration 20261117045607_issue_tree_rooms: one row per document_blocks row of an
+// issue's tree artifact; its writers, refs' queueRoomBlocks and planRoomTypedBlocks, both key by
+// the room's tree), so for an owner of another kind RoomBlockRowSQL answers null and the owner is
+// the document, which the case answers without the probe and without the block_id_key digest the
+// probe computes for every node it reads.
 //
 // Search uses this to answer the document of a matching block. The related and duplicate checks
 // read document rows directly and need no block-owner resolution.
 func NodeSearchDocumentSQL(alias, owner string) string {
-	return `coalesce(case when ` + owner + `.kind = 'tree' then ` +
+	return `coalesce(case when ` + owner + `.kind = 'file' then ` +
 		graphstore.RoomBlockRowSQL(owner+".id", NodeSearchBlockSQL(alias)) + ` end, ` + owner + `.id)`
 }
 

@@ -371,13 +371,19 @@ func searchDateFilter(written string, window searchWindow) string {
 // hash probe. It reads the store as it holds it now, so a retype of an ancestor into or out of an
 // ask block moves this answer with no write of the node.
 //
-// Keep each step over a set: a common word can match tens of thousands of blocks.
+// Keep each step over the matched set: a common word can match tens of thousands of blocks.
 //
-//   - owners reads the artifacts a node can be a block of once, the docs the search names and every
-//     issue room (refs.NodeSearchOwnersSQL), materialized, so the planner joins the matches to it by
-//     hash rather than probing artifacts_ref_key_key once per node; issue_room_blocks is probed only
-//     for a node of an issue room. The query's tsquery is read once as a value of the statement,
-//     rather than by a join to q that every matched node passes through.
+//   - hits joins each matched node_search row directly to its owner in artifacts by
+//     artifacts_ref_key_key (o.ref_key = refs.NodeSearchOwnerSQL("s")) and filters that probed row
+//     by refs.NodeSearchOwnerFilterSQL (issue tree, or doc in project scope, and not moved into a
+//     room). Every table in the arm is then read through an index condition
+//     (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex, INFRA-4864's rule), at the
+//     trade of probing artifacts_ref_key_key per matched node rather than materializing every
+//     eligible artifact whole once. Measured at scale 0.1 (Job infra-1253-timings-hv5r4,
+//     `searchQuery, keywords only`, median of runs 2 to 12): main's text 73.644 ms, this text
+//     82.859 ms (1.13x). issue_room_blocks is probed only for a node of an issue room, and the
+//     query's tsquery is read once as a value of the statement rather than by a join to q that
+//     every matched node passes through.
 //   - hits holds each node's document, address and scalar rank computed on the first read. This
 //     avoids a second heap lookup and keeps vectors out of the materialized rows and cover sort.
 //     The ask walk starts only at owners the matches name (hit_owners), not every eligible owner.
@@ -402,13 +408,13 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
          coalesce(i.updated_at, v.created_at),
          false, ` + rank("v.search") + `
     from (
-      with recursive owners as materialized (` + refs.NodeSearchOwnersSQL(projects.of("owner.project_key")) + `),
-      hits as materialized (
+      with recursive hits as materialized (
         select ` + refs.NodeSearchDocumentSQL("s", "o") + ` as document, s.node_address,
                ts_rank_cd(s.search, (select q.tsq from q), 32) as block_rank
           from node_search s
-          join owners o on o.ref_key = ` + refs.NodeSearchOwnerSQL("s") + `
+          join artifacts o on o.ref_key = ` + refs.NodeSearchOwnerSQL("s") + `
          where s.node_kind = '` + refs.BlockNodeKind + `' and s.search @@ (select q.tsq from q)
+           and ` + refs.NodeSearchOwnerFilterSQL("o", projects.of("o.project_key")) + `
       ),
       hit_owners as (select distinct ` + refs.NodeSearchOwnerSQL("hits") + ` as ref_key from hits),
       ` + graphstore.NodeSearchAskNodesSQL("hit_owners") + `
@@ -436,9 +442,21 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
 // (relatedQOpener sets status_filter, author_filter and updated_since empty), and no block covers
 // are read on this arm.
 //
-// Build the eligible artifact set before joining the vector matches. Without the boundary, a
-// common lexeme on the measurement corpus drove thousands of artifact probes and a scan of projects
-// per document. The small eligible set joins to the GIN matches by ref_key instead.
+// The arm reads the matches through node_search_document_vector and probes each match's artifact
+// by artifacts_ref_key_key (a.ref_key = s.node_address), testing the probed row for a document of
+// the counts (searchTermDocument) in scope ($2). Every growing table is read through an index, and
+// the arm costs one probe for each match, never a match times an eligible document. The trade:
+// a scope of a few documents and a word common in other projects still probes every match, since
+// no index of artifacts lists all of a project's documents (artifacts_project_documents holds only
+// those of no issue and no session) to drive the read from that side.
+//
+// The earlier text fenced the eligible artifacts in a subquery (offset 0), read artifacts whole for
+// them, and joined them to the matches. q.tsq is no value the planner sees, so it estimated a few
+// matches (the default selectivity of @@) and joined the two by a nested loop over the
+// materialized matches, which compared every eligible document with every match: 1,400 by 4,000 at
+// scale 0.1, 541 ms against main's 18 ms. It also joined projects, which removed no row
+// (artifacts.project_key is not null and references projects, migration 0009), so this text does
+// not join it.
 func relatedDocumentKeywordLegSQL(rank func(searchColumn string) string) string {
 	return `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -447,13 +465,11 @@ func relatedDocumentKeywordLegSQL(rank func(searchColumn string) string) string 
              where v.artifact_id = a.id and v.markdown is not null order by v.number desc limit 1)),
          false, ` + rank("s.search") + `
     from node_search s
-    join (select doc.id, doc.ref_key, doc.issue_key, doc.project_key, doc.slug, doc.name
-            from artifacts doc join projects eligible on eligible.key = doc.project_key
-           where ` + searchTermDocument("doc") + ` and ($2 = '' or doc.project_key = $2)
-           offset 0) a on a.ref_key = s.node_address
+    join artifacts a on a.ref_key = s.node_address
     left join issues i on i.key = a.issue_key
     cross join q
-   where s.node_kind = '` + graphstore.KindArtifact + `' and s.search @@ q.tsq`
+   where s.node_kind = '` + graphstore.KindArtifact + `' and s.search @@ q.tsq
+     and ` + searchTermDocument("a") + ` and ($2 = '' or a.project_key = $2)`
 }
 
 // searchKeywordBlocks is how many of a document's matching nodes its keyword row names as covers,

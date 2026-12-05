@@ -854,10 +854,9 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // and dates the rows the limit kept above it (documentArmProbes.shapeFailures, as
 // TestEveryMeaningDocumentArmJoinsNoVersionUnderItsCandidateLimit holds it). Every table the
 // statements read grows with the data but projects, so the reads allowed without an index
-// condition are four: an HNSW Index Scan, which orders by a distance and takes no condition (its
-// "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a keyword arm's match; a
-// whole read of projects; and the keyword document arm's read of its owner set
-// (searchOwnerSetRead).
+// condition are three: an HNSW Index Scan, which orders by a distance and takes no condition (its
+// "Order By" holds the distance); a Bitmap Index Scan of a GIN index, a keyword arm's match; and
+// a whole read of projects.
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
 // issues, comments, asks and messages, ten thousand document blocks and two thousand
@@ -915,7 +914,6 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 						}
 						switch {
 						case relation == "projects":
-						case searchOwnerSetRead(tree, at, relation):
 						case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 						case node.Type == "Bitmap Index Scan" && method == "gin":
 						default:
@@ -989,8 +987,8 @@ var searchMeaningArmKinds = map[string]string{
 // of a block (askBlockNodeSQL) does not read. document_rooms (migration
 // 20261117045607_issue_tree_rooms) grows with every document converted into its issue's room, and
 // the statements read it by its key, one probe of a document's row each (refs.DocumentRoomSQL,
-// ResolvedBlockSQL, NodeSearchOwnersSQL's anti-join): with a handful of rows the planner read it
-// whole instead, and the plan said nothing of the statements.
+// ResolvedBlockSQL, NodeSearchOwnerFilterSQL): with a handful of rows the planner read it whole
+// instead, and the plan said nothing of the statements.
 func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -1037,27 +1035,4 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 	if _, err := fixture.database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the grown fixture: %v", err)
 	}
-}
-
-// searchOwnerSetRead reports whether the node at position at of tree, which reads relation with no
-// index condition, is the keyword document arm's read of its owner set: a read of artifacts in the
-// plan of the CTE owners (refs.NodeSearchOwnersSQL), the nearest CTE above the node. That arm reads
-// node_search (R17 of the issue-tree spec) and joins each matched node to its owner from that set,
-// which it reads whole and once, materialized: every issue room and every doc the search's project
-// scope admits, by a test of the artifact's own row, a tree test or a doc's kind and project, that
-// no index serves, so a common word's tens of thousands of matched nodes are joined by hash rather
-// than each probing artifacts by its ref_key, the trade the arm was measured to take
-// (TestStatementTimings). It is the one read of a growing table without an index condition the
-// statements make on purpose, and it reads artifacts alone: its anti-join with document_rooms
-// probes that table by its key.
-func searchOwnerSetRead(tree searchPlanTree, at int, relation string) bool {
-	if relation != "artifacts" {
-		return false
-	}
-	for node := at; node >= 0; node = tree.nodes[node].Parent {
-		if name := tree.nodes[node].SubplanName; strings.HasPrefix(name, "CTE ") {
-			return name == "CTE owners"
-		}
-	}
-	return false
 }
