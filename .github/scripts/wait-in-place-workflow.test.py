@@ -604,7 +604,7 @@ def downloads(root, doc, job, producer, mode="script", fault="normal"):
     if mode == "action":
         del server.blobs[OLD_ID]
     try:
-        with tempfile.TemporaryDirectory(prefix="wait-workflow-", dir=os.environ["TMPDIR"]) as directory:
+        with tempfile.TemporaryDirectory(prefix="wait-workflow-", dir=os.environ.get("TMPDIR")) as directory:
             runner = StepRunner(root, Path(directory))
             runner.env["GITHUB_API_URL"] = server.url
             runner.ctx["steps"]["wait"] = {"outcome": "success", "conclusion": "success", "outputs": {
@@ -732,7 +732,7 @@ def packaging(root, doc):
     steps = steps_of(doc, "binaries")
     step = one(steps, lambda s: s.get("name") == "Write the connection limit into the binaries artifact", "S43 packaging")
     upload = one(steps, lambda s: "upload-artifact@" in s.get("uses", ""), "binaries artifact upload")
-    with tempfile.TemporaryDirectory(prefix="wait-package-", dir=os.environ["TMPDIR"]) as directory:
+    with tempfile.TemporaryDirectory(prefix="wait-package-", dir=os.environ.get("TMPDIR")) as directory:
         runner = StepRunner(root, Path(directory))
         destination = Path(rendered(upload.get("with", {}).get("path", ""), runner.ctx))
         require(destination.is_relative_to(runner.work), "packaging upload path must remain inside scratch tree")
@@ -877,7 +877,7 @@ def self_test_steps(root, doc, guard_source):
         server = ArtifactServer(producer)
         del server.blobs[OLD_ID]  # The base helper selects by name; this tests the driver, not --id.
         try:
-            with tempfile.TemporaryDirectory(prefix="wait-driver-", dir=os.environ["TMPDIR"]) as directory:
+            with tempfile.TemporaryDirectory(prefix="wait-driver-", dir=os.environ.get("TMPDIR")) as directory:
                 runner = StepRunner(root, Path(directory))
                 runner.env["GITHUB_API_URL"] = server.url
                 download = {"run": f'{FETCH} packages/dispatch/out/probe-1 dispatch-browser-{producer}'}
@@ -943,7 +943,7 @@ def self_test_guard(root, guard_source):
         server = ArtifactServer("dashboard", "refuse" if trace_mode == "permanent" else "stall")
         del server.blobs[OLD_ID]
         try:
-            with tempfile.TemporaryDirectory(prefix="wait-guard-", dir=os.environ["TMPDIR"]) as directory:
+            with tempfile.TemporaryDirectory(prefix="wait-guard-", dir=os.environ.get("TMPDIR")) as directory:
                 runner = StepRunner(root, Path(directory))
                 shutil.copy2(guard_source, runner.work / SCRIPTS / "first-try-cut.sh")
                 runner.env["GITHUB_API_URL"] = server.url
@@ -1011,7 +1011,6 @@ def main(argv):
         if job not in FALLBACKS:
             doc = docs[BROWSER]
             case(f"download inventory: {job}", lambda job=job: download_inventory(doc, job, (root / SCRIPTS / "first-try-cut.sh").exists()))
-            case(f"producer packaging inventory: {job}", lambda: producer_inventory(root, doc))
             case(f"download negative copies: {job} (both merge orders)", lambda job=job: download_mutations(doc, job))
             for producer in PRODUCERS[job]:
                 for mode in ("script", "action"):
@@ -1023,9 +1022,12 @@ def main(argv):
                     for fault in ("stall-no-line", "stall-other-step", "stall-other-limit"):
                         case(f"S4 guard rejects {fault}: shard", lambda fault=fault: downloads(root, doc, "shard", "binaries", "script", fault))
             if job in ("shard", "alone"):
-                case(f"S43 packaging: {job}", lambda: packaging(root, doc))
                 case(f"S43 negative copies: {job}", lambda job=job: connection_mutations(root, doc, job))
         case(f"S45 bindings and negative copies: {job}", lambda job=job: binding_mutations(docs, ci, job))
+    if any(job not in FALLBACKS for job in selected):
+        case("producer packaging inventory: binaries and dashboard uploads", lambda: producer_inventory(root, docs[BROWSER]))
+    if any(job in ("shard", "alone") for job in selected):
+        case("S43 packaging: the binaries job writes the connection limit into its artifact", lambda: packaging(root, docs[BROWSER]))
     if not argv[1:]:
         case("producers file", lambda: producer_map(read_yaml(root, ".github/wait-in-place-producers.yaml"), ci, docs))
         case("S45 validated replacement bindings: all seven jobs", lambda: sha_bindings(docs, ci))

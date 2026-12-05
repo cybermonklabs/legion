@@ -73,7 +73,10 @@
 #      it counts its duration in fake seconds: at the cap's fake time it sends the signal to the
 #      command and its group (to the command alone under --foreground) and exits 124, and after
 #      the kill-after it sends KILL (to the group: the caller then sees 137, as GNU's own KILL
-#      gives). A duration of 0 never expires, as GNU's does not.
+#      gives). A duration of 0 never expires, as GNU's does not. A timer that fires holds the
+#      clock until its owner acknowledges it: the timeout registers its kill-after or says DONE
+#      once it has signalled, and a sleep closes its connection by exiting (the stand-in's header,
+#      "Why the last two conditions").
 #   4. Each process of the wait waits in the kernel only for the clock, a request to the stand-in,
 #      a child or a pipe: GitHub is reached only through gh and curl, by HTTP through the
 #      stand-in. A process that waited on anything else (a real sleep by its absolute path, a
@@ -126,6 +129,7 @@ real_curl=$(command -v curl)
 real_timeout=$(command -v timeout)
 real_date=$(command -v date)
 real_bash=$(command -v bash)
+real_sleep=$(command -v sleep)
 base_path=$PATH
 
 # Second 0 of the fake clock: the wait's entry in every case, 2026-12-05T10:00:00Z, which the
@@ -226,7 +230,7 @@ inner() {
   local reply
   IFS= read -r reply <&3 || exit 125
   case $reply in OK*) ;; *) echo "timeout: invalid time interval '$duration'" >&2; exit 125 ;; esac
-  local in child status handled=0 timed_out=0 watcher
+  local in child status handled=0 timed_out=0 killed=0 watcher
   exec {in}<&0
   "$@" <&"$in" 3>&- {in}<&- &
   child=$!
@@ -246,13 +250,34 @@ inner() {
     ) &
     watcher=$!
   }
+  # The clock holds its time from a FIRED until this connection acknowledges it, so each fired
+  # timer ends in the KILLAFTER registration, in DONE or in this process's exit. The watcher is
+  # reaped first, so the reply to DONE reaches this shell and not a dying watcher.
+  stop_watch() {
+    kill -KILL "$watcher" 2> /dev/null
+    # wait reaps the watcher, or gives its status where bash already reaped it; a pid test could
+    # meet another process that took the number.
+    wait "$watcher" 2> /dev/null || :
+  }
+  acknowledge() {
+    printf 'DONE\n' >&3
+    # The reply must be read: an unread byte in this socket holds the clock (the stand-in's
+    # in-flight hold). A signal this shell traps (TERM under --foreground) cuts read short with a
+    # status above 128, so read again; EOF ends it.
+    local read_status
+    while :; do
+      read_status=0
+      IFS= read -r _ <&3 || read_status=$?
+      [ "$read_status" -gt 128 ] || break
+    done
+  }
   watch
   while :; do
     status=0
     wait "$child" || status=$?
     if [ "$fired" -gt "$handled" ]; then
       handled=$((handled + 1))
-      kill -KILL "$watcher" 2> /dev/null
+      stop_watch
       if [ "$handled" = 1 ]; then
         timed_out=1
         [ -z "$verbose" ] || echo "timeout: sending signal $sig to command '$1'" >&2
@@ -266,11 +291,15 @@ inner() {
         if [ -n "$kill_after" ]; then
           printf 'KILLAFTER %s\n' "$kill_after" >&3
           watch
+        else
+          acknowledge
         fi
       else
         [ -z "$verbose" ] || echo "timeout: sending signal KILL to command '$1'" >&2
         if [ "$fg" = 1 ]; then
           kill -KILL "$child" 2> /dev/null
+          killed=1
+          acknowledge
         else
           kill -KILL 0
         fi
@@ -283,6 +312,11 @@ inner() {
     break
   done
   kill -KILL "$watcher" 2> /dev/null
+  # GNU's timeout under --foreground exits 137 once its kill-after killed the command (coreutils
+  # 9.7, measured), and 124 for a command its first signal ended.
+  if [ "$killed" = 1 ]; then
+    exit 137
+  fi
   if [ "$timed_out" = 1 ] && [ -z "$preserve" ]; then
     exit 124
   fi
@@ -401,6 +435,8 @@ if [ "$delay" != 0 ]; then
   printf 'ANSWER %s\n' "$delay" >&3
   IFS= read -r _ <&3
   IFS= read -r _ <&3 || exit 125
+  # Closing is the acknowledgement of the FIRED; no child below inherits the connection.
+  exec 3>&-
 fi
 printf '%s\t%s\n' "$name" "$class"
 jq -nc --arg t "$(date +%s.%N)" --arg pid "$$" --arg class "$class" '{event: "answer", t: ($t | tonumber), pid: $pid, class: $class}' >> "$case_dir/classify.log"
@@ -709,6 +745,36 @@ selftest_jobs() {
 }
 line() { sed -n "${2}p" "$case_dir/$1"; }
 rel() { awk -v t="$1" -v e="$ENTRY" 'BEGIN { printf "%.3f", t - e }'; }
+# socket_queues_reported: whether this kernel's /proc/net/tcp shows the bytes a loopback socket has
+# not read yet, which the clock's in-flight hold reads (Linux does; gVisor shows every queue 0).
+socket_queues_reported() {
+  python3 - << 'PY'
+import socket
+import sys
+import time
+
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(1)
+port = "%04X" % listener.getsockname()[1]
+client = socket.create_connection(("127.0.0.1", listener.getsockname()[1]))
+server, _ = listener.accept()
+server.sendall(b"unread\n")
+deadline = time.time() + 0.5
+while time.time() < deadline:
+    try:
+        with open("/proc/net/tcp") as handle:
+            lines = handle.read().splitlines()[1:]
+    except OSError:
+        sys.exit(1)
+    for line in lines:
+        fields = line.split()
+        if fields[2].endswith(":" + port) and int(fields[4].split(":")[1], 16) > 0:
+            sys.exit(0)
+    time.sleep(0.01)
+sys.exit(1)
+PY
+}
 
 selftest() {
   echo "self-test: the fake clock and the stand-in GitHub"
@@ -761,6 +827,97 @@ selftest() {
   run_case
   expect "timeout's caller sees 137 ($(line stdout 1))" "$(is "$(line stdout 1)" "status 137")"
   expect "at the cap plus the kill-after, 7 s (at $(rel "$(line stdout 2)"))" "$(tf is_eq "$(rel "$(line stdout 2)")" 7)"
+
+  # The acknowledgement holds below make a fired timer stop the clock until its owner acts on it.
+  # Each driver acknowledges late on purpose, after a real sleep in which every process of the case
+  # sleeps, so a clock that jumped on quiescence alone would pass the timer's consequence to the
+  # later timer that is pending beside it (CI job 145814129712 lost a kill-after to a sleep so).
+  new_case "self-test: a fired cap holds the clock until its owner registers the kill-after, however late"
+  selftest_script "
+exec 3<> \"/dev/tcp/127.0.0.1/\$(< \"\$WAIT_TEST_CLOCK/clock-port\")\"
+sleep 60 &
+later=\$!
+printf 'CAP 5\n' >&3
+IFS= read -r _ <&3
+IFS= read -r fired <&3
+echo \"\$fired\"
+$real_sleep 0.5
+printf 'KILLAFTER 2\n' >&3
+IFS= read -r _ <&3
+IFS= read -r _ <&3
+date +%s.%N
+kill -0 \"\$later\" && echo later-pending
+kill \"\$later\"
+wait \"\$later\" 2> /dev/null
+exit 0"
+  run_case
+  expect "the cap fired ($(line stdout 1))" "$(tf grep -q '^FIRED ' <<< "$(line stdout 1)")"
+  expect "the kill-after registered half a real second late still fires at 5 + 2 = 7 (at $(rel "$(line stdout 2)"))" \
+    "$(tf is_eq "$(rel "$(line stdout 2)")" 7)"
+  expect "and the sleep 60 beside it has not fired" "$(is "$(line stdout 3)" later-pending)"
+
+  local verb
+  for verb in SLEEP ANSWER; do
+    new_case "self-test: a fired $verb holds the clock until its connection closes, however late"
+    selftest_script "
+exec 3<> \"/dev/tcp/127.0.0.1/\$(< \"\$WAIT_TEST_CLOCK/clock-port\")\"
+sleep 10 &
+later=\$!
+printf '$verb 3\n' >&3
+IFS= read -r _ <&3
+IFS= read -r _ <&3
+$real_sleep 0.5
+date +%s.%N
+kill -0 \"\$later\" && echo later-pending
+exec 3>&-
+wait \"\$later\"
+date +%s.%N"
+    run_case
+    expect "the clock stays at the fired timer's 3 s while it is not acknowledged (at $(rel "$(line stdout 1)"))" \
+      "$(tf is_eq "$(rel "$(line stdout 1)")" 3)"
+    expect "and the sleep 10 beside it has not fired" "$(is "$(line stdout 2)" later-pending)"
+    expect "the close lets the clock go on to 10 (at $(rel "$(line stdout 3)"))" "$(tf is_eq "$(rel "$(line stdout 3)")" 10)"
+  done
+
+  new_case "self-test: a cap with no kill-after says DONE, and the command's own sleep then ends it"
+  selftest_script "timeout 5 bash -c 'trap \"\" TERM; sleep 8'; echo \"status \$?\"; date +%s.%N"
+  run_case
+  expect "timeout exits 124 ($(line stdout 1))" "$(is "$(line stdout 1)" "status 124")"
+  expect "when the sleep that ignored the signal ends, 8 s (at $(rel "$(line stdout 2)"))" "$(tf is_eq "$(rel "$(line stdout 2)")" 8)"
+
+  new_case "self-test: --foreground kills the command after the kill-after and says DONE"
+  selftest_script "timeout --foreground --kill-after=2 5 bash -c 'trap \"\" TERM; exec sleep 60'; echo \"status \$?\"; date +%s.%N"
+  run_case
+  expect "timeout exits 137, as GNU's does under --foreground ($(line stdout 1))" "$(is "$(line stdout 1)" "status 137")"
+  expect "at the cap plus the kill-after, 7 s (at $(rel "$(line stdout 2)"))" "$(tf is_eq "$(rel "$(line stdout 2)")" 7)"
+
+  # The in-flight hold reads the kernel's socket queues; gVisor reports none (and delivers loopback
+  # bytes at once), so the row runs where the kernel reports them and fails a runner that does not.
+  if socket_queues_reported; then
+    echo "  kernel probe: /proc/net/tcp reports loopback socket queues"
+    new_case "self-test: a reply that waits unread in its socket holds the clock"
+    selftest_script "
+exec 3<> \"/dev/tcp/127.0.0.1/\$(< \"\$WAIT_TEST_CLOCK/clock-port\")\"
+printf 'SLEEP 30\n' >&3
+sleep 5 &
+later=\$!
+until grep -qF '\"what\":\"sleep 5\"' \"\$WAIT_TEST_CASE/clock-log\" 2> /dev/null; do $real_sleep 0.01; done
+$real_sleep 0.5
+IFS= read -r _ <&3
+date +%s.%N
+exec 3>&-
+wait \"\$later\"
+date +%s.%N"
+    run_case
+    expect "the clock stays at 0 while the reply to SLEEP 30 waits unread (at $(rel "$(line stdout 1)"))" \
+      "$(tf is_eq "$(rel "$(line stdout 1)")" 0)"
+    expect "and goes on to the sleep 5 once it is read (at $(rel "$(line stdout 2)"))" "$(tf is_eq "$(rel "$(line stdout 2)")" 5)"
+  elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "  kernel probe: /proc/net/tcp reports no loopback socket queues"
+    check "self-test: the runner's kernel reports loopback socket queues, which the clock reads for bytes in flight" false
+  else
+    echo "  kernel probe: /proc/net/tcp reports no loopback socket queues; the unread-reply self-test does not run here"
+  fi
 
   new_case "self-test: a 304 replays nothing and names the ETag GitHub named"
   selftest_jobs

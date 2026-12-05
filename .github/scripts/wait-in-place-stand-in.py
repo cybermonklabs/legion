@@ -23,11 +23,27 @@ The clock jumps to its earliest timer once the case is quiescent: every thread o
 the case's session (the session that the harness's launcher names with HELLO) sleeps in the
 kernel, three reads of /proc 4 ms apart see the same threads in the same states, no HTTP request
 is between its connection and the moment its handler waits on a timer (or its client has read and
-closed the answer), no connection waits in either listener's queue, and nothing reached the clock
-meanwhile. Then it fires the timers due at that time, by class: answers first, then caps, then
-kill-afters, then sleeps, each class once the case is quiescent again; so an answer due at a cap's
-own time is read, and a call that a cap ends is ended before a sleep due then wakes its caller.
-Concurrent calls each wait for their own timer, so their fake times overlap and do not add up.
+closed the answer), no connection waits in either listener's queue, nothing reached the clock
+meanwhile, every timer that fired has been acknowledged by its owner, and no byte is in flight on
+the stand-in's loopback ports. Then it fires the timers due at that time, by class: answers first,
+then caps, then kill-afters, then sleeps, each class once the case is quiescent again; so an answer
+due at a cap's own time is read, and a call that a cap ends is ended before a sleep due then wakes
+its caller. Concurrent calls each wait for their own timer, so their fake times overlap and do not
+add up.
+
+Why the last two conditions. A message the clock sent, or one a process sent to it, can sit in the
+kernel between the two sockets while every process of the case sleeps: Linux hands loopback TCP to
+its network softirq, which a loaded machine defers to ksoftirqd for milliseconds, so the receiver
+has not been woken yet. A jump in that moment passes a consequence that was already decided: a
+`timeout` whose cap fired but whose kill-after has not reached the clock yet was moved past its own
+kill-after to the next sleep (CI job 145814129712, the self-test of the kill-after). So:
+  - a timer that fired holds the clock until its connection acknowledges it, by sending any
+    command (a `timeout` registers its kill-after, or says DONE) or by closing (a `sleep` and a
+    stand-in classifier exit once they read FIRED);
+  - a socket of the stand-in's two ports that /proc/net/tcp shows with bytes queued in either
+    direction, or with a handshake or a FIN not yet acknowledged, holds it too. gVisor's netstack
+    delivers loopback bytes at once and reports no queues there, so on gVisor only the first
+    holds; the self-test probes whether this kernel reports them.
 
 A connection held open (`cost=hold`) runs the clock in real time instead (rate 1) until its
 client closes it: no answer and no header is sent, and timers fire as the real seconds reach them.
@@ -38,12 +54,14 @@ cost.
 
 The clock's protocol: a client connects to the clock's port and writes one line per command; each
 command is answered at once by `OK <id>` (or `ERR <why>`), and a timer's firing later by
-`FIRED <id>` on the same connection. A timer dies with its connection.
+`FIRED <id>` on the same connection. A timer dies with its connection. A FIRED holds the clock
+until the connection sends its next command or closes (above).
   HELLO <session id>     the case's session, whose processes the clock reads in /proc
   SLEEP <duration>...    a sleep's timer (GNU sleep's durations, summed; `infinity` never fires)
   CAP <duration>         a timeout's cap
   KILLAFTER <duration>   a timeout's kill-after
   ANSWER <duration>      an answer's delay (a stand-in classifier)
+  DONE                   the connection has acted on the timer that fired, and keeps its connection
   STOP                   the case is over: the clock no longer advances
 <case dir>/clock-log gets one JSON line per timer set, fired or dropped.
 
@@ -153,11 +171,11 @@ def snapshot_requests(case):
                 for fd in os.listdir(f"/proc/{pid}/fd"):
                     try:
                         target = os.readlink(f"/proc/{pid}/fd/{fd}")
-                    except FileNotFoundError:
+                    except OSError:  # FileNotFoundError, or gVisor's ProcessLookupError
                         continue
                     if target.startswith("socket:"):
                         sockets.append(target)
-            except FileNotFoundError:
+            except OSError:
                 pass
             records.append({"pid": int(pid), "command": command, "state": state, "sockets": sockets})
     with open(os.path.join(case, "request-snapshot.json"), "w") as handle:
@@ -204,7 +222,7 @@ def launch_case(case, command):
             try:
                 with open(f"/proc/{pid}/stat") as record:
                     stat = record.read()
-            except FileNotFoundError:
+            except OSError:  # an exited process: FileNotFoundError, or gVisor's ProcessLookupError
                 continue
             fields = stat[stat.rindex(")") + 2:].split()
             if int(fields[3]) == sid and fields[0] != "Z":
@@ -225,6 +243,10 @@ FIXTURES = os.path.join(HERE, "testdata", "wait-in-place")
 ANSWER, CAP, KILLAFTER, SLEEP = 0, 1, 2, 3
 CLASSES = {"ANSWER": ANSWER, "CAP": CAP, "KILLAFTER": KILLAFTER, "SLEEP": SLEEP}
 IDLE_STATES = set("SZTtI")
+# /proc/net/tcp states: LISTEN, and those whose handshake or FIN the peer has not acknowledged yet
+# (SYN_SENT, SYN_RECV, FIN_WAIT1, LAST_ACK, CLOSING).
+TCP_LISTEN = b"0A"
+TCP_IN_FLIGHT_STATES = {b"02", b"03", b"04", b"09", b"0B"}
 NEVER = math.inf
 
 
@@ -395,9 +417,38 @@ class Clock:
             return True
         return bool(readable)
 
+    def tcp_in_flight(self):
+        """True while a socket of the stand-in's ports has bytes queued in either direction, or a
+        handshake or FIN its peer has not acknowledged: bytes that reached neither reader yet."""
+        ports = {"%04X" % sock.getsockname()[1] for sock in self.listeners}
+        try:
+            with open("/proc/net/tcp", "rb") as handle:
+                table = handle.read()
+        except OSError:
+            return False
+        keys = [f":{port} ".encode() for port in ports]
+        if not any(key in table for key in keys):
+            return False
+        for line in table.splitlines()[1:]:
+            if not any(key in line for key in keys):
+                continue
+            fields = line.split()
+            if not {fields[1].rsplit(b":", 1)[1].decode(), fields[2].rsplit(b":", 1)[1].decode()} & ports:
+                continue
+            if fields[3] == TCP_LISTEN:  # its queue fields are the accept backlog, which select reads
+                continue
+            sent, unread = (int(part, 16) for part in fields[4].split(b":"))
+            if sent or unread or fields[3] in TCP_IN_FLIGHT_STATES:
+                return True
+        return False
+
+    def owed(self):
+        """True while a timer that fired waits for its connection's acknowledgement (callers hold cv)."""
+        return any(state["owed"] for state in self.conns.values())
+
     def quiescent(self):
         with self.cv:
-            if self.inflight or self.stopped:
+            if self.inflight or self.stopped or self.owed():
                 return False
             events = self.events
         if self.waiting_connections():
@@ -410,8 +461,10 @@ class Clock:
             before = states
             if turn < 2:
                 time.sleep(0.004)
+        if self.tcp_in_flight():
+            return False
         with self.cv:
-            if self.inflight or self.events != events or self.stopped:
+            if self.inflight or self.events != events or self.stopped or self.owed():
                 return False
         return not self.waiting_connections()
 
@@ -432,12 +485,16 @@ class Clock:
         verb, args = words[0], words[1:]
         with self.cv:
             self.events += 1
+            # Any command acknowledges the timer of this connection that fired.
+            self.conns[conn]["owed"] = False
             if verb == "HELLO":
                 self.sid = int(args[0])
                 self.sid_cache.clear()
                 return "OK 0"
             if verb == "STOP":
                 self.stopped = True
+                return "OK 0"
+            if verb == "DONE":
                 return "OK 0"
             if verb not in CLASSES:
                 return f"ERR unknown command {verb}"
@@ -451,6 +508,9 @@ class Clock:
             state = self.conns[conn]
 
             def fire(conn=conn, ident=ident):
+                # Called with cv held: the connection now owes its acknowledgement.
+                if conn in self.conns:
+                    self.conns[conn]["owed"] = True
                 try:
                     conn.sendall(f"FIRED {ident}\n".encode())
                 except OSError:
@@ -485,7 +545,7 @@ class Clock:
                     continue
                 conn.setblocking(False)
                 with self.cv:
-                    self.conns[conn] = {"buffer": b"", "timers": []}
+                    self.conns[conn] = {"buffer": b"", "timers": [], "owed": False}
                     self.events += 1
                 self.selector.register(conn, selectors.EVENT_READ, None)
                 continue

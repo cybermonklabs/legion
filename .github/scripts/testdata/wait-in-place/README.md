@@ -68,12 +68,14 @@ Each redaction and each hand edit is a line of its own below.
   Commands: `gh api repos/cybermonklabs/legion/actions/jobs/144773559520`, `gh api repos/cybermonklabs/legion/check-runs/144773559520/annotations` and `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/144773559520/logs`, read 2026-12-04; the unedited captures are the issue's files `job-144773559520-json`, `annotations-144773559520-json` and `log-144773559520-txt` on Dispatch.
   - Hand edit: `name` becomes `binaries`, which a row serves as `dispatch-browser / binaries`.
   - Hand edit: every time of the job, of its steps and of its log lines moves onto the fake clock by one offset, +111859 s, so the job ends at fake second +20 (2026-12-05T10:00:20Z) and still runs 36 s.
+  - Hand edit: the URL of the Bun release asset in the setup-bun line "Downloading a new version of Bun" is replaced by a description, since `.github/scripts/check-ci-tools.sh` reads every file under .github/ and refuses a release-asset URL that no row of .github/ci-tools.yaml names; no row reads that line.
   - Its `head_branch` holds no key, so it is not redacted; the annotations are as captured.
 
 - `job-144727509829-own-limit.json`, `annotations-144727509829.json`, `log-144727509829.txt`: `claude-envoy / claude-envoy` of run 47238480634, cancelled by its own limit: `conclusion: cancelled` after 11m34s of a 10-minute limit, every step `success`, one failure annotation "The job has exceeded the maximum execution time of 10m0s".
   Commands: `gh api repos/cybermonklabs/legion/actions/jobs/144727509829`, `gh api repos/cybermonklabs/legion/check-runs/144727509829/annotations` and `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/144727509829/logs`, read 2026-12-04; the unedited captures are the issue's files `job-144727509829-json`, `annotations-144727509829-json` and `log-144727509829-txt` on Dispatch.
   - Hand edit: `name` becomes `binaries`, which a row serves as `dispatch-browser / binaries`.
   - Hand edit: every time of the job, of its steps and of its log lines moves onto the fake clock by one offset, +117796 s, so the job ends at fake second +20 (2026-12-05T10:00:20Z), its 11m34s run past the 10-minute limit, the limit `binaries` has too, kept.
+  - Hand edit: the URL of the Bun release asset in the setup-bun line "Downloading a new version of Bun" is replaced by a description, for the same reason as the log above.
   - Its `head_branch` holds no key, so it is not redacted; the annotation text is as captured.
 
 ## Read from another directory

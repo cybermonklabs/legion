@@ -289,7 +289,7 @@
 2026-12-05T09:59:52.1276997Z   JOB_TIMEOUT_MINUTES: 30
 2026-12-05T09:59:52.1277408Z ##[endgroup]
 2026-12-05T09:59:52.2773122Z Obtained version 1.4.4 from .bun-version
-2026-12-05T09:59:52.2786953Z Downloading a new version of Bun: https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64.zip
+2026-12-05T09:59:52.2786953Z Downloading a new version of Bun: <the bun-linux-aarch64 release asset of v1.4.4; its address is left out of this fixture>
 2026-12-05T09:59:53.0029425Z [command]/usr/bin/unzip -o -q /home/runner/work/_temp/69ad66bd-b5de-4728-aae8-7eb4446a7597.zip
 2026-12-05T09:59:53.6847166Z [command]/home/runner/.bun/bin/bun --revision
 2026-12-05T09:59:53.6886064Z 1.4.4+38afee6c8
