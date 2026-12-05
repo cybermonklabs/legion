@@ -144,8 +144,11 @@
 # none; the tests set 0 or 1. Under a known deadline (_gh_read_deadline's, less GH_WAIT_MARGIN)
 # the ladder starts no wait that would end past it and no attempt after it, and runs each attempt
 # under `timeout` to the seconds left, so a stalled connection is cut and the step fails by the
-# helper's own return within its limit, not at it. A read whose deadline has passed before its
-# first attempt makes no request: gh_read names the limit and returns 1.
+# helper's own return within its limit, not at it. A call whose deadline has passed before its
+# first attempt is still made, once: an `if: always()` step runs after its job's limit has cut the
+# job, and ci-ok-report.sh's must post there all the same. gh_read names the limit and makes that
+# one attempt under `timeout` to GH_WAIT_MARGIN seconds (to --bound's, where fewer), and none after
+# it, for a read or a write, whatever it was answered.
 # Two options, before the command, size one call's ladder for a step whose limit leaves no room
 # for the whole window: `gh_read --window <seconds>` starts no new attempt past that many seconds
 # (a whole number from 30 to GH_READ_WINDOW, in place of GH_READ_WINDOW), and `gh_read --bound
@@ -319,7 +322,7 @@ gh_wait_reset() {
 
 gh_read() {
   local attempt=0 status=0 output verdict class kind limit deadline='' left wait reads=0 scale
-  local started credit=0 before window=$GH_READ_WINDOW own_bound=''
+  local started credit=0 before window=$GH_READ_WINDOW own_bound='' late=''
   local -a bound
   while [ "$#" -ge 2 ]; do
     case $1 in
@@ -355,9 +358,11 @@ gh_read() {
       elif [ "$attempt" -gt 1 ]; then
         break
       else
-        rm -f "$verdict"
-        echo "::error::gh-read.sh: this ${limit#* }'s limit, at $(_gh_read_utc "${limit%% *}"), leaves less than the $GH_WAIT_MARGIN s a read keeps before it, so no request was made" >&2
-        return 1
+        # The margin is spent before the first attempt, as in an `if: always()` step after its
+        # job's limit: the call is made once all the same, under the margin's seconds at most.
+        late=1
+        [ -n "$own_bound" ] && [ "$own_bound" -lt "$GH_WAIT_MARGIN" ] || bound=(--bound "$GH_WAIT_MARGIN")
+        echo "::warning::gh-read.sh: this ${limit#* }'s limit, at $(_gh_read_utc "${limit%% *}"), leaves less than the $GH_WAIT_MARGIN s a read keeps before it, so the call is made once, under a bound of ${bound[1]} s, and not again" >&2
       fi
     fi
     : > "$verdict"
@@ -368,6 +373,8 @@ gh_read() {
       printf '%s' "$output"
       return 0
     fi
+    # The one attempt a spent margin allows ends the call with its status.
+    [ -z "$late" ] || break
     # Past a limit, later attempts within seconds meet the same refusal; with no limit set, the
     # ladder's later attempts are the only retry there is, and one may land after a short reset.
     if [ "$status" -eq 75 ]; then
