@@ -40,6 +40,18 @@ for (const [before, after, outdent] of [
   });
 }
 
+test("indent preserves the selected text through a following sibling", () => {
+  const before = "- Before\n- Target\n- Tail";
+  const edit = listTabEdit(before, 14, false);
+  expect(edit).toBeDefined();
+  if (edit === undefined) throw new Error("No list edit");
+  const after = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
+  const selection = [edit.map(14), edit.map(22)] as const;
+  expect(after).toBe("- Before\n  - Target\n- Tail");
+  expect(selection).toEqual([16, 24]);
+  expect(after.slice(...selection)).toBe("get\n- Ta");
+});
+
 for (const text of [
   "```md\n- Before\n- Target\n```",
   "    - Before\n    - Target",

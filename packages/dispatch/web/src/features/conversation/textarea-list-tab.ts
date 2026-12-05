@@ -73,10 +73,16 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
     })
     .join("\n");
   const map = (position: number) => {
-    const prefix = text.slice(start, position).split("\n");
+    if (position < start) return position;
+    if (position >= end) return position + replacement.length - source.length;
+    let lineStart = start;
     let delta = 0;
-    for (let index = 0; index < prefix.length; index++) {
-      if (lines[index]?.trim() !== "") delta += by;
+    for (const line of lines) {
+      if (lineStart > position) break;
+      if (line.trim() !== "") {
+        delta += by > 0 ? by : -Math.min(-by, line.length, position - lineStart);
+      }
+      lineStart += line.length + 1;
     }
     return position + delta;
   };
