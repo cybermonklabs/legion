@@ -1,9 +1,12 @@
 /**
- * Browser-side watcher and Node-side waiter for Verification v38's request window on today's issue
- * page: keeps the request window open from the click until the event feed's 100 ms batch
- * (`web/src/api/event-feed.ts`, `BATCH_WINDOW_MS = 100`) that carries the act's last event has
- * flushed and every `/api/` read that flush sent (and any earlier `/api/` read still in flight
- * from the click) has answered.
+ * Browser-side watcher and Node-side waiter for the request window on today's issue page
+ * (Verification v39, c-page): the window runs from the click until the later of two points. The
+ * first is Verification v38's end: the event feed's 100 ms batch (`web/src/api/event-feed.ts`,
+ * `BATCH_WINDOW_MS = 100`) that carries the act's last event has flushed and every `/api/` read
+ * that flush sent (and any earlier `/api/` read still in flight from the click) has answered. The
+ * second is the floor, `REQUEST_WINDOW_FLOOR_MS` after the click. Past the window's end the waiter
+ * keeps tracing for `AFTER_WINDOW_TRACE_MS`: the record names the requests that start there, and
+ * the run does not count them.
  *
  * Works identically on `main`'s untouched web bundle and the head's untouched web bundle because
  * `event-feed.ts` and `live-socket.ts`'s `addEventListener("message", ...)` listener are identical
@@ -15,7 +18,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Page, Request } from "@playwright/test";
 
 /** How long `awaitEventFeedFlush` waits for the event, its 100 ms batch flush, and the flush's
- *  reads to finish before closing the window with `found: false`. */
+ *  reads to finish before it gives up on them (`found: false`) and v38's end falls there. */
 export const EVENT_FEED_FLUSH_TIMEOUT_MS = 5_000;
 
 /** How often `awaitEventFeedFlush` polls the browser watcher while waiting for the batch flush or
@@ -111,6 +114,9 @@ interface FlushWatcherWindow extends Window {
 /** The `request_window` object emitted on each `c-page:awaited-save` JSON line for today's page. */
 export interface RequestWindowRecord {
   readonly act_last_event_id: string;
+  /** Each request that started within the trace past the window's end (`AFTER_WINDOW_TRACE_MS`
+   *  after `window_end_ms`), written as `late_requests` is: traced, and counted by no run. */
+  readonly after_requests: readonly string[];
   readonly before_event_id: string;
   readonly flush_at_ms: number | null;
   /** The refresh scheduler's deferred drives the flush scheduled, whose reads the window waited
@@ -124,10 +130,19 @@ export interface RequestWindowRecord {
     readonly fired_at_ms: number | null;
     readonly reads: readonly string[];
   }[];
+  /** Where Verification v38's window ended, in ms from the click: the moment the flush and every
+   *  read it awaited had answered, or the moment the wait for them ended (`found: false`). */
+  readonly flush_end_ms: number;
   readonly flush_reads: number;
   readonly found: boolean;
   readonly last_answer_at_ms: number | null;
+  /** Each request that started within the last `LATE_REQUEST_MS` up to `window_end_ms`, as the
+   *  run's line writes a request (`METHOD /path?query +Nms`, in ms from the click): the run counts
+   *  it, but whether a run counts it turns on where the window ends. */
+  readonly late_requests: readonly string[];
   readonly reason?: string;
+  /** Where the window ended, in ms from the click: the later of `flush_end_ms` and the floor
+   *  (`REQUEST_WINDOW_FLOOR_MS`). The run counts the requests that start by then. */
   readonly window_end_ms: number;
 }
 
@@ -137,7 +152,8 @@ export type BatchMatch =
   | { readonly kind: "flushed"; readonly batch: CompletedFlushBatch }
   | { readonly kind: "pending" };
 
-/** One API request observed on the Playwright Node side during the request window. */
+/** One API request observed on the Playwright Node side during the request window or the trace
+ *  past its end. */
 export interface WindowApiRequest {
   readonly at: number;
   readonly request: Request;
@@ -163,6 +179,13 @@ export interface AwaitEventFeedFlushOptions {
   readonly timeoutMs?: number;
   /** Override for tests; defaults to `EVENT_FEED_FLUSH_POLL_MS`. */
   readonly pollMs?: number;
+  /** Override for tests; defaults to `REQUEST_WINDOW_FLOOR_MS`. */
+  readonly floorMs?: number;
+  /** Override for tests; defaults to `AFTER_WINDOW_TRACE_MS`. */
+  readonly traceAfterMs?: number;
+  /** Called once when the window ends, before the trace past its end: the caller reads there
+   *  what the window counts beside its requests, such as the live socket's notices. */
+  readonly onWindowEnd?: () => void;
 }
 
 /** Rounds `ms` to 0.01 ms; preserves null. */
@@ -188,6 +211,25 @@ function flushDrives(
 /** The refresh scheduler's interval (`MIN_REFETCH_INTERVAL_MS` in
  *  `web/src/api/query-refresh.ts`): a flush within it of a query's last fetch defers that read. */
 export const SCHEDULER_INTERVAL_MS = 1_000;
+
+/** The floor of today's request window, in ms after the click (Verification v39, c-page): the
+ *  window ends no earlier, whenever v38's end comes. A query the act's first refresh fetched is
+ *  fetched again no sooner than `SCHEDULER_INTERVAL_MS` later, on the refresh scheduler's
+ *  one-second step: about 1,033 to 1,104 ms after the click on both servers, a few ms either side
+ *  of v38's end. The floor lies past that step, so a read the scheduler sends on it is counted in
+ *  every run on both servers rather than only in the runs whose flush ended after it
+ *  (dispatch://INFRA-6776/comment/cbca8446-8985-4255-af15-9e7222cf657e). */
+export const REQUEST_WINDOW_FLOOR_MS = 2_000;
+
+/** How far before the window's end a request starts for the record to name it (`late_requests`,
+ *  Verification v39): the run counts it, and a window that ended a little earlier would not. */
+export const LATE_REQUEST_MS = 100;
+
+/** How long `awaitEventFeedFlush` keeps tracing past the window's end (`after_requests`): the
+ *  scheduler can step again at about 2,033 to 2,104 ms after the click, so the record names a
+ *  request that starts within this of the window's end, which no run counts
+ *  (dispatch://INFRA-6776/comment/8721c8fe-9c72-465c-ba14-c134e8de6e7d). */
+export const AFTER_WINDOW_TRACE_MS = 150;
 
 /** How long `awaitPreparationQuiet` waits for the page's preparation to fall quiet. */
 export const PREPARATION_QUIET_TIMEOUT_MS = 10_000;
@@ -730,35 +772,113 @@ function pendingRequestUrls(inFlight: ReadonlySet<Request>): string[] {
   });
 }
 
+/** A request as each run's line writes it: its method, path and query, and when it started, as
+ *  `+N` ms from `started` (the click). The run's `requests` add how long its answer took. */
+export function windowRequestLine({ at, request }: WindowApiRequest, started: number): string {
+  const url = new URL(request.url());
+  return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms`;
+}
+
+/** The requests of `sent` that started after `fromMs` and at most `toMs` from `started`, as the
+ *  run's line writes them. */
+function requestsStartedWithin(
+  sent: readonly WindowApiRequest[],
+  started: number,
+  fromMs: number,
+  toMs: number
+): string[] {
+  return sent
+    .filter(({ at }) => at - started > fromMs && at - started <= toMs)
+    .map((entry) => windowRequestLine(entry, started));
+}
+
+/** Holds the waiter until the Node clock reads `at`, reading it again after each sleep, since a
+ *  timer may fire a fraction of a millisecond before the span it was handed. */
+async function holdUntil(at: number): Promise<void> {
+  for (let left = at - performance.now(); left > 0; left = at - performance.now()) {
+    // This wait is the measurement and stands in for no state: the request window holds open to
+    // its floor, and the trace past its end lasts its span, by definition (Verification v39).
+    await sleep(left);
+  }
+}
+
+/** What a record holds once v38's end is reached, before the window has ended. */
+type FlushRecord = Omit<
+  RequestWindowRecord,
+  "after_requests" | "flush_end_ms" | "late_requests" | "window_end_ms"
+>;
+
+/** What `closeWindow` reads of `awaitEventFeedFlush`'s options, their defaults applied. */
+interface WindowClose {
+  readonly floorMs: number;
+  readonly onWindowEnd: (() => void) | undefined;
+  readonly sent: readonly WindowApiRequest[];
+  readonly started: number;
+  readonly traceAfterMs: number;
+}
+
+/** Ends the window from v38's end, on every path that returns a record: holds it open to
+ *  `floorMs` after the click where that is still ahead, calls `onWindowEnd`, keeps tracing for
+ *  `traceAfterMs`, and completes `record` with both ends and the requests that started near the
+ *  window's end. */
+async function closeWindow(
+  record: FlushRecord,
+  { floorMs, onWindowEnd, sent, started, traceAfterMs }: WindowClose
+): Promise<RequestWindowRecord> {
+  const flushEnd = performance.now() - started;
+  const windowEnd = Math.max(flushEnd, floorMs);
+  await holdUntil(started + windowEnd);
+  onWindowEnd?.();
+  await holdUntil(started + windowEnd + traceAfterMs);
+  const windowEndMs = hundredths(windowEnd);
+  return {
+    ...record,
+    after_requests: requestsStartedWithin(sent, started, windowEndMs, windowEndMs + traceAfterMs),
+    flush_end_ms: hundredths(flushEnd),
+    late_requests: requestsStartedWithin(sent, started, windowEndMs - LATE_REQUEST_MS, windowEndMs),
+    window_end_ms: windowEndMs,
+  };
+}
+
 /**
- * Waits for the event-feed 100 ms batch carrying `actLastEventId` to flush and for every `/api/`
- * read started by the click or that flush to answer, within `timeoutMs` (default 5,000 ms).
- * Never throws on timeout: returns a `RequestWindowRecord` with `found: false` and a diagnostic
- * `reason` instead so the run still emits its full measurement line.
+ * Holds today's request window open from the click (`started`) until the later of Verification
+ * v38's end and `floorMs` after the click (default `REQUEST_WINDOW_FLOOR_MS`, Verification v39),
+ * then keeps tracing for `traceAfterMs` (default `AFTER_WINDOW_TRACE_MS`) before it returns.
+ * v38's end is the moment the event-feed 100 ms batch carrying `actLastEventId` has flushed and
+ * every `/api/` read started by the click or that flush has answered, within `timeoutMs` (default
+ * 5,000 ms). Never throws on timeout: returns a `RequestWindowRecord` with `found: false` and a
+ * diagnostic `reason` instead, held to the same floor, so the run still emits its full
+ * measurement line.
  */
 export async function awaitEventFeedFlush({
   actLastEventId,
   beforeEventId,
   clickPageNow,
   finishedAt,
+  floorMs = REQUEST_WINDOW_FLOOR_MS,
   inFlight,
+  onWindowEnd,
   page,
   pollMs = EVENT_FEED_FLUSH_POLL_MS,
   sent,
   started,
   timeoutMs = EVENT_FEED_FLUSH_TIMEOUT_MS,
+  traceAfterMs = AFTER_WINDOW_TRACE_MS,
 }: AwaitEventFeedFlushOptions): Promise<RequestWindowRecord> {
+  const close: WindowClose = { floorMs, onWindowEnd, sent, started, traceAfterMs };
   if (actLastEventId <= beforeEventId) {
-    return {
-      act_last_event_id: actLastEventId.toString(),
-      before_event_id: beforeEventId.toString(),
-      flush_at_ms: null,
-      flush_reads: 0,
-      found: false,
-      last_answer_at_ms: null,
-      reason: "no event appended by the save",
-      window_end_ms: hundredths(performance.now() - started),
-    };
+    return closeWindow(
+      {
+        act_last_event_id: actLastEventId.toString(),
+        before_event_id: beforeEventId.toString(),
+        flush_at_ms: null,
+        flush_reads: 0,
+        found: false,
+        last_answer_at_ms: null,
+        reason: "no event appended by the save",
+      },
+      close
+    );
   }
 
   const deadline = performance.now() + timeoutMs;
@@ -780,37 +900,41 @@ export async function awaitEventFeedFlush({
     lastSnapshot = await readWatcherSnapshot(page);
     const match = selectFlushedBatch(lastSnapshot, actLastEventId);
     if (match.kind === "missed") {
-      return {
-        act_last_event_id: actLastEventId.toString(),
-        before_event_id: beforeEventId.toString(),
-        flush_at_ms: null,
-        flush_reads: 0,
-        found: false,
-        last_answer_at_ms: null,
-        reason: "event arrived without a batch flush timer",
-        window_end_ms: hundredths(performance.now() - started),
-      };
+      return closeWindow(
+        {
+          act_last_event_id: actLastEventId.toString(),
+          before_event_id: beforeEventId.toString(),
+          flush_at_ms: null,
+          flush_reads: 0,
+          found: false,
+          last_answer_at_ms: null,
+          reason: "event arrived without a batch flush timer",
+        },
+        close
+      );
     }
     if (match.kind === "flushed") {
       matchedBatch = match.batch;
       break;
     }
     if (performance.now() >= deadline) {
-      return {
-        act_last_event_id: actLastEventId.toString(),
-        before_event_id: beforeEventId.toString(),
-        flush_at_ms: null,
-        flush_reads: 0,
-        found: false,
-        last_answer_at_ms: null,
-        reason: describeFlushTimeout({
-          actLastEventId,
-          matchedBatch: null,
-          pendingUrls: pendingRequestUrls(inFlight),
-          snapshot: lastSnapshot,
-        }),
-        window_end_ms: hundredths(performance.now() - started),
-      };
+      return closeWindow(
+        {
+          act_last_event_id: actLastEventId.toString(),
+          before_event_id: beforeEventId.toString(),
+          flush_at_ms: null,
+          flush_reads: 0,
+          found: false,
+          last_answer_at_ms: null,
+          reason: describeFlushTimeout({
+            actLastEventId,
+            matchedBatch: null,
+            pendingUrls: pendingRequestUrls(inFlight),
+            snapshot: lastSnapshot,
+          }),
+        },
+        close
+      );
     }
     // The browser event-feed batch timer flushes in the page with no Playwright event to wait on,
     // so the watcher snapshot is polled at short intervals until it completes.
@@ -827,7 +951,7 @@ export async function awaitEventFeedFlush({
   for (;;) {
     const sentBeforeDrain = sent.length;
     // Drain one macrotask turn in the page inside the bounded wait so a zero-delay follow-up from
-    // a settled query runs before the window closes.
+    // a settled query runs before v38's end is taken.
     lastSnapshot = await readWatcherSnapshot(page, true);
     currentBatch =
       lastSnapshot.completedBatches.find((entry) => entry.id === matchedId) ?? currentBatch;
@@ -857,23 +981,25 @@ export async function awaitEventFeedFlush({
 
   const flushAtMs = hundredths(currentBatch.flushedAt - clickPageNow);
   if (!drainedQuiet) {
-    return {
-      act_last_event_id: actLastEventId.toString(),
-      before_event_id: beforeEventId.toString(),
-      flush_at_ms: flushAtMs,
-      flush_deferred_drives: currentBatch.deferredDrives ?? 0,
-      flush_drives: flushDrives(currentBatch, clickPageNow),
-      flush_reads: currentBatch.readsStarted,
-      found: false,
-      last_answer_at_ms: null,
-      reason: describeFlushTimeout({
-        actLastEventId,
-        matchedBatch: currentBatch,
-        pendingUrls: pendingRequestUrls(inFlight),
-        snapshot: lastSnapshot,
-      }),
-      window_end_ms: hundredths(performance.now() - started),
-    };
+    return closeWindow(
+      {
+        act_last_event_id: actLastEventId.toString(),
+        before_event_id: beforeEventId.toString(),
+        flush_at_ms: flushAtMs,
+        flush_deferred_drives: currentBatch.deferredDrives ?? 0,
+        flush_drives: flushDrives(currentBatch, clickPageNow),
+        flush_reads: currentBatch.readsStarted,
+        found: false,
+        last_answer_at_ms: null,
+        reason: describeFlushTimeout({
+          actLastEventId,
+          matchedBatch: currentBatch,
+          pendingUrls: pendingRequestUrls(inFlight),
+          snapshot: lastSnapshot,
+        }),
+      },
+      close
+    );
   }
 
   const lastAnswerAtMs = resolveLastAnswerAtMs({
@@ -884,15 +1010,17 @@ export async function awaitEventFeedFlush({
     started,
   });
 
-  return {
-    act_last_event_id: actLastEventId.toString(),
-    before_event_id: beforeEventId.toString(),
-    flush_at_ms: flushAtMs,
-    flush_deferred_drives: currentBatch.deferredDrives ?? 0,
-    flush_drives: flushDrives(currentBatch, clickPageNow),
-    flush_reads: currentBatch.readsStarted,
-    found: true,
-    last_answer_at_ms: hundredths(lastAnswerAtMs),
-    window_end_ms: hundredths(performance.now() - started),
-  };
+  return closeWindow(
+    {
+      act_last_event_id: actLastEventId.toString(),
+      before_event_id: beforeEventId.toString(),
+      flush_at_ms: flushAtMs,
+      flush_deferred_drives: currentBatch.deferredDrives ?? 0,
+      flush_drives: flushDrives(currentBatch, clickPageNow),
+      flush_reads: currentBatch.readsStarted,
+      found: true,
+      last_answer_at_ms: hundredths(lastAnswerAtMs),
+    },
+    close
+  );
 }

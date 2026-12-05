@@ -89,6 +89,7 @@ import {
   type PreparationQuiet,
   type RequestWindowRecord,
   type WindowApiRequest,
+  windowRequestLine,
 } from "./event-feed-flush";
 import { inboxPane } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
@@ -2466,8 +2467,9 @@ test.describe("awaited saves", () => {
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
         if (pageKind === "new") await withIssuePage(page.context(), "alice");
-        // Verification v38: observe the event feed's 100 ms batch flush on every document load
-        // of today's page, identically on both `main`'s and the head's untouched web bundles.
+        // Today's request window (Verification v39) ends no earlier than the event feed's 100 ms
+        // batch flush after the act (v38's end): observe that flush on every document load of
+        // today's page, identically on both `main`'s and the head's untouched web bundles.
         if (pageKind === "today") await installEventFeedFlushWatcher(page);
 
         const beforeRuns = await largeIssueArms();
@@ -2516,9 +2518,12 @@ test.describe("awaited saves", () => {
 
           // The API requests the page sends inside the request window, each with when it was sent
           // and how long its answer took, so a slow run names what it waited for. For today's
-          // page (Verification v38), the request window stays open past the drawn result until the
-          // event feed's 100 ms batch carrying the act's last event has flushed and every `/api/`
-          // read it started has answered.
+          // page (Verification v39), the request window stays open past the drawn result until the
+          // later of two points: the event feed's 100 ms batch carrying the act's last event has
+          // flushed and every `/api/` read it started has answered (v38's end), and 2,000 ms after
+          // the click (`REQUEST_WINDOW_FLOOR_MS`). The watchers stay on for the trace past the
+          // window's end, whose requests the record names (`after_requests`) and the run does not
+          // count.
           const sent: WindowApiRequest[] = [];
           const inFlight = new Set<Request>();
           const finishedAt = new Map<Request, number>();
@@ -2593,10 +2598,9 @@ test.describe("awaited saves", () => {
               }))
               .filter(({ method }) => !["GET", "HEAD", "OPTIONS"].includes(method));
             if (writes.length === 0) {
-              const sentNow = sent.map(({ at, request }) => {
-                const url = new URL(request.url());
-                const took = request.timing().responseEnd;
-                return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
+              const sentNow = sent.map((entry) => {
+                const took = entry.request.timing().responseEnd;
+                return `${windowRequestLine(entry, started)} ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
               });
               throw new Error(
                 `${name}: the timed window sent no write, though every awaited act saves; it sent ${sentNow.length === 0 ? "no API request" : sentNow.join(", ")}`
@@ -2613,6 +2617,8 @@ test.describe("awaited saves", () => {
                 : 0n;
             // Today's request window closes here, before the mark functions' 11 s statistics
             // wait below, so that wait adds no request to the head's window that main's lacks.
+            // The live socket's notices are counted to the window's end, not through the trace
+            // past it.
             if (pageKind === "today") {
               requestWindow = await awaitEventFeedFlush({
                 actLastEventId,
@@ -2620,11 +2626,13 @@ test.describe("awaited saves", () => {
                 clickPageNow,
                 finishedAt,
                 inFlight,
+                onWindowEnd: () => {
+                  noticesTo = liveSockets.received.length;
+                },
                 page,
                 sent,
                 started,
               });
-              noticesTo = liveSockets.received.length;
               detachRequestWatchers();
             }
             // The mark functions' counts after the save, read before the Q(NULL) poll, the moves'
@@ -2635,11 +2643,15 @@ test.describe("awaited saves", () => {
             detachRequestWatchers();
           }
           const elapsedMs = stamps.drawn_at - stamps.input_at;
-          const requests = sent.map(({ at, request }) => {
-            const url = new URL(request.url());
-            const took = request.timing().responseEnd;
-            return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
-          });
+          // Today's run counts the requests that start by its window's end: the watchers stayed
+          // on through the trace past it, whose requests the record names apart.
+          const windowEndMs = requestWindow?.window_end_ms;
+          const requests = sent
+            .filter(({ at }) => windowEndMs === undefined || at - started <= windowEndMs)
+            .map((entry) => {
+              const took = entry.request.timing().responseEnd;
+              return `${windowRequestLine(entry, started)} ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
+            });
           // A count Dispatch derives after the write's answer, as a document's settlement does, is
           // read until it lands.
           await expect

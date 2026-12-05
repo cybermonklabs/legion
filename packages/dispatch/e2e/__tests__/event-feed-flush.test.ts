@@ -34,6 +34,28 @@ function scriptedPage(
   } as unknown as Page;
 }
 
+/** A page whose batch holding event `eventId` has flushed, sent no read and left nothing in
+ *  flight, so Verification v38's window ends at the first look. */
+function flushedPage(eventId: bigint): Page {
+  const batch: CompletedFlushBatch = {
+    flushDoneAt: 1_042,
+    flushedAt: 1_040,
+    id: 1,
+    lastAnswerAt: null,
+    maxEventId: eventId.toString(),
+    readsStarted: 0,
+    scheduledAt: 940,
+  };
+  return scriptedPage(() => ({
+    completedBatches: [batch],
+    inFlightApi: 0,
+    installed: true,
+    lastDeliveredEventId: eventId.toString(),
+    missedEvents: [],
+    pendingBatchMaxEventId: null,
+  }));
+}
+
 /** Runs `installEventFeedFlushWatcher`'s init script inside a lightweight browser-like harness
  *  (synthetic `window`, `WebSocket`, `setTimeout`/`clearTimeout`, `fetch`, `performance`) so the
  *  exact browser-side interception logic can be exercised without starting a browser. */
@@ -602,10 +624,12 @@ describe("awaitEventFeedFlush", () => {
       beforeEventId: 50n,
       clickPageNow: 1_000,
       finishedAt: new Map(),
+      floorMs: 0,
       inFlight: new Set(),
       page,
       sent: [],
       started: performance.now(),
+      traceAfterMs: 0,
     });
     expect(record.found).toBe(false);
     expect(record.reason).toBe("no event appended by the save");
@@ -628,12 +652,14 @@ describe("awaitEventFeedFlush", () => {
       beforeEventId: 50n,
       clickPageNow: 1_000,
       finishedAt: new Map(),
+      floorMs: 0,
       inFlight: new Set(),
       page,
       pollMs: 1,
       sent: [],
       started: performance.now(),
       timeoutMs: 200,
+      traceAfterMs: 0,
     });
     expect(record.found).toBe(false);
     expect(record.reason).toBe("event arrived without a batch flush timer");
@@ -700,12 +726,14 @@ describe("awaitEventFeedFlush", () => {
       beforeEventId: 85n,
       clickPageNow: 1_000,
       finishedAt,
+      floorMs: 0,
       inFlight,
       page,
       pollMs: 1,
       sent,
       started,
       timeoutMs: 500,
+      traceAfterMs: 0,
     });
 
     expect(drainCalls).toBe(2);
@@ -743,12 +771,14 @@ describe("awaitEventFeedFlush", () => {
       beforeEventId: 89n,
       clickPageNow: 1_000,
       finishedAt: new Map(),
+      floorMs: 0,
       inFlight,
       page,
       pollMs: 1,
       sent: [{ at: performance.now(), request: stuck }],
       started: performance.now(),
       timeoutMs: 15,
+      traceAfterMs: 0,
     });
 
     expect(record.found).toBe(false);
@@ -794,5 +824,163 @@ describe("awaitEventFeedFlush", () => {
     });
     expect(neverFlushed).toContain("never flushed");
     expect(neverFlushed).toContain("pendingBatchMaxEventId=100");
+  });
+
+  // The rows below spend their floors and traces in real time: `awaitEventFeedFlush` takes no
+  // clock of its own, it reads `performance.now()` and sleeps on `node:timers/promises`, so each
+  // span is kept small (100 to 250 ms).
+  test("a flush that ends before the floor holds the window open to the floor", async () => {
+    const started = performance.now();
+    const record = await awaitEventFeedFlush({
+      actLastEventId: 41n,
+      beforeEventId: 40n,
+      clickPageNow: 1_000,
+      finishedAt: new Map(),
+      floorMs: 150,
+      inFlight: new Set(),
+      page: flushedPage(41n),
+      pollMs: 1,
+      sent: [],
+      started,
+      timeoutMs: 500,
+      traceAfterMs: 0,
+    });
+    const returnedMs = performance.now() - started;
+
+    expect(record.found).toBe(true);
+    expect(record.flush_end_ms).toBeLessThan(150);
+    expect(record.window_end_ms).toBeGreaterThanOrEqual(150);
+    expect(returnedMs).toBeGreaterThanOrEqual(150);
+  });
+
+  test("an early return holds the window open to the floor too", async () => {
+    const started = performance.now();
+    const record = await awaitEventFeedFlush({
+      actLastEventId: 50n,
+      beforeEventId: 50n,
+      clickPageNow: 1_000,
+      finishedAt: new Map(),
+      floorMs: 100,
+      inFlight: new Set(),
+      page: scriptedPage(() => {
+        throw new Error("should not evaluate page when actLastEventId <= beforeEventId");
+      }),
+      sent: [],
+      started,
+      traceAfterMs: 0,
+    });
+    const returnedMs = performance.now() - started;
+
+    expect(record.reason).toBe("no event appended by the save");
+    expect(record.flush_end_ms).toBeLessThan(100);
+    expect(record.window_end_ms).toBe(100);
+    expect(returnedMs).toBeGreaterThanOrEqual(100);
+  });
+
+  test("a flush that ends after the floor ends the window there and waits no longer", async () => {
+    const started = performance.now() - 200;
+    const called = performance.now();
+    const record = await awaitEventFeedFlush({
+      actLastEventId: 41n,
+      beforeEventId: 40n,
+      clickPageNow: 1_000,
+      finishedAt: new Map(),
+      floorMs: 150,
+      inFlight: new Set(),
+      page: flushedPage(41n),
+      pollMs: 1,
+      sent: [],
+      started,
+      timeoutMs: 500,
+      traceAfterMs: 0,
+    });
+    const tookMs = performance.now() - called;
+
+    expect(record.found).toBe(true);
+    expect(record.flush_end_ms).toBeGreaterThanOrEqual(200);
+    expect(record.window_end_ms).toBe(record.flush_end_ms as number);
+    expect(tookMs).toBeLessThan(150);
+  });
+
+  test("a request that starts within the last 100 ms before the window's end is named in late_requests", async () => {
+    const started = performance.now();
+    const sent: WindowApiRequest[] = [];
+    const record = awaitEventFeedFlush({
+      actLastEventId: 41n,
+      beforeEventId: 40n,
+      clickPageNow: 1_000,
+      finishedAt: new Map(),
+      floorMs: 150,
+      inFlight: new Set(),
+      page: flushedPage(41n),
+      pollMs: 1,
+      sent,
+      started,
+      timeoutMs: 500,
+      traceAfterMs: 0,
+    });
+    // Recorded after the call began, as the page's request watcher records them while the window
+    // is held open to its floor.
+    sent.push(
+      { at: started + 40, request: fakeRequest("http://dispatch.test/api/v1/issues/SHAPEA-1") },
+      {
+        at: started + 60,
+        request: fakeRequest("http://dispatch.test/api/v1/issues/SHAPEA-1/comments?limit=50"),
+      },
+      {
+        at: started + 120,
+        request: fakeRequest("http://dispatch.test/api/v1/issues/SHAPEA-1/read-marks", "PUT"),
+      }
+    );
+    const { late_requests, window_end_ms } = await record;
+
+    expect(window_end_ms).toBe(150);
+    expect(late_requests).toEqual([
+      "GET /api/v1/issues/SHAPEA-1/comments?limit=50 +60ms",
+      "PUT /api/v1/issues/SHAPEA-1/read-marks +120ms",
+    ]);
+  });
+
+  test("a request that starts within 150 ms after the window's end is named in after_requests alone", async () => {
+    const started = performance.now();
+    const sent: WindowApiRequest[] = [];
+    let windowEndedMs: number | undefined;
+    const record = awaitEventFeedFlush({
+      actLastEventId: 41n,
+      beforeEventId: 40n,
+      clickPageNow: 1_000,
+      finishedAt: new Map(),
+      floorMs: 100,
+      inFlight: new Set(),
+      onWindowEnd: () => {
+        windowEndedMs = performance.now() - started;
+      },
+      page: flushedPage(41n),
+      pollMs: 1,
+      sent,
+      started,
+      timeoutMs: 500,
+      traceAfterMs: 150,
+    });
+    // Recorded after the call began, as the page's request watcher records them while the window
+    // is held open and then traced.
+    sent.push(
+      {
+        at: started + 90,
+        request: fakeRequest("http://dispatch.test/api/v1/issues/SHAPEA-1/comments?limit=50"),
+      },
+      { at: started + 180, request: fakeRequest("http://dispatch.test/api/v1/issues/SHAPEA-1") },
+      { at: started + 260, request: fakeRequest("http://dispatch.test/api/v1/inbox") }
+    );
+    const { after_requests, late_requests, window_end_ms } = await record;
+    const returnedMs = performance.now() - started;
+
+    expect(window_end_ms).toBe(100);
+    expect(late_requests).toEqual(["GET /api/v1/issues/SHAPEA-1/comments?limit=50 +90ms"]);
+    expect(after_requests).toEqual(["GET /api/v1/issues/SHAPEA-1 +180ms"]);
+    // The window's own count (its notices) is read at its end, before the trace past it.
+    expect(windowEndedMs).toBeGreaterThanOrEqual(100);
+    expect(windowEndedMs).toBeLessThan(250);
+    expect(returnedMs).toBeGreaterThanOrEqual(250);
   });
 });
