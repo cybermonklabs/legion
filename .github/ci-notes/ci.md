@@ -170,19 +170,26 @@ out; the filter's other `!` patterns, the per-path test ones and the own-workspa
 each name one file the filter's reads leave out, while a created file a certain glob matches is read
 as the files already under it are, and no EXCLUDED filter's `!` patterns are this filter's. Created files unknown (no
 base, a base that cannot be read, or a diff that fails) is no early decision: the slow path falls
-open on it. On an early fast path the parse is never submitted and its process is ended at once, so
-it uses no CPU, and the line says the check was decided before the go commands. Every other case
-keeps the end decision: the parse reads the files beside the go commands, and the mode decides from
-the computed filters.
+open on it. On an early fast path the parse is never submitted: a change that creates no file arms
+none, and one begun on other created files is ended, with its pool, as soon as the decision is
+made, so it takes no more CPU, and the line says the check was decided before the go commands.
+Every other case keeps the end decision: the parse reads the files beside the table's load and the
+go commands, and the mode decides from the computed filters.
 
 The read check's slowest part is its parse of the Go test files (ci_filter_coverage.go_test_reads),
 which reads each test file, and each Go file a `//ci:` line names, for the paths it builds through
 the other Go files of its package. The parse takes no go command and no filter, only the files and
-their text, so the generation runs it beside the go commands rather than after them: it starts the
-parse (ci_filter_coverage.start_parse) before any go command's thread runs and hands it the files
-once the table has loaded, unless the fast path is decided before the parse is handed any file
-(ci_filter_coverage.generate_early_fast_path), and the parse runs in a process the generation
-forked then, which builds
+their text, so the generation runs it beside the table's load and the go commands rather than after
+them: it starts the parse (ci_filter_coverage.start_parse) before any go command's thread runs, and
+the parse begins at once on the files it can know before the table loads
+(ci_filter_coverage.scanned_before_table: every `_test.go`, and every other Go file that holds a
+`//ci:` line). It runs at nice 10, as the go commands begun beside the load do
+(ci_filter_coverage.background_priority), so the load, one interpreter thread, keeps its processor.
+Once the table has loaded the generation hands it the digest of the files the read check scans
+(ci_filter_coverage.parse_digest), and it asks for the files and parses again only where they are
+not the files it began on, unless the fast path is decided before the
+walk (ci_filter_coverage.generate_early_fast_path). The parse runs in a process the generation
+forked at its start, which builds
 the GoRepository and reads one directory per task across a pool of parse_jobs() workers it forks.
 parse_jobs() is CI_FILTERS_JOBS, or one fewer than the runner's processors, at least one, so a core
 is left to the go commands; go_jobs() keeps the go commands' two thread pools their size, which this
@@ -199,8 +206,9 @@ the check mode, and the generate mode's slow path, which runs the check itself. 
 fast path leaves the check to the ci-filters job and uses none of the reads: where it is decided at
 the end it drains the parse (BackgroundParse.drain), so its pool ends and nothing is left for
 interpreter exit to hang on, and where it is decided early (generate_early_fast_path) the parse is
-never submitted and its process is ended at once; the generation's own teardown
-(ci_filter_coverage.stop_parse) ends the process on every other way out. A worker that never ends
+never submitted and its process is ended with its pool, which lead a process group of their own;
+the generation's own teardown (ci_filter_coverage.stop_parse) ends them on every other way out. A
+worker that never ends
 fails the step within a bound (ci_filter_coverage.PARSE_TIMEOUT),
 naming itself, rather than hanging the step. Building the GoRepository reads every go.mod, where
 nothing else in the run does, and those opens happen in the parse's process, not the parent, so the
