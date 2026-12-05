@@ -9,12 +9,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -71,6 +74,66 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 				t.Errorf("%s meaning leg's index scan does not filter on embeddings.model:\n%s", kind, legPlan)
 			}
 		})
+	}
+}
+
+// TestASearchAtACutWalksEachArmThroughTheHNSWIndex holds each meaning arm of a search at a cut
+// that names no project (searchAsOfMeaningQuery) to what the test above holds the present's to:
+// every read of embeddings the arm makes, the walk of its nearest windows and the walk past them
+// (searchAsOfWindows), is an Index Scan on embeddings_cosine. And each walk is the whole of a
+// member of a WITH list whose plan is a Limit, with no Append between the walk and that Limit:
+// a walk planned as a member of a union is planned for every row it could answer, with a LIMIT of
+// its own or not, and on 60,000 windows of a kind PostgreSQL 18.7 planned it as a sort of all of
+// them (review 6202818578). enable_seqscan and enable_sort are off for the reason meaningQueryPlan
+// gives, so this proves the statement's shape, that each walk can read the index and is planned
+// for the rows its own LIMIT asks of it, and not what a corpus's planner chooses.
+func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	cut := asof.CutAt(time.Now())
+	statement, err := asof.Bind(searchAsOfMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
+	if err != nil {
+		t.Fatalf("bind searchAsOfMeaningQuery to the cut: %v", err)
+	}
+	embedder := &fakeEmbedder{}
+	_, planJSON := planTreeOf(t, database, statement, searchMeaningQueryArguments(
+		searchParameters{text: "index test", limit: searchDefaultLimit}, queryVector(), embedder.Identity()),
+		"set local enable_seqscan = off", "set local enable_sort = off")
+	tree := newSearchPlanTree(t, explaintest.OnePlan(t, planJSON))
+	catalog := newPlanIndexCatalog(database)
+	arms, found := tree.meaningArms(t, catalog)
+	if !found {
+		t.Fatalf("the plan holds no kinds union:\n%s", planString(t, planJSON))
+	}
+	for _, kind := range searchIndexedKinds {
+		walks := 0
+		for _, at := range arms[searchMeaningArmKinds[kind]] {
+			scan := tree.nodes[at]
+			if tree.relationOf(t, at, catalog) != "embeddings" {
+				continue
+			}
+			walks++
+			if scan.Type != "Index Scan" || scan.Index != "embeddings_cosine" {
+				t.Errorf("the %s arm reads embeddings by %s, want an Index Scan on embeddings_cosine", kind, scan)
+			}
+			member, appended := at, false
+			for member >= 0 && !strings.HasPrefix(tree.nodes[member].SubplanName, "CTE ") {
+				appended = appended || tree.nodes[member].Type == "Append" || tree.nodes[member].Type == "Merge Append"
+				member = tree.nodes[member].Parent
+			}
+			switch {
+			case appended:
+				t.Errorf("the %s arm's walk (%s) is a member of an Append: it is planned for every row", kind, scan)
+			case member < 0:
+				t.Errorf("the %s arm's walk (%s) is in no member of a WITH list", kind, scan)
+			case tree.nodes[member].Type != "Limit":
+				t.Errorf("the %s arm's walk (%s) is in %s, whose plan is a %s, want a Limit of the walk's own",
+					kind, scan, tree.nodes[member].SubplanName, tree.nodes[member].Type)
+			}
+		}
+		if walks == 0 {
+			t.Errorf("the %s arm reads no embeddings:\n%s", kind, planString(t, planJSON))
+		}
 	}
 }
 

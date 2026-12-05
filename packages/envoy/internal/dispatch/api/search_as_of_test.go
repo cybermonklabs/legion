@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -449,16 +448,17 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 
 // TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee: at a cut, the comment and
 // message arms keep a window only when the reader may see its item's node, as refs.VisibleKind
-// decides it at the present, which the walk reads once for each item (searchAsOfVisible); so a
-// window of an item its reader may not see does not count toward the arm's limit. A comment and an
-// issue message of alice's are each reserved for her before the cut (reserveForItsAuthor), and
-// each has more windows than its arm takes (searchWindowCandidates and one), every one nearer to
-// the query than the comment and the message nobody reserved. bob finds those two at the cut, past
-// the reserved windows, and neither reserved post; alice finds both reserved posts. The search
-// answers no item its reader may not see whatever the walk keeps (the kinds union reads the
-// visibility of each again, refs.VisibleEnd), so only the open posts tell what the walk counted:
-// a walk that kept the reserved windows for bob would spend its limit on them and find nothing
-// past them.
+// decides it at the present (searchAsOfVisible), both among the nearest windows, whose items the
+// walk tests once each, and past them; so a window of an item its reader may not see does not
+// count toward the arm's limit. A comment and an issue message of alice's are each reserved for
+// her before the cut (reserveForItsAuthor), and each has more than twice the windows its arm takes
+// (twice searchWindowCandidates and one), every one nearer to the query than the comment and the
+// message nobody reserved: the walk's nearest windows and the next as many are all reserved. bob
+// finds the open two at the cut, past the reserved windows, and neither reserved post; alice finds
+// both reserved posts. The search answers no item its reader may not see whatever the walk keeps
+// (the kinds union reads the visibility of each again, refs.VisibleEnd), so only the open posts
+// tell what the walk counted: a walk that kept the reserved windows for bob, among the nearest
+// ones or past them, would spend its limit on them and find nothing past them.
 func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	const project = "ASVI"
@@ -481,14 +481,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	for _, written := range posts {
 		if written.reserved {
 			reserveForItsAuthor(t, w.database, written.kind, written.id)
-			if _, err := w.database.Pool.Exec(t.Context(), `
-				insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-				select $1 || '_block', $1 || '/' || $2 || '#crowd' || n, 'a window of a post its author keeps to herself',
-				       md5(n::text), md5(n::text), $3, $4::vector, now(), array['crowd' || n], $5
-				from generate_series(1, $6) n
-			`, written.kind, written.id, w.embedder.Identity(), embed.Literal(angledVector(0.9, 1)), project, searchWindowCandidates+1); err != nil {
-				t.Fatalf("write the windows of the %s %s: %v", written.kind, written.id, err)
-			}
+			crowdOnePostsWindows(t, w.database, w.embedder, written.kind, written.id, project, 2*searchWindowCandidates+1, angledVector(0.9, 1))
 		}
 	}
 	recordEmbeddingProjectKeyFill(t, w.database, true)
@@ -507,7 +500,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 				t.Errorf("the meaning search at the cut as %s finds the %s %s, which alice keeps to herself: %t", reader, written.kind, written.id, found)
 			case !written.reserved && reader == "bob" && !found:
 				t.Errorf("the meaning search at the cut as bob misses the %s %s past %d nearer windows of a post he may not see: %+v",
-					written.kind, written.id, searchWindowCandidates+1, at.Results)
+					written.kind, written.id, 2*searchWindowCandidates+1, at.Results)
 			}
 		}
 	}

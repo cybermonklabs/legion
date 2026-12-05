@@ -593,14 +593,14 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 //     space and ask_search_suffix of its options and answer), and a post has no present
 //     deleted_at.
 //
-// Each arm walks its windows nearest first and tests each one as the scan hands it up
+// Each arm walks its windows nearest first and keeps those whose item passes a test
 // (searchAsOfWindows): the test holds what the arm's joins and filters held, so the arm's limit
 // counts the windows that pass them all, in the same order, and the test carries out of the walk
 // the columns the arm projects of each window it keeps, so no item is read twice. The comment and
 // document arms' tests carry their issue's present columns in place of its columns at the cut,
 // and the arm reads the issue at the cut after the walk, once for each distinct issue of the
-// windows it keeps (searchAsOfKeptIssues). searchAsOfWindows says why it walks so. scope is the
-// projects whose windows each walk reads (searchAsOfWindows).
+// windows it keeps (searchAsOfKeptIssues). searchAsOfWindows says how it walks and why. scope is
+// the projects whose windows each walk reads (searchAsOfWindows).
 //
 // Each test reads the item, and the issue it belongs to, each from its present row where its own
 // test of a change holds, and from its shadow where it does not (searchAsOfRowThen): a comment,
@@ -621,10 +621,10 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // The keyword legs are the ones at the cut (searchAsOfKeywordLegs, whose reading of the posts
 // ranksFirst chooses), the snippets come from the texts at the cut (searchAsOfTexts) and the page
 // reads what a hit shows (searchAsOfShown). seen is the parameter the acting credential is bound
-// at: each walk's test binds its own kind's visibility predicate, as searchQueryMeaningBody's
-// candidate CTEs do before their limits, so a node the acting person may not see takes no place
-// in the cut. exclude is the kinds the search leaves out (searchKinds.exclusion), applied where
-// the arms meet as searchQueryMeaningBody applies it.
+// at: each walk binds its own kind's visibility, as searchQueryMeaningBody's candidate CTEs do
+// before their limits (searchAsOfVisible, and the document arm's check), so a node the acting
+// person may not see takes no place in the cut. exclude is the kinds the search leaves out
+// (searchKinds.exclusion), applied where the arms meet as searchQueryMeaningBody applies it.
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := func(optional bool) string {
@@ -737,46 +737,38 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 // reads no item again for the windows it keeps.
 //
 // The test reads nothing of a window but its item, so the windows of one comment or one document
-// pass or fail it together, and the walk tests each item once. It reads the count nearest windows
-// first (nearest), the most it can keep, and tests each distinct item among them once
-// (nearest_items): on TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows's corpus the
-// comment arm's 1,000 nearest windows are of 712 comments. Where every item passes, those windows
-// are the walk's answer and it reads no further. Where some fail, the union's second select walks
-// on from the window after the nearest ones and tests each window it reaches, as the walk did
-// before, until count windows are kept: the union's LIMIT runs that select only for the windows
-// the first one did not fill. Both order the windows by distance and then by id, the one order
-// that splits them at the same window whatever ties of distance a corpus holds (two windows of
-// the same words lie at the same distance).
+// pass or fail it together. The walk reads the count nearest windows first (nearest), the most it
+// can keep, and tests each distinct item among them once (nearest_items); the windows whose item
+// passes are kept. Where they number count, the walk reads no further. Where they do not, the
+// union's second member reads later: the windows nearest first again, leaving out the nearest
+// ones by their id, each tested as the scan hands it up, until the windows kept number count. So
+// no window is kept twice or passed over, whatever order the index hands the windows in: an
+// HNSW walk under hnsw.iterative_scan = relaxed_order hands them nearly, not exactly, nearest
+// first, and a count of windows read would not split two scans at the same window.
 //
-// Each walk is two levels. The inner one reads the kind's windows with their cheap filters
-// alone, nearest first; OFFSET 0 keeps it a subquery of its own, so the planner pushes no test
-// into it. The level above names each window's item, and its LIMIT or OFFSET counts windows, so
-// the planner plans the walk for its first rows, whichever way it reads the kind: through
-// embeddings_cosine, or, for a kind of few windows, by reading them all through
-// embeddings_kind_project and sorting them by distance. The second select's test is a lateral
-// subquery over that level, whose one reference to the walk is the item, so the walk is the
-// outer side of a nested loop, in its own order, and the union's LIMIT stops it once enough
-// windows pass; OFFSET 0 keeps its join a subquery, so its test of kept stays above it.
-// An EXISTS would not hold that order: the planner turns an EXISTS of the where clause into a
-// semi-join, a join whose order is its own again, and a join that put the walk on the inner side,
-// a lateral one among them, would have the planner plan the walk for every row. LIMIT 1 holds the
-// test to one row, which its keys already do.
+// later is a MATERIALIZED member with a LIMIT of its own. PostgreSQL plans a member of the WITH
+// list as a query of its own, so its LIMIT is the goal its walk is planned for: the first rows,
+// through embeddings_cosine where the kind holds many windows, or, for a kind of few windows, all
+// of them through embeddings_kind_project, sorted by distance. A select beside nearest in the
+// union, with a LIMIT of its own or not, is planned for every row it could answer: on 60,000
+// windows of a kind, PostgreSQL 18.7 planned it as a sort of all of them. PostgreSQL reads a
+// member of the WITH list only as far as its reader asks, and the union's LIMIT asks later for no
+// row where the nearest windows fill it.
 //
-// The visibility of the item's node is a left join of graph_nodes beside the test, not a scalar
-// subquery inside it, so the planner reads it as the size of the store decides: by one read of the
-// kind's nodes for every item of the nearest windows where the store holds few, and by a probe of
-// graph_nodes_pkey for each item where it holds many. A scalar subquery is planned once for
-// every item it is asked of; on the corpus above graph_nodes holds 66 nodes in 4 pages, so the
-// planner read the whole table for each of the 1,000 windows the comment arm tested, 4,000 blocks.
+// PostgreSQL passes a level's LIMIT down into a subquery only where the level reads that
+// subquery alone (set_subquery_pathlist), so each level of later's walk reads one relation: the
+// inner one the kind's windows with their cheap filters alone, nearest first, which OFFSET 0
+// keeps a subquery of its own, so the planner pushes no test into it; the level above names each
+// window's item; the level above that tests it, a scalar subquery of its select list that binds
+// the item's visibility (searchAsOfVisible's where); and the outer one keeps the windows whose
+// kept is not null and stops at count. LIMIT 1 holds the test to one row, which its keys already
+// do.
 //
-// Measured on that corpus at the commit before this walk, which tested each window with a scalar
-// subquery of visibility, the comment arm read its comment's row, version, events and visibility
-// once for each of its 1,000 windows: 18,968 blocks against the 14,708 the same arm read at the
-// present, and against the 9,485 it read where the present's planner probed graph_nodes_pkey for
-// visibility in place of reading the table, 2.00 times, over cutReadsBound. Which of the two the
-// present's planner picks differs between runs of one build; CI's two runs of the merge of main at
-// 600918f74c58 read 2.21 times. This walk tests the 712 comments once each and reads graph_nodes
-// once: 12,380 blocks, 0.84 times the first and 1.31 times the second.
+// nearest_items reads the visibility of each item's node by a left join of graph_nodes beside
+// the test (searchAsOfVisible's join and holds), which leaves the planner the choice of reading
+// the kind's nodes once for every item or probing graph_nodes_pkey for each. A scalar subquery is
+// run for every item it is asked of, and on a store of a few pages the planner reads the whole
+// table for each run.
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, visible searchAsOfVisible, kept, check, count string) string {
 	walk := ""
 	if scope == meaningOneProject {
@@ -786,27 +778,39 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, visibl
 		// is its item's project at the cut.
 		walk = " and x.project_key = $2"
 	}
-	windows := func(clause string) string {
-		return `select e.id as window_id, e.covers, ` + item + ` as item, e.distance
+	windows := `select e.id as window_id, e.covers, ` + item + ` as item, e.distance
                 from (
                   select x.id, x.covers, x.embedding <=> $9::vector as distance
                     from embeddings x
                    where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
-                   order by x.embedding <=> $9::vector, x.id
+                   order by x.embedding <=> $9::vector
                   offset 0
-                ) e
-               ` + clause + ` ` + count
-	}
-	test := visible.join() + `
-            left join lateral (select ` + kept + ` as kept` + check + `
-                   limit 1) t on ` + visible.holds()
+                ) e`
 	return `(
       with nearest as materialized (
-        ` + windows("limit") + `
+        ` + windows + `
+         limit ` + count + `
       ),
       nearest_items as materialized (
         select s.item, t.kept
-          from (select distinct n.item from nearest n) s` + test + `
+          from (select distinct n.item from nearest n) s` + visible.join() + `
+          left join lateral (select ` + kept + ` as kept` + check + `
+                 limit 1) t on ` + visible.holds() + `
+      ),
+      later as materialized (
+        select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
+          from (
+            select s.window_id, s.covers, s.item, s.distance,
+                   (select ` + kept + check + visible.where() + `
+                     limit 1) as kept
+              from (
+                ` + windows + `
+              ) s
+             where s.window_id not in (select n.window_id from nearest n)
+            offset 0
+          ) tested
+         where tested.kept is not null
+         limit ` + count + `
       )
       select kept_windows.window_id, kept_windows.covers, kept_windows.item, kept_windows.distance, kept_windows.kept
         from (
@@ -815,15 +819,8 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, visibl
             join nearest_items i on i.item = n.item
            where i.kept is not null
           union all
-          select later.window_id, later.covers, later.item, later.distance, later.kept
-            from (
-              select s.window_id, s.covers, s.item, s.distance, t.kept
-                from (
-                  ` + windows("offset") + `
-                ) s` + test + `
-              offset 0
-            ) later
-           where later.kept is not null
+          select l.window_id, l.covers, l.item, l.distance, l.kept
+            from later l
         ) kept_windows
        limit ` + count + `
     ) w`
@@ -862,6 +859,17 @@ func (visible searchAsOfVisible) holds() string {
 		return "true"
 	}
 	return `(item_node.id is null or ` + refs.VisibleKindRow(visible.kind, "item_node", visible.param) + `)`
+}
+
+// where is the same rule as a condition the test's where clause ends with, refs.VisibleKind over
+// the item's address, for a test that joins nothing beside the walk; or nothing for an arm that
+// sets no node.
+func (visible searchAsOfVisible) where() string {
+	if visible.kind == "" {
+		return ""
+	}
+	return `
+                 and ` + refs.VisibleKind(visible.kind, visible.address, visible.param)
 }
 
 // searchAsOfProjects is the projects at the cut, the key of each, read once for the statement as
