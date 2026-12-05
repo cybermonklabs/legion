@@ -54,11 +54,6 @@ var (
 // a caller who is not that author: one code on every /api/v2 route that refuses one (R1.8, R7).
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
-// commentChangedRefusal is the refusal of a comment edit whose base_revision is not the comment's
-// current revision: another save changed the comment after the editor read it
-// (commentChangedSince).
-var commentChangedRefusal = apicode.Refusal{Condition: apicode.CommentRevisionMoved, Code: apicode.CommentChanged}
-
 // The refusals of a post's body and its writes that the thread routes share: a comment's input the
 // write refuses, a body holding a decision block, a message's input, its target or delivery, a
 // mention's input, a send moved under a delete, a message whose target moved, a reply from a
@@ -402,7 +397,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
 // deleteCommentV2 answers DELETE /api/v2/comments/{id}: the delete DELETE /api/v1/comments/{id}

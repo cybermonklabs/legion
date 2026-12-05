@@ -305,11 +305,13 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 // readCommentThreadWithBlocks is readCommentThread with the comment's blocks (itemBlocks), as GET
 // /api/v2/comments/{id}?include=blocks reads them. The rows of both are read in one read-only
 // transaction at repeatable read, so the body the answer carries is the body its revision and its
-// blocks are of. An editor sends that revision back as base_revision: read apart, a save that
-// committed between the two reads paired the body from before it with the save's revision, and
-// the editor's edit was taken over a body it never read. The answer is shaped once the
-// transaction has ended (shapeCommentThread), since the shaping reads the pool, which a request
-// that holds a transaction may not (store.ErrNestedAcquire), and the document service.
+// blocks are of. A client that edits from this answer sends that revision back as base_revision
+// beside the block ids it carries: read apart, a save that committed between the two reads paired
+// the body from before it with the save's revision, and the ids carried at that revision were
+// placed on a body their editor never read. GET /api/v2/comments/{id}/body reads its body the
+// same way (readCommentBody). The answer is shaped once the transaction has ended
+// (shapeCommentThread), since the shaping reads the pool, which a request that holds a
+// transaction may not (store.ErrNestedAcquire), and the document service.
 func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *model.ItemBlocks, error) {
 	var comment model.Comment
 	var replies []model.Comment

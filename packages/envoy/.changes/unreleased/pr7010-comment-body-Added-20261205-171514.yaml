@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Dispatch serves a comment's body as a singleton under the comment, which the dashboard's editor
+  reads and saves. `GET /api/v2/comments/{id}/body` answers `{body, blocks}`, `blocks` as
+  `GET /api/v2/comments/{id}?include=blocks` gives them, both read in one snapshot, under the
+  comment's revision as a strong `ETag` (`"7"`). `PUT /api/v2/comments/{id}/body` replaces the body
+  only over the body its editor read: it requires that `ETag` in `If-Match` and compares it with
+  the comment's revision once it holds the comment's owner lock, so of two saves made at one
+  revision only the first is written. An `If-Match` naming no `ETag` of the body the comment holds
+  now is `409 PRECONDITION_FAILED` and writes nothing, and a `PUT` with no `If-Match`, or with `*`,
+  is `400 PRECONDITION_REQUIRED`. The `blocks` it carries take the `If-Match` revision as their base
+  revision, so an edit keeps each block's id and a link to a block of an edited comment stays on
+  that block. `PATCH /api/v1/comments/{id}` and `PATCH /api/v2/comments/{id}` keep their answer:
+  they write over whatever the comment holds and read `base_revision` only as the revision of the
+  block ids they carry. A process of an older build answers the new routes `404 NO_ROUTE`.
+time: 2026-12-05T17:15:14Z
+custom:
+    Issue: pr7010

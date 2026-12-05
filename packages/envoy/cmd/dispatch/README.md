@@ -5249,9 +5249,8 @@ A mention in a comment or issue message starts at the block holding it, so `?to=
 a comment's or message's own read lists the links at its blocks, each naming its block as `block`.
 A direct message writes no mention.
 An edit of a comment keeps each block's id:
-with the ids the dashboard editor carried (`blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it;
-without them, ids follow the text.
-An edit whose `base_revision` is not the comment's current revision, because another save changed the comment after the editor read it, is refused `409 COMMENT_CHANGED` and writes nothing.
+with the ids the dashboard editor carried (`blocks` on `PUT /api/v2/comments/{id}/body`, at the revision its `If-Match` names, or `blocks` and `base_revision` on `PATCH /api/v1/comments/{id}`), a block keeps the id whose span starts in it, so a moved, reworded, split (the part holding the start), joined (the first) or restored block keeps it, and a link to it stays on it;
+without them, or on a `PATCH` against a revision another save replaced, ids follow the text.
 Each indexed edit of a comment is a revision, and a comment block reference pinned to revision N, `#b-<id>@v<N>`, reads the block as N held it, with `pin` saying `unchanged`, `changed` or `removed` since;
 a message numbers no revisions, so nothing holds its blocks as an earlier reading left them and a message block takes no pin (`400 INVALID_REFERENCE` on a route, no reference in text).
 A reply names the block it answers with `reply_to_block` (a comment) or `in_reply_to_block` (a message), a `replies_to` edge to that block, and every comment and message a route or event returns carries `reply_block`, `null` when it names none.
@@ -7677,17 +7676,27 @@ Each item below names a path with its method and identity, then its purpose.
   While the comment is owed a block index, or was indexed from another body than it stores, `indexed` is `false` and `blocks` empty; the read writes nothing.
   `400 COMMENT_ID_INPUT` for an id that is neither a whole uuid nor a unique prefix of 8 or more characters of one.
 
+- `/api/v2/comments/{id}/body` (GET, PUT; cookie, trusted header, or bearer)
+
+  A comment's body as the dashboard's editor reads and saves it, a singleton under the comment.
+  The rules of each method are its description in its route file under `internal/dispatch/api` (`route_<path>+<method>.go`), which `GET /api/v2` serves.
+  `GET` answers `{body, blocks}`, `blocks` as `GET /api/v2/comments/{id}?include=blocks` gives them, both read in one snapshot, under the comment's revision as a strong `ETag` (`"7"`), which `blocks.revision` holds too.
+  `PUT` takes `{body, blocks, actor}`, `blocks` and `actor` optional, and requires that `ETag` in `If-Match`: the edit compares it with the comment's revision once it holds the comment's owner lock, so of two saves made at one revision only the first is written.
+  An `If-Match` naming no `ETag` of the body the comment holds now, a weak tag among them, is `409 PRECONDITION_FAILED` and writes nothing; no `If-Match`, or `*`, is `400 PRECONDITION_REQUIRED`.
+  The carried `blocks` take the revision `If-Match` names as their base revision, as `PATCH /api/v1/comments/{id}` takes `base_revision`.
+  Otherwise a `PUT` is the edit `PATCH /api/v2/comments/{id}` makes, with its author, deleted-comment and closed-issue rules and its margin projection, and it answers what `GET` answers once the edit is written, under the new `ETag`;
+  a body equal to the stored one, with no `blocks` or with the comment's current ones, answers it as it stands and writes nothing.
+  The guard is a route of its own, never a member of the `PATCH` routes, which keep their answer (Two builds at once, "Request bodies"), and a process of an older build answers both methods `404 NO_ROUTE`.
+
 - `/api/v1/comments/{id}` (PATCH; cookie, trusted header, or bearer)
 
   Edit a comment body, its author alone (`403 NOT_AUTHOR`).
   Its rules are its description in its route file under `internal/dispatch/api` (`route_<path>+<method>.go`), which `GET /api/v1` serves and the docs site's API reference prints.
   An edit that would leave the comment's margin record or its document's margin past its bound (above) and bigger is `413 CAP_EXCEEDED`.
-  `base_revision` is the comment's revision the editor read, the one `.../blocks` answered: an edit whose `base_revision` is not the comment's current revision is `409 COMMENT_CHANGED`, whose message names the current revision, and writes nothing.
-  The edit reads that revision under the comment's owner lock, so of two saves made at one revision only the first is written.
-  An edit with no `base_revision`, which is what the `dispatch` command sends, is taken whatever the comment's revision.
-  `blocks` (`[{id, from}]`, each block id the editor carried and where its span starts in `body`, in UTF-16 code units, in body order) with `base_revision` keeps each id on the new block its span starts in;
-  without `blocks`, the new blocks take ids by their text.
+  `blocks` (`[{id, from}]`, each block id the editor carried and where its span starts in `body`, in UTF-16 code units, in body order) with `base_revision` (the revision `.../blocks` answered) keeps each id on the new block its span starts in;
+  with a `base_revision` that is no longer the comment's, or without `blocks`, the new blocks take ids by their text.
   `400 INVALID_COMMENT` naming the field for `blocks` without `base_revision`, and, at the current revision, for an id that is not a current block of the comment, an id twice, or a `from` outside `body` or before the one ahead of it.
+  It holds the edit to no revision: it is written over whatever the comment holds, and `PUT /api/v2/comments/{id}/body` is the edit held to the body its editor read.
   Its `/api/v2` successor is `PATCH /api/v2/comments/{id}`, which holds the edit to the same author rule (`403 NOT_AUTHOR`) and answers a missing comment `404 COMMENT_NOT_FOUND`.
 
 - `/api/v1/comments/{id}` (DELETE; cookie, trusted header, or bearer)
@@ -9160,14 +9169,18 @@ Each item below names a status and code, then its meaning.
   A reply must target a thread-root comment.
   A reply's `quote` and `occurrence` are refused with it too, the message naming the field: an `occurrence` without `quote`, a `quote` without `reply_to_block`, an empty `quote`, and an `occurrence` below 0.
 
+- `400 PRECONDITION_REQUIRED`
+
+  A `PUT /api/v2/comments/{id}/body` with no `If-Match`, or with `*`, which names no body its editor read; nothing is written.
+
 - `403 NOT_AUTHOR`
 
   Only a comment's author may edit it.
 
-- `409 COMMENT_CHANGED`
+- `409 PRECONDITION_FAILED`
 
-  An edit's `base_revision` is not the comment's current revision: another save changed the comment after the editor read it.
-  The message names the current revision, and the edit writes nothing; a read of the comment gives the body and the revision that save left.
+  A `PUT /api/v2/comments/{id}/body` whose `If-Match` names no `ETag` of the body the comment holds now: another save changed the comment after its editor read it.
+  The message names the `ETag` the body holds now, and nothing is written; `GET /api/v2/comments/{id}/body` gives that body.
 
 ## Tests
 

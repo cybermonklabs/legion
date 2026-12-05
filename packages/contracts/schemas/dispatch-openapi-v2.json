@@ -6401,7 +6401,7 @@
         "x-write-scope": "project"
       },
       "patch": {
-        "description": "Edit a comment's body: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v2/comments/{id}/corrections reads it. base_revision is the comment's revision the editor read, the revision GET /api/v2/comments/{id}?include=blocks gave: an edit whose base_revision is not the comment's current revision is 409 COMMENT_CHANGED, whose message names the current revision, and writes nothing, so of two saves made at one revision only the first is written. An edit with no base_revision is taken whatever the revision. The dashboard editor also sends blocks (from in UTF-16 code units into the new body) with base_revision, so each block keeps its id; without them the ids follow the text. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. Answers the comment and appends comment.edited. 400 INVALID_COMMENT for an empty body, blocks without base_revision, or blocks naming an id the comment does not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND.",
+        "description": "Edit a comment's body: its author alone (403 NOT_AUTHOR). A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v2/comments/{id}/corrections reads it. The dashboard editor also sends blocks (from in UTF-16 code units into the new body) and base_revision, the revision GET /api/v2/comments/{id}?include=blocks gave, so each block keeps its id; without them the ids follow the text. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. Answers the comment and appends comment.edited. 400 INVALID_COMMENT for an empty body, blocks without base_revision, or, where base_revision is the comment's current revision, blocks naming an id the comment does not hold, naming one twice, or giving a from outside the body, inside a character or out of order (blocks sent at another base_revision are not checked, and the ids follow the text), 400 CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND.",
         "operationId": "patchApiV2CommentsById",
         "parameters": [
           {
@@ -6483,7 +6483,6 @@
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
           "CAP_EXCEEDED": 400,
-          "COMMENT_CHANGED": 409,
           "COMMENT_NOT_FOUND": 404,
           "DECISION_BLOCK_IN_BODY": 400,
           "DOCUMENT_UNLOADABLE": 409,
@@ -6509,6 +6508,218 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "POST_DELETED": 409,
+          "PROJECT_SCOPE": 403,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "REQUEST_BODY_UNREADABLE": 400,
+          "REQUEST_TOO_LARGE": 413,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "SIGN_IN_REQUIRED": 403,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        },
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/comments/{id}/body": {
+      "get": {
+        "description": "Read a comment's body as its editor edits it: body, the text the comment stores, and blocks, its current blocks in body order as GET /api/v2/comments/{id}?include=blocks gives them, from and to UTF-16 code units into body (indexed false and no blocks while the comment is owed a block index), both read in one snapshot. The answer carries the comment's revision, which blocks.revision holds too, as a strong ETag, \"\u003crevision\u003e\": PUT /api/v2/comments/{id}/body takes it in If-Match. A deleted comment's body is empty. The read writes nothing. An id written short - 8 characters or more of the hex digits and hyphens an id starts with - names the one comment that carries it (409 ID_AMBIGUOUS where two or more do). 404 COMMENT_NOT_FOUND for an id no comment has.",
+        "operationId": "getApiV2CommentsByIdBody",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentBodyV2"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "COMMENT_NOT_FOUND": 404,
+          "IDENTITY_ERROR": 500,
+          "ID_AMBIGUOUS": 409,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      },
+      "put": {
+        "description": "Replace a comment's body, its author alone (403 NOT_AUTHOR), over the body its editor read: If-Match names the ETag GET /api/v2/comments/{id}/body answered. The edit compares it with the comment's revision once it holds the comment's owner lock, so of two saves made at one revision only the first is written: an If-Match naming no ETag of the body the comment holds now - a weak tag names none - is 409 PRECONDITION_FAILED, whose message names the ETag it holds, and writes nothing, and a request with no If-Match, or with *, is 400 PRECONDITION_REQUIRED. blocks are the ids the editor carried, each block's id and where its span starts in body, in UTF-16 code units, in body order, at the revision If-Match names, so each block keeps its id and a link to a block stays on it; without them the ids follow the text. A session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. The body it replaces is kept and GET /api/v2/comments/{id}/corrections reads it, and the edit appends comment.edited. A comment of a closed issue is edited too, and a deleted one is 409 POST_DELETED. Answers what GET /api/v2/comments/{id}/body answers once the edit is written, under its ETag; a body equal to the stored one, sent with no blocks or with the comment's current blocks where they start, answers the body as it stands and writes nothing. 400 INVALID_COMMENT for an empty body, or blocks naming an id the comment does not hold, naming one twice, or giving a from outside the body, inside a character or out of order, 400 CAP_EXCEEDED past a bound, 404 COMMENT_NOT_FOUND.",
+        "operationId": "putApiV2CommentsByIdBody",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentBodyInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentBodyV2"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-refusal-codes": {
+          "ACTOR_KIND": 400,
+          "ACTOR_SESSION_MISMATCH": 403,
+          "ANSWER_NOT_KEPT": "*",
+          "APPROVE_ONLY_TOKEN": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "CAP_EXCEEDED": 400,
+          "COMMENT_NOT_FOUND": 404,
+          "DECISION_BLOCK_IN_BODY": 400,
+          "DOCUMENT_UNLOADABLE": 409,
+          "DOC_NEWER_CONTENT": 409,
+          "DOC_SCHEMA": 409,
+          "DOC_SERVICE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "ID_AMBIGUOUS": 409,
+          "INTERNAL": 500,
+          "INVALID_COMMENT": 400,
+          "INVALID_JSON": 400,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "JSON_CONTENT_TYPE": 415,
+          "KEY_COMMITTED": 409,
+          "KEY_INVALID": 400,
+          "KEY_IN_FLIGHT": 409,
+          "KEY_REUSED": 422,
+          "LOGIN_CHANGED": 409,
+          "NOT_AUTHOR": 403,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "POST_DELETED": 409,
+          "PRECONDITION_FAILED": 409,
+          "PRECONDITION_REQUIRED": 400,
           "PROJECT_SCOPE": 403,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
@@ -28167,6 +28378,52 @@
         ],
         "type": "object"
       },
+      "CommentBodyInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/CarriedBlock"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "CommentBodyV2": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "$ref": "#/components/schemas/ItemBlocks"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "blocks"
+        ],
+        "type": "object"
+      },
       "CommentDelivery": {
         "additionalProperties": false,
         "properties": {
@@ -44475,7 +44732,6 @@
       "CLAIM_CONTENDED": 409,
       "CODE_MISMATCH": 403,
       "CODE_REQUIRED": 400,
-      "COMMENT_CHANGED": 409,
       "COMMENT_ID_INPUT": 400,
       "COMMENT_NOT_FOUND": 404,
       "COMPONENTS_INPUT": 400,
@@ -44654,6 +44910,7 @@
       "POSSIBLE_DUPLICATE": 409,
       "POST_DELETED": 409,
       "PRECONDITION_FAILED": 409,
+      "PRECONDITION_REQUIRED": 400,
       "PRIORITY_CHANGED": 409,
       "PRIORITY_EXISTS": 409,
       "PRIORITY_INPUT": 400,

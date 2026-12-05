@@ -227,20 +227,17 @@ func (s *server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 }
 
 // editCommentInput is the body of PATCH /api/v1/comments/{id} and of PATCH /api/v2/comments/{id}
-// (editCommentV2).
+// (editCommentV2), and the edit PUT /api/v2/comments/{id}/body makes of its own
+// (putCommentBodyV2).
 //
 // actor is who makes the edit, for a bearer caller that names its own session: the route is the
 // author's, and an agent's comment has an author of kind session, so a session that reads its
 // own writer from no credential names it here, exactly as the resolve below does
 // (commentAction). A person's credential names them and carries no actor at all.
 //
-// base_revision is the comment's revision the editor read (refs.IndexItem), as GET
-// /api/v2/comments/{id}?include=blocks gives it: an edit at another revision is refused 409
-// COMMENT_CHANGED (commentChangedSince), since another save changed the comment after the editor
-// read it. An edit that sends none - the dispatch command's, an older page's - is written over
-// whatever the comment holds. blocks are the ids the dashboard editor carried through the edit:
-// each block's id and where its span starts in body, in UTF-16 code units, at base_revision.
-// Without them the ids follow the text.
+// blocks and base_revision are the ids the dashboard editor carried through the edit: each
+// block's id and where its span starts in body, in UTF-16 code units, against the comment's
+// revision the editor read them at (refs.IndexItem). Without them the ids follow the text.
 type editCommentInput struct {
 	Body         string               `json:"body" required:"true"`
 	Actor        *model.Actor         `json:"actor"`
@@ -261,14 +258,21 @@ func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input)
+	s.editCommentAs(w, r, actor, input, nil)
 }
 
 // editCommentAs rewrites the body of the comment the path's {id} names as input asks, by actor,
 // once the route has read its body and resolved who acts (correctionActor): the work of PATCH
-// /api/v1/comments/{id} and PATCH /api/v2/comments/{id}. It answers the comment itself, or the
-// refusal.
-func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput) {
+// /api/v1/comments/{id}, PATCH /api/v2/comments/{id} and PUT /api/v2/comments/{id}/body. It
+// answers the comment itself, or the refusal.
+//
+// match is the ETags a PUT of the body names in If-Match, and nil for both PATCH routes, which
+// write over whatever the comment holds and read base_revision only as the revision their carried
+// blocks were read at. With match the edit is held to it under the owner lock
+// (commentBodyPrecondition), its carried blocks take the revision it names as their base, a body
+// that changes nothing answers it and writes nothing (commentBodyUnchanged), and it answers the
+// body it wrote under its new ETag, read in its own transaction once its writes have run.
+func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editCommentInput, match *ifMatch) {
 	// An edit stores line feeds alone, as a comment's creation does (writeComment): the
 	// display read ends a line at a carriage return too, but a body that holds one draws
 	// differently in every other reader of the stored text. The carried offsets below are the
@@ -283,13 +287,9 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var carried *refs.CarriedEdit
-	if input.Blocks != nil {
-		if input.BaseRevision == nil {
-			writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
-			return
-		}
-		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
+	if input.Blocks != nil && input.BaseRevision == nil && match == nil {
+		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
+		return
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -305,11 +305,29 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return
 	}
-	if input.BaseRevision != nil {
-		if err := commentChangedSince(r.Context(), tx, comment.ID, *input.BaseRevision); err != nil {
+	// The reader the body's answer is read for, as GET /api/v2/comments/{id}/body reads it.
+	var who model.Actor
+	if match != nil {
+		who = s.requestReader(r)
+		revision, err := commentBodyPrecondition(r.Context(), tx, comment, *match)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		input.BaseRevision = &revision
+		present, unchanged, err := s.commentBodyUnchanged(r.Context(), tx, who, actor, comment, input)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if unchanged {
+			writeCommentBody(w, present)
+			return
+		}
+	}
+	var carried *refs.CarriedEdit
+	if input.Blocks != nil {
+		carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
 	}
 	// The owner lock above decided this comment is edited, a closed issue's included, so its
 	// anchor's document writes are comment marks (docs.WithCommentMarks): the margin projection
@@ -375,6 +393,21 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if match != nil {
+		var written commentBodyV2
+		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			written, err = s.readCommentBody(ctx, tx, who, comment.ID)
+			return err
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.publish(r.Context(), *event)
+		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
+		writeCommentBody(w, written)
+		return
+	}
 	comment, err = s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -387,31 +420,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
-}
-
-// commentChangedSince answers whether an edit read at revision base may be written over comment
-// id: nil where base is the comment's current revision, and where it is not, the 409
-// COMMENT_CHANGED that names the current one, since another save changed the comment after the
-// editor read it. The revision is the one GET /api/v2/comments/{id}?include=blocks gives
-// (itemBlocks): the comment's block state row's, 0 while no block-aware build indexed it.
-//
-// The caller holds the comment's owner lock (lockedCommentForCorrection), which every writer of
-// the comment and of its block index takes, and this read runs after it: of two saves read at one
-// revision, the one that takes the lock second reads the revision the first one's index wrote, and
-// is refused.
-func commentChangedSince(ctx context.Context, q queryer, id string, base int) error {
-	var revision int
-	if err := q.QueryRow(ctx, `
-		select coalesce((select revision from comment_block_state where comment_id = $1), 0)
-	`, id).Scan(&revision); err != nil {
-		return fmt.Errorf("read the revision of comment %s: %w", id, err)
-	}
-	if base != revision {
-		return errorf(apicode.CommentChanged,
-			"base_revision %d is not this comment's revision: another save changed the comment after it was read, and the comment is at revision %d now; read it again and edit what it says",
-			base, revision)
-	}
-	return nil
 }
 
 // recordOrphanedCommentAnchor records on the comment's row what a document write just found:

@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The Dispatch OpenAPI documents state that `PATCH /api/v1/comments/{id}` and
-  `PATCH /api/v2/comments/{id}` refuse an edit whose `base_revision` is not the comment's current
-  revision with `409 COMMENT_CHANGED`. The `/api/v2` operation lists the code in its
-  `x-refusal-codes`, and `components.x-refusal-codes` lists it at 409.
-time: 2026-12-05T17:15:14Z
-custom:
-  Issue: INFRA-7699
