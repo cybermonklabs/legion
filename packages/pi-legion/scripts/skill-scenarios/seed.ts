@@ -107,7 +107,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
-import { z } from "zod";
 import {
   answerAsk,
   createAsk,
@@ -127,7 +126,8 @@ import {
   listIssueAsks,
   listIssueMessages,
   putIssueRoleHolders,
-} from "../../../dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
+import { z } from "zod";
 import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureForward, forwardIssues, resultsHold } from "./forward-seed";

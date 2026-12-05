@@ -2,7 +2,6 @@
 // the implementer some of seed.ts's requests are made as, the requests made as the agent bearer,
 // and handoffs. e2e/api.ts reads its port (DISPATCH_E2E_PORT) when it loads.
 import type { Handoff, HandoffSummary } from "@legion/contracts";
-import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
   answerAsk,
   baseUrl,
@@ -10,7 +9,8 @@ import {
   getArtifact,
   requestApproval,
   withOpenedAsk,
-} from "../../../dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
+import { bearerCredential } from "@legion/envoy-client/bearer";
 import type { ForwardScenario } from "./forward-world";
 import { ProductionDispatch, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 

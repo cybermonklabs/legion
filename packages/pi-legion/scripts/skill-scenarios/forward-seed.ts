@@ -17,7 +17,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
-import type { z } from "zod";
 import {
   createComment,
   createHandoff,
@@ -30,7 +29,8 @@ import {
   listIssueAsks,
   patchIssue,
   putProjectDefaultRepository,
-} from "../../../dispatch/e2e/api";
+} from "@legion/dispatch-e2e/api";
+import type { z } from "zod";
 import {
   CaseDispatch,
   ForwardCaptured,

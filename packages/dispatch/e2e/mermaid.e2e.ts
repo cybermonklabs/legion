@@ -1,3 +1,5 @@
+/** @stack real the edit lands and is re-read; each draws the diagram inside the live document
+ *  editor */
 // A fenced `mermaid` block in a body Dispatch renders in full - an issue comment here, and every
 // other body surface through the same renderer - draws as the diagram the document editor draws
 // (an image named "Rendered Mermaid diagram"), with its source closed behind a `Mermaid source`
