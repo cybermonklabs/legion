@@ -1556,21 +1556,25 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 // blocks, read from the constant, so the write indexes its blocks in its own request, as a write of
 // a document under that bound does. The copy's transaction then ends: it commits, or, where the
 // wait took it past its deadline, as it can on a loaded machine, it rolls back and halves the
-// document's cap, of a batch's rows or of a range's keys, for the next ticks. The copy then runs to
-// its end with the write's version in the document.
+// document's cap, of a batch's rows or of a range's keys, for the next ticks. On such a machine a
+// transaction can also pass its deadline before the stage the row signals at, and roll back
+// unsignalled; the copy then retries it at half the cap, a document past the cap in sub-batches,
+// so the row ticks until a transaction of the copy has signalled. The copy then runs to its end
+// with the write's version in the document.
 func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 	// Not parallel: it times a write and a read against the copy's lock, which the package's
 	// parallel tests would load.
 	for _, row := range []struct {
-		name        string
-		step, stage string
+		name  string
+		steps []string
+		stage string
 		// capOf is the document's cap that a missed deadline of the row's transaction halves, and
 		// full that cap before any did.
 		capOf func(c *blockTextsCopy, document string) int
 		full  int
 	}{
-		{"a copy batch", copyStepCopy, copyStageWritten, (*blockTextsCopy).capOf, copyBatchRows},
-		{"a verification range", copyStepVerify, copyStageLocked, (*blockTextsCopy).keysOf, verifyBatchKeys},
+		{"a copy batch", []string{copyStepCopy, copyStepSubBatch}, copyStageWritten, (*blockTextsCopy).capOf, copyBatchRows},
+		{"a verification range", []string{copyStepVerify}, copyStageLocked, (*blockTextsCopy).keysOf, verifyBatchKeys},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -1581,7 +1585,8 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 			refstest.AsMainLeavesThem(t, database.Pool)
 			service, _ := copyService(t, database)
 			loop := &copyLoop{service: service}
-			if row.step == copyStepVerify {
+			verify := row.steps[0] == copyStepVerify
+			if verify {
 				loop.toTheEnd(t, database)
 				verifyAgain(t, database)
 			}
@@ -1589,7 +1594,7 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 			ended := ""
 			hook := func(_ context.Context, event copyEvent) error {
 				switch {
-				case event.Artifact != document.ID || event.Step != row.step:
+				case event.Artifact != document.ID || !slices.Contains(row.steps, event.Step):
 				case event.Stage == row.stage:
 					calls.signal(t, event.Tx)
 				case calls.wrote != nil && ended == "" && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack):
@@ -1597,12 +1602,16 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 				}
 				return nil
 			}
-			if row.step == copyStepVerify {
+			if verify {
 				service.blockTextsCopy.duringVerifyRange = hook
 			} else {
 				service.blockTextsCopy.duringCopyBatch = hook
 			}
-			loop.tick(t)
+			for range copyTicksBound {
+				if loop.tick(t); calls.wrote != nil {
+					break
+				}
+			}
 			capped := row.capOf(&service.blockTextsCopy, document.ID)
 			calls.requireWithinTheBound(t)
 			if ended != copyStageCommitted && (ended != copyStageRolledBack || capped >= row.full) {
