@@ -6657,8 +6657,8 @@ Exempt, each for a reason the list above does not hold:
 
 Measure either of the last two before you touch it, and delete it only when it is the reason the volume is full.
 
-`/legion/scratch/tmp` is on the list but takes a different window, and it is the one path here whose only creator is a role's **next shim start**:
-`podsafety.EnsureScratch` makes the told directories once, as the shim starts Oh My Pi (`worker_shim.go`), and a role's shim lives across turns, so a `tmp` deleted under a live role stays gone until that role is relaunched.
+`/legion/scratch/tmp` is on the list but takes a different window, and it is the one path here whose only creator is a role's **next start**:
+`podsafety.EnsureScratch` makes the told directories once, as the shim starts Oh My Pi (`worker_shim.go`) and, for a reviewer, as its role-init starts, before it provisions the reviewer's own clone (`roleWorkspace`), and a role's shim lives across turns, so a `tmp` deleted under a live role stays gone until that role is relaunched.
 What a live role then does with it splits two ways, and the quiet half is the dangerous one:
 `mktemp -d` fails with exit 1, where Python's `tempfile` silently falls back to `/tmp` — which in a role's namespace is the role's own directory on the `role-homes` volume, on the node's disk and charged to the ephemeral-storage limit this whole layout exists to get out from under.
 So delete `tmp` with the role stopped, not merely between its turns;
@@ -8752,8 +8752,9 @@ The roles of an issue share one scratch, the state homes under its `state` direc
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
+A reviewer's role-init makes the six directories first, before its shim starts, since the provisioning of the reviewer's own clone makes a directory in `TMPDIR` and the reviewer can be the first role a new issue pod starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`); the shim then finds them made.
 The volume's directories carry the set-group-ID bit, which the kubelet sets with the pod's `fsGroup`, and Linux gives that bit to every directory made under one:
-so the shim clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
+so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
 It changes nothing else: not `TMPDIR`'s access bits, owner or group, not its parent, and not the other directories of the scratch.
 What puts them off the container's own filesystem is the ephemeral-storage bound:
 on GKE Autopilot an issue pod is admitted with at most 10Gi for all six roles together (Warden caps a pod's main containers' summed ephemeral-storage requests at 10Gi and clamps each container's limit to its request;
