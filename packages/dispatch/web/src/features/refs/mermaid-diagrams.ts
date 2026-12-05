@@ -63,12 +63,12 @@
  * newest 32. A newly painted block whose source is cached draws at once. An uncached block
  * shows as code until the worker answers, unless the paint is replaced or unmounted first.
  */
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type MermaidDrawing,
   mermaidSvgElement,
   showMermaidSvg,
 } from "@legion/proof-editor/mermaid";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 
 import { dangerText } from "../../theme/shell-classes";
 import type { DrawnSource, MermaidRequest } from "./mermaid-render.worker";

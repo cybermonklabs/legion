@@ -255,6 +255,25 @@ If the answer is still malformed, or no read gives the item text, the pair stays
 It stays at its rank with grade 0 in all scores and can be retried in a later run.
 The run counts and names unjudged pairs under the same rules as refused pairs.
 
+## Candidates for part (c)
+
+`quality_candidates.py` reads people's command bar searches from `GET /api/v2/search-records`, requesting each UTC day as one 24-hour window.
+Each day is read page by page from the last item read (`after`), as the route asks a reader of a day to.
+It keeps a record only when `caller_kind` is `user`, `source` is a search route rather than `answerer`, and `opened_hits` names at least one item (`kind` and `id`), in either the keystroke or full tier.
+Hits that name only a rank give no item, duplicate opened items are dropped in first-open order, and records whose opened hits name no item are counted apart and left out.
+Each kept record becomes a row in the query set's query format: `id` is the search record's id, `part` is `"c"`, `text` is `words` as written, `cut` is `words_cut`, `class` comes from the newest frozen set's `class_rule`, `caller` is `"person"`, `held_out` comes from the set's fixed hash, `unreadable` is `[]`, and `opened` lists the opened item keys.
+Candidate rows carry no `pool` and no grade.
+In `filters`, `number_project` stays only on a search whose words are a bare issue number above 0 and that names no project filter, because there it picks the project whose issue of that number leads the results; on every other search it narrows nothing and is removed.
+When the remaining filters name one project (`projects` with one key and `project_count` equal to 1), those two members become `"project": <key>`, and every other member stays as recorded.
+`score_set.py`'s runner accepts only `project` in `filters` today (`check_search_query` in `quality_run.py`) and refuses a query with any other filter, so a row carrying `number_project`, several `projects`, `status`, `author`, `since`, `until`, `kinds` or `as_of` is handled or dropped when a set version takes it.
+Before any read, the command refuses `--to` earlier than `--from` and refuses a last day whose end plus two minutes is later than now (UTC), so searches that take up to 30 seconds to store their records are not missed.
+Each run writes a new version of `set-part-c-candidates.jsonl` on the set's issue holding only that run's days, or uploads nothing and exits 0 when no row is kept.
+The set reader never reads `set-part-c-candidates.jsonl` as a set: its name is no `set-v<N>.jsonl.gz`, and its rows carry no `pool`.
+
+```bash
+python3 scripts/search-measure/quality_candidates.py --from 2026-11-30 --to 2026-12-02
+```
+
 ## A run, end to end
 
 ```bash

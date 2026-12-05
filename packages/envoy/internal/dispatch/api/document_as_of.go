@@ -136,15 +136,17 @@ func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) 
 // /blocks for the text route. recorded is the text of each block id that the block index recorded
 // for the version (versionAtTheCut).
 //
-// The markdown of a version names the id of a typed block only, and its parse made a new id for
-// each other block. So an untyped block takes the recorded id of its text where exactly one
-// recorded id that no typed block of the version holds, and exactly one untyped block of the
-// version, have that text. The answer leaves out the id of each other untyped block (reason E):
-// no record tells which of two blocks of one text had which id. The answer also leaves out what
-// the version does not record (decision 5): the token, the embedding state and the anchored counts
-// of each block, and the ids of the rows and the cells of each table, which the block index does
-// not record. Each id and token that the answer leaves out is also cleared, so that no id or token
-// of the parse reaches a reader.
+// The markdown of a version names the id of a typed block only, and the parse mints an id for each
+// block whose text names none, which no record holds (for the block route named from the version's
+// text and the block's place, docs.VersionRenderingBlocks; for the text route from the process's
+// generator, docs.VersionAskedText). So an untyped block takes the recorded id of its text where
+// exactly one recorded id that no typed block of the version holds, and exactly one untyped block
+// of the version, have that text. The answer leaves out the id of each other untyped block
+// (reason E): no record tells which of two blocks of one text had which id. The answer also leaves
+// out what the version does not record (decision 5): the token, the embedding state and the
+// anchored counts of each block, and the ids of the rows and the cells of each table, which the
+// block index does not record. Each id and token that the answer leaves out is also cleared, so
+// that no id or token of the parse reaches a reader.
 func blocksAtTheCut(ctx context.Context, markdown string, blocks []model.ArtifactBlock, recorded map[string]string, place string) {
 	if len(blocks) == 0 {
 		return

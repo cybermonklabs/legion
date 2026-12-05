@@ -410,6 +410,16 @@ type Service struct {
 	// document_block_spans (block_spans_copy.go): its limits and test hooks, which only a test
 	// sets, and the caps a missed deadline halved. Its zero value copies by the copy's constants.
 	blockTextsCopy blockTextsCopy
+	// afterExcerptRead runs in reconcileReferenceExcerpts once it has read one document outside a
+	// transaction and cut its excerpts, and before it opens the transaction that takes the
+	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer
+	// version in that window.
+	afterExcerptRead func(artifactID string)
+	// afterExcerptLock runs in recordReconciledExcerpts inside the recording transaction right
+	// after lockArtifactOwner has taken the document owner's lock and before it checks the latest
+	// version or records the excerpts. Nil outside tests; tests use it to start a concurrent
+	// version write and observe it waiting on the owner lock.
+	afterExcerptLock func(artifactID string)
 	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
 	// appended and before the settlement's transaction commits (commitSettlement). Nil outside
 	// tests; tests use it to find the room ahead of the store's head in that window.
