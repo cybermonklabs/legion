@@ -56,9 +56,9 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-      # go-envoy-smoke holds what this job compiles: the smoke tests in packages/envoy's own
-      # workspace, and envoy-infra's host live tests and plugin in the infra module's go.work, whose
-      # dependencies (the Pulumi SDKs among them) took 182 s of the live
+      # go-envoy-smoke holds what this job's three go commands compile: the smoke test in
+      # packages/envoy's own workspace, and envoy-infra's host live tests and plugin in the infra
+      # module's go.work, whose dependencies (the Pulumi SDKs among them) took 182 s of the live
       # step to compile from nothing. .github/workflows/ci-caches.yaml fills it again on every push
       # to main.
       # why: .github/ci-notes/ci-caches.md#the-envoy-smoke-family
@@ -70,33 +70,11 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-smoke-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-smoke-{0}-{1}-', runner.os, runner.arch) }}
-      # Compile both test binaries into Go's build cache while the image pulls and builds run, so
-      # the smoke and live test steps find their packages already compiled. The two commands run
-      # one after another in one background shell under an exclusive flock taken before it starts
-      # and handed to it on fd 9, leaving no window for the wait step below to take the lock first.
-      # Standard streams go to /dev/null and $RUNNER_TEMP so this step returns at once while GitHub
-      # keeps the background compile running for the rest of the job.
-      - name: Compile the smoke and live test binaries beside the image build
-        run: |
-          lock="$RUNNER_TEMP/test-compile.lock"
-          log="$RUNNER_TEMP/test-compile.log"
-          status_file="$RUNNER_TEMP/test-compile.status"
-          exec 9>"$lock"
-          flock 9
-          # shellcheck disable=SC2016 # $1 is the inner bash's argument, expanded there
-          nohup bash -c '
-            status=0
-            (cd packages/envoy && go test -c -o /dev/null -tags smoke ./internal/smoke/) || status=$?
-            (cd packages/envoy/infra && go test -c -o /dev/null -tags pulumilive ./host/) || status=$?
-            printf "%s\n" "$status" > "$1"
-          ' _ "$status_file" </dev/null >"$log" 2>&1 9>&9 &
       # Every image the build or the test starts (testnats.HubImage and the smoke image's base
-      # images) is pulled first, for the reason .github/actions/pull-test-images gives. A FROM of
-      # docker/Dockerfile names a base image by digest or an earlier stage of the same file
-      # (`FROM gomod AS src`), which no registry holds, so the awk prints each base image once and
-      # no stage name, matched without regard to case, as Docker matches it. No FROM names an ARG
-      # today, so the substitution below expands nothing; it stays because a FROM written as an
-      # ARG would otherwise be pulled as the literal `${NAME}`.
+      # images) is pulled first, for the reason .github/actions/pull-test-images gives. Every
+      # FROM of docker/Dockerfile names a digest and no ARG, so the substitution below expands
+      # nothing today; it stays because a FROM written as an ARG would otherwise be pulled as
+      # the literal `${NAME}`.
       - name: Read the smoke image's base images
         id: base-images
         run: |
@@ -104,11 +82,7 @@ jobs:
             echo "images<<IMAGES"
             awk '
               $1 == "ARG" { eq = index($2, "="); if (eq > 0) args[substr($2, 1, eq - 1)] = substr($2, eq + 1) }
-              $1 == "FROM" {
-                image = $2; for (name in args) gsub("[$][{]" name "[}]", args[name], image)
-                if (!(tolower(image) in stages) && !seen[image]++) print image
-                if (tolower($3) == "as") stages[tolower($4)] = 1
-              }
+              $1 == "FROM" { image = $2; for (name in args) gsub("[$][{]" name "[}]", args[name], image); print image }
             ' docker/Dockerfile
             echo "IMAGES"
           } >> "$GITHUB_OUTPUT"
@@ -172,24 +146,6 @@ jobs:
         run: >-
           docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l
           /usr/share/doc/legion/THIRD_PARTY_NOTICES /srv/dispatch-web/THIRD_PARTY_NOTICES.txt
-      # Wait for the background compile above to release its flock before the test steps read the
-      # Go build cache, then print its captured output and exit status. A completed compile's nonzero
-      # status does not fail this step: the test steps compile again and report their own errors and
-      # test events. Exceeding timeout-minutes: 8 fails this step and skips the tests.
-      # 8 minutes is well under the job's 20 and leaves headroom for a cold build beside the image
-      # builds without risking the live tests' budget.
-      - name: Wait for the test binaries' compile
-        timeout-minutes: 8
-        run: |
-          lock="$RUNNER_TEMP/test-compile.lock"
-          log="$RUNNER_TEMP/test-compile.log"
-          status_file="$RUNNER_TEMP/test-compile.status"
-          flock "$lock" true
-          if [ -f "$log" ]; then
-            cat "$log"
-          fi
-          status=$(cat "$status_file" 2>/dev/null || printf 'missing')
-          echo "Background test compile exited $status"
       # 5m bounds only what the test does: pull NATS, start both containers behind the test's
       # own 60 s health wait, and assert. This job has measured 1.82 s, 3.16 s and 1.88 s (the
       # last in run 36508580490), and 2.2–20.7 s across four runs on a devbox at load average
