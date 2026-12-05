@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    `GET /api/v1/issues` and `GET /api/v2/issues` take the members of an `advances` filter, and each listed issue's own and inherited `advances` ids, from `priority_members` once the fill of that table has recorded itself done (the same cached read as the priorities page), where they walked `issues.parent_key` from every relation. This is for a request that names an `advances` key: an id, `none` or `any` (`own=true` alone names none, and filters nothing). Until the fill is done, at a cut, and for a request that names no `advances` key, the listing sends the statement it sent before. Both answer the same bytes. On a corpus of production's counts a priority's whole list reads 14,385 shared buffers where it read 22,188, its page of 50 7,345 where it read 15,632, and `advances=none` or `advances=any` over a page of 50 about a third of what they read.
+time: 2026-12-03T17:38:27Z
+custom:
+    Issue: INFRA-5609
