@@ -60,8 +60,8 @@ import type {
   TurnStepResult,
 } from "claude-code"
 import {
+  type ComposerAdmissionResult,
   type ComposerRecovery,
-  type ComposerRecoveryResult,
   HOST_STOPPED,
   MOD_APPEND_DOORS,
   MOD_HEALTH_MARKER,
@@ -215,23 +215,19 @@ function readRequests(text: string): readonly ModRequest[] {
   })
 }
 
-type ComposerSubmission =
-  | Exclude<ComposerRecoveryResult, { readonly kind: "command" }>
-  | { readonly kind: "command" }
-
 interface ArmedComposer {
   readonly token: string
   readonly deadline: number
   readonly recovery: ComposerRecovery
   readonly box: PromptBox
   readonly draft: PromptBox
-  readonly result: PromiseWithResolvers<ComposerSubmission>
+  readonly result: PromiseWithResolvers<ComposerAdmissionResult>
   fill?: Promise<PromptFilled>
   ready: boolean
   claimed: boolean
   matching: boolean
   uuid?: string
-  finishing?: Promise<ComposerRecoveryResult>
+  finishing?: Promise<ComposerAdmissionResult>
 }
 
 const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
@@ -259,6 +255,7 @@ function createLink(): SessionLink {
   let started = false
   let isInteractive = false
   let composer: ArmedComposer | undefined
+  let admittedCommand: ArmedComposer | undefined
   const personWrites = new Set<Promise<unknown>>()
   /** The id the socket is named for, which a `/clear` does not move. */
   let currentSessionId: string | undefined
@@ -395,13 +392,17 @@ function createLink(): SessionLink {
     engine: ModHost,
     armed: ArmedComposer,
     sent: boolean,
-  ): Promise<ComposerRecoveryResult> => {
-    const finish = async (): Promise<ComposerRecoveryResult> => {
-      if (!sent) armed.ready = false
-      const missing = {
-        kind: "refused",
-        reason: "Claude Code did not report the guarded composer submission",
-      } as const
+  ): Promise<ComposerAdmissionResult> => {
+    const missing = {
+      kind: "refused",
+      reason: "Claude Code did not report the guarded composer submission",
+    } as const
+    if (!sent) {
+      armed.ready = false
+      if (admittedCommand === armed) admittedCommand = undefined
+      armed.result.resolve(missing)
+    }
+    const finish = async (): Promise<ComposerAdmissionResult> => {
       const result = sent
         ? await Promise.race([
             armed.result.promise,
@@ -422,6 +423,8 @@ function createLink(): SessionLink {
           ) {
             return { kind: "refused", reason: "Claude Code did not restore the previous draft" }
           }
+        } else if (result.kind === "command" && !sameBox(current, armed.draft)) {
+          return { kind: "refused", reason: "the composer changed before draft restoration" }
         }
       } finally {
         if (composer === armed) composer = undefined
@@ -437,16 +440,10 @@ function createLink(): SessionLink {
         ) {
           return { kind: "refused", reason: "Claude Code is not idle at its composer" }
         }
-        // This runs in the session's request worker, after the exact marker was consumed.
-        // Let the native parser resolve aliases, and let a panel wait as an ordinary command does.
-        try {
-          return {
-            kind: "command",
-            output: await engine.runCommand({ command: recovery.command, args: recovery.args }),
-          }
-        } catch (error) {
-          return { kind: "refused", reason: errorText(error) }
-        }
+        // A lost admission reply leaves one slot, revoked at the original deadline.
+        // Only the caller's next request can run the admitted command.
+        admittedCommand = armed
+        return { kind: "command" }
       }
       return result
     }
@@ -463,7 +460,13 @@ function createLink(): SessionLink {
     if (note !== undefined) await note
     const pointer = writer.pointerPending()
     if (pointer !== undefined) await pointer
-    if (!isInteractive || !writer.idle() || composer !== undefined || Date.now() >= deadline) {
+    if (
+      !isInteractive ||
+      !writer.idle() ||
+      composer !== undefined ||
+      admittedCommand !== undefined ||
+      Date.now() >= deadline
+    ) {
       return { deny: "Claude Code is not idle at its composer" }
     }
     if (
@@ -473,7 +476,12 @@ function createLink(): SessionLink {
       return { deny: "the Dispatch input is not a literal prompt" }
     }
     const draft = await engine.readPrompt()
-    if (!writer.idle() || composer !== undefined || Date.now() >= deadline) {
+    if (
+      !writer.idle() ||
+      composer !== undefined ||
+      admittedCommand !== undefined ||
+      Date.now() >= deadline
+    ) {
       return { deny: "Claude Code is not idle at its composer" }
     }
     const text = recovery.kind === "prompt" ? recovery.marker : `${RECOVERY_MARKER_PREFIX}${token}`
@@ -483,14 +491,14 @@ function createLink(): SessionLink {
       recovery,
       draft,
       box: { text, cursor: text.length },
-      result: Promise.withResolvers<ComposerSubmission>(),
+      result: Promise.withResolvers<ComposerAdmissionResult>(),
       claimed: false,
       matching: false,
       ready: false,
     }
     composer = armed
     void sleep(Math.max(0, deadline - Date.now()))
-      .then(() => finishComposer(engine, armed, true))
+      .then(() => finishComposer(engine, armed, false))
       .catch(() => undefined)
     try {
       armed.fill = engine.fillPrompt(armed.box)
@@ -599,17 +607,44 @@ function createLink(): SessionLink {
         return { ready: armed.ready }
       }
       case "composer.finish": {
-        const armed = composer
+        const armed = composer?.token === request.args.token ? composer : admittedCommand
         if (armed?.token !== request.args.token) {
           return { kind: "refused", reason: "the guarded composer input expired" }
         }
         return await finishComposer(engine, armed, request.args.sent)
       }
+      case "composer.run": {
+        const armed = admittedCommand
+        if (armed?.token !== request.args.token) {
+          throw new Error("the guarded composer input expired")
+        }
+        admittedCommand = undefined
+        const recovery = armed.recovery
+        if (
+          recovery.kind !== "command" ||
+          !armed.ready ||
+          !writer.idle() ||
+          Date.now() >= armed.deadline
+        ) {
+          throw new Error("Claude Code is not idle at its composer")
+        }
+        const output = await engine.runCommand({
+          command: recovery.command,
+          args: recovery.args,
+        })
+        // Native rows follow the API return. This FIFO event precedes them even when the
+        // independent result post is delayed; an open panel owns no echo claim.
+        send({ kind: "command-complete", token: armed.token })
+        return output
+      }
       case "command.run": {
         const note = writer.notePending()
         if (note !== undefined) await note
+        const { token, ...args } = request.args
         try {
-          return await engine.runCommand(request.args)
+          const output = await engine.runCommand(args)
+          if (token !== undefined) send({ kind: "command-complete", token })
+          return output
         } catch (error) {
           if (!stoppedCommand(error)) throw error
           return { stopped: true }

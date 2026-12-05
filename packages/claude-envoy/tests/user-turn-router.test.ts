@@ -21,19 +21,26 @@ import {
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
   HOST_STOPPED,
+  MOD_ROUTE_REQUESTS,
+  MOD_ROUTE_RESULTS,
+  MOD_URL_BASE,
   type ModCallArguments,
   type ModCallName,
   type ModCallResults,
   type ModEvent,
+  type ModRequestsBody,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
+import { startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import type { TmuxPaneInput } from "../src/session-title"
 import {
   commandPrintedNothing,
+  commandStillRunning,
   createUserTurnRouter,
   modelPicked,
   thinkingPicked,
@@ -53,6 +60,7 @@ setDefaultTimeout(HANG_GUARD_MS)
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
+const admissionHome = temporaryDirectory("admission-")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
@@ -184,6 +192,7 @@ async function harness(input: {
   /** Every reply ends in this error, Dispatch's refusal or a post that may have landed: it is
    *  recorded, then this is thrown. */
   readonly repliesFail?: Error
+  readonly replied?: () => void
 }): Promise<Harness> {
   const directory = input.directory ?? (await mkdtemp(join(tmpdir(), "claude-envoy-turns-")))
   const stateFile = userTurnStateFile(directory, SESSION)
@@ -220,6 +229,7 @@ async function harness(input: {
         ...(result.body === undefined ? {} : { body: result.body }),
         ...(asked === undefined ? {} : { followUp: asked }),
       })
+      input.replied?.()
       if (input.repliesLand === true) {
         throw REPLY_LANDED
       }
@@ -542,7 +552,9 @@ test("a slash message runs as the command it is and its output is the reply", as
     expect(await session.router.route(frame(personSends("/compact keep the plan")))).toBe(true)
     await waitFor(async () => session.replies.length === 1, "the command's reply")
 
-    expect(mod.madeOf("command.run")).toEqual([{ command: "compact", args: "keep the plan" }])
+    expect(mod.madeOf("command.run")).toEqual([
+      { command: "compact", args: "keep the plan", token: expect.any(String) },
+    ])
     expect(session.replies.map((posted) => posted.body)).toEqual(["Compacted 42 messages."])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
@@ -561,7 +573,7 @@ test("a command whose result puts its output in `context` reaches the person as 
     expect(await session.router.route(frame(personSends("/context")))).toBe(true)
     await waitFor(async () => session.replies.length === 1, "the command's reply")
 
-    expect(mod.madeOf("command.run")).toEqual([{ command: "context" }])
+    expect(mod.madeOf("command.run")).toEqual([{ command: "context", token: expect.any(String) }])
     expect(session.replies.map((posted) => posted.body)).toEqual([table])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
@@ -631,7 +643,7 @@ test("a command Claude Code runs under another name is still answered from that 
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
     await waitFor(async () => mod.madeOf("command.run").length === 1, "the command to run")
-    expect(mod.madeOf("command.run")).toEqual([{ command: "cost" }])
+    expect(mod.madeOf("command.run")).toEqual([{ command: "cost", token: expect.any(String) }])
 
     session.observe(commandEcho("usage", ""))
     session.observe(commandOutput("Total cost:            $0.0993"))
@@ -1154,7 +1166,8 @@ test("a stopped slash message keeps the command route, submits the exact line on
     "command.run": () => ({ stopped: true }),
     "composer.prepare": () => ({}),
     "composer.ready": () => ({ ready: true }),
-    "composer.finish": () => ({ kind: "command", output: { context: ["## Context Usage"] } }),
+    "composer.finish": () => ({ kind: "command" }),
+    "composer.run": () => ({ context: ["## Context Usage\n\n"] }),
   })
   const keys: string[] = []
   const session = await harness({
@@ -1173,9 +1186,9 @@ test("a stopped slash message keeps the command route, submits the exact line on
   try {
     expect(await session.router.route(frame(personSends(command)))).toBe(true)
     await waitFor(async () => session.replies.length > 0, "the command's composer result")
-    expect(session.replies[0]?.body).toContain("## Context Usage")
+    expect(session.replies[0]?.body).toBe("## Context Usage\n\n")
     expect(mod.madeOf("session.message")).toEqual([])
-    expect(mod.madeOf("command.run")).toEqual([{ command: "context" }])
+    expect(mod.madeOf("command.run")).toEqual([{ command: "context", token: expect.any(String) }])
     expect(mod.madeOf("composer.prepare")[0]?.recovery).toEqual({
       kind: "command",
       text: command,
@@ -1193,7 +1206,8 @@ test("a stopped row-only /cost command replies from stdout and claims its echo",
     "command.run": () => ({ stopped: true }),
     "composer.prepare": () => ({}),
     "composer.ready": () => ({ ready: true }),
-    "composer.finish": () => ({ kind: "command", output: {} }),
+    "composer.finish": () => ({ kind: "command" }),
+    "composer.run": () => ({}),
   })
   const session = await harness({
     link: mod.link,
@@ -1209,27 +1223,36 @@ test("a stopped row-only /cost command replies from stdout and claims its echo",
   })
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    await waitFor(async () => mod.madeOf("composer.finish").length === 1, "the recovered command")
+    await waitFor(async () => mod.madeOf("composer.run").length === 1, "the recovered command")
+    const token = mod.madeOf("composer.run")[0]?.token
+    if (token === undefined) throw new Error("the recovered command has no owner")
+    session.observe({ kind: "command-complete", token })
     session.observe(commandEcho("usage", ""))
     session.observe(commandOutput("Total cost:            $0.0993"))
     await waitFor(async () => session.replies.length === 1, "the recovered command's stdout")
 
     expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
     expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
-    expect(mod.madeOf("command.run")).toEqual([{ command: "cost" }])
+    expect(mod.madeOf("command.run")).toEqual([{ command: "cost", token: expect.any(String) }])
     expect(mod.madeOf("session.message")).toEqual([])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
 })
 
-test("a stopped command captures echo and stdout before composer.finish answers", async () => {
-  const finishing = Promise.withResolvers<ModCallResults["composer.finish"]>()
+test("a stopped command captures echo and stdout before composer.run answers", async () => {
+  const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
   const mod = fakeMod({
     "command.run": () => ({ stopped: true }),
     "composer.prepare": () => ({}),
     "composer.ready": () => ({ ready: true }),
-    "composer.finish": () => finishing.promise,
+    "composer.finish": () => ({ kind: "command" }),
+    "composer.run": ({ token }) => {
+      session.observe({ kind: "command-complete", token })
+      session.observe(commandEcho("usage", ""))
+      session.observe(commandOutput("Total cost:            $0.0993"))
+      return finishing.promise
+    },
   })
   const session = await harness({
     link: mod.link,
@@ -1239,24 +1262,21 @@ test("a stopped command captures echo and stdout before composer.finish answers"
       key: async (_, { ready, current, beforeWrite }) => {
         if (!(await ready()) || !current()) return false
         beforeWrite()
-        // Enter can write both rows before pane.key or composer.finish answers.
-        session.observe(commandEcho("usage", ""))
-        session.observe(commandOutput("Total cost:            $0.0993"))
         return true
       },
     },
   })
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    await waitFor(async () => mod.madeOf("composer.finish").length === 1, "the pending finish")
+    await waitFor(async () => mod.madeOf("composer.run").length === 1, "the pending command")
     expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
     expect(session.replies).toEqual([])
-    finishing.resolve({ kind: "command", output: {} })
+    finishing.resolve({})
     await waitFor(async () => session.replies.length === 1, "the early command stdout")
 
     expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
   } finally {
-    finishing.resolve({ kind: "command", output: {} })
+    finishing.resolve({})
     await rm(session.directory, { recursive: true, force: true })
   }
 })
@@ -1274,7 +1294,13 @@ test("a recovered command prefers returned text, then context, then its claimed 
       "command.run": () => ({ stopped: true }),
       "composer.prepare": () => ({}),
       "composer.ready": () => ({ ready: true }),
-      "composer.finish": () => ({ kind: "command", output }),
+      "composer.finish": () => ({ kind: "command" }),
+      "composer.run": ({ token }) => {
+        session.observe({ kind: "command-complete", token })
+        session.observe(commandEcho("usage", ""))
+        session.observe(commandOutput("row stdout"))
+        return output
+      },
     })
     const session = modSession({
       link: mod.link,
@@ -1284,8 +1310,6 @@ test("a recovered command prefers returned text, then context, then its claimed 
         key: async (_, { ready, current, beforeWrite }) => {
           if (!(await ready()) || !current()) return false
           beforeWrite()
-          session.observe(commandEcho("usage", ""))
-          session.observe(commandOutput("row stdout"))
           return true
         },
       },
@@ -1296,7 +1320,7 @@ test("a recovered command prefers returned text, then context, then its claimed 
   }
 })
 
-test("recovery arms the echo deadline only after pane verification, preparation and readiness", async () => {
+test("recovery arms the echo deadline only at native completion, after all input guards", async () => {
   jest.useFakeTimers()
   try {
     const terminalCommand = (name: string): void => {
@@ -1315,7 +1339,17 @@ test("recovery arms the echo deadline only after pane verification, preparation 
         terminalCommand("ready")
         return { ready: true }
       },
-      "composer.finish": () => ({ kind: "command", output: {} }),
+      "composer.finish": () => {
+        terminalCommand("admission")
+        return { kind: "command" }
+      },
+      "composer.run": ({ token }) => {
+        terminalCommand("native-panel")
+        session.observe({ kind: "command-complete", token })
+        session.observe(commandEcho("usage", ""))
+        session.observe(commandOutput("recovered stdout"))
+        return {}
+      },
     })
     const session = modSession({
       link: mod.link,
@@ -1329,8 +1363,6 @@ test("recovery arms the echo deadline only after pane verification, preparation 
           if (!(await ready()) || !current()) return false
           terminalCommand("foreground")
           beforeWrite()
-          session.observe(commandEcho("usage", ""))
-          session.observe(commandOutput("recovered stdout"))
           return true
         },
       },
@@ -1389,16 +1421,20 @@ test("a failed guarded Enter cancels its collector before composer cleanup answe
 })
 
 test("a recovered command that fails at finish cannot claim a later terminal command", async () => {
-  for (const failure of ["refused", "wrong-kind", "throw", "unsent"] as const) {
+  for (const failure of ["refused", "wrong-kind", "throw", "unsent", "run"] as const) {
     const mod = fakeMod({
       "command.run": () => ({ stopped: true }),
       "composer.prepare": () => ({}),
       "composer.ready": () => ({ ready: true }),
       "composer.finish": () => {
         if (failure === "throw") throw new Error("finish disconnected")
+        if (failure === "run") return { kind: "command" }
         return failure === "wrong-kind"
           ? { kind: "prompt", uuid: "not-a-command" }
           : { kind: "refused", reason: "finish refused" }
+      },
+      "composer.run": () => {
+        throw new Error("the native command failed")
       },
     })
     const session = modSession({
@@ -1476,18 +1512,111 @@ test.each(["turn", "deadline"] as const)(
   },
 )
 
-test("a recovered command whose admission echo window expired claims its eventual native output", async () => {
-  const finishing = Promise.withResolvers<ModCallResults["composer.finish"]>()
+test.each([
+  ["recovered", "rows-first"],
+  ["recovered", "result-first"],
+  ["ordinary", "rows-first"],
+  ["ordinary", "result-first"],
+] as const)(
+  "a %s command keeps late native rows with %s without claiming an open panel",
+  async (kind, order) => {
+    const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
+    const resultRead = Promise.withResolvers<void>()
+    const mod = fakeMod({
+      "command.run": () => (kind === "recovered" ? { stopped: true } : finishing.promise),
+      "composer.prepare": () => ({}),
+      "composer.ready": () => ({ ready: true }),
+      "composer.finish": () => ({ kind: "command" }),
+      "composer.run": () => finishing.promise,
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("/cost"),
+      commandEchoMs: 10,
+      pane: {
+        verify: async () => undefined,
+        key: async (_, { ready, current, beforeWrite }) => {
+          if (!(await ready()) || !current()) return false
+          beforeWrite()
+          return true
+        },
+      },
+    })
+    try {
+      expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+      const call = kind === "recovered" ? "composer.run" : "command.run"
+      await waitFor(async () => mod.madeOf(call).length === 1, "the pending native command")
+      const token = mod.madeOf(call)[0]?.token
+      if (token === undefined) throw new Error("the recovered command has no owner")
+      jest.useFakeTimers()
+      jest.advanceTimersByTime(3_001)
+      session.observe({ kind: "command-complete", token: "not-this-command" })
+      session.observe(commandEcho("config", ""))
+      session.observe(commandOutput("another command"))
+      expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
+      expect(session.replies).toEqual([])
+      if (order === "result-first") {
+        finishing.resolve({
+          get text() {
+            resultRead.resolve()
+            return ""
+          },
+        })
+        await resultRead.promise
+      }
+      session.observe({ kind: "command-complete", token })
+      session.observe(commandEcho("usage", ""))
+      session.observe(commandOutput("the command's eventual output"))
+      expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
+      expect(session.replies).toEqual([])
+      finishing.resolve({})
+      jest.useRealTimers()
+      await waitFor(async () => session.replies.length === 1, "the eventual native output")
+      expect(session.replies.map(({ body }) => body)).toEqual(["the command's eventual output"])
+      // A repeated completion cannot reopen a finished claim or steal the next terminal row.
+      session.observe({ kind: "command-complete", token })
+      session.observe(commandEcho("help", ""))
+      expect(session.session.runsCommandRow("row-echo-help")).toBe(false)
+    } finally {
+      jest.useRealTimers()
+      finishing.resolve({})
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  },
+)
+
+test("an unanswered admission delivers the normal command failure at three seconds, not a running reply", async () => {
+  const server = await startModLink({
+    sessionId: "unanswered-admission",
+    env: { XDG_RUNTIME_DIR: admissionHome },
+  })
+  const requested = Promise.withResolvers<void>()
+  const replied = Promise.withResolvers<void>()
+  let ran = false
   const mod = fakeMod({
     "command.run": () => ({ stopped: true }),
     "composer.prepare": () => ({}),
     "composer.ready": () => ({ ready: true }),
-    "composer.finish": () => finishing.promise,
+    "composer.finish": () => ({ kind: "refused", reason: "cancelled" }),
+    "composer.run": () => {
+      ran = true
+      return {}
+    },
   })
   const session = await harness({
-    link: mod.link,
+    link: {
+      connected: () => true,
+      request: (call, args, options) => {
+        if (call === "composer.finish" && (args as ModCallArguments["composer.finish"]).sent) {
+          const pending = server.request(call, args, options)
+          requested.resolve()
+          return pending
+        }
+        return mod.link.request(call, args, options)
+      },
+    },
     accept: () => accepted("/cost"),
-    commandEchoMs: 0,
+    replied: replied.resolve,
     pane: {
       verify: async () => undefined,
       key: async (_, { ready, current, beforeWrite }) => {
@@ -1497,33 +1626,112 @@ test("a recovered command whose admission echo window expired claims its eventua
       },
     },
   })
+  jest.useFakeTimers()
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    await waitFor(async () => mod.madeOf("composer.finish").length === 1, "the pending command")
-    // Observe the real collector timer's close by queueing behind its zero-delay callback,
-    // rather than guessing how long a loaded machine takes to complete the command.
-    const expired = Promise.withResolvers<void>()
-    setTimeout(expired.resolve, 0)
-    await expired.promise
+    await requested.promise
+    jest.advanceTimersByTime(2_999)
+    expect(session.replies).toEqual([])
+    jest.advanceTimersByTime(1)
+    await replied.promise
+    expect(session.replies).toHaveLength(1)
+    expect(session.replies[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
+    expect(session.replies[0]?.followUp).not.toBe(true)
+    expect(ran).toBe(false)
     session.observe(commandEcho("config", ""))
-    session.observe(commandOutput("another command"))
     expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
-    finishing.resolve({
-      kind: "command",
-      get output() {
-        // Native rows may follow as soon as the API result is consumed.
-        queueMicrotask(() => {
-          session.observe(commandEcho("usage", ""))
-          session.observe(commandOutput("the command's eventual output"))
-        })
-        return {}
+  } finally {
+    jest.useRealTimers()
+    await server.close()
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("an admitted command keeps the ten-second waiting reply and the ordinary 24-hour completion budget", async () => {
+  const server = await startModLink({
+    sessionId: "held-command-completion",
+    env: { XDG_RUNTIME_DIR: admissionHome },
+  })
+  const requested = Promise.withResolvers<string>()
+  const waitingReply = Promise.withResolvers<void>()
+  const finalReply = Promise.withResolvers<void>()
+  let replies = 0
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "command" }),
+  })
+  const session = await harness({
+    link: {
+      connected: () => true,
+      request: (call, args, options) => {
+        if (call !== "composer.run") return mod.link.request(call, args, options)
+        const pending = server.request(call, args, options)
+        requested.resolve((args as ModCallArguments["composer.run"]).token)
+        return pending
       },
+    },
+    accept: () => accepted("/cost"),
+    replied: () => {
+      replies += 1
+      if (replies === 1) waitingReply.resolve()
+      else finalReply.resolve()
+    },
+    pane: {
+      verify: async () => undefined,
+      key: async (_, { ready, current, beforeWrite }) => {
+        if (!(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+  })
+  jest.useFakeTimers()
+  try {
+    expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
+    const token = await requested.promise
+    jest.advanceTimersByTime(3_001)
+    session.observe(commandEcho("config", ""))
+    session.observe(commandOutput("terminal dialog"))
+    expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
+    expect(session.replies).toEqual([])
+    jest.advanceTimersByTime(6_999)
+    await waitingReply.promise
+    expect(session.replies.map(({ body }) => body)).toEqual([commandStillRunning("/cost")])
+    // The actual ModLink request remains pending until one tick before its ordinary bound.
+    // This fails a shortened completion RPC even if its timeout option looks plausible.
+    jest.advanceTimersByTime(24 * 60 * 60 * 1_000 - 10_000 - 1)
+    expect(session.replies).toHaveLength(1)
+    const polled = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_REQUESTS}`, {
+      method: "POST",
+      unix: server.socketPath,
+      headers: { "content-type": "application/json" },
+      body: "{}",
     })
-    await waitFor(async () => session.replies.length === 1, "the eventual native output")
-    expect(session.replies[0]?.body).toBe("the command's eventual output")
+    const body = (await polled.json()) as ModRequestsBody
+    const request = body.requests.find((request) => request.call === "composer.run")
+    if (request === undefined) throw new Error("the admitted completion request expired early")
+    session.observe({ kind: "command-complete", token })
+    session.observe(commandEcho("usage", ""))
+    session.observe(commandOutput("completed native stdout"))
+    const result = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_RESULTS}`, {
+      method: "POST",
+      unix: server.socketPath,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ results: [{ id: request.id, ok: true, value: {} }] }),
+    })
+    expect(result.ok).toBe(true)
+    await finalReply.promise
+    expect(session.replies.map(({ body }) => body)).toEqual([
+      commandStillRunning("/cost"),
+      "completed native stdout",
+    ])
+    expect(session.replies[1]?.followUp).toBe(true)
     expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
   } finally {
-    finishing.resolve({ kind: "command", output: {} })
+    jest.useRealTimers()
+    await server.close()
     await rm(session.directory, { recursive: true, force: true })
   }
 })

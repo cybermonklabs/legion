@@ -10,15 +10,15 @@
 // (`session.message`, `../hooks/mod-protocol.ts`), and what is left here is what the row's own
 // id answers:
 //
-//   - a `$.command.run` of this session's writes its rows after the call that asked for it has
-//     answered (19 ms and 90 ms after it, measured on 2.1.310), and nothing in a row tells it
-//     from a command a person typed at the session's own terminal: in a terminal session both
+//   - native `$.command.run` writes its rows after the API returns (19 ms and 90 ms later,
+//     measured on 2.1.310), but those events can beat the independent RPC result. Nothing in
+//     a row tells it from a command typed at the session's own terminal: both
 //     carry `origin.kind` `engine`, and the command a row names need not be the one asked for,
 //     since Claude Code runs `/cost` as `/usage` and `/model anthropic/haiku` as
-//     `/model haiku`. So a run claims the first echo row that arrives within `COMMAND_ECHO_MS`
-//     of its own answer, or of the guarded Enter for a recovered command, and the output row
-//     directly behind that echo (`runsCommandRow`, `runCommand`). Every other command row is a
-//     person's.
+//     `/model haiku`. A token-bound completion event precedes each opted-in run's rows in the
+//     event stream, independently of its RPC result. A run claims the first echo within
+//     `COMMAND_ECHO_MS` of completion and the output directly behind it. Every other command
+//     row is a person's.
 //   - the live view draws a row by what it is, and asks here by the row's own id
 //     (`appendedRow`, `runsUnreadPrompt`). Both are answered from the stamp the mod puts on the
 //     row's own event (`ModEvent`'s `wrote`), which is in place before the view reads that
@@ -141,10 +141,9 @@ export interface ModSession extends ModStopSession {
    * echo drawn is a second message the person never wrote, beside Dispatch's stored copy of the
    * one they did send.
    *
-   * One echo row per run, claimed inside `COMMAND_ECHO_MS` of that run's own answer or its
-   * recovered command's guarded Enter: `origin` separates nothing, since both reach
-   * `{"kind":"engine"}` (measured on live Claude Code 2.1.310, INFRA-1026). Every other row of
-   * the `command` door is a person's own, and the live view draws it.
+   * One echo row per run, claimed inside `COMMAND_ECHO_MS` of the native command's completion:
+   * `origin` separates nothing, since both reach `{"kind":"engine"}` (measured on live
+   * Claude Code 2.1.310, INFRA-1026). Every other command row is a person's own.
    */
   runsCommandRow(row: string): boolean
   /**
@@ -252,12 +251,13 @@ export interface ModSessionOptions {
   readonly showMs?: number
 }
 
-/** One command whose rows are still to come, and the rows it claimed. An ordinary run's rows
- *  arrive after the call answers. A recovered command can write rows before composer.finish
- *  answers, so its claim starts immediately before the guarded Enter.
- *  Both claim the first echo inside `COMMAND_ECHO_MS` and the output directly behind it. */
+/** One command and its bounded row collector. A run waits without claiming rows until its
+ *  token's completion event or RPC result arrives. Native panels keep the command's ordinary
+ *  lifetime without owning unrelated terminal rows. */
 interface CommandRun {
-  /** Whether this run may claim its one echo within the submission's bounded window. */
+  token: string
+  rows?: Promise<string>
+  /** Whether this run may claim its one echo within the completion's bounded window. */
   claiming: boolean
   /** The echo row this run claimed, which is the row the live view draws nothing of. */
   echo?: string
@@ -307,7 +307,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
   const recover = async (
     recovery: ComposerRecovery,
-    beforeSubmit?: () => () => void,
+    beforeCommand?: (token: string) => void,
   ): Promise<ComposerRecoveryResult> => {
     const pane = options.pane
     if (pane === undefined) throw new Error("this session has no verified tmux pane")
@@ -320,7 +320,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     const stillCurrent = (): boolean =>
       revision === turnRevision && !signal.aborted && Date.now() < deadline
     let sent = false
-    let cancelSubmission: (() => void) | undefined
+    let completed = false
     try {
       const prepared = await link.request(
         "composer.prepare",
@@ -340,27 +340,40 @@ export function modSession(options: ModSessionOptions): ModSession {
             return result.ready && stillCurrent()
           },
           current: stillCurrent,
-          beforeWrite: () => {
-            cancelSubmission = beforeSubmit?.()
-          },
+          beforeWrite: () => undefined,
         },
         signal,
       )
       if (!sent) throw new Error("the composer changed before the guarded Enter")
-      return await link.request(
+      const result = await link.request(
         "composer.finish",
         { token, sent },
-        { timeoutMs: recovery.kind === "command" ? COMMAND_TIMEOUT_MS : remaining() + 300 },
+        { timeoutMs: remaining() + (recovery.kind === "prompt" ? 300 : 0) },
       )
-    } catch (error) {
-      // Stop claiming before an unsuccessful submission waits for composer cleanup.
-      cancelSubmission?.()
-      throw error
+      if (result.kind !== "command") {
+        completed = true
+        return result
+      }
+      if (recovery.kind !== "command" || !stillCurrent()) {
+        throw new Error("the guarded command admission expired")
+      }
+      beforeCommand?.(token)
+      // Only an acknowledged admission gets the ordinary command lifetime.
+      const output = await link.request(
+        "composer.run",
+        { token },
+        { timeoutMs: COMMAND_TIMEOUT_MS },
+      )
+      completed = true
+      return { kind: "command", output }
     } finally {
-      if (!sent) {
-        await link
+      if (!completed) {
+        const cleanup = link
           .request("composer.finish", { token, sent: false }, { timeoutMs: 300 })
           .catch(() => undefined)
+        // A failed admission must reach Dispatch at its short bound, not after another RPC.
+        // The mod also revokes the slot and restores the draft at the original deadline.
+        if (recovery.kind === "prompt") await cleanup
       }
     }
   }
@@ -377,17 +390,9 @@ export function modSession(options: ModSessionOptions): ModSession {
   const runsUnreadPrompt = (row: string): boolean => claimedUnreadPrompts.has(row)
   const appendedRow = (row: string): boolean => claimedAppends.has(row)
 
-  /** One row of the `command` door, given to the run it belongs to or to no run at all.
-   *
-   * A run claims one echo row inside `COMMAND_ECHO_MS` of its answer, or of the guarded Enter
-   * for a recovered command, oldest unclaimed run first. The output row directly behind that
-   * echo is what the run printed. An echo no run claimed is a command a person
-   * typed at their own terminal, and the output row behind it is theirs too: measured on live
-   * Claude Code 2.1.310 (INFRA-1026), the two are told apart by that timing and by nothing
-   * else - the person's `/config` echo and the `/usage` echo of a run this session made both
-   * carried `origin {"kind":"engine"}`, and the command a row names says nothing either, since
-   * `/cost` runs as `/usage`.
-   */
+  /** Claim one echo within the native completion's short window, then its adjacent stdout.
+   *  Both a terminal command and a plugin command carry the engine origin, and the native
+   *  parser may canonicalize names and arguments, so neither origin nor text identifies a run. */
   const commandRow = (uuid: string, content: readonly ModContentBlock[]): void => {
     if (claudeEchoedCommandLine(content) !== undefined) {
       const claiming = commandRuns.find((waiting) => waiting.claiming)
@@ -500,6 +505,10 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (event.kind === "hello" || event.kind === "turn-start" || event.kind === "turn-complete") {
         reportStopEvent(event)
       }
+      if (event.kind === "command-complete") {
+        const run = commandRuns.find((waiting) => waiting.token === event.token)
+        if (run !== undefined) run.rows ??= commandRowsOf(run)
+      }
       if (event.kind !== "append") return
       if (event.door === "command") commandRow(event.uuid, event.message.content)
       // What the mod stamped the row it wrote: the row one message became, which is the one
@@ -577,13 +586,12 @@ export function modSession(options: ModSessionOptions): ModSession {
     runsCommandRow,
     runsUnreadPrompt,
     async runCommand(command, args, dispatchLine) {
-      const run: CommandRun = { claiming: false }
+      const run: CommandRun = { claiming: false, token: randomUUID() }
       commandRuns.push(run)
-      let rows: Promise<string> | undefined
       try {
         let result = await link.request(
           "command.run",
-          { command, ...(args === "" ? {} : { args }) },
+          { command, ...(args === "" ? {} : { args }), token: run.token },
           { timeoutMs: COMMAND_TIMEOUT_MS },
         )
         if (result.stopped === true) {
@@ -591,11 +599,8 @@ export function modSession(options: ModSessionOptions): ModSession {
             throw new Error(HOST_STOPPED)
           const recovered = await recover(
             { kind: "command", text: dispatchLine, command, args },
-            () => {
-              // Foreground lookup, preparation and readiness must precede the echo deadline.
-              // Arm before Enter: its rows can precede the composer.finish answer.
-              rows ??= commandRowsOf(run)
-              return () => endRun(run)
+            (token) => {
+              run.token = token
             },
           )
           if (recovered.kind === "refused") throw new Error(recovered.reason)
@@ -603,18 +608,10 @@ export function modSession(options: ModSessionOptions): ModSession {
             throw new Error("Claude Code did not run the guarded command")
           }
           result = recovered.output
-          // A panel can outlast the admission echo window. Its eventual rows follow the
-          // native API's result, as on the ordinary command path.
-          if (rows !== undefined && run.echo === undefined && !commandRuns.includes(run)) {
-            commandRuns.push(run)
-            rows = undefined
-          }
         }
-        // Ordinary runs write their echo after command.run answers. Keep collecting even when
-        // the result carries output, since the live view must hide the claimed echo.
-        rows ??= commandRowsOf(run)
+        run.rows ??= commandRowsOf(run)
         // Prefer the result's text, then its context, then the stdout behind the claimed echo.
-        return resultOutput(result) ?? (await rows)
+        return resultOutput(result) ?? (await run.rows)
       } catch (error) {
         // A failed guard or finish must not claim the person's next terminal command.
         endRun(run)

@@ -1654,7 +1654,7 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
             echo,
             stdout,
             output,
-            context: contentText(context.message.content).trim(),
+            context: contentText(context.message.content),
             contextUuid: context.uuid,
           }
         : undefined;

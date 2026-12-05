@@ -418,6 +418,9 @@ export type ModEvent =
         readonly error?: string
       }
     }
+  /** A token-bearing native command returned. Queued before its echo rows, independently of
+   *  the RPC result, so the server can claim those rows while that result is in flight. */
+  | { readonly kind: "command-complete"; readonly token: string }
   /**
    * One row of the conversation, as `session.append` handed it — or, for a row the mod itself
    * appended, as `$.session.append` answered: Claude Code does not re-enter a mod's own
@@ -609,6 +612,11 @@ export type ComposerRecoveryResult =
   | { readonly kind: "command"; readonly output: ModCallResults["command.run"] }
   | { readonly kind: "refused"; readonly reason: string }
 
+/** Composer admission restores and releases the draft; running a command is a separate call. */
+export type ComposerAdmissionResult =
+  | Exclude<ComposerRecoveryResult, { readonly kind: "command" }>
+  | { readonly kind: "command" }
+
 /** The argument of each call the server may ask the mod to make. `undefined` for a call that takes
  *  none, so every request carries the key and no arm is special. */
 export interface ModCallArguments {
@@ -658,7 +666,13 @@ export interface ModCallArguments {
   }
   "composer.ready": { readonly token: string }
   "composer.finish": { readonly token: string; readonly sent: boolean }
-  "command.run": { readonly command: string; readonly args?: string }
+  "composer.run": { readonly token: string }
+  "command.run": {
+    readonly command: string
+    readonly args?: string
+    /** Opt into the FIFO completion event, without passing this link token to the native API. */
+    readonly token?: string
+  }
   "model.fork": { readonly prompt: string }
   "config.set": { readonly key: string; readonly value: ModConfigValue }
   "session.model": undefined
@@ -701,7 +715,8 @@ export interface ModCallResults {
   "session.withdraw-cancel": { readonly cancelled: boolean }
   "composer.prepare": { readonly deny?: string }
   "composer.ready": { readonly ready: boolean }
-  "composer.finish": ComposerRecoveryResult
+  "composer.finish": ComposerAdmissionResult
+  "composer.run": ModCallResults["command.run"]
   "command.run": {
     readonly text?: string
     readonly context?: readonly string[]

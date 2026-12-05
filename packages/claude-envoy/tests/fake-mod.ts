@@ -159,6 +159,11 @@ export async function startFakeMod(
             reason: "not interactive",
           }
         )
+      case "composer.run": {
+        const own = answers["composer.run"]
+        if (own === undefined) throw new Error("not interactive")
+        return await own(request.args)
+      }
       case "set-effort": {
         const own = answers["set-effort"]
         return own === undefined ? { effort: request.args.effort } : await own(request.args)
