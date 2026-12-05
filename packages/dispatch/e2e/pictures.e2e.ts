@@ -339,13 +339,16 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
     const page = await alice.newPage();
     await openSpec(page, issue.key, "Below the pictures.");
     const editor = documentEditor(page);
-    // Each link reads its target's name once the issue's summary answers, as a reference to it
-    // reads anywhere else (features/doc/picture-view.ts, `fallbackLink`): the document's file
-    // name, which is the pictures' caption too.
+    // Each link reads its target's name, as a reference to it reads anywhere else
+    // (features/doc/picture-view.ts, `fallbackLink`): the pinned one from the names read of its
+    // address, the other once the issue's summary answers. Both read the document's file name,
+    // which is the pictures' caption too.
     const linkName = "notes.md";
 
-    // The picture is scrolled to first: the summary names a document, which no `<img>` draws, so
-    // what stands there is the link.
+    // The pinned picture loads lazily, so it is scrolled to before its load can fail and give way
+    // to the link: a pinned version is drawn whatever it holds, and a document's version route
+    // answers JSON, which no `<img>` draws. The other picture's summary names a document, so what
+    // stands there is the link from the start.
     const versionedPicture = editor.locator(`[data-dispatch-doc-picture="${versioned}"]`);
     await versionedPicture.scrollIntoViewIfNeeded();
     const versionedLink = versionedPicture.getByRole("link", { name: linkName });

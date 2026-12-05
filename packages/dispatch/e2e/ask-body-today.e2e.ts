@@ -1214,6 +1214,30 @@ function referenceTargetReads(traffic: ApiRequests): string[][] {
   });
 }
 
+/** The address of the picture the block ask's body pins to its first version (`seedAskToday` in
+ *  `dashboard-seed.ts`). A picture pinned to a version reads the names of this address before it
+ *  draws, so a deleted version is never drawn (D10 of dispatch://INFRA-4892). */
+function pictureAddress(data: AskTodaySeed): string {
+  return `dispatch://${data.key}/artifact/${data.pictureSlug}@v1`;
+}
+
+/** The statements each GET /api/v1/reference-targets named (`referenceTargetReads`): the
+ *  picture's address (`pictureAddress`) is left out of each, and a request that named it alone is
+ *  left out whole, since the picture's read is D10's, which `pictureReads` counts, and R21's
+ *  batch is of the statements. A request that named both still counts once here. */
+function statementReads(traffic: ApiRequests, data: AskTodaySeed): string[][] {
+  const picture = pictureAddress(data);
+  return referenceTargetReads(traffic)
+    .map((batch) => batch.filter((ref) => ref !== picture))
+    .filter((batch) => batch.length > 0);
+}
+
+/** How many GET /api/v1/reference-targets named the picture's address (`pictureAddress`). */
+function pictureReads(traffic: ApiRequests, data: AskTodaySeed): number {
+  const picture = pictureAddress(data);
+  return referenceTargetReads(traffic).filter((batch) => batch.includes(picture)).length;
+}
+
 /** The statements the seeded decisions shaped, r1 to r4 of the spec (`seededDecisions` in
  *  `dashboard-seed.ts`), each once by the address its ties name, sorted. */
 function shapedStatements(data: AskTodaySeed): string[] {
@@ -1301,8 +1325,10 @@ test("today's Decisions tab and Spec margin read every statement's first line in
         }
       }
       await expectLoadSettled(traffic);
+      // The Spec tab also draws the picture the block ask pins, whose names read is D10's, not
+      // R21's (`statementReads`); `expectReads` holds that read on the same loads.
       expect(
-        referenceTargetReads(traffic),
+        statementReads(traffic, data),
         `today's ${where} tab read its statements' lines other than in one batch of them all`
       ).toEqual([shapedStatements(data)]);
     } finally {
@@ -1312,8 +1338,10 @@ test("today's Decisions tab and Spec margin read every statement's first line in
 });
 
 /** Main's shell reads and the issue, Inbox, Conversation, answer and document reads its surfaces
- *  already use, and the one read R21 adds. In particular a document read here must be for the
- *  document actually drawn, never decisions.md on a surface that shows only a decision card. */
+ *  already use, the one read R21 adds, and the one read D10 of dispatch://INFRA-4892 adds where
+ *  the block ask's picture is drawn (`pictureAddress`). In particular a document read here must be
+ *  for the document actually drawn, never decisions.md on a surface that shows only a decision
+ *  card. */
 function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
@@ -1369,6 +1397,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  // The surfaces that may draw the block ask's picture, whose bytes main reads there too.
+  const drawsPicture = specSurface || conversationTab || surface === "Inbox drawer";
+  // D10's read: the names of the picture's address, alone, which a picture pinned to a version
+  // reads before it draws.
+  const pictureNames = (sent: URL) =>
+    sent.pathname === `${api}/reference-targets` &&
+    sent.searchParams.getAll("ref").join(" ") === pictureAddress(data);
   const allowed = (path: string) => {
     const sent = new URL(path, "http://ask-body.test");
     if (shell.has(sent.pathname)) return true;
@@ -1387,7 +1422,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       }
       // Every row of the drawer holds its own card.
       if (surface === "Inbox drawer") {
-        return replyPaneReads.has(path) || askReads.has(path) || path === picture;
+        return (
+          replyPaneReads.has(path) || askReads.has(path) || path === picture || pictureNames(sent)
+        );
       }
       return false;
     }
@@ -1420,6 +1457,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
+        pictureNames(sent) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };
@@ -1431,7 +1469,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   // in one batch, so a surface that draws one sends that read at most once on its load, naming
   // them all and never one alone, and a surface that draws no decision card sends none. Every
   // request counts, the same one sent twice as two.
-  const batches = referenceTargetReads(traffic);
+  const batches = statementReads(traffic, data);
   expect(
     batches.length,
     `${surface} read statements' first lines more often than one batch for its list of cards`
@@ -1439,6 +1477,29 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const statements = shapedStatements(data);
   for (const batch of batches) {
     expect(batch, `${surface} read some statements' lines apart from the rest`).toEqual(statements);
+  }
+  // D10: a surface that draws the block ask's picture reads the names of its address once on its
+  // load, before it reads the picture's bytes, and a surface that draws no picture reads none.
+  // Every request counts, the same one sent twice as two.
+  expect(
+    pictureReads(traffic, data),
+    `${surface} read the picture's names more often than once for the one picture it draws`
+  ).toBeLessThanOrEqual(drawsPicture ? 1 : 0);
+  if (paths.includes(picture)) {
+    const sent = traffic.requests.map(({ path }) => new URL(path, "http://ask-body.test"));
+    const named = sent.findIndex(
+      (read) =>
+        read.pathname === `${api}/reference-targets` &&
+        read.searchParams.getAll("ref").includes(pictureAddress(data))
+    );
+    expect(
+      named,
+      `${surface} drew the picture with no read of whether its version stands`
+    ).not.toBe(-1);
+    expect(
+      named,
+      `${surface} read the picture's bytes before whether its version stands`
+    ).toBeLessThan(sent.findIndex((read) => read.pathname === picture));
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (answers) expect(paths).toContain(askRead(data.records.changed));

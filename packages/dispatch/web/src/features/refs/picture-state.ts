@@ -36,7 +36,8 @@ export type PictureArtifact = Pick<
  *  picture waits on a read, for a deleted artifact or version, and for one that is no picture;
  *  the mark of the delete of the artifact or of the version the picture pins (`deleted`), null
  *  while no read answers one; and the words the link drawn in its place reads (`label`): the
- *  deleted line for a deleted one, else the artifact's name once its summary lists it. */
+ *  deleted line for a deleted one, else the artifact's name once its summary lists it or, for a
+ *  picture that reads no summary, once the names read of its address answers it. */
 export interface WatchedPicture {
   readonly src: string | undefined;
   readonly deleted: PostDeletion | null;
@@ -101,7 +102,7 @@ export function pictureState(reads: PictureReads): WatchedPicture {
   const version = named.version ?? summary?.latest_version ?? undefined;
   return {
     deleted: null,
-    label: summary?.name,
+    label: summary?.name ?? target?.name,
     src:
       standing && drawable && version !== undefined
         ? artifactVersionPath(named.owner, named.slug, version)

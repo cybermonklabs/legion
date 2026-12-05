@@ -1436,11 +1436,14 @@ export function usePinnedPicture(route: DispatchReferenceRoute | undefined): str
  * one rule for a picture (`pictureState`, as an embedded one), now and whenever a read it rests on
  * changes (an event refreshes it, a failed read recovers), until the returned function
  * unsubscribes. Those reads are the summary that lists the artifact (`options`, read through
- * `artifactOf`), and the names read of its address where it pins a version or the summary answers
- * it deleted (`pictureNamesAddress`), observed from the first look that needs it. Each read holds
- * the picture back from the moment this watch first looks at it (`holdsBack`), as a hook's read
- * does from its first render. A state equal to the last one reported, every field of it, is not
- * reported again.
+ * `artifactOf`), for a picture of its latest version alone, and the names read of its address
+ * where it pins a version or the summary answers it deleted (`pictureNamesAddress`), observed from
+ * the first look that needs it. A picture pinned to a version reads no summary, as a body's does
+ * (`usePinnedPicture`): the names read of its address answers the file's mark and the version's,
+ * and names its link, and a version of a conversation's artifact, which no delete marks, reads
+ * nothing and its link reads its short form. Each read holds the picture back from the moment
+ * this watch first looks at it (`holdsBack`), as a hook's read does from its first render. A
+ * state equal to the last one reported, every field of it, is not reported again.
  */
 function observePictureState<TData, TKey extends QueryKey>(
   queryClient: QueryClient,
@@ -1450,8 +1453,11 @@ function observePictureState<TData, TKey extends QueryKey>(
   route: DispatchReferenceRoute,
   onPicture: (state: WatchedPicture) => void
 ): () => void {
-  const summaryObserver = new QueryObserver(queryClient, { ...options, ...REFERENCE_READ });
-  let summaryHeld = summaryObserver.getCurrentResult().isStale;
+  const summaryObserver =
+    named.version === undefined
+      ? new QueryObserver(queryClient, { ...options, ...REFERENCE_READ })
+      : null;
+  let summaryHeld = summaryObserver?.getCurrentResult().isStale ?? false;
   let namesObserver: QueryObserver<
     ReferenceTargetsAnswer,
     Error,
@@ -1464,8 +1470,8 @@ function observePictureState<TData, TKey extends QueryKey>(
   let shown: WatchedPicture | undefined;
 
   const evaluate = () => {
-    const summaryRead = summaryObserver.getCurrentResult();
-    const summary = summaryRead.data === undefined ? undefined : artifactOf(summaryRead.data);
+    const summaryRead = summaryObserver?.getCurrentResult();
+    const summary = summaryRead?.data === undefined ? undefined : artifactOf(summaryRead.data);
     const summaryDeleted = summaryAnswersDeleted(summaryRead, summary);
     const address = pictureNamesAddress(route, summaryDeleted);
     if (address !== undefined && namesObserver === null) {
@@ -1479,7 +1485,9 @@ function observePictureState<TData, TKey extends QueryKey>(
       unsubscribeNames = namesObserver.subscribe(evaluate);
     }
     const namesRead = address === undefined ? undefined : namesObserver?.getCurrentResult();
-    summaryHeld = holdsBack(summaryHeld, summaryRead);
+    if (summaryRead !== undefined) {
+      summaryHeld = holdsBack(summaryHeld, summaryRead);
+    }
     if (namesRead !== undefined) {
       namesHeld = holdsBack(namesHeld, namesRead);
     }
@@ -1498,7 +1506,7 @@ function observePictureState<TData, TKey extends QueryKey>(
     onPicture(state);
   };
 
-  const unsubscribeSummary = summaryObserver.subscribe(evaluate);
+  const unsubscribeSummary = summaryObserver?.subscribe(evaluate) ?? (() => {});
   evaluate();
   return () => {
     unsubscribeSummary();
@@ -1509,7 +1517,8 @@ function observePictureState<TData, TKey extends QueryKey>(
 /** What the picture a document editor embeds shows (`WatchedPicture`), for a caller outside React
  *  (the editors' picture node view): it observes through `queryClient` the summary and the names
  *  read that a body's picture and a link to it read, so every picture of one issue shares one
- *  summary read with the links and cards on the page, draws by the one rule for a picture
+ *  summary read with the links and cards on the page, and a picture pinned to a version reads its
+ *  names read alone, as a body's does (`usePinnedPicture`). It draws by the one rule for a picture
  *  (`pictureState`), and follows events as they arrive - a new version uploaded, a delete, a
  *  failed read recovered. Calls `onPicture` at once and on every change; the returned function
  *  stops. */

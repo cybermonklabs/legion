@@ -102,10 +102,11 @@ const ROWS: Record<string, { readonly reads: PictureReads; readonly shows: Watch
     reads: { ...UNREAD, named: PINNED, summary: IMAGE, target: STANDING },
     shows: drawn(V1, "shot.png"),
   },
-  "a pinned picture embedded in a text, which reads no summary, draws its standing version": {
-    reads: { ...UNREAD, embedded: true, named: PINNED, target: STANDING },
-    shows: drawn(V1),
-  },
+  "a pinned picture embedded in a text, which reads no summary, draws its standing version, its link named by the names read":
+    {
+      reads: { ...UNREAD, embedded: true, named: PINNED, target: STANDING },
+      shows: drawn(V1, "shot.png"),
+    },
   "a pinned picture whose version is deleted draws the deleted line": {
     reads: { ...UNREAD, embedded: true, named: PINNED, summary: IMAGE, target: DELETED },
     shows: DELETED_LINE,
@@ -134,7 +135,7 @@ const ROWS: Record<string, { readonly reads: PictureReads; readonly shows: Watch
   "a pinned picture whose names read is held draws nothing, though it answered the version standing":
     {
       reads: { ...UNREAD, embedded: true, held: true, named: PINNED, target: STANDING },
-      shows: none(),
+      shows: none("shot.png"),
     },
   "a thumbnail of a version that is no picture draws none": {
     reads: { ...UNREAD, named: PINNED, summary: FILE, target: STANDING },
