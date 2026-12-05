@@ -100,7 +100,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	implementer.owes(t, "the implementing phase of LEGION-208")
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "handoff-1",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Testing)
 	implementer.owesNothing(t)
@@ -817,6 +817,34 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 			seedIssueAt(t, h, tc.issue, tc.at)
 			newLiveClaim(t, h, tc.issue, tc.role).owesNothing(t)
 		})
+	}
+}
+
+// checkerAtStep is the running steps of an issue whose task a stands at the checker's step 2,
+// which runs as step (record.RunningStep, as a read of its plan rows answers it).
+var checkerAtStep = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
+	Phase: phase.Step, Agent: "checker"}}
+
+// At step a merge forward holds the role of the running step (record.MergeForwardHolds, which
+// reads the step's role from the issue), so the checker the implementer's ask holds at its step
+// owes nothing while that merge has not landed, as a tester held in testing owes nothing; once the
+// ask lands, the checker owes its step again. The fault is a hold that names the worker from the
+// phase alone: at step that names no role, so the held checker would be told it owes its step.
+func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing.T) {
+	const head = "c0de"
+	pr := &record.PullRequest{State: record.PullRequestOpen, Number: 42, HeadSHA: head,
+		MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}
+	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1},
+		pullRequest: pr}
+	checker := supervise.Claim{Role: "checker", ServingGeneration: 1}
+	if got := owedBy(checker, position, ""); got.Owes || got.Work != "" {
+		t.Errorf("the checker held at its step by the implementer's merge forward owes %+v, want nothing", got)
+	}
+	landed := *pr.MergeForward
+	landed.Landed = "d00d"
+	pr.MergeForward = &landed
+	if got, want := owedBy(checker, position, ""), (OwedResponse{Owes: true, Work: "the step phase of LEGION-208"}); got != want {
+		t.Errorf("the checker at its step once the merge forward landed owes %+v, want %+v", got, want)
 	}
 }
 
