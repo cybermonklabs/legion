@@ -1347,10 +1347,16 @@ reads its own lines there (`captureLog`) and never swaps the default logger. `Tr
 about a commit over any other `TxPool`, a test's wrapper of a `*Pool` included, go to the default
 logger.
 `internal/daemon`'s tests boot daemons, which migrate the database they are given: each test's
-daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema
-in place, and the tests run beside each other on databases of their own. So do `internal/workflow`'s,
+daemons write in a clone of the package's template (`testDSN`, or a clone the test takes itself and
+hands to `testConfigWithDSN` or `workflowConfigWithDSN`, so its configuration clones no second
+database), so a boot there finds the schema in place, and the tests run beside each other on
+databases of their own. So do `internal/workflow`'s,
 each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command
 line names a `-parallel` (`workflowTestParallelism`).
+Each scratch Dispatch an `internal/daemon` test starts (`startScratchDispatchOn`) runs on a clone of
+a second template, `scratchDispatchTemplate`, which `cmd/dispatch backfill-block-ids` migrates once
+per test binary at its first clone, rather than on an empty database its first start migrates;
+`TestScratchDispatchTemplateMatchesFreshMigration` holds a clone to a database migrated fresh.
 
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each
 need the schema as it stood at some earlier version. Its own tests take

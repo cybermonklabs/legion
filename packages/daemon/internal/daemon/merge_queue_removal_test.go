@@ -491,8 +491,9 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	recordOutboxWrites(t, pool)
 	natsURL := workflowNATS(t)
 	approvals := &shownApprovals{}
-	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string { return startedAgainDispatchShowing(t, project, approvals) })
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg := workflowConfigOnWithDSN(t, natsURL, pool.Config().ConnString(), func(t *testing.T, project string) string {
+		return startedAgainDispatchShowing(t, project, approvals)
+	})
 	// Room for every case's tree, so the cap holds no issue of the record back.
 	cfg.AdmissionCap = 20
 	project, err := claim.ProjectToken(cfg.Project)

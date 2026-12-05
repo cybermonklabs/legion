@@ -111,8 +111,7 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	natsURL := workflowNATS(t)
-	cfg := workflowConfig(t, natsURL)
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg := workflowConfigWithDSN(t, natsURL, pool.Config().ConnString())
 	cfg.DispatchURL = checkWakeDispatch(t)
 	// The daemon refuses to boot without Envoy's notification stream; no test of this rig
 	// publishes to it.

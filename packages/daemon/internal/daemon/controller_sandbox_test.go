@@ -333,8 +333,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	natsURL := workflowNATS(t)
 	kube := newIssueSandboxAPI()
 	kube.serve(t)
-	cfg := workflowConfig(t, natsURL)
-	cfg.PostgresDSN = pool.Config().ConnString()
+	cfg := workflowConfigWithDSN(t, natsURL, pool.Config().ConnString())
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	apiSocket := takeHeldSocket(t, net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)))
 	streamSocket, streamPort := heldSocket(t)
