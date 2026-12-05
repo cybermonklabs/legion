@@ -219,7 +219,13 @@ export function IssuePins({
                       </>
                     )}
                   </Link>
-                  <PinButton label={CONTROL_LABELS.unpin} onClick={() => unpin(id)} pinned quiet />
+                  <PinButton
+                    design
+                    label={CONTROL_LABELS.unpin}
+                    onClick={() => unpin(id)}
+                    pinned
+                    quiet
+                  />
                 </li>
               );
             })}
@@ -248,7 +254,13 @@ export function IssuePins({
                   >
                     {CONTROL_LABELS.history}
                   </Link>
-                  <PinButton label={CONTROL_LABELS.unpin} onClick={() => unpin(id)} pinned quiet />
+                  <PinButton
+                    design
+                    label={CONTROL_LABELS.unpin}
+                    onClick={() => unpin(id)}
+                    pinned
+                    quiet
+                  />
                 </li>
               );
             })}

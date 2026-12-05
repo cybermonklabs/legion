@@ -71,9 +71,20 @@ function landEntry(
   anchor?.keepRow(entry, target === entry ? undefined : target);
 }
 
-/** Brings `element` to the top of the band the page places content in, which is under the band
- *  that stays at the top of the screen (`placingPort`, `scroll-padding-top` in `styles.css`), so
- *  what lands there is read and not covered. Nothing to do where the element has left the page. */
+/**
+ * Brings `element` to the top of the band the page places content in, which is under the band
+ * that stays at the top of the screen (`placingPort`, `scroll-padding-top` in `styles.css`), so
+ * what lands there is read and not covered. Nothing to do where the element has left the page.
+ *
+ * One pass, and one only. `/activity read cold` (`e2e/issue-page-m.e2e.ts`) leaves the heading
+ * 26 px under the band, and two landings have been tried for it: one made again on each frame
+ * while the band's height moved, and one correction by the band's own shrink two frames on.
+ * Neither moved that 26 px - a run of 2026-12-05 read the page's `scroll-padding-top` at the
+ * same number before and after the landing, so the band is not what changes under it - and
+ * both held the page against a wheel the reader turns right after the landing, which
+ * `issue-page-m.e2e.ts:4298` and `:4452` read. Whatever takes the 26 px back grows above the
+ * heading after the landing, and the landing cannot see it from here.
+ */
 function bringToThePort(element: HTMLElement): void {
   if (element.getClientRects().length === 0) return;
   moveTheBox(null, element.getBoundingClientRect().top - placingPort(null).top);
@@ -83,22 +94,12 @@ function bringToThePort(element: HTMLElement): void {
  *  (`HISTORY_HEADING_LANDED_EVENT`). Only the box Details scrolls in moves, never the page under
  *  it; the reader's own scroll after that is theirs. Where no box of its own scrolls the
  *  history, the page is that box - the sidebar holds the history in the page's flow (the
- *  design's 11.2) - and the heading comes to the top of that band.
- *
- *  The band that stays is slim once the page has scrolled: the key and the title go on one line
- *  and the tree is left out (the design's 11.1, `IssueHeader.tsx`'s `condensed`), 26 px less than
- *  the whole band. The page publishes that height as its own `scroll-padding-top`, so the band
- *  this lands in starts higher than it did when the scroll was made, and one pass would leave
- *  the heading 26 px under it (`/activity read cold`, `e2e/issue-page-m.e2e.ts`). So the landing
- *  is made again two frames on, once the band has drawn its new height; a pass that has nothing
- *  left to move moves nothing (`moveTheBox`). A landing made over more frames than that holds
- *  the page against a wheel the reader turns right after it, which the two rows of `t v` and a
- *  wheel over Details read (`issue-page-m.e2e.ts:4298` and `:4452`). */
+ *  design's 11.2) - and the heading comes to the top of that band, in the one pass
+ *  `bringToThePort` makes. */
 function landHeading(element: HTMLElement): void {
   const box = scrollingAncestor(element);
   if (box === null) {
     bringToThePort(element);
-    requestAnimationFrame(() => requestAnimationFrame(() => bringToThePort(element)));
   } else {
     scrollElementToTop(element, box);
   }

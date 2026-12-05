@@ -526,6 +526,7 @@ export function IssueHeader({
         <HeaderTree issue={issue} />
         <span className="ml-auto flex shrink-0 items-center gap-2" data-testid="issue-actions">
           <PinButton
+            design
             disabled={updateState.isPending}
             label={state.pinned ? "Unpin issue" : "Pin issue"}
             onClick={() => pinGuard.guard(() => updateState.mutate(!state.pinned))}

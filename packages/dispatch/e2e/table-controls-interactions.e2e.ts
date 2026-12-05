@@ -52,6 +52,7 @@ import {
   inboxRow,
   paneScroller,
   readingView,
+  readingViewOf,
   selectedRow,
   selectRow,
 } from "./inbox-pane";
@@ -2084,17 +2085,23 @@ test("an ask withdrawn while the reader types its answer in the Inbox's list tak
       { kind: "retracted", reason: "Answered on another issue." },
       SURFACE_SESSION
     );
-    // The card shows its closed state, or its row has gone from the list.
+    // The card shows its closed state, its row has gone from the list, or the row is the held
+    // one the reader stands on, which stays where they last saw it and says the item left
+    // (`Inbox.tsx`'s `rowLeft`, `[data-inbox-row-left]`). This part draws a settled ask's state
+    // once, in the card's head (`[data-ask-state]`; CR-1 and CR-3, difference 22), where `main`
+    // drew a badge of its own, so the word is read there.
     await expect
       .poll(() =>
         page.evaluate((id) => {
           const shown = document.querySelector(`[data-testid="ask-${id}"]`);
-          return (
-            shown === null || shown.querySelector('[data-testid="ask-resolution-badge"]') !== null
-          );
+          if (shown === null) return "gone";
+          const state = shown.querySelector("[data-ask-state]")?.textContent?.trim() ?? "";
+          if (state !== "") return state;
+          const left = document.querySelector("[data-inbox-row-left]")?.textContent?.trim() ?? "";
+          return left === "" ? "" : "left";
         }, withdrawn)
       )
-      .toBe(true);
+      .toMatch(/^(gone|Retracted|left)$/);
     await expect(answer).toHaveCount(0);
     // The card's own hand-off runs in the commit, and a component's focus effect after its
     // commit: both are done by now.
@@ -4299,6 +4306,23 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @f
     const dismissable = page
       .locator("[data-inbox-row]")
       .filter({ has: page.locator("[data-inbox-dismiss]") });
+    // Below the split width a short row holds no control but its mark and its key: the opened
+    // item holds the rest (the design's Part 2, 10.1, `PhoneRowFrame`), so a thread's Dismiss
+    // is in the reading view its row opens and in no row of the list. The press that scrolls
+    // nothing is the list's, so it is read at the widths whose list draws it; here the three
+    // rows and the control's one place are read instead.
+    if (!hasReadingPane(page)) {
+      const listed = inboxList(page).locator("[data-inbox-row]");
+      await expect(listed.nth(2), `${where}: three thread rows`).toBeVisible();
+      await expect(dismissable, `${where}: a short row draws a Dismiss`).toHaveCount(0);
+      const first = (await listed.first().getAttribute("data-inbox-row")) ?? "";
+      await selectRow(page, first);
+      await expect(
+        readingViewOf(page, first).locator("[data-inbox-dismiss]"),
+        `${where}: the opened item's Dismiss`
+      ).toBeVisible();
+      continue;
+    }
     await expect(dismissable.nth(2)).toBeVisible();
     // One read of the order: the wait above found three thread rows drawn, newest first.
     const target = (await dismissable.first().getAttribute("data-inbox-row")) ?? "";

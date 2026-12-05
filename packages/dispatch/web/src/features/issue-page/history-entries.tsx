@@ -241,6 +241,7 @@ export function Entry({
           )}
         </span>
         <PinButton
+          design
           label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
           onClick={() => onPin(entry.event.id)}
           pinned={isPinned}
@@ -288,6 +289,7 @@ export function Entry({
                   )}
                 </span>
                 <PinButton
+                  design
                   label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
                   onClick={() => onPin(file.id)}
                   pinned={isPinned}
@@ -370,6 +372,7 @@ function HandoffParts({
       </span>
       {recorded === undefined ? null : (
         <PinButton
+          design
           label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
           onClick={() => onPin(recorded)}
           pinned={isPinned}

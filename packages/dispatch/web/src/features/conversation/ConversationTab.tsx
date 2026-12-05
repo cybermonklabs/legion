@@ -367,7 +367,9 @@ function Thread({
 }
 
 function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean }): ReactNode {
-  return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
+  return (
+    <PinButton design label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />
+  );
 }
 
 function MessageTurn({

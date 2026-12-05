@@ -3892,12 +3892,7 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
           'checkbox "Select Planner for broadcast" | button "Planner" | link "Open live conversation with Planner" | button "Copy session ID 019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" | button "Copy session title Planner" | link "box-1" | "· /srv/planner" | "planner" | time | link "Needs you 1" | button "Pin Planner"',
       },
       {
-        // Read from the page rather than from its lines: the row's tallest thing is its Pin,
-        // which is the design language's one control height, 36 px below 768 px
-        // (`components/PinButton.tsx`, Part 3, 15.1, with the 44 px press square `ds-control`
-        // draws around it), where `main` drew a 44 px box. The row above it is taller than
-        // either, since it carries "Needs you 1" as well, so its lines still decide it.
-        box: [118, 342, 342],
+        box: ["lines", 342, 342],
         parts:
           'checkbox "Select Reviewer for broadcast" | button "Reviewer" | link "Open live conversation with Reviewer" | button "Copy session ID 019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03" | button "Copy session title Reviewer" | link "box-1" | "· /srv/reviewer" | "reviewer" | time | button "Pin Reviewer"',
       },

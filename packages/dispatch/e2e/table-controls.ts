@@ -460,6 +460,10 @@ const PHONE_SELECTION_BUTTONS = [
   "More selection actions",
 ];
 
+/** How many of the bar's buttons are the open item's, in its leading slot: Back and the two
+ *  steps (`Inbox.tsx`'s `phone.leading` and the head's portal). */
+const ITEM_CONTROLS_IN_BAR = 3;
+
 async function expectPhoneSelectionLine(
   selection: Locator,
   count: string,
@@ -482,7 +486,15 @@ async function expectPhoneSelectionLine(
     const { left, right, width } = node.getBoundingClientRect();
     return { left, right, width };
   });
-  const line = [...controls.slice(0, 4), words, ...controls.slice(4)];
+  // The item's controls stand in the bar's leading slot, then the count, then the selection's
+  // own Clear and its overflow. There are three of them (Back and the two steps): the strip's
+  // More is not portalled in, since this part's card carries every control of the item in its
+  // own frame head (`PhoneReadingView`'s `menuHolds`).
+  const line = [
+    ...controls.slice(0, ITEM_CONTROLS_IN_BAR),
+    words,
+    ...controls.slice(ITEM_CONTROLS_IN_BAR),
+  ];
   const boxes = line.map(({ name, left, width }) => ({ left, name, width }));
   await test.info().attach(`${where}: ${count}`, {
     body: JSON.stringify({ bar, boxes, count: words }),
@@ -501,17 +513,19 @@ async function expectPhoneSelectionLine(
   ).toEqual([]);
   // These buttons touch. Chromium can round a fractional probe onto the next button, so
   // probe the first and last integer CSS pixels inside each box, and its center.
-  const itemTargets = await selection.getByRole("button").evaluateAll((buttons) =>
-    buttons.slice(0, 4).map((button) => {
-      const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
-      const misses: string[] = [];
-      for (const x of [Math.ceil(left), Math.floor((left + right) / 2), Math.ceil(right) - 1]) {
-        for (const y of [Math.ceil(top), Math.floor((top + bottom) / 2), Math.ceil(bottom) - 1]) {
-          if (!button.contains(document.elementFromPoint(x, y))) misses.push(`${x},${y}`);
+  const itemTargets = await selection.getByRole("button").evaluateAll(
+    (buttons, count) =>
+      buttons.slice(0, count).map((button) => {
+        const { bottom, height, left, right, top, width } = button.getBoundingClientRect();
+        const misses: string[] = [];
+        for (const x of [Math.ceil(left), Math.floor((left + right) / 2), Math.ceil(right) - 1]) {
+          for (const y of [Math.ceil(top), Math.floor((top + bottom) / 2), Math.ceil(bottom) - 1]) {
+            if (!button.contains(document.elementFromPoint(x, y))) misses.push(`${x},${y}`);
+          }
         }
-      }
-      return { height, misses, name: button.getAttribute("aria-label"), width };
-    })
+        return { height, misses, name: button.getAttribute("aria-label"), width };
+      }),
+    ITEM_CONTROLS_IN_BAR
   );
   expect(
     itemTargets.filter(({ height, misses, width }) => height < 44 || width < 44 || misses.length),

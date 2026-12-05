@@ -10,9 +10,25 @@ import type { InboxSection } from "./sections";
  *  whatever control a row gains later. A click on one of those is that control's - the link
  *  opens the ask inside its issue or document, the checkbox marks the row - so the row's own
  *  selection stands down for it, the rule the margin's cards hold to (`margin/ThreadCard.tsx`).
+ *
+ *  The body of the card a row draws when the reader opens it in place (the drawer's rows,
+ *  `inDrawerCard`) answers for itself too: a press in the question's words, in the thread or
+ *  in the form puts a caret where the reader pressed and lets them select text, and a press
+ *  that closed the row would take the words out from under their hand. The card's own head is
+ *  no part of that: a press on its byline closes the row, as a press on the row's age or its
+ *  key does (row 58 of `e2e/header-ask-card.e2e.ts`; `e2e/inbox-drawer.ts`'s `openDrawerRow`
+ *  presses the age).
+ *
  *  Everywhere else in the row, its title and its time included, the click is the row's and
  *  selects it. */
-const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
+const ROW_CONTROL_SELECTOR =
+  "a, button, input, label, select, textarea, form, [data-ask-body], [data-inbox-thread-body], [data-ask-byline]";
+
+/** The one of those that is the row's own toggle rather than something that answers for
+ *  itself: the card's byline, its head, which stands inside the body. The press takes the
+ *  nearest match of the list above, so a link or a control inside the byline is still that
+ *  control's and a press on the byline's own words is the row's. */
+const ROW_TOGGLE_SELECTOR = "[data-ask-byline]";
 
 /** What every row layout is given: the row, where it sits, and the reader's marks on it. */
 export interface InboxRowProps {
@@ -92,10 +108,11 @@ export function InboxRowShell({
         onSelect === undefined
           ? undefined
           : (event) => {
-              if (
-                event.target instanceof Element &&
-                closestMatching(event.target, ROW_CONTROL_SELECTOR) !== null
-              ) {
+              const answered =
+                event.target instanceof Element
+                  ? closestMatching(event.target, ROW_CONTROL_SELECTOR)
+                  : null;
+              if (answered !== null && !answered.matches(ROW_TOGGLE_SELECTOR)) {
                 return;
               }
               onSelect(id);
