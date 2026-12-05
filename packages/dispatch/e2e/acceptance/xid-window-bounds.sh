@@ -53,7 +53,8 @@
 #   NEW:     a declaration the head adds, and whether it is a case the Verification names at its
 #            batched limit (`accepted`) or not (`refused`): the node routes' test, the hash
 #            gate's test (c-approval-bytes), and the route-table rows of the Verification uploads
-#            above the bound and of the writes on the deep spec that defer their block index
+#            above the bound, of the upload converting a picture into its role's document on a
+#            converted issue and of the writes on the deep spec that defer their block index
 #            (c-render-at-version), each at storetest.XidBatchedWindow.
 # A new case cannot hide or replace a baseline one: a baseline key the head lacks is MISSING
 # whatever the head adds. The run fails when either side reads no declaration, and on any MISSING,
@@ -112,6 +113,7 @@ readonly api_package='internal/dispatch/api:api'
 readonly accepted_rows=(
   "the Verification upload above the bound on an issue that has not converted"
   "the Verification upload above the bound on a converted issue"
+  "the upload converting a picture into its role's document on a converted issue"
   "the edit of a spec of more than 2,000 blocks nested six deep under an open approval request"
   "the anchored comment on a spec of more than 2,000 blocks nested six deep"
   "the anchored ask on a spec of more than 2,000 blocks nested six deep"

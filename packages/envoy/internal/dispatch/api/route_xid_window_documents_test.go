@@ -85,7 +85,7 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	// the role's query node, whose node write, artifact_nodes row and room join join that batch too
 	// (docs.QueueConvertedDocument, queueIssueRoomJoin), as a new Verification document's do.
 	{
-		name: "the upload converting a picture into its role's document on an issue that has not converted", route: "POST /api/v1/issues/{key}/artifacts onto a picture under verification.md, an issue that has not converted (storeArtifact, docs.QueueConvertedDocument, SeedText)",
+		name: "the upload converting a picture into its role's document", route: "POST /api/v1/issues/{key}/artifacts onto a picture under verification.md, an issue that has not converted (storeArtifact, docs.QueueConvertedDocument, SeedText)",
 		ready: readyConvertingUpload(false), window: storetest.XidBatchedWindow,
 	},
 	{

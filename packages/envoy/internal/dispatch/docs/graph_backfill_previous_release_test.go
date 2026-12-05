@@ -489,9 +489,24 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // fence, and no other marking statement changed with it. A list item's own block (0ecbefee586)
 // changed none of these statements: it changes the blocks a pass writes, not the documents a
 // build marks.
+//
+// It moved a ninth time, from ddb5ee21b02841d516fb6a4fe4e24141d5fa2df018409136583bb379777fdc60,
+// when an issue's tree artifact came to be stored as a file its issue_trees row marks (50dee419182,
+// migration 20261117045607_issue_tree_rooms): the head-rows statement refs.CommentWrite.Queue sends
+// (graphstore.QueueHeads, HeadRowsSQL) tests the room's artifact it probes for a moved block's
+// address with model.IssueTreeSQL, kind file and an issue_trees row read by that table's key behind
+// an offset 0, where it tested kind tree, the kind that migration stored a tree as before. Each test
+// answers every issue's tree artifact and no other row of the store its own build writes (api's
+// TestATreeStoredAsAFileAnswersKindTreeOnEveryRoute holds a tree to kind file and its issue_trees
+// row), and no build of either has shipped, so the statement reads the same tuples of the same
+// address and writes the head rows it wrote before. It still writes issue_head_nodes alone: it
+// marks no document, writes no other comment and moves no revision fence. The simplify passes
+// before it (8afaeb0b954, b712eae2c27) spelled the statement's uuid guard and the item of a block's
+// address through store.CanonicalUUID and graphstore.ItemOfBlockNodeSQL, whose words are the ones
+// it spelled itself, and no other marking statement changed since the digest above was recorded.
 var markingStatementDigests = map[int]string{
 	1: "2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700",
-	2: "ddb5ee21b02841d516fb6a4fe4e24141d5fa2df018409136583bb379777fdc60",
+	2: "3ede380b84e4d540e7f0d205cc79f61b456f8d8e0e1e83ccaa2f8be31a0b0623",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
