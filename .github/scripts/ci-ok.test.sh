@@ -159,15 +159,14 @@ unmatched_selects=$(with_verdicts "$selects" \
 # the environment is the ci-ok job's own, pointed at the stand-in above: the head its check runs
 # are on, the run they must belong to, and the stand-in `sleep` above that turns retry_fetch's
 # waits off. GITHUB_STEP_SUMMARY is a fresh file of each case, never the summary of the job
-# running this harness, and step_summary is what ci-ok.sh wrote to it. ci_ok_script, when a case
-# sets it, names a copy of ci-ok.sh to run in this tree's place.
+# running this harness, and step_summary is what ci-ok.sh wrote to it.
 run_ci_ok() {
   : > "$work/step-summary"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     HEAD_SHA=abc123 RUNNER_SHUTDOWN_READ_SECONDS=${read_seconds:-} NEEDS=$1 EVENT=${2:-pull_request} SELECTED_BY=$selected_by \
     PULL_REQUEST_ONLY=$pull_request_only ALWAYS_RUN=${3:-$always_run} \
-    GITHUB_STEP_SUMMARY="$work/step-summary" "${ci_ok_script:-$script_dir/ci-ok.sh}" 2>&1)
+    GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
   status=$?
   set -e
   step_summary=$(cat "$work/step-summary")
@@ -337,8 +336,7 @@ echo "case: download-retry, whose output only a run started by hand turns on, is
 # ci.yaml's download_retry output is 'true' only in a run started by hand with download-retry=true
 # (ci-ok.jq's hand_run), whatever its filter says, so a pull request whose paths matched that filter
 # held nothing back: its skip gets no not-run line, while pi-legion's, held back by its label term,
-# still does, in the merge queue's own words, since no output of this tree's ci.yaml carries a term
-# of its own that turns it off on a merge group (`lane-verdicts.py --queue-off`).
+# still does, in the merge queue's own words.
 by_hand=$(with_verdicts '{"typecheck": "true", "pi_legion": "false", "download_retry": "false"}' \
   '{"typecheck": "true", "pi_legion": "true", "download_retry": "true"}')
 saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only
@@ -354,40 +352,7 @@ check "while pi-legion's line still says the merge queue runs it" \
   "$(contains "$out" "^not run at this head: pi-legion (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:pi_legion runs it here only for a need the pull request names)\$")"
 check "so pi-legion's is the one not-run line" "$(is "$(grep -c '^not run at this head: ' <<<"$out")" 1)"
 
-echo "case: a held-back suite whose own term turns it off on a merge group says no merge group runs it"
-# `lane-verdicts.py --queue-off` reads the ci.yaml beside the scripts' directory, and no output of
-# this tree's carries such a term, so this case runs a copy of ci-ok.sh and the scripts it runs
-# beside a copy of ci.yaml whose pi_legion output carries one. envoy-smoke, held back by its label
-# term alone, keeps the merge queue's wording: the reading is the term's, not the job's name.
-term_tree="$work/term-tree"
-mkdir -p "$term_tree/.github/scripts" "$term_tree/.github/workflows"
-for copied in ci-ok.sh ci-ok.jq runner-shutdown.sh ci-retry.sh ci-log-guard.sh gh-read.sh lane-verdicts.py \
-  ci_ok_classes.py ci-ok-classes.jq ci_router_outputs.py; do
-  cp "$script_dir/$copied" "$term_tree/.github/scripts/"
-done
-term="pi_legion: \${{ steps.scope.outputs.every_job && 'true' || "
-ci_yaml_text=$(<"$script_dir/../workflows/ci.yaml")
-check "ci.yaml holds pi_legion's every-job term once" "$(is "$(grep -cF -- "$term" <<<"$ci_yaml_text")" 1)"
-printf '%s\n' "${ci_yaml_text/"$term"/"$term(github.event_name == 'merge_group') && 'false' || "}" \
-  > "$term_tree/.github/workflows/ci.yaml"
-held_by_term=$(with_verdicts '{"typecheck": "true", "pi_legion": "false", "envoy_smoke": "false"}' \
-  '{"typecheck": "true", "pi_legion": "true", "envoy_smoke": "true"}')
-selected_by='{"typecheck": "typecheck", "pi-legion": "pi_legion", "envoy-smoke": "envoy_smoke"}'
-ci_ok_script="$term_tree/.github/scripts/ci-ok.sh"
-run_ci_ok "$(needs success "$held_by_term" success typecheck=success pi-legion=skipped envoy-smoke=skipped)"
-ci_ok_script=
-check "passes" "$(is "$status" 0)"
-check "says the pull request held pi-legion back, and that no merge group runs it" \
-  "$(contains "$out" "^pi-legion: skipped (not selected: selected by paths, held back on a pull request: no merge group runs it, since output pi_legion's own term turns it off there)\$")"
-not_run_term="not run at this head: pi-legion (selected by paths, held back on a pull request; no merge group runs it, since output pi_legion's own term turns it off there, and lane:pi_legion runs it here only for a need the pull request names)"
-check "names pi-legion as not run at this head, with no merge queue to run it" "$(contains "$out" "^$not_run_term\$")"
-check "and so does the job summary" "$(contains "$step_summary" "^- $not_run_term\$")"
-check "while envoy-smoke's line still says the merge queue runs it" \
-  "$(contains "$out" "^not run at this head: envoy-smoke (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:envoy_smoke runs it here only for a need the pull request names)\$")"
-check "so exactly one line sends a job to the merge queue" "$(is "$(grep -c '^not run at this head: .*the merge queue runs' <<<"$out")" 1)"
-
 echo "case: in a run started by hand with download-retry=true, download-retry is selected and must succeed"
-selected_by='{"typecheck": "typecheck", "pi-legion": "pi_legion", "download-retry": "download_retry"}'
 started=$(with_verdicts '{"typecheck": "true", "pi_legion": "false", "download_retry": "true"}' \
   '{"typecheck": "true", "pi_legion": "false", "download_retry": "false"}')
 run_ci_ok "$(needs success "$started" success typecheck=success pi-legion=skipped download-retry=success)" workflow_dispatch

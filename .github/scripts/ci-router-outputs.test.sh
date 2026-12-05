@@ -483,50 +483,20 @@ statement_of "$broken" pull_request --label lane:envoy_smoke
 check "an output whose label term is misspelt: the line its label then cannot turn on is an ::error::" \
   "$(contains "$said" '^::error::envoy-smoke: its paths matched and the pull request carries lane:envoy_smoke, and output envoy_smoke is false')"
 check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
-# An output false on a merge group whose paths matched is no error only where its own event term
-# decided it: one whose filter read is misspelt has no such term, and one whose deciding term also
-# reads the filter is no term of the event's alone.
+# On an event that reads no label an output false where its paths matched contradicts its line, as
+# one false on a run that selects every job does: a copy whose pi_legion filter read is misspelt,
+# on a merge group, and one whose every-job term yields 'false', on a scheduled run.
 broken=$(copy_with "$work/statement-misspelt-filter" ci.yaml \
   "steps.filter.outputs.pi_legion || 'false'" "steps.filter.outputs.pi_legio || 'false'")
 statement_of "$broken" merge_group
-check "an output false on a merge group with no term to hold it off: its line is an ::error::" \
+check "an output false on a merge group whose paths matched: its line is an ::error::" \
   "$(contains "$said" '^::error::pi-legion: its paths matched, and output pi_legion is false on this merge_group run$')"
-check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
-# An output's own event term, one of its `||` terms, `<condition> && 'false'` with a condition
-# that reads the event's name alone, is the output's own verdict where it is the first of those
-# terms to hold, never a contradiction, and where it turns the output off in a merge group the
-# line of a pull request that held the suite back says no merge group runs it, as ci-ok.sh's
-# not-run line does (lane-verdicts.py --queue-off). No output of ci.yaml carries one, so a copy
-# gives envoy_smoke one that turns it off in a merge group and on an approval's run.
-event_term="(github.event_name == 'merge_group' || github.event_name == 'pull_request_review') && 'false' || "
-broken=$(copy_with "$work/statement-event-term" ci.yaml \
-  "envoy_smoke: \${{ steps.scope.outputs.every_job && 'true' || " "envoy_smoke: \${{ steps.scope.outputs.every_job && 'true' || $event_term")
-statement_of "$broken" pull_request
-check "an output with an event term of its own, on a pull request: the script exits 0" "$(is "$said_status" 0)"
-check "  every line is its output" "$(is "$(lines_hold "$(outputs_of "$broken" --event pull_request)")" "")"
-check "  and its line says no merge group runs it, since its own term turns it off there" \
-  "$(contains "$said" "^envoy-smoke: does not run on this head: its paths matched and the pull request does not carry lane:envoy_smoke, so changes holds it back, and no merge group runs it: output envoy_smoke's own term turns it off there\$")"
-check "  while the other $((${#held[@]} - 1)) keep the queue's own words" \
-  "$(is "$(lines_with "$queue_text")" "$((${#held[@]} - 1))")"
-for event in merge_group pull_request_review; do
-  statement_of "$broken" "$event"
-  check "  on a $event run: the script exits 0" "$(is "$said_status" 0)"
-  check "  every line is its output" "$(is "$(lines_hold "$(outputs_of "$broken" --event "$event")")" "")"
-  check "  and its line says its own term turns it off, which is no ::error::" \
-    "$(contains "$said" "^envoy-smoke: does not run on this $event run: its paths matched, and output envoy_smoke's own term turns it off for this event\$")"
-done
-broken=$(copy_with "$work/statement-term-reads-filter" ci.yaml \
-  "envoy_smoke: \${{ steps.scope.outputs.every_job && 'true' || " \
-  "envoy_smoke: \${{ steps.scope.outputs.every_job && 'true' || (github.event_name == 'merge_group' || github.event_name == 'pull_request_review') && steps.filter.outputs.envoy_smoke && 'false' || ")
-statement_of "$broken" merge_group
-check "an output held off on a merge group by a term that reads more than the event: its line is an ::error::" \
-  "$(contains "$said" '^::error::envoy-smoke: its paths matched, and output envoy_smoke is false on this merge_group run$')"
 check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
 broken=$(copy_with "$work/statement-every-job-false-on-schedule" ci.yaml \
   "pi_legion: \${{ steps.scope.outputs.every_job && 'true'" \
   "pi_legion: \${{ steps.scope.outputs.every_job && 'false'")
 statement_of "$broken" schedule --verdicts false
-check "a non-by_event output false on a scheduled run: its line is an ::error::" \
+check "an output false on a scheduled run, which selects every job: its line is an ::error::" \
   "$(contains "$said" '^::error::pi-legion: this run selects every job and output pi_legion is false$')"
 check "  and the script exits non-zero on it" "$(is "$said_status" 1)"
 printf 'not json' > "$work/bad-labels"

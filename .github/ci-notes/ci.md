@@ -2336,8 +2336,7 @@ decided each slow suite on this run" (`.github/scripts/lane-verdicts.py`) prints
 `.github/scripts/ci_router_outputs.py#held_back` lists, what decided it: whether its paths matched, the label the
 pull request carries, whether the suite runs on this run, and, for one held back, that the merge
 queue runs the suites its own generator selects against its own base, which may be fewer than
-this head's selection, or, for an output whose own term turns it off on a merge group, that no
-merge group runs it. Whether a line says its suite runs is the output's own expression,
+this head's selection. Whether a line says its suite runs is the output's own expression,
 evaluated by ci_router_outputs.py's evaluator over what the step is handed, and the reason beside
 it is a fact the step is handed too: that the run selects every job, that the filters file dorny
 read was widened to every path, that the paths matched, or the label carried. Whether a filter was
@@ -2349,18 +2348,12 @@ header only when the first line is none of the other three, since the fail-open 
 generator writes when the engine fails, and on that run the engine may not import. A file that
 cannot be read, a first line in no such form, or a computed header that cannot be checked
 because ci_filter_coverage does not import, is an `::error::`, and each line that would say its
-paths matched says instead that whether its filter was widened is UNKNOWN. An output that is false
-where its paths matched, on an event that reads no label or with its label carried, contradicts
-its line unless its own term for the event decided it: one of its `||` terms,
-`<condition> && 'false'` with a condition that reads the event's name and no other context, the
-first of those terms to hold, such as `(github.event_name == 'merge_group' || ...) && 'false'`. Its
-line then says that term turns it off for this event. No output of ci.yaml carries such a term,
-and the three outputs of the fault lanes read no label, so the step prints no line for them
+paths matched says instead that whether its filter was widened is UNKNOWN. The three outputs of
+the fault lanes read no label, so the step prints no line for them
 (#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 ci-router-outputs.test.sh hands the script the env ci.yaml's step evaluates to on pull requests
 with and without a label, a merge group, an approval's run, and dispatches of main and of a branch,
-on a copy of ci.yaml whose output carries such a term, and on copies whose output is false with
-no such term. It checks that
+and on copies of ci.yaml whose output contradicts its line. It checks that
 the step's FILTERS_FILE is the file the paths-filter step reads, feeds the script files the real
 ci-filters-generate.sh wrote (this run's computed filters, its fail-open file, and what it writes
 for a base it cannot read and for a base whose filters differ), and holds each suite's line to
@@ -2813,15 +2806,11 @@ ci-ok.sh names it once more after its verdict, pass or fail, on a line of its ow
 `not run at this head: <job> (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and lane:<output> runs it here only for a need the pull request names)`,
 where `<output>` is the job's own `changes` output, so the line names the one label that runs it
 on a pull request
-(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). For an output
-whose own term turns it off on a merge group, the clause on the merge queue reads
-instead `no merge group runs it, since output <output>'s own term turns it off there`: ci-ok.sh
-asks `.github/scripts/lane-verdicts.py --queue-off` which outputs those are, the reading of
-ci.yaml the changes job's statement step words its own lines by; no output of ci.yaml carries such
-a term. The download-retry job gets no such line, whatever its filter's verdict: its output is
-'true' only in a run started by hand with `download-retry=true`, so no pull request holds it back,
-and its skip reads `only a run started by hand with download-retry=true selects it`
-(`.github/scripts/ci-ok.jq#hand_run`). The same lines
+(.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request). The download-retry
+job gets no such line, whatever its filter's verdict: its output is 'true' only in a run started by
+hand with `download-retry=true`, so no pull request holds it back, and its skip reads `only a run
+started by hand with download-retry=true selects it` (`.github/scripts/ci-ok.jq#hand_run`). The
+same lines
 go to the ci-ok job's summary, apart from the jobs that ran and passed, and all of them to one
 notice annotation, which GitHub shows on the pull request's checks beside ci-ok, so a green ci-ok
 on a pull request without the label is not read as those jobs passing, whether its reader opens
@@ -4785,10 +4774,8 @@ queue's refs needs no token at all.
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
 ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), the
-ci-retry.sh, ci-log-guard.sh, gh-read.sh and runner-shutdown.sh they source, and
-lane-verdicts.py, which ci-ok.sh runs with `--queue-off` on a pull request's run, with the
-ci_router_outputs.py and ci_ok_classes.py it imports, so the .github cone is the whole checkout
-it needs.
+ci-retry.sh, ci-log-guard.sh, gh-read.sh and runner-shutdown.sh they source, so the .github cone
+is the whole checkout it needs.
 
 ## Why a draft pull request is refused in a step
 

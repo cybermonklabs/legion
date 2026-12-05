@@ -4,9 +4,8 @@
 # `selection` is read by ci-ok.sh, the verdict ci.yaml's ci-ok job reaches over every job's result
 # and ci-ok-report.sh posts at once on a merge-group run one job's failure has decided. $map is
 # SELECTED_BY (job to the `changes` output its `if:` tests), $out is `changes`' outputs, $pr is
-# PULL_REQUEST_ONLY, $event is `github.event_name` and $queue_off the outputs whose own term turns
-# them off on a merge group (`lane-verdicts.py --queue-off`). A job is selected when its output is
-# 'true' and, for a PULL_REQUEST_ONLY job, the run is a pull_request run; `why` says which. ci-ok.sh
+# PULL_REQUEST_ONLY and $event is `github.event_name`. A job is selected when its output is 'true'
+# and, for a PULL_REQUEST_ONLY job, the run is a pull_request run; `why` says which. ci-ok.sh
 # reads this file with `jq -L .github/scripts 'include "ci-ok"; …'`.
 #
 # `$out.filter_verdicts` is the paths filter's own answer for every filter, which the `changes`
@@ -34,15 +33,10 @@
 def hand_run: ["download_retry", "download_retry_sites", "download_retry_images"];
 
 # `queue_runs` is where a suite a pull request held back runs, in the one wording `selection`'s
-# why and ci-ok.sh's not-run line both give it: the merge queue, or, for an output in $queue_off,
-# no merge group at all, whatever its paths say (an output whose own term turns it off there).
-def queue_runs($output; $queue_off):
-  if $queue_off | any(. == $output) then
-    "no merge group runs it, since output \($output)'s own term turns it off there"
-  else
-    "the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection"
-  end;
-def selection($job; $map; $out; $pr; $event; $queue_off):
+# why and ci-ok.sh's not-run line both give it.
+def queue_runs:
+  "the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection";
+def selection($job; $map; $out; $pr; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value
   | ($pr | any(. == $job)) as $pr_only
@@ -55,7 +49,7 @@ def selection($job; $map; $out; $pr; $event; $queue_off):
          why: "needs.changes.outputs.\($output) is \($value): only a run started by hand with download-retry=true selects it"}
       elif $event == "pull_request" and $verdicts[$output] == "true" then
         {selected: false, gated: true,
-         why: "selected by paths, held back on a pull request: \(queue_runs($output; $queue_off))"}
+         why: "selected by paths, held back on a pull request: \(queue_runs)"}
       else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}
       end
     elif $pr_only and $event != "pull_request" then
