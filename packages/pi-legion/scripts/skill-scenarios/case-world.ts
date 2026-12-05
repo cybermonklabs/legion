@@ -15,10 +15,10 @@ import {
   CaseDispatch,
   CaseEvidence,
   CaseInput,
-  caseBaseProblem,
   caseIdentity,
   caseIssueKey,
   manualPassAt,
+  pullBaseProblem,
   REQUIREMENT_ANCHOR,
   requireCaseEvidence,
 } from "./forward-world";
@@ -331,11 +331,7 @@ async function writeCaseWorld(
     requireCaseEvidence(world, evidence);
     // Before anything is written: the label daemon must record a stacked case's base pull request
     // before its boot, and refuses a world.json that lacks it (caseBasePull).
-    const baseProblem = caseBaseProblem(
-      world,
-      { issue: bundle.issue.key, pull: pull.number, baseBranch: pull.base },
-      pull
-    );
+    const baseProblem = pullBaseProblem(world, bundle.issue.key, pull);
     if (baseProblem !== undefined) throw new Error(`world.pull: ${baseProblem}`);
     // The label daemon takes the one anchor as the word test's path, and fails a run whose anchors
     // hold more (rig_daemon_live_test.go, captureWordTestEvidence).

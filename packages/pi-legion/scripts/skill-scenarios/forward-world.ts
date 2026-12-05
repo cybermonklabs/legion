@@ -152,6 +152,16 @@ export function caseBaseProblem(
   return undefined;
 }
 
+/** caseBaseProblem of a staged bundle's case of world: the case's issue, and its pull request
+ * (`world.pull`), whose number and base branch are the case's own and which carries its record. */
+export function pullBaseProblem(
+  world: string | undefined,
+  issue: string,
+  pull: { number: number; base: string } & CaseBase
+): string | undefined {
+  return caseBaseProblem(world, { issue, pull: pull.number, baseBranch: pull.base }, pull);
+}
+
 const CaseMetadata = z.strictObject({
   id: nonEmpty,
   source: nonEmpty,
