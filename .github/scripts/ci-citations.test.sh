@@ -71,16 +71,8 @@ bt='`'
 h='#'
 c=':'
 
-# tok <path> <name>: a citation token.
 tok() { printf '%s%s%s%s%s' "$bt" "$1" "$h" "$2" "$bt"; }
 
-# fixture <name>: a git repository holding the script and the files the cases cite. Echoes its
-# root. packages/app/main_test.go defines TestReadsTheConfig, runs a test titled "the agent
-# rows", names TestOldName only in a comment and holds the strings setup-golang and setup-go-x;
-# playwright.config.ts, run.sh and tool.py each hold a comment marker inside a string ahead of
-# a name; guard.test.ts, note.tsx, tool.py, scan.go and ci.yaml hold the shapes each language's
-# case reads; push.sh holds a case arm no message of it holds, whose command its usage line
-# names too, and roots.test.ts holds a list entry whose file name another string holds.
 fixture() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/.github/ci-notes" "$root/.github/docker" "$root/.github/workflows" \
@@ -187,8 +179,6 @@ notes() {
   cat > "$1/.github/ci-notes/notes.md"
 }
 
-# refused <line> <text>: true when the output refuses notes.md at that line with a message
-# containing the text, for check. Here-strings, not a pipe: test-lib.sh's contains says why.
 refused() {
   local at
   at=$(grep -F -- ".github/ci-notes/notes.md$c$1: " <<<"$out" || true)
@@ -548,7 +538,6 @@ spellings=(
 for spelling in "${spellings[@]}"; do
   printf '%s\n\n' "$spelling"
 done > "$root/.github/ci-notes/notes.md"
-# The wrap: the number starts the line after the one that ends with the path and a colon.
 sed -i '28s/^$/4 is the line/' "$root/.github/ci-notes/notes.md"
 track "$root"
 run_check "$root"
@@ -583,12 +572,6 @@ check "and a name on the line after the path" "$(refused 8 "write it as $(tok .g
 check "and refuses nothing else" "$(is "$(grep -c 'no citation token' <<<"$out")" 4)"
 
 echo "case: a backticked text three words or more after a path word is not read, the stated limit of rule 4b"
-# This pass is the stated limit of rule 4b, the rule that refuses a backticked text beside a path
-# word, and not an accident: the rule reads a backticked text only right after a path word or
-# before in, of or from and one, and reads any other as prose, so a citation written further from
-# its path is neither held nor refused. ci_citations.py's docstring and ci.md say so. The name is
-# one ci.yaml does not hold, so the pass shows the text was not read as a citation; the same name
-# right after the path is then refused, so the pass is the rule's reach, not a file left unread.
 root=$(fixture beyond)
 notes "$root" <<EOF
 $(tok "$app" TestReadsTheConfig)

@@ -63,12 +63,12 @@ func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 // copy line alone: WorkingCopy's for "" and for the issue's own branch, the line of today, and for
 // the branch of a task of its own `Working copy: branch legion/<KEY>.<part>, directory <dir>.`,
 // with the directory dir gives the name of that task's working copy, <KEY>.<part>
-// (workingCopyName), on the repository the issue's record holds for the worker of the issue's
-// phase, as WorkingCopy asks it: the directory the runtime places that working copy at, beside the
-// issue's in the same directory of workspaces (workspace.Location), or of reviewers' clones for the
-// reviewer (workspace.ReviewLocation). A branch of another issue, or of no task, is refused, naming
-// it: no task's row holds one, since record.Store.AssignTaskBranch gives each task a name of its
-// own issue's.
+// (workingCopyName), on the repository the issue's record holds: the directory the runtime places
+// that working copy at, beside the issue's in the same directory of workspaces
+// (workspace.Location), for the reviewer too, since the reviewer's adoption of a task's branch
+// takes that task's working copy in the issue's clone and nothing is built on the reviewer's own
+// clone. A branch of another issue, or of no task, is refused, naming it: no task's row holds one,
+// since record.Store.AssignTaskBranch gives each task a name of its own issue's.
 func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Standing, error) {
 	if branch == "" {
 		return WorkingCopy(issue, dir), nil
@@ -362,10 +362,11 @@ const ownersSentence = ownersOpening + " (Legion wrote it for the task " + defau
 // (plan.RunningChange takes such a version): a task a claim holds, rewritten at its send (the
 // daemon's send-time read of a held task, supervise's Deps.TaskText), which every start task sent
 // after the version passes, the stored task of an owed entry (record.PhaseRow.EntryTask) among
-// them; and the task of the owner's acceptance an owner-step notice carries as its Reason
-// (tellOwner), rewritten at the outbox's publish of the notice. A task that holds text already,
-// as a task composed after the version does, and a task that holds no owners part
-// (HoldsTaskText), are answered as they are, with no copy made.
+// them; the task of the owner's acceptance an owner-step notice carries as its Reason (tellOwner),
+// rewritten at the outbox's publish of the notice; and a task a send reads by its own plan task
+// (SentTask), which gives it the text of that task alone. A task that holds text already, as a
+// task composed after the version does, and a task that holds no owners part (HoldsTaskText), are
+// answered as they are, with no copy made.
 func WithTaskText(task, text string) string {
 	before, held, after, ok := ownersPart(task)
 	if !ok {
@@ -444,14 +445,15 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // what its owner decided, such as a learning to record, so it is told the text of the task's block
 // last, as a step is. The merge acts on GitHub's state and on Legion's rules, and is told no text.
 //
-// The phase the worker starts in is issue.Phase, the phase each caller has put the issue in
-// before it composes the task, and w is the walk of its run as the caller read it, after any move
+// The phase the worker starts in is the phase of s's copy, which each caller has put there before
+// it composes the task, and s's walk is the walk of its task as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
 // with no plan rows. workers is the issue's phases rows where the caller read them in this fact
 // (a ready's, claimReady), nil for none: a step's reports are written from them, and the rows are
 // read here only where none were passed.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, workers *stepWorkers) (Standing, error) {
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
+	issue, w := s.issue, s.walk
 	var rows []record.PhaseRow
 	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
 		if workers != nil {
@@ -481,7 +483,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if !ok {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, issue.Phase, w.Task, issue.Phase)
 	}
-	lines := fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
+	lines := taskSentence(w)
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
