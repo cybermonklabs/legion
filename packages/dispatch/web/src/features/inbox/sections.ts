@@ -1,6 +1,6 @@
 import type { AskTurn } from "../../api/types";
 import { askTurn } from "./ask-turn";
-import { askWaitingOnPerson, type InboxListRow } from "./list-row";
+import { type InboxListRow, rowAssignee } from "./list-row";
 import { isSnoozed } from "./snooze";
 
 /** Where a row sits: whose turn it is, or the Later band the reader deferred it into. */
@@ -24,10 +24,10 @@ const SECTION_TITLES: Record<InboxSection, string> = {
 };
 
 /** The viewer's own rows: asks the server says wait on their lowercase login
- *  (`askWaitingOnPerson`), every thread row, which the route answers for the reader alone, and
- *  every answered ask, which is the reader's own record. */
+ *  (`askWaitingOnPerson`), answered asks that do (`rowAssignee`), and every thread row, which the
+ *  route answers for the reader alone. */
 export function isMine(row: InboxListRow, viewer: string): boolean {
-  return row.kind !== "ask" || askWaitingOnPerson(row.ask) === viewer;
+  return rowAssignee(row, viewer) === viewer;
 }
 
 /** Rows whose issue nobody holds: an ask on an issue with no assignee, whoever the question itself
@@ -57,8 +57,8 @@ export const EVERYONE_FILTER_VALUE = "everyone";
  * nothing is unheld, so `unassigned` is a selection that keeps nothing.
  *
  * A thread row is the reader's own and nobody else's, so it survives a selection naming them
- * and no other: `unassigned` names nobody, so it drops the threads too. An answered ask is the
- * reader's own record, and is held so too.
+ * and no other: `unassigned` names nobody, so it drops the threads too. An answered ask is held
+ * as an ask is, by the person it waits on (`rowAssignee`; the panels design, 6.8).
  */
 export function inAssigneeFilter(
   row: InboxListRow,
@@ -66,8 +66,7 @@ export function inAssigneeFilter(
   viewer: string
 ): boolean {
   if (selection.length === 0) return true;
-  if (row.kind !== "ask") return selection.includes(viewer);
-  const person = askWaitingOnPerson(row.ask);
+  const person = rowAssignee(row, viewer);
   if (person === null) return selection.includes(UNASSIGNED_FILTER_VALUE);
   return selection.includes(person);
 }

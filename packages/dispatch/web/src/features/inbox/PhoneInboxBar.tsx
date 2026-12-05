@@ -30,6 +30,7 @@ export function PhoneInboxBar({
   options,
   searchBox,
   searching,
+  title = "Inbox",
 }: {
   /** The shell's one Inbox number. */
   count: number;
@@ -45,6 +46,9 @@ export function PhoneInboxBar({
   options: PhoneRowParts["options"];
   searchBox: ReactNode;
   searching: boolean;
+  /** The bar's title: the page's name, and "Done" while Done shows, since its control is out
+   *  of sight in the options sheet (the panels design, 6.2). */
+  title?: string;
 }): ReactNode {
   const searchButton = useRef<HTMLButtonElement>(null);
   return (
@@ -68,7 +72,7 @@ export function PhoneInboxBar({
       ) : (
         <>
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold">
-            Inbox
+            {title}
             {count === 0 ? null : " "}
             <InboxCountBadge count={count} />
           </h1>

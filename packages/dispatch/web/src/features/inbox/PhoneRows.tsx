@@ -17,8 +17,14 @@ import { askOwnerPath, inboxAskOwner } from "./AskOwnerLink";
 import { formatAskAge } from "./ask-age";
 import { isUrgent } from "./ask-urgency";
 import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
-import { rowId, rowLastActivityAt, rowUrgency, threadOwner } from "./list-row";
-import { AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
+import {
+  type AnsweredAsk,
+  rowId,
+  rowLastActivityAt,
+  rowUrgency,
+  threadOwner,
+} from "./list-row";
+import { AnsweredMarkCheckbox, AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { RowUrgencyMark } from "./RowMarks";
 import { threadWordsTone } from "./ThreadTitle";
 
@@ -62,8 +68,9 @@ function PhoneRowFrame({
   ShortRowProps & {
     /** When the row was last written in, as its own kind reads a time. */
     age: ReactNode;
-    /** Who wrote what the row shows. */
-    author: Actor;
+    /** Who wrote what the row shows; null where the reader wrote it, who reads as "You": an
+     *  answered ask's row in Done. */
+    author: Actor | null;
     check: ReactNode;
     /** Where the item is, or null for an item that is nowhere, as an Agent row is. */
     place: PhonePlace | null;
@@ -93,12 +100,16 @@ function PhoneRowFrame({
             (`e2e/inbox-layout-widths.e2e.ts`'s `phoneRowBreak`, and `Inbox.layout.test.tsx`). */}
         <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
           {check}
-          <AgentName
-            actor={author}
-            className="min-w-0 grow truncate text-sm font-semibold"
-            kind="static"
-            unnamedAs={ASK_CARD_WORDS.unnamed_agent}
-          />
+          {author === null ? (
+            <span className="min-w-0 grow truncate text-sm font-semibold">You</span>
+          ) : (
+            <AgentName
+              actor={author}
+              className="min-w-0 grow truncate text-sm font-semibold"
+              kind="static"
+              unnamedAs={ASK_CARD_WORDS.unnamed_agent}
+            />
+          )}
           {place === null ? null : (
             <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />
           )}
@@ -216,9 +227,11 @@ export function PhoneAskRow({
 
 /** A Reply or an Agent row on the phone layout: who replied, the issue's key or the document's
  *  name (an Agent row has neither), when, and the first line of what they wrote, in bold while
- *  the thread is unread. */
+ *  the thread is unread. In Done its text starts with how it got there (`handled`), in the
+ *  quiet colour (the panels design, 6.4). */
 export function PhoneThreadRow({
   group: groupKey,
+  handled,
   marked,
   onMark,
   onRelease,
@@ -227,7 +240,7 @@ export function PhoneThreadRow({
   section,
   selected,
   thread,
-}: InboxRowProps & ShortRowProps & { thread: MyReplyRow }): ReactNode {
+}: InboxRowProps & ShortRowProps & { handled?: string; thread: MyReplyRow }): ReactNode {
   const place = ownerPlace(threadOwner(thread), thread.ref);
   return (
     <PhoneRowFrame
@@ -243,7 +256,68 @@ export function PhoneThreadRow({
       row={row}
       section={section}
       selected={selected}
-      text={<PhoneThreadText thread={thread} />}
+      text={
+        handled === undefined ? (
+          <PhoneThreadText thread={thread} />
+        ) : (
+          <div className="flex min-w-0 gap-1">
+            <span className={`shrink-0 ${textMutedOnSurfaceMuted}`}>{`${handled} ·`}</span>
+            <div className="min-w-0">
+              <PhoneThreadText thread={thread} />
+            </div>
+          </div>
+        )
+      }
+    />
+  );
+}
+
+/** An ask the reader answered or replied to, on the phone layout in Done (the panels design,
+ *  6.4): the reader, the issue's key or the document's name, the time they last handled it, an
+ *  urgent ask's mark, and two lines that start with how it got there, then the question. Its
+ *  record and its "In Inbox" are in the opened item. */
+export function PhoneAnsweredRow({
+  answered,
+  group: groupKey,
+  handled,
+  marked,
+  onMark,
+  onRelease,
+  onSelect,
+  row,
+  section,
+  selected,
+}: InboxRowProps & ShortRowProps & { answered: AnsweredAsk; handled?: string }): ReactNode {
+  const [newest] = answered.entries;
+  const to = askOwnerPath(newest.owner, answered.id);
+  return (
+    <PhoneRowFrame
+      age={<Timestamp at={rowLastActivityAt(row)} />}
+      author={null}
+      check={<AnsweredMarkCheckbox answered={answered} marked={marked} onMark={onMark} />}
+      group={groupKey}
+      onRelease={onRelease}
+      onSelect={onSelect}
+      place={ownerPlace(newest.owner, to)}
+      row={row}
+      section={section}
+      selected={selected}
+      text={
+        <p className="line-clamp-2 [overflow-wrap:anywhere]">
+          {handled === undefined ? null : (
+            <span className={textMutedOnSurfaceMuted}>{`${handled} · `}</span>
+          )}
+          <MarkdownPreview
+            className="inline"
+            fullTitle
+            lines={2}
+            markdown={newest.question}
+            source={textSourceOf("ask", answered.id, newest.owner.issue?.key)}
+            surface="answers-subject"
+            tree={newest.question_tree}
+          />
+        </p>
+      }
     />
   );
 }

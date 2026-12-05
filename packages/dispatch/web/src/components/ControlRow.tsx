@@ -321,8 +321,10 @@ export interface ControlRowPhone {
   readonly fields?: boolean;
   /** The panel's accessible name, which is the name of the bar's control that opens it. */
   readonly label: string;
-  /** What the panel draws above the row's first line: the Inbox's **Done**. */
-  readonly lead?: ReactNode;
+  /** What the panel draws above the row's first line, handed the panel's close, which puts the
+   *  focus back on the bar's control: the Inbox's **Done**, whose press closes the panel onto
+   *  the list it chose. */
+  readonly lead?: (close: () => void) => ReactNode;
 }
 
 export interface ControlRowProps<TData = unknown> {
@@ -953,7 +955,10 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {phone.lead}
+          {phone.lead?.(() => {
+            setOptionsOpen(false);
+            optionsRef.current?.focus();
+          })}
           {phoneFields ? (
             // The page's fields as one field list (the panels design, 9): the switch, then the
             // trigger's fields under its label's heading, then the display menu's groups, then

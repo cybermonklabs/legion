@@ -33,9 +33,10 @@ import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
+import { DONE_WORDS } from "./features/inbox/done-words";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { buildInboxPath } from "./features/inbox/inbox-route";
+import { buildInboxPath, parseInboxSearch } from "./features/inbox/inbox-route";
 import { useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
@@ -202,9 +203,13 @@ const PipelinePage = lazy(() =>
   import("./features/delivery/PipelinePage").then((module) => ({ default: module.PipelinePage }))
 );
 
-const AnswersPage = lazy(() =>
-  import("./features/answers/AnswersPage").then((module) => ({ default: module.AnswersPage }))
-);
+/** `/answers`, the Answered by you page that was: it opens Done, the Inbox's one view of what the
+ *  reader dismissed and answered (the panels design, 6.2), with any narrowing its address names
+ *  kept, so a link already written still lands. */
+function AnswersToDone(): ReactNode {
+  const { search } = useLocation();
+  return <Navigate replace to={buildInboxPath({ ...parseInboxSearch(search), show: "done" })} />;
+}
 const PersonPage = lazy(() =>
   import("./features/people/PersonPage").then((module) => ({ default: module.PersonPage }))
 );
@@ -311,13 +316,15 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  * under that head (`useInboxFillsViewport`); otherwise the page scrolls as one document.
  *
  * The head is the Inbox's own at every width, so the page draws no title of its own: from
- * 1280 px the Inbox's header line holds the page's title, its search box and **Answered by
- * you** over its one control bar; from the split width to 1279 px, and on the phone layout,
- * that bar is the whole head, which is what keeps the opened item's card and the list's first
- * row within 128 px of the window's top at the middle widths (spec R2 v12, c-fixes row 27).
+ * 1280 px the Inbox's header line holds the page's title, its search box and **Done** over its
+ * one control bar; from the split width to 1279 px, and on the phone layout, that bar is the
+ * whole head, which is what keeps the opened item's card and the list's first row within 128 px
+ * of the window's top at the middle widths (spec R2 v12, c-fixes row 27). In Done the document's
+ * title names Done (the panels design, 6.2).
  */
 function InboxPage(): ReactNode {
-  useDocumentTitle("Inbox · Dispatch");
+  const done = parseInboxSearch(useLocation().search).show === "done";
+  useDocumentTitle(done ? `${DONE_WORDS.name} · Dispatch` : "Inbox · Dispatch");
   // From the split width, and below it while a row's reading view is open, the page fills the
   // viewport (`fillsViewport` below) and the Inbox divides the height left under its head;
   // otherwise the page scrolls as ever.
@@ -859,6 +866,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => navigate("/"),
     },
     {
+      // Done, the Inbox's view of what the reader dismissed and answered (the panels design,
+      // 6.2): Superhuman's "go to Done", which `g d` (Documents) leaves free as `g e`.
+      effect: "moves the reader",
+      id: "go-done",
+      keys: "g e",
+      label: `Go to ${DONE_WORDS.name}`,
+      run: () => navigate(buildInboxPath({ show: "done" })),
+    },
+    {
       effect: "moves the reader",
       id: "go-agents",
       keys: "g a",
@@ -1279,7 +1295,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
               <Routes>
                 <Route element={<InboxPage />} path="/" />
-                <Route element={<AnswersPage />} path={ANSWERS_PATH} />
+                <Route element={<AnswersToDone />} path={ANSWERS_PATH} />
                 {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
                 <Route
                   element={

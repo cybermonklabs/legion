@@ -33,13 +33,15 @@ import { askUrgency } from "./ask-urgency";
  */
 export interface AnsweredAsk {
   /** Every answer and reply of the reader's on the ask that the answers read has loaded, newest
-   *  first (`GET /api/v1/me/answers`): the row's record. Never empty. */
+   *  first (`GET /api/v1/me/answers`): the row's record. Never empty. Each carries what the
+   *  Inbox narrows the ask by - its issue's priority, its urgency, the person it waits on and its
+   *  decision block - read as the Inbox's own read reads an ask row. */
   readonly entries: readonly [MyAnswerRow, ...MyAnswerRow[]];
   /** The ask's id: the row's identity, as an open ask's row is its ask's. */
   readonly id: string;
   /** The Inbox's own row for the ask while the Inbox lists it - the ask itself, open again and
    *  waiting on the reader, or its thread, with a write of somebody else's - else undefined. The
-   *  row then says "In Inbox", and its priority, urgency and kind are read from it. */
+   *  row then says "In Inbox". */
   readonly listed: InboxListRow | undefined;
 }
 
@@ -75,23 +77,23 @@ export function rowLastActivityAt(row: InboxListRow): string {
 
 /** The owning issue's priority as the row shows it: the one the issue works at, with the issue
  *  it comes from where it inherits it (`issuePriority`), or none where there is none to show: a
- *  thread with no issue, an issue with no priority, and every Agent row. An answered ask's is the
- *  Inbox's own row's while the Inbox lists it, and none otherwise: the answers read carries none. */
+ *  thread with no issue, an issue with no priority, and every Agent row. An answered ask's is its
+ *  issue's, as the answers read carries it. */
 export function rowPriority(row: InboxListRow): PriorityView {
   if (row.kind === "ask") return issuePriority(row.ask);
-  if (row.kind === "answered") {
-    const listed = row.answered.listed;
-    return listed === undefined ? issuePriority({ priority: null }) : rowPriority(listed);
-  }
+  if (row.kind === "answered") return issuePriority(row.answered.entries[0]);
   const thread = inboxThreadRow(row.thread);
   return issuePriority(thread.kind === "agent" ? { priority: null } : thread);
 }
 
 /** The ask's urgency. A thread has none at all - urgency is a property of a question - so the
- *  Urgency filter and grouping put every thread row under `none`. An answered ask's is the Inbox's
- *  own row's while the Inbox lists it, and none otherwise. */
+ *  Urgency filter and grouping put every thread row under `none`. An answered ask's is its own,
+ *  as the answers read carries it; a server older than that field answers none, and the row then
+ *  reads the Inbox's own row's while the Inbox lists the ask. */
 export function rowUrgency(row: InboxListRow): AskUrgency | null {
   if (row.kind === "answered") {
+    const { urgency } = row.answered.entries[0];
+    if (urgency !== undefined && urgency !== "") return askUrgency(urgency);
     const listed = row.answered.listed;
     return listed === undefined ? null : rowUrgency(listed);
   }
@@ -145,23 +147,28 @@ export function askWaitingOnPerson(ask: Ask): string | null {
  * until somebody hands it on. A thread is the reader's own - the route answers nobody else's -
  * so it is held by whoever is reading, which is why the viewer is an argument here rather than
  * something this module could look up: the Inbox has it already, and a helper that read it again
- * would be a second answer to the same question. An answered ask is the reader's own record, as a
- * thread is, and is held by whoever reads it.
+ * would be a second answer to the same question. An answered ask is held as an ask row is, by the
+ * person it waits on, which the answers read carries by the same rule (the panels design, 6.8).
  */
 export function rowAssignee(row: InboxListRow, viewer: string): string | null {
-  return row.kind === "ask" ? askWaitingOnPerson(row.ask) : viewer;
+  if (row.kind === "thread") return viewer;
+  if (row.kind === "answered") {
+    const person = row.answered.entries[0].waiting_on_person;
+    return person === undefined || person === "" ? null : person;
+  }
+  return askWaitingOnPerson(row.ask);
 }
 
 /** What kind of row this is. An ask is a decision when it was written as a document's typed
  *  block, an approval when it is a document review, and a question otherwise - today's
  *  `askKind` rule, which named the row's badge before it named its icon. An answered ask is read
- *  off the Inbox's own ask row while the Inbox lists the ask, else off the kind its answers name. */
+ *  off the kind and the block its answers name, by the same rule. */
 export function rowType(row: InboxListRow): InboxRowType {
   if (row.kind === "thread") return row.thread.kind === "agent" ? "agent" : "reply";
   if (row.kind === "answered") {
-    const listed = row.answered.listed;
-    if (listed?.kind === "ask") return rowType(listed);
-    return row.answered.entries[0].ask_kind === "approval" ? "approval" : "question";
+    const [newest] = row.answered.entries;
+    if (newest.ask_kind === "approval") return "approval";
+    return newest.block_id === undefined ? "question" : "decision";
   }
   if (isDecisionAsk(row.ask)) return "decision";
   return row.ask.kind === "approval" ? "approval" : "question";
