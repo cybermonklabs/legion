@@ -567,9 +567,9 @@ func TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen(t *testing.T) {
 }
 
 // The retro beside the merge goes on after the merge moves its issue from merging into verifying,
-// where the issue waits for its close, which the retro does not hold (INFRA-6539): the start of
-// the retro's task that names the run, given again there as the sign-off's start still queued at
-// the merge, reaches the implementer. The outbox's fence of the start (retroHolds) asks
+// where the issue waits for its close, which the retro does not hold: the start of the retro's
+// task that names the run, given again there as the sign-off's start still queued at the merge,
+// reaches the implementer. The outbox's fence of the start (retroHolds) asks
 // record.RetroTaskHolds of the issue as the store holds it, and the issue in verifying at the
 // retro's run takes the task, so the start resumes the implementer an idle release released, in
 // the session it kept, and its claim holds the retro's task as the row's own delivery; once its
