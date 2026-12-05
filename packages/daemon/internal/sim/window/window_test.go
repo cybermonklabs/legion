@@ -1,10 +1,12 @@
 package window
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +21,7 @@ func at(t *testing.T, s string) time.Time {
 	return parsed.UTC()
 }
 
-// Every section of a format-1 window file — span, reach, parts, caps, P0 bounds, boots, down
+// Every section of a format-2 window file — span, reach, parts, caps, P0 bounds, boots, down
 // spans, pauses, issues with all fact courses and recorded timelines, repositories with base
 // commits, queue settings, merge groups, pull requests, reviews, checks, queue stays and verdicts,
 // interned path sets, signals, unreadable inputs, raw file hashes, and the validation section —
@@ -185,8 +187,69 @@ func TestAWindowFileReadsBackAsItWasWritten(t *testing.T) {
 	}
 }
 
-// Read refuses a window file of another format number, refuses a file whose sha256 differs from
-// the caller's expected sha256, and accepts uncompressed hand-written format-1 JSON files.
+// A path set is held in memory as the plain path indices in increasing order, and the file holds
+// it as its first index and the difference between each later index and the one before it: a
+// window whose sets are runs of near indices writes small numbers, which is what keeps a recorded
+// window's file inside the size a file store takes.
+func TestAWindowFileHoldsItsPathSetsAsDifferences(t *testing.T) {
+	t.Parallel()
+	paths := make([]string, 101)
+	for i := range paths {
+		paths[i] = "pkg/f" + strconv.Itoa(i) + ".go"
+	}
+	sets := [][]int{{}, {0}, {0, 2, 3}, {1, 4, 100}, {100}}
+	differences := [][]int{{}, {0}, {0, 2, 1}, {1, 3, 96}, {100}}
+
+	want := Window{
+		Format:       Format,
+		Project:      "ACME",
+		From:         at(t, "2001-03-05T10:00:00Z"),
+		To:           at(t, "2001-03-05T12:00:00Z"),
+		Parts:        []Part{{From: at(t, "2001-03-05T10:00:00Z"), To: at(t, "2001-03-05T12:00:00Z"), Release: "legion-v20.42.5", Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Rule: "legion-v20.42.5"}},
+		Caps:         []CapAt{{At: at(t, "2001-03-05T10:00:00Z"), Cap: 2}},
+		TickInterval: Duration(5 * time.Minute),
+		Issues:       map[string]*Issue{},
+		Paths:        paths,
+		PathSets:     sets,
+	}
+
+	out := filepath.Join(t.TempDir(), "window.json.gz")
+	sum, _, err := Write(out, want)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	got, _, err := Read(out, sum)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if !reflect.DeepEqual(got.PathSets, sets) {
+		t.Errorf("Read gives the path sets %v; want the plain indices %v", got.PathSets, sets)
+	}
+
+	file, err := os.Open(out)
+	if err != nil {
+		t.Fatalf("open the written file: %v", err)
+	}
+	defer file.Close()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatalf("gunzip the written file: %v", err)
+	}
+	defer gz.Close()
+	var held struct {
+		PathSets [][]int `json:"pathSets"`
+	}
+	if err := json.NewDecoder(gz).Decode(&held); err != nil {
+		t.Fatalf("decode the written file: %v", err)
+	}
+	if !reflect.DeepEqual(held.PathSets, differences) {
+		t.Errorf("the file holds the path sets %v; want the differences %v", held.PathSets, differences)
+	}
+}
+
+// Read refuses a window file of another format number, which a file built before the path sets
+// were written as differences (format 1) is, refuses a file whose sha256 differs from the
+// caller's expected sha256, and accepts uncompressed hand-written JSON files.
 func TestAWindowFileRefusesAnotherFormatOrAWrongSha256(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -221,15 +284,15 @@ func TestAWindowFileRefusesAnotherFormatOrAWrongSha256(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	badJSON := strings.Replace(string(rawJSON), `"format":1`, `"format":2`, 1)
-	if err := os.WriteFile(badFormatPath, []byte(badJSON), 0o644); err != nil {
+	oldJSON := strings.Replace(string(rawJSON), `"format":`+strconv.Itoa(Format), `"format":1`, 1)
+	if err := os.WriteFile(badFormatPath, []byte(oldJSON), 0o644); err != nil {
 		t.Fatalf("write bad format: %v", err)
 	}
-	if _, _, err := Read(badFormatPath, ""); err == nil || !strings.Contains(err.Error(), "format 2") {
-		t.Fatalf("Read with format 2 returned %v; want error naming format 2", err)
+	if _, _, err := Read(badFormatPath, ""); err == nil || !strings.Contains(err.Error(), "format 1") || !strings.Contains(err.Error(), "build the window again") {
+		t.Fatalf("Read with format 1 returned %v; want error naming format 1 and saying to build the window again", err)
 	}
 
-	// Uncompressed hand-written JSON with format 1 reads back cleanly.
+	// Uncompressed hand-written JSON of the format this package writes reads back cleanly.
 	plainPath := filepath.Join(dir, "plain.json")
 	if err := os.WriteFile(plainPath, rawJSON, 0o644); err != nil {
 		t.Fatalf("write plain: %v", err)

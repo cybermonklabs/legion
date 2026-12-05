@@ -9,7 +9,7 @@
 // line kinds the reader keeps.
 //
 // It also holds the raw directory layout (RawManifest, layout.go), the reader that turns a raw
-// directory into a compressed format-1 window file (Build, MatchKills), and two readings of the
+// directory into a compressed format-2 window file (Build, MatchKills), and two readings of the
 // raw facts that the spec asks of the record: the cause of each removal from a merge queue
 // (ClassifyRemoval), and the queue's settings over time with their source (ReadQueueSettings,
 // MostGroupsAtOnce).

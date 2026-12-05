@@ -30,7 +30,7 @@ type BuildOptions struct {
 
 // Build reads the raw window directory rawDir, checks every file against raw.json's sha256
 // manifest, rebuilds the recorded timeline, resolved priorities, merge queue stays and git
-// verdicts, and returns the resulting Format-1 Window.
+// verdicts, and returns the resulting Format-2 Window.
 func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	data, err := readRawDir(rawDir)
 	if err != nil {

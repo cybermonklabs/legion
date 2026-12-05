@@ -12,6 +12,7 @@ Issue keys are `ACME-<n>`, another project's are `OTHERA-<n>`, repositories are 
 An issue reaches the line at the moment its `status` says `todo` with the project's `legion` label, and an issue whose status says anything else never reaches it.
 `timeline` is what the daemon recorded of the issue: the slots it held, its work segments, its workers' turns, its waits on another issue, its phase moves, its pod and the moment it left the workflow.
 A window names the rule its record was written under in `parts`, so that a run under another rule knows which choices the record already holds.
+`paths` holds each repository file path of the window once and `pathSets` each set of those paths once, a set being written as its first path index and then the difference between each later index and the one before it (the window file's format 2), which a base commit or a pull request head names by its place in `pathSets`.
 `expect.seeds` are the seeds the check runs; `expect.runs` is one rule of each kind with the measures that run must give; `expect.record` is the scorecard the window's own record gives with no run.
 A measure a `measures` or `record` map does not name stands at 0, and each window below says which facts leave the others at none.
 

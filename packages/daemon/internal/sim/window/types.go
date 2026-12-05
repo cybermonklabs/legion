@@ -6,9 +6,12 @@ import (
 	"time"
 )
 
-// Format is the version of the window file format this package reads and writes.
-// Read refuses any file whose format field differs from Format.
-const Format = 1
+// Format is the version of the window file format this package reads and writes: format 2 holds
+// each path set as the differences between neighbouring indices (deltaSet), where format 1 held
+// every index whole.
+// Read refuses any file whose format field differs from Format, so a file of format 1 is built
+// again rather than read.
+const Format = 2
 
 // Duration is a time.Duration written in JSON as Go's duration text (for example "24h0m0s").
 type Duration time.Duration

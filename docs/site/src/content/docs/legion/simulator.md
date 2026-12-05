@@ -385,6 +385,8 @@ It prints the same heads, verdicts, conflicts and pairs as well: a verdict taken
 
 `build` checks every file of the raw directory against its manifest, rebuilds the recorded timeline, the resolved priorities, the merge queue stays and the git verdicts, and writes one gzip-compressed window file.
 It prints that file's sha256 and its size.
+The file holds each repository file path of the window once and each set of those paths as differences between neighbouring paths of that list, which is what keeps the window of a long busy record inside the size a file store takes.
+It names the format it was written in, and every command that reads a window refuses a file of an earlier format, naming it and saying to build the window again.
 `run`, `score` and `forecast` take `--sha256`, which refuses a file that is not the one you mean.
 
 ## Read a window's own measures
