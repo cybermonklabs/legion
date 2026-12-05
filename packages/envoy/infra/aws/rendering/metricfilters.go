@@ -47,10 +47,19 @@ type LogSignal struct {
 	description   string // the log group's name is written at %s
 }
 
+const (
+	// MaxListenerLogGroupName is the most characters a WebhookListener's logGroupName holds.
+	MaxListenerLogGroupName = 256
+	// MaxAlarmDescription is the most characters CloudWatch takes in an alarm's description.
+	MaxAlarmDescription = 1024
+)
+
 // ListenerLogSignals are the listener's log lines that page. Each alarm pages on one matching line
 // in five minutes and delivers the OK transition too, so the channel sees the signal stop: the
 // next period is 0 (lines arrived, none matched, the filters' default value) or missing (no lines,
-// not breaching), and either clears it. A stopped listener is not these alarms' signal.
+// not breaching), and either clears it. A stopped listener is not these alarms' signal. Each
+// description names the log group and fits MaxAlarmDescription with a name of
+// MaxListenerLogGroupName characters.
 //
 // The JSON lines are matched by field selectors and the plain lines are anchored on their date and
 // time: a quoted or unanchored term would also match an INFO line whose payload quotes the phrase.
@@ -89,14 +98,12 @@ var ListenerLogSignals = []LogSignal{
 		},
 		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` " +
 			"or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the " +
-			"commit's CI record is past its bound, and the same input is refused on every attempt. A GitHub " +
-			"delivery is counted at its first refusal in each listener task: Dispatch's redelivery sweep asks " +
-			"for a failed delivery again for 72 hours, and each later refusal of it is logged " +
-			"`redelivery <delivery>: <action> refused` and not counted. A delivery refused before a fix " +
-			"deploys is recovered once the fix lands within those 72 hours; past them it is lost. A refused " +
-			"CI record leaves its commit overflowed, never settling, whatever is redelivered. Read %s for " +
-			"the refusal's reason; the fix is " +
-			"a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
+			"commit's CI record is past its bound, so every attempt is refused. A GitHub delivery is counted " +
+			"at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again for 72 " +
+			"hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. Only " +
+			"a fix deployed within those hours recovers it. A refused CI record leaves its commit overflowed, " +
+			"never settling, whatever is redelivered. Read %s for the refusal's reason; the fix is a cap in " +
+			"legion's normalizer or a CI bound, not the NATS server's limits.",
 	},
 	{
 		// A rebuild of the listener's KV watches that has not succeeded within bus.RepairGrace of
@@ -191,8 +198,8 @@ var ListenerLogSignals = []LogSignal{
 			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
 			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
 			"the alarm clears after one five-minute period even if it is still missing. " +
-			"Run `envoy-infra buckets create` with `--break-glass` as described in " +
-			"packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
+			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
+			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
 	},
 }
 

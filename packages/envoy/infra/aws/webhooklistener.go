@@ -301,12 +301,18 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 }
 
 // validate refuses the inputs NewWebhookListener cannot build a working listener from, each error
-// naming its input: a plain input holding a seed (seededPlainInput), an omitted webhooks, then
-// each webhook's secret ARN against webhooks, then the environment's plain inputs
-// (rendering.ListenerEnv.Check), the sender limit among them, then the service's.
+// naming its input: a plain input holding a seed (seededPlainInput), a logGroupName longer than
+// rendering.MaxListenerLogGroupName, an omitted webhooks, then each webhook's secret ARN against
+// webhooks, then the environment's plain inputs (rendering.ListenerEnv.Check), the sender limit
+// among them, then the service's.
 func (args *WebhookListenerArgs) validate() error {
 	if err := seededPlainInput(*args); err != nil {
 		return err
+	}
+	if n := len(args.LogGroupName); n > rendering.MaxListenerLogGroupName {
+		return fmt.Errorf("logGroupName is %d characters, over the %d-character bound: each alarm's description "+
+			"names the log group, and CloudWatch takes at most %d characters for one",
+			n, rendering.MaxListenerLogGroupName, rendering.MaxAlarmDescription)
 	}
 	// ListenerEnv.Check reads a nil list as [], which `render webhook-listener-env` relies on for no
 	// --webhook; webhooks is a required input, so the component refuses one never given.

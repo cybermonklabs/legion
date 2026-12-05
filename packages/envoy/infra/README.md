@@ -3617,7 +3617,7 @@ Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`
 | `targetGroupArn` | required | Your load balancer's target group. |
 | `cloudMapNamespaceId`, `cloudMapNamespaceName`, `cloudMapServiceName`, `cloudMapServiceLogicalName` | required | As for `aws:NatsService`. |
 | `family`, `cpu`, `memory` | required | The task definition's family and size. |
-| `logGroupName`, `logRetentionDays` | required | The log group, which the filters read and the alarms' descriptions name. |
+| `logGroupName`, `logRetentionDays` | required | The log group, which the filters read and the alarms' descriptions name. `logGroupName` is at most 256 characters, since each alarm's description names it and CloudWatch takes at most 1,024 characters for one; the component refuses a longer one. |
 | `listenHost` | required | `ENVOY_LISTEN_HOST`. The listener binds `127.0.0.1` when it is blank, where the target group cannot reach it. |
 | `natsReplicas` | required | `ENVOY_NATS_REPLICAS`, from 1 to 5: the deployment's replica count, which the listener creates its stream and buckets at and raises them to, at start and every 30 seconds after. Every Envoy program of the deployment carries the same value. More than 1 needs a clustered NATS; `aws:NatsService` runs one server. |
 | `senderMessagesPerMinute` | unset | `ENVOY_SENDER_MESSAGES_PER_MINUTE`, from 1 to 60000: how many messages one agent session may send through the listener in a minute. Unset, there is no limit. See [The listener's sender limit](#the-listeners-sender-limit). |
@@ -3645,7 +3645,8 @@ the input:
   that sets nats-server's `-c`, `-config`, `-user`, `-pass`, `-auth`, `-cluster`,
   `-cluster_listen` or `-routes`, and a `configHeader` line holding a line break; an empty
   `subnetIds`; an empty `tailnetTags`; a `baseTags` holding `service`.
-- `aws:WebhookListener`: a `webhooks` not given at all (give `[]` for a listener with no webhook);
+- `aws:WebhookListener`: a `logGroupName` over 256 characters, which each alarm's description
+  names; a `webhooks` not given at all (give `[]` for a listener with no webhook);
   a webhook's input missing while `webhooks` lists it (a blank `reviewerAppId` or `mentionTrigger`
   counts as missing) or given while it does not, each input checked before the list; then a
   `webhooks` other than `[]` or exactly `["github", "slack"]`, then a `senderMessagesPerMinute`
