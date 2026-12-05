@@ -4900,7 +4900,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		}
 		if gone && inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
 			r.log.Info("outbox: the pod the release's launcher read is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
-				"issue", row.Issue, "readPod", payload.PodUID)
+				"issue", row.Issue, "readPod", payload.PodUID, "workspaceReadScope", payload.ReadScope)
 			inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
 		}
 		decision = inner
@@ -4964,7 +4964,8 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// the record (recordGivenUp) and finishes the steps below, and its last write is the settle, in
 	// place of the clear of the mark (settleGivenUp). A release that suspended no role records no
 	// roles. The release line follows the record's first write, and a retry whose record was
-	// already written logs it no second time (recordPodRelease).
+	// already written logs it no second time (recordPodRelease). The line names the read the
+	// release's workspace check made before it (teardownRead): its scope, the pod and what it found.
 	//
 	// unrecorded is the record's error where this teardown gave up on the record, and nil
 	// otherwise: the last write settles the release where it is set and clears the mark where it
@@ -4982,11 +4983,12 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			}
 			unrecorded = err
 		}
+		read := teardownRead(payload, !decision.SuspendsNoRole)
 		switch {
 		case wrote && decision.SuspendsNoRole:
 			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod",
-				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
-				"sandbox", sandboxName, "claims", claims)
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
+					"sandbox", sandboxName, "claims", claims}, read...)...)
 		case wrote:
 			// The check before the role stops read the workspace and found no commit on a working
 			// copy or a local bookmark that origin does not hold and no working-copy change, or
@@ -4994,7 +4996,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			// that found work cancelled the release): the line says so, which is what tells a
 			// reader of the log what every released pod held.
 			r.log.Info("outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake",
-				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation)
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation}, read...)...)
 		}
 	}
 	// The pod is gone, whichever act took it: the hold a project's pause had on it holds nothing
@@ -5034,6 +5036,32 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		return err
 	}
 	return r.clearOrSettleRelease(ctx, row.Issue, decision.Release, unrecorded)
+}
+
+// teardownRead is the read the release's workspace check made before payload's teardown, as the
+// release's line names it in the words of the check's and the update round's lines
+// (workspaceRead.attrs): what it found, nothing that origin lacks, since a check that found work or
+// failed cancelled the release and the teardown waits for the check (store.IssueRelease); its
+// scope (record.IssueRelease.ReadScope); and the pod it was made over, the pod the teardown takes
+// (record.IssueRelease.PodUID), "" for a role's read, which binds none (R7 of
+// dispatch://INFRA-6576). idle is whether the release is an idle release, every one of which reads
+// the disk first: its row with no scope is one the release before wrote, whose check made the
+// ordinary read. A release of a pod no claim owns whose row names no scope and binds no pod read no
+// disk, as one whose Sandbox keeps the volume, and the line says so; one whose row binds a pod but
+// names no scope is one the release before wrote over its launcher's read, whose scope that
+// release did not record (it read every head where a pause's hold stood), and the line says the
+// scope is unrecorded.
+func teardownRead(payload record.IssueRelease, idle bool) []any {
+	scope := payload.ReadScope
+	switch {
+	case scope == "" && idle:
+		scope = readScope(false)
+	case scope == "" && payload.PodUID != "":
+		scope = "unrecorded"
+	case scope == "":
+		return []any{"workspaceRead", "none"}
+	}
+	return []any{"workspaceRead", "found no work", "workspaceReadScope", scope, "workspaceReadPod", payload.PodUID}
 }
 
 // issueSandboxName is the name the runtime holds issue's Sandbox under, and "" where there is

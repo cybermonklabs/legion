@@ -11,7 +11,12 @@
 -- a read of every head of its disk finds nothing that origin lacks. The partial index serves the
 -- reads of an issue's stopped rows with their pods (store.Store.PauseStopPodsOf, the idle view)
 -- and the binding of the rows among them that name no pod. Every row the upgrade finds reads NULL.
--- It changes no outbox kind and adds no outbox payload key.
+-- It changes no outbox kind. Its release adds one outbox payload key: readScope on an
+-- issue_release row (record.IssueRelease.ReadScope), the scope of the workspace read the release
+-- made before its teardown, which the teardown's line names. Every other row it queues carries
+-- only keys the release before knows: the idle release's read of every head of a pod a stop
+-- covers is a workspace check with launcher, allHeads and podUid, as the release of a pod no claim
+-- owns already queued one.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
@@ -24,12 +29,16 @@
 -- migration above 20261201223437_done_by_checks that the store recorded and that release does not
 -- hold, newest first, then block A of 20261201223437_done_by_checks for each project, and its
 -- block B only where that release does not hold 20261201223437 either. The release before reads
--- no pod_uid, so this way back drops the index and the column and deletes this migration's
+-- no pod_uid, and it decodes outbox rows strictly, so it refuses an issue_release row that carries
+-- readScope on every attempt and the issue's lifecycle lane stalls behind it. So this way back
+-- takes readScope off each queued issue_release row, which leaves the teardown the same teardown
+-- with no scope to name, drops the index and the column and deletes this migration's
 -- schema_version row, so the roll forward applies this file again: every stop row then names no
 -- pod, and the daemon binds each to the issue's live pod at its first read, as it binds a row the
 -- upgrade found. Each statement runs again with no error.
 --
 -- begin;
+-- update outbox set payload = payload - 'readScope' where kind = 'issue_release' and payload ? 'readScope';
 -- drop index if exists project_pause_stops_stopped_pods;
 -- alter table project_pause_stops drop column if exists pod_uid;
 -- delete from schema_version where version = 20261205195710;
