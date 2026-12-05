@@ -915,13 +915,21 @@ async function measureApp(
   }
 }
 
-function assertPressBudget(label: string, worst: number) {
-  // A setting passes only if every press in every run of this app phase meets the budget.
-  expect.soft(worst, `${label}: worst press across runs`).toBeLessThanOrEqual(PRESS_BUDGET_MS);
+/** The runs a width needs before its bound is read: the fourth smallest of five runs' slowest
+ *  presses stands for the 75th percentile (R3; d-large-doc). */
+const BOUND_RUNS = 5;
+const BOUND_RANK = 4;
+
+/** The fourth smallest of `slowest`, or undefined for fewer than five runs. */
+function boundReading(slowest: readonly number[]): number | undefined {
+  if (slowest.length < BOUND_RUNS) return undefined;
+  return [...slowest].sort((a, b) => a - b)[BOUND_RANK - 1];
 }
 
 // SLOW(>=2s): seeds a capped document, then measures app and bare-element runs at two settings.
-test("a large marked document answers every press within 200 ms", async ({ browser }) => {
+test("a large marked document answers its presses within 200 ms at the fourth smallest of five runs", async ({
+  browser,
+}) => {
   const runCount = process.env.LARGE_DOCUMENT_RUNS || "5";
   if (!/^[1-5]$/.test(runCount)) {
     throw new Error("LARGE_DOCUMENT_RUNS must be an integer from 1 to 5");
@@ -963,11 +971,20 @@ test("a large marked document answers every press within 200 ms", async ({ brows
     }
     for (const phase of MEASURED_PHASES) {
       const slowest = runs.map((run) => run[phase]);
-      const worst = Math.max(...slowest);
+      const bound = boundReading(slowest);
       console.log(
-        `large document ${label} ${phase}: runs' slowest presses ${slowest.map((ms) => ms.toFixed(1)).join(", ")} ms; worst ${worst.toFixed(1)} ms`
+        `large document ${label} ${phase}: runs' slowest presses ${slowest.map((ms) => ms.toFixed(1)).join(", ")} ms; ${bound === undefined ? `no fourth smallest: ${slowest.length} of ${BOUND_RUNS} runs` : `fourth smallest ${bound.toFixed(1)} ms`}`
       );
-      if (phase !== "bare element") assertPressBudget(`${label} ${phase}`, worst);
+      if (phase !== "bare element" && bound !== undefined) {
+        expect
+          .soft(bound, `${label} ${phase}: fourth smallest of the five runs' slowest presses`)
+          .toBeLessThanOrEqual(PRESS_BUDGET_MS);
+      }
     }
+    // A width measured with fewer than five runs (`cost-runs` below 5) has no bound to read,
+    // so the row reads red: only a five-run run can pass.
+    expect
+      .soft(runs.length, `${label}: ${runs.length} runs measured; the bound needs ${BOUND_RUNS}`)
+      .toBe(BOUND_RUNS);
   }
 });

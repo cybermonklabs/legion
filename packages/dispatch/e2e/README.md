@@ -463,22 +463,22 @@ server for every row of its stack, so the project sets `default: false`, `worker
 ### Large-document cost
 
 `e2e/large-document-cost.e2e.ts` runs only in `chromium-large-document-cost`, with one worker and no retry.
-Its `large-document-cost` job in `dispatch-browser-nightly.yaml` runs daily at 13:41 UTC, outside the full lane.
-To measure a pull request's head, dispatch the job on the pushed branch with one run per setting:
+Its `Large-document cost` job in `dispatch-browser-nightly.yaml` runs daily at 13:41 UTC, outside the full lane.
+To measure a pull request's head, dispatch the job on the pushed branch:
 
 ```sh
-gh workflow run dispatch-browser-nightly.yaml --ref <branch> -f cost-only=true -f cost-runs=1
+gh workflow run dispatch-browser-nightly.yaml --ref <branch> -f cost-only=true -f cost-runs=5
 ```
 
-`cost-runs` takes 1 to 5.
+`cost-runs` takes 1 to 5; a run of fewer than five measures and prints its figures but reads red, because the bound needs five runs at each width.
 The scheduled job uses the row's default of five runs each at 2× CPU slowdown and 1440×900, and at 4× and 390×844.
 For a local run, name `--project=chromium-large-document-cost` and set `LARGE_DOCUMENT_RUNS` to change that count.
 
 The row checks its generated Markdown against `e2e/large-document-census.json` before uploading it.
 It measures presses while typing, receiving remote edits and scrolling through the document at the server's element limit.
 It also measures 50 presses in a bare `contenteditable` with the same block sequence.
-The row prints each phase's press count, 75th percentile, slowest press and long tasks, then the worst press across runs.
-Every app press must meet the 200 ms bound; the bare element has no pass threshold.
+The row prints each phase's press count, 75th percentile, slowest press and long tasks for each run, then each width's and phase's five runs' slowest presses and their fourth smallest.
+An app phase passes when the fourth smallest of its five runs' slowest presses is within 200 ms, which stands for the 75th percentile; the bare element has no pass threshold.
 Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each setting,
 with press timestamps, requests by method and URL path, and app React root commits.
 
