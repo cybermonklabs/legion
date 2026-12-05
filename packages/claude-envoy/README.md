@@ -352,7 +352,8 @@ and does not register.
   or Codex stops the app server.
   This also applies when an ephemeral first thread started the MCP process: unloading that
   thread leaves every recorded, loaded thread registered and receiving messages.
-  When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it.
+  When Codex stops the app server, the standby first deregisters every thread of that app server, including the threads an owner kept registered for it, but only once it reads that the app server exited.
+  A standby that cannot read whether the app server exited leaves those registrations and writes a warning.
   Failed standby starts retry after one second, doubling the delay up to one minute.
   Publishing the standby's ownership entry resets this delay. Spawning a process alone does not.
   During shutdown, one successor attempt bypasses this delay after any current provision operation finishes.

@@ -571,6 +571,7 @@ describe("a shared owner's standby startup failures", () => {
         import { spyOn } from "bun:test"
         import { ChildProcess } from "node:child_process"
         import { once } from "node:events"
+        import * as fs from "node:fs"
         import * as timers from "node:timers/promises"
         import * as owners from ${modulePath("codex-owner")}
         import * as records from ${modulePath("codex-session-record")}
@@ -578,8 +579,12 @@ describe("a shared owner's standby startup failures", () => {
         import { runCodexEnvoyServer, runCodexEnvoyStandby } from ${modulePath("codex-server")}
         import { exitProcess } from ${JSON.stringify(resolve(import.meta.dir, "../src/process-exit.ts"))}
 
-        // The parent is the test runner rather than the stand-in app-server shell.
-        spyOn(records, "sharedAppServer").mockReturnValue(true)
+        // The parent is the test runner rather than the stand-in app-server shell: its command
+        // line reads as Codex's shared app server, to every check that reads one.
+        const readFile = fs.readFileSync
+        spyOn(fs, "readFileSync").mockImplementation((path, ...rest) =>
+          path === "/proc/${process.pid}/cmdline" ? "codex\\0app-server\\0" : readFile(path, ...rest),
+        )
         if (process.argv[2] === "--codex-standby") {
           await runCodexEnvoyStandby(Number(process.argv[3]), process.argv[4], false)
         } else {
@@ -1037,8 +1042,12 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     for (const stop of stops.splice(0).reverse()) await stop()
   }, 30_000)
 
-  test("deregisters the loaded thread an owner kept registered for it, then exits", async () => {
-    const directory = join(root, "app-server-stops")
+  /** A stand-in app server with one loaded thread, whose registration an owner that stopped while
+   *  the thread was loaded kept for its standby, and that standby, waiting for ownership while the
+   *  test process stays elected. Resolves once the standby has stood by and seen the loaded thread
+   *  twice. From the moment the row sends the standby a pid, the standby cannot read its start. */
+  async function standingBy(name: string) {
+    const directory = join(root, name)
     const stateDirectory = join(directory, "state")
     mkdirSync(stateDirectory, { recursive: true })
     // `sh -c <script> app-server`: the arguments after the script name Codex's shared app server
@@ -1106,18 +1115,29 @@ describe("a standby still waiting for ownership when Codex stops the app server"
         envoy: { enabled: true, token: fixtureSecret("standby"), url: listener.url.toString() },
       }),
     )
-    // Each look the standby takes at the thread records, with how many threads were loaded.
+    // Each look the standby takes at the thread records, with how many threads were loaded; and
+    // the start of the pid the row sends, which reads from then on as when neither /proc nor ps
+    // can be read.
     const preload = join(directory, "looks.ts")
     writeFileSync(
       preload,
       `
         import { spyOn } from "bun:test"
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
+        import * as identity from ${JSON.stringify(resolve(import.meta.dir, "../src/session-identity.ts"))}
         const read = records.readSharedCodexState
         spyOn(records, "readSharedCodexState").mockImplementation(async (...args) => {
           const state = await read(...args)
           process.send?.(state.live.size)
           return state
+        })
+        let unreadable
+        const started = identity.processStarted
+        spyOn(identity, "processStarted").mockImplementation((pid) =>
+          pid === unreadable ? undefined : started(pid),
+        )
+        process.on("message", (pid) => {
+          unreadable = pid
         })
       `,
     )
@@ -1169,6 +1189,33 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       state,
       10_000,
     )
+    return {
+      app,
+      appServerStart,
+      thread,
+      instance,
+      registration,
+      serversDirectory,
+      owner,
+      deregistrations,
+      standby,
+      stderr: () => stderr,
+      state,
+    }
+  }
+
+  test("deregisters the loaded thread an owner kept registered for it, then exits", async () => {
+    const {
+      app,
+      thread,
+      instance,
+      registration,
+      serversDirectory,
+      owner,
+      deregistrations,
+      standby,
+      state,
+    } = await standingBy("app-server-stops")
     // While the app server runs, the thread is loaded and its registration is the owner's to keep.
     expect(await currentOwner(serversDirectory)).toEqual(owner)
     expect(deregistrations).toEqual([])
@@ -1188,6 +1235,50 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     expect(standby.exitCode).toBe(0)
     expect(deregistrations).toEqual([{ session: thread, instance }])
     expect(existsSync(registration)).toBe(false)
+  })
+
+  test("a standby that exits while the app server runs deletes no registration", async () => {
+    const {
+      app,
+      appServerStart,
+      registration,
+      serversDirectory,
+      owner,
+      deregistrations,
+      standby,
+      state,
+    } = await standingBy("standby-stops-first")
+
+    standby.kill("SIGTERM")
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    expect(standby.exitCode).toBe(0)
+    // The app server runs on, so its thread may be loaded: the registration stays the owner's.
+    expect(deregistrations).toEqual([])
+    expect(existsSync(registration)).toBe(true)
+    expect(app.exitCode).toBeNull()
+    expect(processStarted(app.pid)).toBe(appServerStart)
+    expect(await currentOwner(serversDirectory)).toEqual(owner)
+  })
+
+  test("a standby that cannot read the app server's start deletes no registration", async () => {
+    const { app, appServerStart, registration, deregistrations, standby, stderr, state } =
+      await standingBy("app-server-start-unreadable")
+
+    // The standby takes a start it cannot read as the app server gone, and stops; the app server
+    // runs on, so its thread may be loaded.
+    standby.send(app.pid)
+    await waitFor(async () => standby.exitCode !== null, "the standby to exit", state, 10_000)
+    expect(standby.exitCode).toBe(0)
+    expect(deregistrations).toEqual([])
+    expect(existsSync(registration)).toBe(true)
+    expect(app.exitCode).toBeNull()
+    expect(processStarted(app.pid)).toBe(appServerStart)
+    await waitFor(
+      async () => stderr().includes(`could not read whether Codex app server ${app.pid} exited`),
+      "the standby's warning that the registrations stay",
+      state,
+      10_000,
+    )
   })
 })
 

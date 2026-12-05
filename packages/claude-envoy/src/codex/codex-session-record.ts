@@ -523,15 +523,53 @@ export function recordOfProcess(record: CodexSessionRecord, pid: number): boolea
  * (measured on 0.170.0). Each of those threads has its own session and record.
  */
 export function sharedAppServer(pid: number): boolean {
-  let argv: string[]
+  const argv = commandLine(pid)
+  return argv !== undefined && SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
+}
+
+/**
+ * Whether the shared app server `pid`, which started at `started`, has exited. Only a read that
+ * shows it answers `exited`: the pid answers ESRCH, a start read names another start, or a command
+ * line read no longer names the shared app server (a dead, unreaped process's is empty). A read
+ * that fails while the pid still answers is `unknown`, never `exited`: the standby deletes its
+ * threads' registrations once the app server exited, and one it deleted while the app server ran
+ * would take a loaded thread off the Agents page.
+ */
+export function sharedAppServerExit(
+  pid: number,
+  started: string,
+): "exited" | "running" | "unknown" {
+  if (noSuchProcess(pid)) return "exited"
+  const now = processStarted(pid)
+  // `ps` and /proc write one start differently, so a start read the other way compares with
+  // nothing. After a read that failed, ESRCH still says the process exited in between.
+  if (now === undefined || now.startsWith("ps:") !== started.startsWith("ps:"))
+    return noSuchProcess(pid) ? "exited" : "unknown"
+  if (now !== started) return "exited"
+  const argv = commandLine(pid)
+  if (argv === undefined) return noSuchProcess(pid) ? "exited" : "unknown"
+  return SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "") ? "running" : "exited"
+}
+
+/** Process `pid`'s arguments: `/proc/<pid>/cmdline`, else `ps`'s (no /proc); undefined where
+ *  neither can be read. */
+function commandLine(pid: number): string[] | undefined {
   try {
-    argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
   } catch {
     const ps = spawnSync("ps", ["-o", "args=", "-p", String(pid)], PS_OPTIONS)
-    if (ps.status !== 0) return false
-    argv = ps.stdout.trim().split(/\s+/)
+    return ps.status === 0 ? ps.stdout.trim().split(/\s+/) : undefined
   }
-  return SHARED_SUBCOMMANDS.has(codexSubcommand(argv.slice(1)) ?? "")
+}
+
+/** Whether no process has id `pid`: `kill(pid, 0)` answers ESRCH (EPERM: one runs). */
+function noSuchProcess(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return hasErrnoCode(error, "ESRCH")
+  }
 }
 
 /** The subcommands that run several sessions in one process: `app-server` (the daemon `codex agents`

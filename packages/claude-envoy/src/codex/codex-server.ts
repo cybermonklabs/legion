@@ -81,6 +81,7 @@ import {
   type SharedCodexState,
   sessionEnded,
   sharedAppServer,
+  sharedAppServerExit,
   sharedCodexRecordActive,
   sharedCodexRecordFile,
   watchRecord,
@@ -560,7 +561,14 @@ export async function runCodexEnvoyStandby(
     // A stopped app server unloaded every thread. An owner that stopped while it still ran kept
     // its loaded threads' registrations for this standby, and the standby is the only process
     // that outlives the app server: one guarded DELETE each, as a runtime's own shutdown sends.
-    if (processStarted(codexPid) !== appServerStart || !sharedAppServer(codexPid)) {
+    // A standby that stops while the app server runs, or cannot read whether it exited, leaves
+    // them: the threads may still be loaded.
+    const appServer = sharedAppServerExit(codexPid, appServerStart)
+    if (appServer === "unknown")
+      options.warn(
+        `could not read whether Codex app server ${codexPid} exited; its threads' registrations stay`,
+      )
+    if (appServer === "exited") {
       const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart).catch(
         (error: unknown) => {
           options.warn(`could not read Codex thread records: ${messageFor(error)}`)
