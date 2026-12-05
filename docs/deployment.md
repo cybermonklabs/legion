@@ -1002,6 +1002,16 @@ pane is its recorded process only while its root process's command line, `sh -c`
 command, holds a configured harness's marker: `omp` for Oh My Pi, ` claude-bridge -- ` for Claude
 Code. A daemon with no `worker_backends` has Oh My Pi's launcher alone and checks for `omp` alone.
 
+## Each session's GitHub REST budget
+
+`github_session_rest_budget` in `legion.yaml` sets the hourly REST allowance for each agent session.
+It must be a positive integer and defaults to 1,500.
+That default leaves about a third above the busiest measured session-hour: 455 `gh` commands at about 2.5 REST requests per command, or about 1,140 requests.
+The daemon tells every role it launches, including its controller, `LEGION_GH_SESSION_REST_BUDGET` with that value, in both tmux panes and Kubernetes pods.
+An operator-run `legion controller` removes an inherited value and uses the built-in default.
+`runtime.tmux.pane_env`, `runtime.kubernetes.pod.env`, a launch spec's `Env` and `provider_keys` cannot set this runtime-owned variable.
+Change `github_session_rest_budget` instead.
+
 ## The `runtime.tmux` block
 
 `runtime: tmux` (or no `runtime` key) runs every pane with what the runtime tells it and the
@@ -1024,7 +1034,7 @@ provider_keys:
 ```
 
 - **`pane_env`** refuses `PATH` (the runtime composes it), every name the runtime sets on a pane
-  (its own `LEGION_*` names, the XDG directories, the gh variables, `PI_CONFIG_FILES`,
+  (its own `LEGION_*` names, including `LEGION_GH_SESSION_REST_BUDGET`, the XDG directories, the gh variables, `PI_CONFIG_FILES`,
   `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the variables it sets on every Claude Code pane
   (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_CRON`), the one it sets to `1` on every pane that
   resumes a recorded Oh My Pi session (`OMP_SESSION_EXCLUSIVE`, which holds that Oh My Pi to the

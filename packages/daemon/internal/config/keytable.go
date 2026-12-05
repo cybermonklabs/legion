@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -398,6 +399,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "github_graphql_share", Default: "`0.5`: each query is followed by a pause as long as it took", RequiredBy: "no",
 			Description: "The share of the time this daemon's merge-state queries of one GitHub App installation may keep GitHub's GraphQL API at work: after each query the next waits (1 - share) / share of the time it took, at most 15 minutes. GitHub allows an installation 60 seconds of query processing time in 60 seconds, and every daemon that reads with the same installation spends that one allowance, so a deployment sets it near 1 divided by the number of daemons sharing the installation; a value below `0.01` (one daemon in a hundred) or above 1 is refused, and so is a value that is not a finite number.",
 			Read:        reads(readShare, func(f *fileConfig, v *float64) { f.GitHubGraphQLShare = v }),
+		},
+		{
+			Name: "github_session_rest_budget", RequiredBy: "no",
+			Description: "How many REST requests to api.github.com each agent session may spend in one UTC hour, excluding 304 answers and GET /rate_limit; GraphQL requests do not count. A positive integer, told to every daemon-launched role, including the controller, as LEGION_GH_SESSION_REST_BUDGET; an operator-run controller uses the built-in default.",
+			Positive:    &positiveKey{Value: ghconfig.DefaultSessionRESTBudget, Count: func(c *Config) *int { return &c.GitHubSessionRESTBudget }},
 		},
 		{
 			Name: "controller_wake_interval_seconds", RequiredBy: "no",

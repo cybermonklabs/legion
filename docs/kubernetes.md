@@ -2620,6 +2620,13 @@ Where the file sets the key, it gets the file's value, as every issue pod launch
 The note of an agent's end is a `role_message` outbox row (`record.RoleMessage`), a kind the release before it decodes, so a note still queued at the rollback is delivered as any other role message.
 A launcher sends a `guard-agent` report only on a connection whose answer carried `agentKills`, so no earlier daemon receives one.
 
+#### Rolling back below the release that sets each session's GitHub REST budget
+
+The release with daemon API contract entry `20261205030037_gh-session-rest-budget` adds `github_session_rest_budget` to `legion.yaml`.
+Remove that key before starting an earlier daemon, since the earlier loader refuses a key it does not know.
+This setting adds no store migration and changes no HTTP request or answer.
+A newer worker launched by an earlier daemon receives no `LEGION_GH_SESSION_REST_BUDGET` and uses its built-in default of 1,500.
+
 ### Cutting over to the pod-owned disk
 
 This section is for a deployment already running issue pods of the release before this one (`legion-v10.1.0` to `legion-v10.2.x`), where each issue's Sandbox owned an `issue` volume claim that outlived its pods.
@@ -8508,6 +8515,7 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | :--- | :--- | :--- |
 | `PATH` | `/opt/legion/bin` first, then the image's own | `podPath`, `manifest.go` |
 | `GH_CONFIG_DIR` | `/var/run/legion/gh/<owner>`, the issue's repository's owner's directory in the role's gh bundle, whose token reaches every repository that owner's installation holds | `ghAgentEnv`, `podkind.go` |
+| `LEGION_GH_SESSION_REST_BUDGET` | `github_session_rest_budget` from `legion.yaml`, a positive integer, default `1500`; the daemon-launched controller receives it too | `mainEnvironment`, `manifest.go` |
 | `LEGION_GRANT_FILE` | the runtime sets it in no container: the `legion` tool mints the grants for its own daemon calls in-process | — |
 | `LEGION_STATE_DIR` | `/var/run/legion/state` | `StateDir`, `names.go`; `manifest.go` |
 | `LEGION_CREDENTIAL_HELPER` | the runtime sets it in no container | — |
@@ -8524,7 +8532,7 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 `<owner>`, `<repo>`, `<key-lower>` and `<generation>` are the pod's own:
 the owner and repository of the issue's repository, the issue key in lower case, and the role's generation counter.
 The daemon-launched controller's container differs:
-of these fourteen names its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout (`controllerPod.agentEnv`, `podkind.go`), and neither of the reviewer's two, and its `GH_CONFIG_DIR` is its bundle's first owner's directory, because its launch names no repository: the default is then the bundle's first directory, sorted, which is usually an owner the review App is installed on whose lease the mint answered for, though a configured rename also puts the pair's `from` owner in the bundle as an alias directory, and such a name can sort first and be taken, and the bundle is one read-only directory per owner that App is installed on, with none for a repository (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
+of these fifteen names its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout (`controllerPod.agentEnv`, `podkind.go`), and neither of the reviewer's two, and its `GH_CONFIG_DIR` is its bundle's first owner's directory, because its launch names no repository: the default is then the bundle's first directory, sorted, which is usually an owner the review App is installed on whose lease the mint answered for, though a configured rename also puts the pair's `from` owner in the bundle as an alias directory, and such a name can sort first and be taken, and the bundle is one read-only directory per owner that App is installed on, with none for a repository (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
 [Daemon-launched controller](#daemon-launched-controller) has the rest of it.
 
 The token behind `DISPATCH_TOKEN_FILE` is the daemon's own, not the role's.
@@ -12905,6 +12913,12 @@ The Go coordinator's.
 Legion holds no provider or route, and no model but the `model` a role of `roles` names.
 Everything a pod's Oh My Pi needs to reach a model is the operator's, and the daemon hands the same pieces to every pod it runs:
 each issue's pod (every role of it alike) and the image probe's.
+
+- **`github_session_rest_budget`** is each agent session's hourly REST allowance, a positive integer that defaults to 1,500.
+  The daemon gives it to every role it launches, including its controller, as `LEGION_GH_SESSION_REST_BUDGET`.
+  Neither `runtime.kubernetes.pod.env`, `runtime.tmux.pane_env`, a launch spec's `Env` nor `provider_keys` may replace that runtime-owned value.
+  An operator-run controller removes an inherited value and uses the built-in default.
+  [Each session's GitHub REST budget](deployment.md#each-sessions-github-rest-budget) gives the default's measurement.
 
 - **The project's repositories** come from Dispatch: each issue's repository is the one Dispatch resolves for it (its own, else its nearest ancestor's in its own project, else the project's default repository, which is set in Dispatch);
   `legion.yaml`'s `projects.<KEY>` names none and refuses `repo`.

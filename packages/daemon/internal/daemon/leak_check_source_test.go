@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -416,6 +417,22 @@ func TestTheLeakCheckSettingReachesEitherRuntime(t *testing.T) {
 	if opts.LeakCheckSetting != leakCheckSetting {
 		t.Errorf("sandbox LeakCheckSetting = %+v, want the deployment's setting %+v", opts.LeakCheckSetting, leakCheckSetting)
 	}
+	t.Run("TestTheSessionBudgetReachesEitherRuntime", func(t *testing.T) {
+		for _, budget := range []int{ghconfig.DefaultSessionRESTBudget, 731} {
+			cfg.GitHubSessionRESTBudget = budget
+			if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).GitHubSessionRESTBudget; got != budget {
+				t.Errorf("tmux GitHubSessionRESTBudget = %d, want %d", got, budget)
+			}
+			k.GitHubSessionRESTBudget = budget
+			opts, err := sandboxOptions(k, *k.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+			if err != nil {
+				t.Fatalf("sandboxOptions: %v", err)
+			}
+			if opts.GitHubSessionRESTBudget != budget {
+				t.Errorf("sandbox GitHubSessionRESTBudget = %d, want %d", opts.GitHubSessionRESTBudget, budget)
+			}
+		}
+	})
 }
 
 // The boot says once which shared leak check the deployment runs: under the deployment's setting,

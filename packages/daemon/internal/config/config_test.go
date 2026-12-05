@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -240,6 +241,7 @@ func defaultsFor(port int) Config {
 		WorkerWakesPerMinute:                    8,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
+		GitHubSessionRESTBudget:                 ghconfig.DefaultSessionRESTBudget,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
@@ -355,6 +357,7 @@ prompt_failure_limit: 6
 prompt_retire_limit: 7
 worker_wakes_per_minute: 12
 worker_wake_burst: 3
+github_session_rest_budget: 731
 operator_token_file: tokens/OPERATOR_TOKEN
 envoy_url: http://127.0.0.1:19020
 nats_urls: [nats://127.0.0.1:4222, nats://127.0.0.1:4223, nats://127.0.0.1:4222]
@@ -392,6 +395,7 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.PromptRetireLimit = 7
 	want.WorkerWakesPerMinute = 12
 	want.WorkerWakeBurst = 3
+	want.GitHubSessionRESTBudget = 731
 	want.OperatorTokenFile = filepath.Join(dir, "tokens/OPERATOR_TOKEN")
 	want.EnvoyURL = "http://127.0.0.1:19020"
 	// A set, as the shipped `readStringArray` makes it (config.ts): the repeat is dropped, first
@@ -1716,6 +1720,31 @@ func TestLoadRefuses(t *testing.T) {
 			name: "admission_cap negative",
 			body: minimalFile + "admission_cap: -1\n",
 			want: "admission_cap must be a positive integer",
+		},
+		{
+			name: "github_session_rest_budget zero",
+			body: minimalFile + "github_session_rest_budget: 0\n",
+			want: "github_session_rest_budget must be a positive integer",
+		},
+		{
+			name: "github_session_rest_budget negative",
+			body: minimalFile + "github_session_rest_budget: -1\n",
+			want: "github_session_rest_budget must be a positive integer",
+		},
+		{
+			name: "github_session_rest_budget fractional",
+			body: minimalFile + "github_session_rest_budget: 1.5\n",
+			want: "github_session_rest_budget must be an integer",
+		},
+		{
+			name: "github_session_rest_budget not a number",
+			body: minimalFile + "github_session_rest_budget: many\n",
+			want: "github_session_rest_budget must be an integer",
+		},
+		{
+			name: "github_session_rest_budget quoted",
+			body: minimalFile + "github_session_rest_budget: \"731\"\n",
+			want: "github_session_rest_budget must be an integer",
 		},
 		{
 			name: "omp_invocation not a string",
