@@ -354,10 +354,12 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 // branch opened, in whatever state. The merge snapshot (Issue.Merge) cannot say which merge the
 // change follows: a person can merge the change's own pull request before the issue reaches
 // merging, and that merge moves the snapshot to it while the change stays open until merging takes
-// the merge (changeMerged). record.PullRequest.Generation is not read: it is the CI settlement's
-// generation, which names no generation of the issue.
+// the merge (changeMerged). The row read is the pull request of the task that merges
+// (record.Store.MergePullRequestRow), the one task a merge closes: in a plan of several tasks the
+// issue's own branch is the first task's, which never merges. record.PullRequest.Generation is not
+// read: it is the CI settlement's generation, which names no generation of the issue.
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || pr == nil {
 		return true, err
 	}
@@ -396,7 +398,9 @@ func changeResolved(issue record.Issue, view closeView) bool {
 // a new entry in its stored wait, which says that the change ended and how, a read of the checks
 // is queued, and a production check of this generation opens at the retained merge where the
 // project runs one and nothing beneath it is in the workflow. A start row of the change's phases
-// is stale from then on, since the phase changed.
+// is stale from then on, since the phase changed. Each task of the change's run ends where it
+// stands, done (endTasks, as a leave ends them: endTaskWithLeave), so the issue stands in verifying
+// over the done of its tasks (derivedStanding), whatever the change's plan's count of tasks.
 func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	ended := issue
@@ -405,17 +409,8 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	// and a start held in awaiting_children (ChildrenWait), which issues_children_wait_shape refuses
 	// outside that phase, as StartNextChange clears them at the change's start.
 	ended.Phase, ended.Hold, ended.Awaiting, ended.ChildrenWait = phase.Verifying, nil, nil, nil
-	plan, walks, err := readWalks(ctx, e.store, tx, ended)
-	if err != nil {
+	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {
 		return err
-	}
-	for _, w := range walks {
-		if !w.State.Over() {
-			s := TaskScope{issue: ended, plan: plan, walk: w}
-			if err := e.moveTask(ctx, tx, &s, phase.Verifying, w.Place, record.TaskDone); err != nil {
-				return err
-			}
-		}
 	}
 	if err := e.status(ctx, tx, issue, PhaseStatus(phase.Verifying), ""); err != nil {
 		return err
@@ -486,14 +481,16 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return issue, &record.WaitChangeEnd{Generation: carried, PullRequest: number, At: at}, nil
 }
 
-// mergedEntry is issue as its merge leaves it entering verifying: the change it merged ended
-// (changeMerged), at GitHub's merged_at where the snapshot holds it and at now otherwise, and
-// whether the merger's completion of the generation that merged is still owed
-// (Issue.MergerCompletionOwed): the merger was started on its step (an entry's task stands on its
-// phases row) and its completion has not landed, and with the check an earlier run of the issue
-// left open closed, replaced by this merge (closeEarlierCheck). Both entries into verifying from a
-// merge take it, the table's (enterVerifying) and a lingering tree's (closeMerged).
-func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, now time.Time) (record.Issue, *record.WaitChangeEnd, error) {
+// mergedEntry writes s's copy of the issue, s being the task whose merge it is, as its merge leaves
+// it entering verifying: the change it merged ended (changeMerged), at GitHub's merged_at where the
+// snapshot holds it and at now otherwise, and whether the merger's completion of the generation
+// that merged is still owed (Issue.MergerCompletionOwed): the merger was started on its step, the
+// merge of s's task (an entry's task stands on its phases row, read on s's walk), and its
+// completion has not landed, and with the check an earlier run of the issue left open closed,
+// replaced by this merge (closeEarlierCheck). Every entry into verifying from a merge takes it in
+// enterVerifying, the table's and a lingering tree's last merge (closeMerged) alike. It answers
+// the change's end (changeMerged), nil where the merge ended no open change.
+func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
 	at := issue.Merge.MergedAt
 	if at.IsZero() {
@@ -501,17 +498,18 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	}
 	issue, ended, err := e.changeMerged(ctx, tx, issue, pr, at)
 	if err != nil {
-		return issue, nil, err
+		return nil, err
 	}
 	if err := e.closeEarlierCheck(ctx, tx, issue); err != nil {
-		return issue, nil, err
+		return nil, err
 	}
 	merger, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleMerger)
 	if err != nil {
-		return issue, nil, err
+		return nil, err
 	}
 	issue.MergerCompletionOwed = merger.EntryTask != "" && !merger.Completed()
-	return issue, ended, nil
+	s.issue = issue
+	return ended, nil
 }
 
 // startChangeIfDue is the judge's start of a next change of issue, which waits in verifying with

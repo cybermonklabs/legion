@@ -363,11 +363,11 @@ func (e *Engine) childrenHoldingStart(ctx context.Context, tx pgx.Tx, issue reco
 // childrenHoldingSamePhaseStart is R9's guard on a start of the step s's copy stands in, which a
 // retry of a held phase (retryPhase) and the promotion of a re-admitted tree's mid-phase worker
 // (holdPromotedStart) each make: the open Dispatch children of the issue that hold it
-// (childrenHoldingStart, which holds no start after the task's own pull request merges), none where the
-// role of that step stands on an entry R9 exempts (samePhaseExempt). The pull request is that of
-// s's task (scopePullRequest), read whole, which it answers too: the retry composes its task from
-// it, reads its review round on it and hands it to the move a settled round makes (settleRound,
-// transition), whether or not children hold the start.
+// (childrenHoldingStart, which holds no start after the task's own pull request merges, other than
+// into another issue's branch), none where the role of that step stands on an entry R9 exempts
+// (samePhaseExempt). The pull request is that of s's task (scopePullRequest), read whole, which it
+// answers too: the retry composes its task from it, reads its review round on it and hands it to
+// the move a settled round makes (settleRound, transition), whether or not children hold the start.
 func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
 	issue := s.issue
 	pr, err := e.scopePullRequest(ctx, tx, s)
@@ -941,6 +941,8 @@ func (e *Engine) goBack(ctx context.Context, tx pgx.Tx, c *childrenBack, prs []r
 	w := s.walk
 	back := s
 	back.issue.Phase, back.issue.Hold, back.issue.ChildrenWait = held.Start, nil, nil
+	// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of
+	// the parent, which returns as an unmerged parent does.
 	merged := record.IssueMerged(pr)
 	rebuilt := !merged && record.ReturnsPastImplementing(held.Start)
 	to := held.Start

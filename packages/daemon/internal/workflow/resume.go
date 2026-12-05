@@ -282,10 +282,16 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 }
 
 // sweepMerged takes at most one recorded own merge per issue that stands in or is held from
-// merging. With the boot fact lock held, it rereads each listed issue and checks that it still
-// awaits its merge. Earlier closes can change an issue or whether its tree lingers. It skips
+// merging (mergedPullRequestForClose), which that merge's task takes as the merge's apply does
+// (closeMerged): a release before left such an issue in merging, waiting for the issues beneath
+// it, and the boot moves it on, the last merge into verifying, whose close waits for those issues
+// as a term (closeMerged; D16, door 4). An issue it moves into verifying is told close-waits once,
+// at that move. With the boot fact lock held, it rereads each listed issue and checks that it
+// still awaits its merge. Earlier closes can change an issue or whether its tree lingers. It skips
 // merges into another issue's branch and tasks no longer at their merge. Then it rereads the
-// project and judges issues in verifying, without repeating notices for waits they already entered.
+// project and judges issues in verifying (judgeEachVerifying), without repeating notices for waits
+// they already entered: a read whose row a restart stopped runs again as the durable row it is,
+// and one queued where none stands answers a read the release before never made.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {

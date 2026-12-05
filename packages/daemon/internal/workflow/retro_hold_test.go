@@ -76,13 +76,18 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 	return result
 }
 
-// A parent whose plan has no acceptance step passes its last step while an issue beneath it
-// still has work (record.WorkBeneath). The parent is held from retro and its task is held at
-// PlaceRetro for HoldForChildren, with no slot or retro start. One retro-held notice names the
-// child. When the last child leaves, the release writes Dispatch status retro and starts the
-// implementer once at a raised entry, with the task the approval gives in the no-child control.
-// The held-task case checks that the task runs at retro with no held step. A run with no plan
-// rows instead goes to accepting and queues no retro start when the child leaves.
+// A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
+// the workflow. A parent is accepted only once no issue beneath it has work still to happen
+// (record.WorkBeneath), so Legion holds it before its retro: issues.phase held, from retro for
+// its children, its task held at the retro's place for its children, with no slot and no retro
+// started, its owner told once in a retro-held notice naming the child. The child's leave is the
+// last one, so the hold ends, the parent stands in retro, its Dispatch status is written retro,
+// and the implementer starts the retro once, at a raised entry, with the task the approval would
+// have started it with; a task held with the parent, as the upgrade to the release that holds a
+// task leaves it, runs again at its retro. The control is the same parent with no child, which
+// moves into its retro at the approval with no hold. The twin is an issue with no plan rows, which
+// walks today's line: its approval takes it to accepting, and the child's leave changes nothing of
+// it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with

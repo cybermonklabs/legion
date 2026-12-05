@@ -361,12 +361,13 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 	return now.Add(wait)
 }
 
-// enterVerifying is the move of issue into verifying on trigger, the merge, where its close waits
-// (D1): the move itself (arrive, which writes the status testing and no message), the stored wait
-// with the moment of the entry, since when the issue waits (GitHub's merged_at of the merge), the
-// row that writes close-wait.md, the first read of the checks, and one close-waits notice to the
-// owning architect. It starts nobody and suspends nothing: no role works the wait, the claims and
-// the pod stand, and the idle release frees the pod.
+// enterVerifying is the move of s's task, a task that merges, into verifying on trigger, the
+// merge, where its close waits (D1): the move itself (arrive, which writes the status testing and no
+// message, the task done at its merge and the issue in verifying over it), the stored wait with the
+// moment of the entry, since when the issue waits (GitHub's merged_at of the merge), the row that
+// writes close-wait.md, the first read of the checks, and one close-waits notice to the owning
+// architect. It starts nobody and suspends nothing: no role works the wait, the claims and the pod
+// stand, and the idle release frees the pod.
 //
 // The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
 // whether the merger's completion of the generation that merged is still owed
@@ -374,38 +375,49 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // report a defect in verifying until it lands (mayReportDefect).
 func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, handoff record.PhaseRow, pr *record.PullRequest) error {
 	now := e.now()
-	issue, ended, err := e.mergedEntry(ctx, tx, s, pr, now)
+	ended, err := e.mergedEntry(ctx, tx, &s, pr, now)
 	if err != nil {
 		return err
 	}
-	entering := issue
+	entering := s.issue
 	entering.Phase, entering.Hold = phase.Verifying, nil
 	view, err := e.closeWaitFrom(ctx, tx, entering, now)
 	if err != nil {
 		return err
 	}
-	old, err := storedWaitOf(issue)
-	if err != nil {
+	if err := e.enterWait(&s.issue, view, ended, now); err != nil {
 		return err
 	}
-	stored := e.waitOf(issue, view, old, now)
-	stored.Entered, stored.Ended = now, ended
-	if err := putStoredWait(&issue, stored); err != nil {
-		return err
-	}
-	if issue.CloseWaitSince == nil && !issue.Merge.MergedAt.IsZero() {
-		since := issue.Merge.MergedAt.UTC()
-		issue.CloseWaitSince = &since
-	}
-	s.issue = issue
-	_, written, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, s.walk.Place, nil, handoff, pr, "")
+	_, issue, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, s.walk.Place, nil, handoff, pr, "")
 	if err != nil {
 		return err
 	}
 	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
 		return err
 	}
-	return e.waitEntered(ctx, tx, written, view, pr)
+	return e.waitEntered(ctx, tx, issue, view, pr)
+}
+
+// enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
+// view (waitOf, over the wait the issue stored), entered at now and ended as the merge ended its
+// change (ended, mergedEntry), and, where the issue names no time since which its close waits, the
+// time of its merge snapshot (GitHub's merged_at). Every entry into verifying from a merge writes
+// it in enterVerifying, the table's and a lingering tree's last merge (closeMerged) alike.
+func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.WaitChangeEnd, now time.Time) error {
+	old, err := storedWaitOf(*issue)
+	if err != nil {
+		return err
+	}
+	stored := e.waitOf(*issue, view, old, now)
+	stored.Entered, stored.Ended = now, ended
+	if err := putStoredWait(issue, stored); err != nil {
+		return err
+	}
+	if issue.CloseWaitSince == nil && !issue.Merge.MergedAt.IsZero() {
+		since := issue.Merge.MergedAt.UTC()
+		issue.CloseWaitSince = &since
+	}
+	return nil
 }
 
 // waitEntered is what every entry into verifying queues after its write: the row that writes

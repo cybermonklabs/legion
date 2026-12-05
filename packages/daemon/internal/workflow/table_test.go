@@ -86,50 +86,9 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	}
 }
 
-// The table of a plan line that does not merge moves the last step's pass to done and
-// holds no row out of retro or merging (plan.Line). A line that merges moves from retro into
-// merging, then into done or verifying depending on the close guard.
-//
-// The fault it catches is a task that does not merge and stands at its last step for ever, or a
-// table built past the end of its line (its control: TableOf moving the last step on to the next
-// phase of the line, which there is none of).
-func TestTheLastStepOfALineThatDoesNotMergeMovesToDone(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		line    []phase.Phase
-		trigger TriggerKind
-	}{
-		{[]phase.Phase{phase.Implementing, phase.Reviewing}, TriggerReviewApproved},
-		{[]phase.Phase{phase.Implementing}, TriggerImplementationReady},
-	} {
-		last := len(tc.line)
-		var done []Row
-		for _, row := range TableOf(tc.line) {
-			if row.From == phase.Retro || row.From == phase.Merging {
-				t.Fatalf("the table of %v holds the row %s/%s -> %s, out of a phase the line does not walk", tc.line, row.From, row.Trigger, row.To)
-			}
-			if row.To == phase.Done {
-				done = append(done, row)
-			}
-		}
-		if len(done) != 1 || done[0].From != tc.line[last-1] || done[0].Trigger != tc.trigger {
-			t.Fatalf("the rows of %v into done = %+v, want the one pass of its last step", tc.line, done)
-		}
-	}
-	merges := TableOf([]phase.Phase{phase.Implementing, phase.Retro, phase.Merging})
-	var into []phase.Phase
-	for _, row := range merges {
-		if row.Trigger == TriggerRetroCompleted || row.Trigger == TriggerPullRequestMerged {
-			into = append(into, row.To)
-		}
-	}
-	if !slices.Equal(into, []phase.Phase{phase.Merging, phase.Done, phase.Verifying}) {
-		t.Fatalf("the retro's and the merge's rows of a line that merges move into %v, want merging then done or verifying", into)
-	}
-}
-
-// A merging line has one row per close-guard result. The merge selects done if the close
-// does not wait and verifying if it does. Only TriggerChecksPassed leaves verifying, for done.
+// The merge has one row for each answer of its guard, on every line that merges: into done where
+// the close waits for nothing, and into verifying where it waits. Verifying's own row closes the
+// issue once the checks of its goal pass, and nothing else moves an issue out of verifying.
 func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, line := range testLines {
@@ -162,6 +121,49 @@ func TestTheTableHasOneRowForEachGuardOfTheMerge(t *testing.T) {
 				t.Fatalf("line %v: verifying moves on %s to %s, want only the checks' pass out of it", line, row.Trigger, row.To)
 			}
 		}
+	}
+}
+
+// The table of a line that ends at its last step, the line of a task another task needs
+// (plan.Line of a task that does not merge), moves that step's pass to done and holds no row out
+// of a retro, a merging or a verifying it does not walk. A line that merges keeps its retro's move
+// into merging and its merge's two moves, to done and to verifying.
+//
+// The fault it catches is a task that does not merge and stands at its last step for ever, or a
+// table built past the end of its line (its control: TableOf moving the last step on to the next
+// phase of the line, which there is none of).
+func TestTheLastStepOfALineThatDoesNotMergeMovesToDone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		line    []phase.Phase
+		trigger TriggerKind
+	}{
+		{[]phase.Phase{phase.Implementing, phase.Reviewing}, TriggerReviewApproved},
+		{[]phase.Phase{phase.Implementing}, TriggerImplementationReady},
+	} {
+		last := len(tc.line)
+		var done []Row
+		for _, row := range TableOf(tc.line) {
+			if row.From == phase.Retro || row.From == phase.Merging || row.From == phase.Verifying {
+				t.Fatalf("the table of %v holds the row %s/%s -> %s, out of a phase the line does not walk", tc.line, row.From, row.Trigger, row.To)
+			}
+			if row.To == phase.Done {
+				done = append(done, row)
+			}
+		}
+		if len(done) != 1 || done[0].From != tc.line[last-1] || done[0].Trigger != tc.trigger {
+			t.Fatalf("the rows of %v into done = %+v, want the one pass of its last step", tc.line, done)
+		}
+	}
+	merges := TableOf([]phase.Phase{phase.Implementing, phase.Retro, phase.Merging})
+	var into []phase.Phase
+	for _, row := range merges {
+		if row.Trigger == TriggerRetroCompleted || row.Trigger == TriggerPullRequestMerged {
+			into = append(into, row.To)
+		}
+	}
+	if !slices.Equal(into, []phase.Phase{phase.Merging, phase.Done, phase.Verifying}) {
+		t.Fatalf("the retro's and the merge's rows of a line that merges move into %v, want merging, then done and verifying", into)
 	}
 }
 

@@ -243,7 +243,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, nil
 		}
 	}
-	// A stacked merge is not the issue's own. It does not fence a replacement pull request.
+	// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of
+	// the issue, so the issue waits on no merge of it, and a later pull request from its branch is
+	// recorded as any other: a stacked merge does not fence a replacement pull request. The merge
+	// waited on is that of the task whose branch it is (s); while the issue waits in verifying for
+	// its close, no branch whose pull request merged records a new one.
 	if record.IssueMerged(recorded) && recorded.Number != fact.Number &&
 		(awaitsMerge(s.issue) || issue.Phase == phase.Verifying) {
 		e.logOnCommit(ctx, "workflow: a pull request opened from a branch whose issue waits to close on its merge is not recorded",

@@ -1499,6 +1499,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		if err := e.reportEndedStep(ctx, tx, s, reported, fact.Role, fact.HandoffRecord); err != nil {
 			return intake.Result{}, err
 		}
+		// The merger's completion of the merged generation, taken in verifying (leftItsPhase),
+		// is the moment a next change waits for (mergerCompleted). It is read on the copy of the
+		// task the completion is of, whose copy stands in verifying while its issue does.
 		if fact.Role == claim.RoleMerger && issue.Phase == phase.Verifying && issue.MergerCompletionOwed {
 			return intake.Result{}, e.mergerCompleted(ctx, tx, issue.Key)
 		}
@@ -3151,8 +3154,11 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if why := backwardRefusal(*issue, w, fact, served, two); why != "" {
 		return refused("BACKWARD_REFUSED", why), nil
 	}
-	// This task's own merge refuses a move back even if it landed before the task reached
-	// merging. A merge into another issue's branch is not its own merge.
+	// The merge of the task's own pull request refuses the move in every phase: in merging, which
+	// the merged pull request has finished (PhaseFinished) and which the merge leaves for verifying
+	// or done (closeMerged), and in an earlier phase whose pull request merged early, which the
+	// architect is told of (merged). A merge into another issue's branch
+	// (record.PullRequest.MergedIntoIssueBase) is no merge of the task and refuses nothing.
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
@@ -3592,9 +3598,9 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 
 // transitionSnapshot is the snapshot a transition of issue, a task's copy, looks its walk's row up
 // with, pr that task's pull-request row: the one builder transition and signOffAccepts share, so
-// the judgement of whether a sign-off accepts reads the row the transition takes.
-// Only transition sets CloseWaits, and only for a merge that can finish the issue. Sign-off
-// and a merge that leaves other tasks unfinished do not read the close wait.
+// the judgement of whether a sign-off accepts reads the row the transition takes. Only transition
+// adds whether the close waits (Snapshot.CloseWaits), and only for a merge that can finish the
+// issue: sign-off and a merge that leaves other tasks unfinished do not read the close wait.
 func transitionSnapshot(issue record.Issue, pr *record.PullRequest) Snapshot {
 	return Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 }
@@ -3764,6 +3770,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if held.code != "" {
 		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended)
 	}
+	// A merge whose close waits stands the issue in verifying, where no role works and nothing
+	// starts (enterVerifying). Only a task that merges walks the merge (plan.Line), so s is that
+	// task, done at its merge.
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, handoff, pr)
 	}
@@ -3862,7 +3871,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// one task of an issue to done, and of the last task of a plan of several, whose others are
 	// each done. A task that does not merge is done at its last step while another task waits or
 	// runs, and the issue goes on: each task whose needs that move made done starts, on the plan the
-	// move's write read (startReady).
+	// move's write read (startReady). The merge's move to done, where the close waits for nothing,
+	// is the first: the task that merges is the last task of its plan to be done.
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done")
 	}
@@ -3892,10 +3902,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // count of tasks; the write (putStanding) then writes none of its own. So a move of one task of a
 // parent that waits on its children over another task's held start writes no status: the issue
 // stays in awaiting_children. For a plan of one task and a run with no plan rows that phase is to,
-// or held where a hold is given.
+// or held where a hold is given. A move to verifying puts the issue there over its done tasks
+// (derivedStanding), with verifying's status.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
+	// The task of a merged issue is done at its merge, whether the issue closes there or waits in
+	// verifying for its close.
 	state := record.TaskRunning
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone

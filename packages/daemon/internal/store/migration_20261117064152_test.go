@@ -145,21 +145,22 @@ func (s rollBackStore) recordID(place string) string {
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
 // unique index of the newer key answers it. The eight migrations above it,
-// 20261204060000_production_check_of_each_merge, 20261204000300_delivery_branch,
-// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held,
-// 20261203212249_stacked_merge_snapshots, 20261203194037_tree_run and
-// 20261203110224_claim_session_agent, are recorded here too, and wayBack leaves their ways back
-// out. The delivery branch, waited starts, step wait, held task and claim session agent ways back
-// touch only plan_tasks, pending_task_deliveries, claims, the queued supervise starts and the
-// function claim_agent_from_steps, which 20261203110224_claim_session_agent creates over
-// step_starts and plan_steps and whose way back drops it. None of rollBackStore's tests seeds a
-// supervise row or a pending delivery, or calls the function. The production check of each merge's
-// way back touches production_checks and queued check_bound rows, which the tests do not seed;
-// the stacked merge snapshots' way back deletes only its version row. The tests keep the tree
-// run's step_run_witness, which reads the root's tree_generation. The two ways back here, the
-// roll forward and each test of them read only issues, phases, step_starts, step_starts_rollback
-// and the outbox's step records; and the roll forward then applies only the two migrations these
-// ways back re-arm (rollForward).
+// 20261204060000_production_check_of_each_merge, 20261204000500_stacked_merge_snapshots,
+// 20261204000400_tree_run, 20261204000300_delivery_branch, 20261204000201_waited_starts,
+// 20261204000200_step_wait, 20261204000100_task_held and 20261203110224_claim_session_agent, are
+// recorded here too, and wayBack leaves their ways back out. The production check of each merge's
+// touches production_checks and queued check_bound rows, which the tests do not seed. The stacked
+// merge snapshots' deletes only its version row. The tree run's writes step_run_witness back as
+// 20261117004117_step_starts wrote it, and the rest of what it writes back no test here reads;
+// left out, the witness the step records' way back keeps and the one the roll forward reads are
+// both the tree run's step_run_witness, since the roll forward applies only the two migrations
+// these ways back re-arm. The other five touch only plan_tasks, pending_task_deliveries, claims,
+// the queued supervise starts and the function claim_agent_from_steps, which
+// 20261203110224_claim_session_agent creates over step_starts and plan_steps and whose way back
+// drops it. None of rollBackStore's tests seeds a supervise row or a pending delivery, or calls the
+// function, and the two ways back here, the roll forward and each test of them read only issues,
+// phases, step_starts, step_starts_rollback and the outbox's step records; and the roll forward
+// then applies only the two migrations these ways back re-arm (rollForward).
 func (s rollBackStore) wayBack() {
 	s.t.Helper()
 	s.exec(wayBackOf(s.t, phaseStepKeyVersion, phaseStepKeyRelease))

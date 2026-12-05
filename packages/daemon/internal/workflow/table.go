@@ -158,8 +158,15 @@ func TableOf(line []phase.Phase) []Row {
 				ToPlace: placeAt(line, next), Effects: effectsInto(to)})
 		}
 	}
-	// GitHub's merge terminates the phase. Only a task that merges has these rows. The task stays
-	// at its merge, done, in verifying as in done.
+	// The merger merges, and the merge is what ends merging: the daemon submits none and reads
+	// GitHub's merge of the pull request as the phase's own terminating fact, where the line holds
+	// the merge: the line of a task that merges. The merge of the last task to finish closes the
+	// issue only where its close waits for nothing (closeWaitsNot); an earlier task's merge ends
+	// that task alone, done, since transition reads whether the close waits for the last merge
+	// alone (lastToFinish). Else the issue waits in verifying, on no slot and with no role, until
+	// the judge finds that the checks of its goal passed (judgeClose), which closes it out of
+	// verifying. A line with no merge never reaches verifying, so it holds none of the three. The
+	// task stays at its merge, done, in verifying as in done.
 	if slices.Contains(line, phase.Merging) {
 		merge := record.TaskPlace{Kind: record.PlaceMerge}
 		rows = append(rows,

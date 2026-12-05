@@ -61,12 +61,14 @@
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on that
 -- database stopped, before the earlier image is pinned. Which blocks run depends on the release
 -- the rollback goes to. A rollback to a release that holds 20261201223437 (such as
--- legion-v26.92.0) runs the ways back of 20261203212249_stacked_merge_snapshots and
--- 20261203194037_tree_run, then that of 20261203110224_claim_session_agent on a database that
--- recorded it, which legion-v26.92.0 does not hold, then block A once for each project, with
--- <PROJECT> its key, in any order, and no block B and no other way back: that release reads every
--- column and value that block B drops. Block B runs once, after block A ran for every project,
--- only in a rollback to a release before 20261201223437.
+-- legion-v26.92.0) runs the ways back of 20261204000500_stacked_merge_snapshots and
+-- 20261204000400_tree_run, then, on a database that recorded them, those of
+-- 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
+-- 20261204000100_task_held and 20261203110224_claim_session_agent, in that order, none of which
+-- legion-v26.92.0 holds, then block A once for each project, with <PROJECT> its key, in any order,
+-- and no block B and no other way back: that release reads every column and value that block B
+-- drops. Block B runs once, after block A ran for every project, only in a rollback to a release
+-- before 20261201223437.
 --
 -- Block A first prints the list that a person keeps, as two notices: the issues of the project that
 -- stand in verifying, and the open defects of the project. psql prints each notice: keep both. On

@@ -98,7 +98,11 @@ func (m mergingIssue) assertMerging(t *testing.T) {
 	}
 }
 
-// assertClosedOnB checks that the merge enters verifying on #45 and closes only on its checks.
+// assertClosedOnB fails unless LEGION-209 took b's merge as its own and closes only on its checks:
+// it stands in verifying, b is done at its merge, its merge snapshot names #45 at merge-45, and no
+// production check is open yet, since the check opens at a read of the checks after the entry
+// (openCheckAtRead); a read of the checks opens it on #45 at merge-45, and once it passes, the next
+// read closes the issue.
 func (m mergingIssue) assertClosedOnB(t *testing.T) {
 	t.Helper()
 	const key = "LEGION-209"
@@ -110,6 +114,9 @@ func (m mergingIssue) assertClosedOnB(t *testing.T) {
 		t.Fatalf("merge snapshot = %+v, want #45 at merge-45", issue.Merge)
 	}
 	assertTask(t, tasksOf(t, m.pool, m.engine, "LEGION-209"), "b", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
+	if check := productionCheck(t, m.pool, key); check != nil {
+		t.Fatalf("%s has the production check %+v at its entry into verifying, want none before a read", key, check)
+	}
 	apply := applyFacts(t, m.pool, m.engine)
 	answer := answerOf(key, nil, passing("c-after", "merge-45"))
 	mustTake(t, "read checks of b's merge", apply("checks-of-b", intake.CloseChecksRead{Issue: key,
@@ -134,10 +141,11 @@ func (m mergingIssue) assertClosedOnB(t *testing.T) {
 // reads the issue's merge through one reader, while #45 is open and, where the first read leaves
 // the record as it was, again once #45 merges:
 //   - PhaseFinished: the phase is not finished, and is once #45 merges.
-//   - sweepMerged, the boot's sweep of merged issues: it closes nothing, and the issue stands in
-//     merging, b at its merge, with no production check; once #45 merges it closes the issue as
-//     merged on b's merge: the issue is done, b is done at its merge, its leave closes its claims
-//     but the checking role's, and the production check it opens is on #45 and its merge commit.
+//   - sweepMerged, the boot's sweep of merged issues: it takes no merge, and the issue stands in
+//     merging, b at its merge, with no production check; once #45 merges it takes b's merge as the
+//     issue's: the issue waits in verifying, b is done at its merge, and the merge snapshot names
+//     #45 and its merge commit; a read of the checks opens the production check on #45 and its
+//     merge commit, and once that check passes the issue closes and its leave retires its claims.
 //   - cutoverStoppedMerger: the released merger of the issue, whose row holds a READY head, is one
 //     the cutover left stopped on its open pull request, and is not once #45 merges.
 //   - leave: a person's done closes the issue with no production check, and the architect is told

@@ -245,9 +245,9 @@ func (w Walk) MovesBack(row Row) bool {
 // taskStanding is where an issue stands for w's task alone (record.TaskStanding) at the phase its
 // place derives (placePhase): the phase and the hold a copy of the issue read for that task
 // (record.Issue.ViewTask) starts from, which stands where scopeStanding puts it, keeping the
-// issue's own standing in three cases; and the one reading of each task that issuePhaseOfTasks
-// ranks. A held task is read by its own state (record.TaskHeld) and its own hold reason
-// (Walk.HoldReason), not from the issue's hold.
+// issue's own standing in the cases record.StandingOfTask lists; and the one reading of each task
+// that issuePhaseOfTasks ranks. A held task is read by its own state (record.TaskHeld) and its own
+// hold reason (Walk.HoldReason), not from the issue's hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
 	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason)
 }
@@ -344,22 +344,28 @@ func orderRank(p phase.Phase) int {
 // moveTask is the one writer of where a task stands: it moves s's task to place in state
 // (record.Store.MoveTask), the place the caller names for the move into to, and refuses, writing
 // nothing, a place and state that do not derive to (record.PhaseAt). A move to verifying keeps the
-// merged task's place, done, while the issue waits to close: its caller names the place the task
-// stands at, which derives done. It sets the phase of s's copy to to and its running steps to the
-// ones a fresh read of the copy standing there gives (record.Store.RunningSteps), in the caller's
-// transaction and before the caller's write of the issue (putScope, which writes the issue in the
-// phase its tasks derive), so a caller that reads the copy after the move reads the steps a fresh
-// read gives: the moved task's step at its new place, with the role and the phase of that place,
-// and none for a task moved to no act, done or left. The steps are read with no hold, whatever
-// hold the copy carries into the move: each caller clears that hold after the move, or sets one
-// from the phase the move reached, and a hold from that phase reads the same steps. s's walk then
-// stands where the task does, for whatever the caller reads of it after the move. No move writes a
-// wait of the step it moves to: the store's move ends any wait the task had, and the start that
-// follows the move (Engine.start) writes the wait of a step whose agent does a step of another
-// task, so the moved task's step is a running step until that start. A run with no plan rows has
-// no task to move: its copy's phase is to, as it always was, and its one running step stands at to
-// (record.RunningOf). A move to where the task already stands writes nothing. s's copy and walk
-// are moved together, so no move of a task is written on a bare issue.
+// moved task's place, and the copy stands in verifying over done, the phase a done or left task
+// derives: its caller names the place the task stands at, which derives done. Two moves reach
+// verifying. The merge's (closeMerged, enterVerifying) moves the task whose merge it is, done at
+// its merge: the task's work merged, and what the issue waits for is its close. The end of a next
+// change with no pull request (endChange, endTasks) moves every task of the change's run, in the
+// state leaveState gives: done, except that a task already left stays left. The issue's write
+// keeps verifying over the done its tasks derive (derivedStanding). It sets the phase of s's copy
+// to to and its running steps to the ones a fresh read of the copy standing there gives
+// (record.Store.RunningSteps), in the caller's transaction and before the caller's write of the
+// issue (putScope, which writes the issue in the phase its tasks derive), so a caller that reads
+// the copy after the move reads the steps a fresh read gives: the moved task's step at its new
+// place, with the role and the phase of that place, and none for a task moved to no act, done or
+// left. The steps are read with no hold, whatever hold the copy carries into the move: each caller
+// clears that hold after the move, or sets one from the phase the move reached, and a hold from
+// that phase reads the same steps. s's walk then stands where the task does, for whatever the
+// caller reads of it after the move. No move writes a wait of the step it moves to: the store's
+// move ends any wait the task had, and the start that follows the move (Engine.start) writes the
+// wait of a step whose agent does a step of another task, so the moved task's step is a running
+// step until that start. A run with no plan rows has no task to move: its copy's phase is to, as
+// it always was, and its one running step stands at to (record.RunningOf). A move to where the
+// task already stands writes nothing. s's copy and walk are moved together, so no move of a task
+// is written on a bare issue.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	if !w.Stored {
@@ -426,9 +432,10 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // its first step in awaiting_person over admitted; a parent that waits on its open Dispatch
 // children in awaiting_children over the phase of the start it holds of a running task, that
 // task's own start where the tasks hold starts of their own (Walk.HeldStart) and else
-// record.ChildrenWait.Start; a hold on the issue alone, where a task runs and none is held or
-// stopped, heldBeforeOver; and verifying, where the tasks derive done). A hold must be from the
-// phase its tasks' hold is from. No hold is from
+// record.ChildrenWait.Start; verifying over the done its tasks derive, where an issue whose merged
+// task is done at its merge waits for its close; and a hold the release before wrote on the issue
+// alone, where a task runs and none is held or stopped, heldBeforeOver), a hold from the phase its
+// tasks' hold is from. No hold is from
 // awaiting_person or awaiting_children, which the issues table refuses (issues_held_from_check,
 // issues_children_wait_shape). The refusal names the phase the write stands in (a hold by the
 // phase it is from, a wait on children by the start it holds) and the task whose standing decides

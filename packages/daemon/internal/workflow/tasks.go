@@ -115,6 +115,11 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // starts no task writes neither. Each task's scope is read on stored as the writes before it left
 // it (TaskScope.plan), so a ready start reads the plan twice: where the start gives the task its
 // branch (startTaskCopy) and where it writes the issue and its status (arrive's tasksStanding).
+//
+// At the gate's opening of a next change, each task's first start names each reason the change
+// carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
+// them on a run with no plan rows: each task the change starts works on what the change is for.
+// Every other start names no reason, and reads none.
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -208,8 +213,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		// No first start of a task names a pull request or report. At the gate of a next
-		// change each ready task gets the change's reasons, including if it waits for an agent.
+		// The first start of a task names no pull request, as the move out of admitted never named
+		// one, and no report; at the gate of a next change its reason names what the change carries
+		// (startReason, changing), even where the start waits for its agent, and it is empty for
+		// every other start.
 		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason}); err != nil {
 			return err
 		}

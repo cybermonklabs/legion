@@ -10,7 +10,7 @@ import (
 
 // treeRunVersion is the version of the migration this file tests, so the tests can name the store
 // of the release before it whatever lands beside it.
-const treeRunVersion = 20261203194037
+const treeRunVersion = 20261204000400
 
 // treeRunRelease names the release whose way back the migration's header carries, as a failure to
 // read that block names it.
@@ -25,6 +25,51 @@ func runTheTreeRunWayBack(t *testing.T, conn *wayBackConn) {
 	if _, err := conn.run(t, wayBackOf(t, treeRunVersion, treeRunRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before the ways back below it: %v", treeRunRelease, err)
 	}
+}
+
+// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the ways back of the
+// migrations from the tree run's down to the task copies', as a rollback past them runs them. The
+// tree run's runs first (runTheTreeRunWayBack). Then come those of the four migrations that stand
+// below it and above 20261203110224_claim_session_agent, each the last paragraph of its migration's
+// header: 20261204000300_delivery_branch's, which takes branch off each queued supervise start and
+// drops pending_task_deliveries.branch, 20261204000201_waited_starts' and
+// 20261204000200_step_wait's, which drop their columns of plan_tasks, and
+// 20261204000100_task_held's, which takes planTask off each queued supervise start, drops
+// pending_task_deliveries.plan_task and its columns of plan_tasks, writes each held task running
+// again and writes plan_tasks' state check again without held. Each deletes its own version row.
+// Then come the claim session agent's, the phase step key's, the outbox kinds', the merged into
+// issue base's, the branch refusals', the pull requests by task's and last the task copies'.
+func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
+	t.Helper()
+	runTheTreeRunWayBack(t, conn)
+	for _, wayBack := range []struct {
+		version int
+		release string
+	}{
+		{deliveryBranchVersion, deliveryBranchRelease},
+		{waitedStartsVersion, waitedStartsRelease},
+		{stepWaitVersion, stepWaitRelease},
+		{taskHeldVersion, taskHeldRelease},
+	} {
+		if _, err := conn.run(t, wayBackOf(t, wayBack.version, wayBack.release), ""); err != nil {
+			t.Fatalf("run the way back of %s, which runs after the tree run's: %v", wayBack.release, err)
+		}
+	}
+	if _, err := conn.run(t, wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", claimSessionAgentRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
+	}
+	runTheOutboxKindsWayBack(t, conn)
+	runTheMergedIntoIssueBaseWayBack(t, conn)
+	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
+	}
+	runTheTaskCopiesWayBack(t, conn)
 }
 
 // treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.
@@ -79,17 +124,18 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 }
 
 // The way back of the release that reads the tree's run, run as the migration's header and its
-// rollback file, docs/rollbacks/20261203194037_tree_run.md, carry it: one transaction, here on a
+// rollback file, docs/rollbacks/20261204000400_tree_run.md, carry it: one transaction, here on a
 // connection of its own. The store holds a root on its next change, at generation 4 with its tree's
 // run at 3, a child at work, and for the child a suspension, a release and a workspace check that
 // name the tree's run 3, beside a notice of the release before. The way back gives each of the three
 // pod rows the tree generation the release before reads, the root's generation 4, keeps the notice
 // and every issue as it was, tree_generation included, and leaves the store exactly the store the
-// release before migrated, every migration below this one. The store is migrated through
-// 20261203194037 and no migration above it, whose own way back would run before this one. The
-// header says each statement runs again with no error, so the block runs a second time and must
-// leave the store as the first run left it. The roll forward then applies this migration again, and
-// no migration above it: the schema is the one this release migrated, and each row's
+// release before migrated, every migration below this one, the four from
+// 20261204000100_task_held to 20261204000300_delivery_branch among them. The store is migrated
+// through 20261204000400 and no migration above it, whose own way back would run before this one.
+// The header says each statement runs again with no error, so the block runs a second time and
+// must leave the store as the first run left it. The roll forward then applies this migration
+// again, and no migration above it: the schema is the one this release migrated, and each row's
 // tree_generation is set again from its generation.
 func TestTheWayBackOfTheTreeRun(t *testing.T) {
 	t.Parallel()
