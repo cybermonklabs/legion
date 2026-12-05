@@ -37,6 +37,12 @@ import (
 //     todo, whose clear keeps #6990's open row; the next run begins at 13:00, and the clear's read,
 //     landing after, finds #6990 merged at 11:00: the record holds no row of it, so it holds no
 //     close, and the run's merge of #43 moves LEGION-209 into verifying;
+//   - a late close event of a kept open row: as the row before, but GitHub closes #6990 unmerged at
+//     11:00, and its close event, which carries GitHub's updated_at of 11:00 and no closed_at,
+//     reaches the daemon after the next run began at 13:00: it records nothing of #6990 either
+//     (decision dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e), its row goes
+//     and its link is marked read, LEGION-209 stays where it stands, its architect is told of no
+//     close, and the run's merge of #43 moves LEGION-209 into verifying;
 //   - a close by its closed_at: a person links acme/deploy#7001, which GitHub closed unmerged at
 //     08:00 and last changed at 09:30; GitHub's answer, read as the daemon reads it
 //     (intake.LinkRead), carries its closed_at, and the read records nothing;
@@ -54,8 +60,10 @@ import (
 // (pickOwnRow), so merging reads as merged already (PhaseFinished) and no merger is started, and the
 // architect is told of a merge that is no part of the run (mergedNotOwn); a read that records
 // nothing of an earlier run's merge yet leaves a kept open row standing, under which #6990 holds the
-// close for ever; a read that weighs a close by its updated_at alone; and a read that takes no
-// pull request as the issue's own, under which a run with no start loses its own merge.
+// close for ever; a read that weighs a close by its updated_at alone; a read that takes no pull
+// request as the issue's own, under which a run with no start loses its own merge; and a close
+// event, delivered late, that records a close GitHub made before the run began, under which #6990
+// stands closed in the record and the architect is told of that close.
 func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -176,6 +184,39 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 			mustSpend(t, "the merge of #43", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 				HeadSHA: "head-" + child, MergedAt: retroOpened.Add(4*time.Hour + 30*time.Minute)}))
 			closedDone(t, r.pool, child, "the merge of #43, with "+linkedPR+" merged before the run began")
+		}},
+		{name: "a late close event of a kept open row", drive: func(t *testing.T, r *retroRig) {
+			link(t, r, deployLink)
+			mustSpend(t, "the read of "+linkedPR, r.apply("read-6990", linkRead(child, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
+			r.at(time.Hour)
+			r.person(t, child, "done")
+			r.at(3 * time.Hour)
+			r.person(t, child, "todo")
+			if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestOpen {
+				t.Fatalf("premise: after the next run's clear the record holds %+v, want %s's open row kept", pr, linkedPR)
+			}
+			r.at(4 * time.Hour)
+			firstStep(t, r.pool, r.engine, child)
+			standing := issueAt(t, r.pool, child)
+			r.at(4*time.Hour + 10*time.Minute)
+			closed := deployClosed
+			closed.UpdatedAt = retroOpened.Add(2 * time.Hour)
+			mustSpend(t, "the close event of "+linkedPR+", delivered late", r.apply("closed-6990", closed))
+			nothingRecorded(t, r, deployLink, "the close event of "+linkedPR+", closed at 11:00 and delivered late")
+			if got := issueAt(t, r.pool, child); got != standing {
+				t.Fatalf("after the close event of %s, delivered late, %s stands in %s, want %s, where it stood: GitHub closed it before the run began", linkedPR, child, got, standing)
+			}
+			for _, kind := range []record.NoticeKind{"pr-closed-others-open", "pr-closed-unmerged"} {
+				if told := noticesOf(t, r.pool, child, kind); len(told) != 0 {
+					t.Fatalf("after the close event of %s, delivered late, %s's architect was told %+v, want no %s: GitHub closed it before the run began", linkedPR, child, told, kind)
+				}
+			}
+
+			r.walkTo(t, child, phase.Merging)
+			r.at(4*time.Hour + 30*time.Minute)
+			mustSpend(t, "the merge of #43", r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
+				HeadSHA: "head-" + child, MergedAt: retroOpened.Add(4*time.Hour + 30*time.Minute)}))
+			closedDone(t, r.pool, child, "the merge of #43, with "+linkedPR+" closed before the run began")
 		}},
 		{name: "a close by its closed_at", drive: func(t *testing.T, r *retroRig) {
 			closed := intake.PullRequestLink{Repo: "acme/deploy", Number: 7001}

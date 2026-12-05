@@ -3375,8 +3375,9 @@ func notOpen(where string) string {
 // the issues they cover that is not open (notOpen), whichever task's branch it is on, the
 // rename pass's delete of each row a configured rename would hold twice, the issue's row on the
 // old name and that row's branch alone (RenameIssueRepository), which takes the row whatever its
-// state, and the delete of one open row of an issue whose link's read found its pull request
-// merged or closed before the issue's run began (ClearLinkedPullRequest).
+// state, and the delete of one open row of an issue whose pull request a read of its link or its
+// merge or close event found merged or closed before the issue's run began
+// (ClearEarlierRunPullRequest).
 //
 // Before the delete it locks those rows and saves, of each issue among them, the merge of one
 // merged row as the issue's snapshot (putMergeSnapshot): the row's number, repository, merge

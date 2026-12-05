@@ -393,10 +393,11 @@ func (e *Engine) forkHead(head, base string) bool { return head == "" || !e.same
 // where GitHub made the merge or the close before the run began, by the rule by which a leave
 // counts a merge (changedInRun): the read of a link removed and added again, a new link with no
 // mark, included. An open row so read goes as a clear takes a row
-// (record.Store.ClearLinkedPullRequest), so it holds no close for ever. A read that finds the pull
-// request open records it as any read does, a link so marked included, whose mark weighs nothing
-// while the record holds a row of its pull request (setHolds) and goes at the next clear. A row
-// the record holds merged or closed is read as every read reads it (linkReadOf).
+// (record.Store.ClearEarlierRunPullRequest), so it holds no close for ever, as it goes at the late
+// event of that merge or close (earlierRunChange). A read that finds the pull request open records
+// it as any read does, a link so marked included, whose mark weighs nothing while the record holds
+// a row of its pull request (setHolds) and goes at the next clear. A row the record holds merged or
+// closed is read as every read reads it (linkReadOf).
 func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone) (intake.Result, error) {
 	link, err := e.linkOf(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -454,7 +455,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	}
 	if earlier != "" {
 		if recorded != nil {
-			if err := e.store.ClearLinkedPullRequest(ctx, tx, issue.Key, recorded.Repo, recorded.Number); err != nil {
+			if err := e.store.ClearEarlierRunPullRequest(ctx, tx, issue.Key, recorded.Repo, recorded.Number); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -551,31 +552,37 @@ func linkReadChangedAt(fact intake.PullRequestLinkReadDone) time.Time {
 }
 
 // ownOfLinkRead says whether the pull request fact reads, a pull request issue links, is the
-// issue's own as a leave takes it (checkMergeAtLeave, record.Store.MergePullRequestRow) and as its
-// merge's own handler does (merged): the own pull request of the task that merges, linked or not
-// (ownOfTask, on the scope of its branch, pullRequestScopeIn). recorded is the row the record holds
-// of it, nil for none; a pull request the record holds no row of is the own where it stands on the
-// branch that task holds in the issue's repository (record.StoredPlan.HoldsBranch, the issue's own
+// issue's own as a leave takes it (ownOfRow). recorded is the row the record holds of it, nil for
+// none; a pull request the record holds no row of is the own where it stands on the branch the task
+// that merges holds in the issue's repository (record.StoredPlan.HoldsBranch, the issue's own
 // branch for a run with no plan rows), where its read would record it as that task's.
 func (e *Engine) ownOfLinkRead(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.PullRequestLinkReadDone,
 	recorded *record.PullRequest) (bool, error) {
+	if recorded != nil {
+		return e.ownOfRow(ctx, tx, issue, *recorded)
+	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	if recorded == nil {
-		pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch}
-		if !stored.HoldsBranch(issue, pr.Repo, pr.Branch) {
-			return false, nil
-		}
-		s, err := pullRequestScopeIn(issue, stored, pr)
-		return err == nil && s.walk.Merges, err
+	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch}
+	if !stored.HoldsBranch(issue, pr.Repo, pr.Branch) {
+		return false, nil
 	}
-	s, err := pullRequestScopeIn(issue, stored, *recorded)
+	s, err := pullRequestScopeIn(issue, stored, pr)
+	return err == nil && s.walk.Merges, err
+}
+
+// ownOfRow says whether pr, a row the record holds of a pull request of issue, is the issue's own
+// as a leave takes it (checkMergeAtLeave, record.Store.MergePullRequestRow) and as its merge's own
+// handler does (merged): the own pull request of the task that merges, linked or not (ownOfTask, on
+// the scope of its branch, pullRequestScope).
+func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (bool, error) {
+	s, err := e.pullRequestScope(ctx, tx, issue, pr)
 	if err != nil || !s.walk.Merges {
 		return false, err
 	}
-	return e.ownOfTask(ctx, tx, s.issue, s.pullRequestTask(), *recorded)
+	return e.ownOfTask(ctx, tx, s.issue, s.pullRequestTask(), pr)
 }
 
 // linkReadOf applies fact, the read of a linked pull request the record holds as recorded, as the

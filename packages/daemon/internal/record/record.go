@@ -3723,16 +3723,17 @@ type Store interface {
 	// what it remembers of its settled heads with it; a pull request the record holds no row of
 	// deletes nothing.
 	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	// ClearLinkedPullRequest deletes issue's row of the pull request number of repo, repo compared
-	// without case, as a clear deletes a row (clearPullRequests): its clock is kept in
+	// ClearEarlierRunPullRequest deletes issue's row of the pull request number of repo, repo
+	// compared without case, as a clear deletes a row (clearPullRequests): its clock is kept in
 	// cleared_pull_requests, so a late opened or reopen of it is fenced as after a clear, and what
-	// it remembers of its settled heads goes with it. It is the read of a link that finds a pull
-	// request the record holds open merged or closed before the issue's run began, which is no part
-	// of that run (the workflow's pullRequestLinkRead, dispatch://INFRA-5910 D6): the row is open,
-	// so no merge of it is saved as the issue's snapshot. It names issue among the writes of ctx
-	// (fact_writes.go) where it deleted a row; a pull request the record holds no row of for issue
-	// deletes nothing and keeps no mark.
-	ClearLinkedPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error
+	// it remembers of its settled heads goes with it. It is a fact that finds a pull request the
+	// record holds open merged or closed before the issue's run began, which is no part of that run
+	// (dispatch://INFRA-5910 D6), linked or not: the read of its link (the workflow's
+	// pullRequestLinkRead) and its merge or close event (merged, closed, through earlierRunChange).
+	// The row is open, so no merge of it is saved as the issue's snapshot. It names issue among the
+	// writes of ctx (fact_writes.go) where it deleted a row; a pull request the record holds no row
+	// of for issue deletes nothing and keeps no mark.
+	ClearEarlierRunPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error
 	// ReplacePullRequestLinks writes links as the whole of issue's links to pull requests
 	// (PullRequestLink): a link of issue that links does not name goes, and each of links stays or
 	// is written, its Issue, Refused, ToldAt and ClearedRead ignored. A link that stays keeps its
@@ -3756,10 +3757,11 @@ type Store interface {
 	SetPullRequestLinkRefused(ctx context.Context, tx pgx.Tx, repo string, number int, refused LinkRefusal) error
 	// MarkPullRequestLinkClearedRead marks the link of the pull request number of repo read with
 	// nothing recorded of its pull request (PullRequestLink.ClearedRead): by the read a clear queued,
-	// or by a read of a pull request GitHub merged or closed before the issue's run began; a link the
-	// record does not hold writes nothing. A new generation's clear and a next change's take the
-	// mark off (ClearGeneration, ClearChangeGeneration), and a link written anew, or moved to another
-	// issue, carries none (ReplacePullRequestLinks).
+	// or by a read of its link or its merge or close event that found its pull request merged or
+	// closed before the issue's run began; a link the record does not hold writes nothing. A new
+	// generation's clear and a next change's take the mark off (ClearGeneration,
+	// ClearChangeGeneration), and a link written anew, or moved to another issue, carries none
+	// (ReplacePullRequestLinks).
 	MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
 	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
 	// branch its close waits for, and the merge time that branch must follow, so the pull request of

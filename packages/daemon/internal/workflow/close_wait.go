@@ -1201,16 +1201,19 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // waits in verifying, where a next change of it runs (record.OnNextChange), or where its own pull
 // request row merged in its run: each clear of a generation deletes every row that is not open
 // (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
-// request merged before it reached merging. No read of a link records a merge GitHub made before
-// the run began (earlierRunCause, dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64),
-// but a merge event GitHub delivers late, of a row the record holds open, can, so the row's merge
-// counts by the rule of the issue's own merge at a leave (madeInRun, own): where GitHub made it at
-// or after the run's start (record.RunRetro, a carried start included), or whenever it did in a
-// run the record holds no start of (dispatch://INFRA-5910 D6). A row whose merge was recorded
-// as one into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
-// issue: it moved no phase, and its architect ends the issue with done (otherIssueBaseReason). It
-// is the one statement of the rule for a child's architect's done (closesByChecks) and a root's
-// close_root (closeRootRefusal, which closeRoot and the route's CloseRootRefusal both call).
+// request merged before it reached merging. No fact records a merge GitHub made before the run
+// began, neither the read of a link (earlierRunCause,
+// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64) nor a merge event GitHub
+// delivers late (earlierRunChange), but the issue's own merge that GitHub made while its run had no
+// start is recorded, and the start its first phase writes after it then places it before the run,
+// so the row's merge counts by the rule of the issue's own merge at a leave (madeInRun, own): where
+// GitHub made it at or after the run's start (record.RunRetro, a carried start included), or
+// whenever it did in a run the record holds no start of (dispatch://INFRA-5910 D6). A row whose
+// merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)
+// is no merge of the issue: it moved no phase, and its architect ends the issue with done
+// (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
+// (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
+// CloseRootRefusal both call).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil

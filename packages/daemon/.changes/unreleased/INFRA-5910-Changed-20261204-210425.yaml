@@ -22,13 +22,14 @@ body: |-
     run began, the issue's own included (a run that left before its first phase counts its own merge
     whenever GitHub made it), and the read of its checks there opens the check of that merge and
     starts its first look; a later merge of the set, recorded while the issue waits in `verifying`,
-    takes its place, and a merge of an earlier run moves the issue into no `verifying`, is told once
-    as `pr-merged`, and sets back no architect's `done` on a child. A person's `done` opens the check
+    takes its place, and a merge of an earlier run moves the issue into no `verifying` and sets back
+    no architect's `done` on a child. A person's `done` opens the check
     of the same choice. A pull request that GitHub merged or closed before the run began, by its
     `merged_at` or `closed_at`, is no part of the run: a read of its link, a link removed and added
-    again included, records nothing of it, the link holds no close, and a row of it the record held
-    open goes, so the task's own pull request stays the open one of the run and its merger gets its
-    turn. A clear of the issue's pull requests, at a rerun, a re-admission or the
+    again included, and an event of that merge or close that GitHub delivers late (a close by its
+    `updated_at`), record nothing of it and tell nobody, the link holds no close, and a row of it the
+    record held open goes, so the task's own pull request stays the open one of the run and its
+    merger gets its turn. A clear of the issue's pull requests, at a rerun, a re-admission or the
     start of a next change, keeps only the open ones, and the read of each link it queues records
     the linked pull request only where GitHub shows it open: a merge or a close of the earlier run
     does not come back, at that read or

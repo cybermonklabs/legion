@@ -505,9 +505,11 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // counts only where GitHub made it in the issue's run (madeInRun), the issue's own as any other: a
 // new generation clears every pull request that is not open (record.Store.ClearGeneration), the
 // read of each link the clear queues brings back none that merged or closed (rereadLinks, D3), and
-// no read of a link records a merge GitHub made before the run began (earlierRunCause), the read of
-// a link removed and added again included; a merge of an earlier run that a merge event records,
-// one GitHub delivers late of a pull request the record held open, is passed over here.
+// no fact records a merge GitHub made before the run began, neither the read of a link
+// (earlierRunCause), the read of a link removed and added again included, nor a merge event GitHub
+// delivers late of a pull request the record held open (earlierRunChange); the issue's own merge
+// that GitHub made while the run had no start, which its event recorded then, is passed over here
+// once the run's first phase has written a start after it.
 // A run the record holds no start of counts the issue's own merge whenever GitHub made it, as
 // before this release. The issue's own merge, the pull request of its task that merges
 // (record.Store.MergePullRequestRow), counts whatever its base, so a stacked merge keeps its path
@@ -608,8 +610,9 @@ func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record
 
 // changedInRun is the one rule of whether a change GitHub made to a pull request of issue's set at
 // made (zero where no time of it is known) is of issue's run at its generation: a merge that counts
-// for a leave (madeInRun), and a merge or a close that the read of a link finds (earlierRunCause),
-// which records nothing of a pull request this answers false for. own says
+// for a leave (madeInRun), a merge or a close that the read of a link finds (earlierRunCause), and
+// a merge or a close whose event finds the pull request open in the record (earlierRunChange), each
+// of which records nothing of a pull request this answers false for. own says
 // whether the pull request is the issue's own (record.Store.MergePullRequestRow), and run is the
 // start the record holds of the run (record.Store.RunRetro, nil for none). Where the record holds a
 // start (record.RunRetro.StartedAt, written at the run's first phase or the first phase of an issue

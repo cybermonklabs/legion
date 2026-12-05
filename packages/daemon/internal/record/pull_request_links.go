@@ -144,9 +144,9 @@ func (s *Postgres) MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx
 	return nil
 }
 
-func (s *Postgres) ClearLinkedPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error {
+func (s *Postgres) ClearEarlierRunPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error {
 	const selects = "issue = $1 and lower(repo) = lower($2) and number = $3"
-	describe := fmt.Sprintf("clear pull request %s#%d of %s, which its link's read found merged or closed before the run began", repo, number, issue)
+	describe := fmt.Sprintf("clear pull request %s#%d of %s, which GitHub merged or closed before the run began", repo, number, issue)
 	var held bool
 	if err := tx.QueryRow(ctx, "select exists (select 1 from pull_requests where "+selects+")", issue, repo, number).Scan(&held); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
