@@ -331,31 +331,46 @@ func (pl *Place) Bind(release func(Let)) (Let, bool) {
 // Leave of a place let out already, or gone, does nothing: a release already on its way still
 // runs, and Let says which came first.
 //
-// Every place still waiting behind it in its queue counts the leave, since the turn it gave up is
-// theirs (Place.left): a wake that runs earlier than its join was told reads that count for the
-// reason (dispatch://INFRA-8048 R2).
+// Every place still waiting that the share rule would have let out after it counts the leave, in
+// either queue, since each of them had it ahead (Place.left): a wake that runs earlier than its
+// join was told reads that count for the reason (dispatch://INFRA-8048 R2).
 func (pl *Place) Leave() {
 	p := pl.pacer
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	behind := p.behind(pl)
-	if p.remove(pl) {
-		pl.state, pl.release = stateGone, nil
-		for _, other := range behind {
-			other.left++
-		}
+	if !slices.Contains(p.queues[pl.queue], pl) {
+		return
 	}
+	p.countLeave(pl)
+	p.remove(pl)
+	pl.state, pl.release = stateGone, nil
 }
 
-// behind is the waiting places of pl's own queue that stand behind it, and none for a place that
-// does not wait. The caller holds mu.
-func (p *Pacer) behind(pl *Place) []*Place {
-	q := p.queues[pl.queue]
-	i := slices.Index(q, pl)
-	if i < 0 {
-		return nil
+// countLeave counts the leave of pl for every waiting place the share rule, played forward over the
+// queues as they stand, lets out after pl, in either queue (Place.left). The caller holds mu, and
+// pl waits.
+func (p *Pacer) countLeave(pl *Place) {
+	var taken [2]int
+	run, found := p.run, false
+	for {
+		q, ok := share(len(p.queues[First])-taken[First], len(p.queues[Second])-taken[Second], run)
+		if !ok {
+			return
+		}
+		next := p.queues[q][taken[q]]
+		taken[q]++
+		if q == First {
+			run++
+		} else {
+			run = 0
+		}
+		switch {
+		case found:
+			next.left++
+		case next == pl:
+			found = true
+		}
 	}
-	return slices.Clone(q[i+1:])
 }
 
 // Mark moves a place waiting in Second to the back of First, and reports whether it moved: false

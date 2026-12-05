@@ -468,25 +468,27 @@ func (m *Machine) tellWakeQueue() {
 			m.deps.WakeQueued(m.claim.Token, m.claim.Issue, m.claim.Role)
 		}
 	case !queued && m.queueTold:
-		m.wakeDropped()
+		m.wakeDropped(m.parkedWake, fmt.Sprintf("%T", m.Deciding()))
+		m.parkedWake = parkedWake{}
 		m.wakeLetOut(m.deps.Clock.Now())
 	}
 }
 
-// wakeDropped writes the line of a wait that ends with no let-out: the pacing held a launch of
-// this claim, the decision now ending took that launch off the machine, and the due time an
-// operator or a state read was last given for it will never come (tellWakeQueue, wakeQueued).
-// The event this decision handles is the cause, named by its type, which is what tells a dropped
-// wake of an operator's retry from one of a stop, a suspension, a repoint or a report that found
-// the process running. It is written at the one place every drop passes rather than at each of
-// them, so a path added later cannot drop a wake in silence (dispatch://INFRA-8048 R2).
-func (m *Machine) wakeDropped() {
-	parked := m.parkedWake
+// wakeDropped writes the line of a launch that waited in the pacing and is dropped instead of run:
+// the due time an operator or a state read was last given for it will never come (wakeQueued).
+// cause is what dropped it. At the end of a decision that took the wake off the machine with no
+// let-out (tellWakeQueue), it is the event the decision handled, named by its type, which is what
+// tells a dropped wake of an operator's retry from one of a stop, a suspension, a repoint or a
+// report that found the process running; that end is the one place every such drop passes, so a
+// path added later cannot drop a wake in silence. A turn whose lifecycle recheck refuses its launch
+// has told its let-out already, so that end sees no wait, and the turn writes the line itself with
+// the refusal as the cause (runWake). A wake that was given no due time writes nothing
+// (dispatch://INFRA-8048 R2).
+func (m *Machine) wakeDropped(parked parkedWake, cause any) {
 	if parked.due.IsZero() {
 		return
 	}
-	m.parkedWake = parkedWake{}
 	m.log.Info("supervise: the launch waiting for its turn in the wake pacing was dropped; the due time it was given will not come",
 		"kind", parked.kind, "queue", parked.queue.String(), "due", parked.due,
-		"waited", m.deps.Clock.Now().Sub(parked.joined), "cause", fmt.Sprintf("%T", m.Deciding()))
+		"waited", m.deps.Clock.Now().Sub(parked.joined), "cause", cause)
 }

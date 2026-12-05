@@ -2317,8 +2317,9 @@ type Machine struct {
 	// of the last wake of this claim that began to wait in the pacing, the queue it joined, the
 	// due time it was given there and the moment it joined (wakeQueued). The end of a decision
 	// that took such a wake off the machine with no let-out writes that line from it
-	// (tellWakeQueue), which is every drop in one place rather than a line at each of the eight
-	// paths that drop a wake. Memory only, as the wake is.
+	// (tellWakeQueue), which is every such drop in one place rather than a line at each of the
+	// eight paths that drop a wake. A turn whose lifecycle recheck refuses has its wake in hand and
+	// writes the line from that (runWake). Memory only, as the wake is.
 	parkedWake parkedWake
 	// pluginRelaunch is the intent of the stale-plugin relaunch this machine is raising: the
 	// contract that relaunch is made for and the wake kind its launch waits under

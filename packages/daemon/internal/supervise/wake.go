@@ -362,7 +362,7 @@ func (m *Machine) wakeQueued(w *wake, why string) {
 	w.dueAtJoin = w.place.Estimate()
 	turns, _ := w.place.TurnsAhead()
 	first, second := m.deps.WakePace.Pacer.Lengths()
-	m.parkedWake = parkedWake{kind: w.kind, queue: w.place.Queue(), due: w.dueAtJoin, joined: w.joined}
+	m.parkedWake = w.parked()
 	m.log.Info("supervise: this launch waits for its turn in the wake pacing; "+why,
 		"kind", w.kind, "queue", w.place.Queue().String(), "turnsAhead", turns, "due", w.dueAtJoin,
 		"passes", w.place.Passes(), "messageQueue", first, "otherQueue", second,
@@ -379,6 +379,16 @@ type parkedWake struct {
 	queue  wakepace.Queue
 	due    time.Time
 	joined time.Time
+}
+
+// parked is what the line of this wake's drop names of it (wakeDropped): its kind, its queue, the
+// due time its join in the pacing was given and the moment of that join. A wake that never waited
+// in the pacing was given no due time, and the line is not written for it.
+func (w *wake) parked() parkedWake {
+	if w.place == nil {
+		return parkedWake{}
+	}
+	return parkedWake{kind: w.kind, queue: w.place.Queue(), due: w.dueAtJoin, joined: w.joined}
 }
 
 // gatePaces is the gate's rule for a launch no request exempts and no project pause holds
@@ -606,6 +616,10 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	// the lifecycle of and no process whose turn is owed a take-back.
 	if StartsProcess(waiting.kind) {
 		if err := m.checkLaunch(ctx); err != nil {
+			// The end of this wake's wait was told before this recheck (wakeLetOut), so the end of
+			// the decision finds no wait to drop (tellWakeQueue): the wake is dropped here instead of
+			// run, and its line names the refusal as the cause.
+			m.wakeDropped(waiting.parked(), err)
 			m.watchAgain()
 			return m.relaunchRefused(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again), err)
 		}

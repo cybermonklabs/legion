@@ -379,6 +379,36 @@ func TestLeaveGivesItsTurnToTheNextHead(t *testing.T) {
 	})
 }
 
+// A place that leaves counts the leave for every waiting place the share rule would have let out
+// after it, in either queue, and for none it would have let out before it: the turn it gives up
+// moves the places behind it whatever queue they wait in (dispatch://INFRA-8048 R2). Here the order
+// is a, b, c, s1, leaving, f5, s2. A pacer that counted a leave only for the places of the leaving
+// place's own queue counts nothing for s2 at the first leave and nothing for f5 at the second.
+func TestALeaveCountsForEveryPlaceTheShareLetsOutAfterIt(t *testing.T) {
+	p, _ := newPacer(rate, 1)
+	p.Join(Second)
+	s1 := p.Join(Second)
+	a, b, c := p.Join(First), p.Join(First), p.Join(First)
+	leaving := p.Join(First)
+	f5 := p.Join(First)
+	s2 := p.Join(Second)
+	wantLeft := func(t *testing.T, want map[string]int, places map[string]*Place) {
+		t.Helper()
+		for name, pl := range places {
+			if _, left := pl.Waited(); left != want[name] {
+				t.Errorf("%s counts %d leaves ahead of it, want %d", name, left, want[name])
+			}
+		}
+	}
+	places := map[string]*Place{"a": a, "b": b, "c": c, "s1": s1, "f5": f5, "s2": s2}
+
+	leaving.Leave()
+	wantLeft(t, map[string]int{"f5": 1, "s2": 1}, places)
+	s1.Leave()
+	delete(places, "s1")
+	wantLeft(t, map[string]int{"f5": 2, "s2": 2}, places)
+}
+
 // A mark moves a waiting other to the back of the message queue, behind the messages already
 // there and ahead of the others it waited with; it moves nothing else. A Mark that put the place
 // at the front would run it before the messages, and one that left it where it was would run it
