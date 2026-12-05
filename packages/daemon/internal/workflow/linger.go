@@ -337,29 +337,41 @@ func leaveState(w Walk, status string) record.TaskState {
 }
 
 // endTaskWithLeave writes issue out of the workflow at status: each task of its run ends where it
-// stands, in the state its leave gives it (moveTask on each task's scope, leaveState), which writes
-// the phase done, and its hold, its wait on a person and the start it held while it waited on its
-// children (record.Issue.ChildrenWait) are cleared, in the caller's transaction (WriteIssue, where
-// the issue stands where its tasks put it), whatever the plan's count of tasks. Every leave ends its
-// tasks here: a child's (leave), a root's that begins its linger (beginLinger) and a waiting root's
+// stands, in the state its leave gives it (endTasks), which writes the phase done, and its hold,
+// its wait on a person and the start it held while it waited on its children
+// (record.Issue.ChildrenWait) are cleared, in the caller's transaction (WriteIssue, where the issue
+// stands where its tasks put it), whatever the plan's count of tasks. Every leave ends its tasks
+// here: a child's (leave), a root's that begins its linger (beginLinger) and a waiting root's
 // while the operator runs a tree under its key (leaveUnderOperator). issue is the caller's record,
 // which it writes with any field it set, and which stands as written after: the issue itself, read
 // for none of its tasks.
 func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status string) error {
+	if err := e.endTasks(ctx, tx, issue, phase.Done, status); err != nil {
+		return err
+	}
+	issue.Phase, issue.Hold, issue.Awaiting, issue.ChildrenWait = phase.Done, nil, nil, nil
+	return e.WriteIssue(ctx, tx, *issue)
+}
+
+// endTasks ends each task of issue's run where it stands, in the state a leave at status gives it,
+// with the phase to (moveTask on each task's scope, leaveState), on the scopes read on issue as
+// the caller passes it, and gives issue the running steps the last move left. A leave ends its
+// tasks here (endTaskWithLeave), and so does the end of a next change with no pull request
+// (endChange).
+func (e *Engine) endTasks(ctx context.Context, tx pgx.Tx, issue *record.Issue, to phase.Phase, status string) error {
 	scopes, err := e.scopes(ctx, tx, *issue)
 	if err != nil {
 		return err
 	}
 	for i := range scopes {
 		s := &scopes[i]
-		if err := e.moveTask(ctx, tx, s, phase.Done, leaveState(s.walk, status)); err != nil {
+		if err := e.moveTask(ctx, tx, s, to, leaveState(s.walk, status)); err != nil {
 			return err
 		}
 		// The issue stands where the last move left its running steps, read fresh after it.
 		issue.Running = s.issue.Running
 	}
-	issue.Phase, issue.Hold, issue.Awaiting, issue.ChildrenWait = phase.Done, nil, nil, nil
-	return e.WriteIssue(ctx, tx, *issue)
+	return nil
 }
 
 // releaseParkedClaim queues the row that clears the issue's Dispatch claim when the issue is

@@ -361,15 +361,15 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // pod row of the outbox its root's generation, 3, those of the four below it,
 // 20261204000300_delivery_branch's, 20261204000201_waited_starts', 20261204000200_step_wait's
 // and 20261204000100_task_held's, which take their keys off the queued supervise starts and drop
-// their columns of plan_tasks and pending_task_deliveries
-// (runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent), 20261203110224_claim_session_agent's,
+// their columns of plan_tasks and pending_task_deliveries, 20261203110224_claim_session_agent's,
 // which drops claims.session_agent and its function, 20261203085337_phase_step_key's, which writes
 // the key (issue, role) of phases again, the outbox kinds' 20261203030347, which replaced
 // outbox_kind_check with a foreign key and writes the check again from its table,
 // 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals' and
 // 20261202072700_pull_requests_by_task's, which write no check, the task copies', which wrote the
-// check last, and 20261201223438_merged_new_work's, which changes this migration's table of
-// defects. The store holds no migration above 20261204000400, so not the one above it,
+// check last (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), and
+// 20261201223438_merged_new_work's, which changes this migration's table of defects. The store
+// holds no migration above 20261204000400, so not the one above it,
 // 20261204000500_stacked_merge_snapshots, whose own way back would run before theirs. Block B then
 // leaves the store exactly as the store of every migration below this one, which is the store the
 // release before boots on: each column, constraint, function, index and version recorded. That
@@ -392,23 +392,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	runTheTreeRunWayBack(t, conn)
-	runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent(t, conn)
-	if _, err := conn.run(t, wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", claimSessionAgentRelease, err)
-	}
-	if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
-	}
-	runTheOutboxKindsWayBack(t, conn)
-	runTheMergedIntoIssueBaseWayBack(t, conn)
-	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
-	}
-	if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
-	}
-	runTheTaskCopiesWayBack(t, conn)
+	runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 	}
@@ -479,23 +463,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
 		runTheStackedMergeSnapshotsWayBack(t, conn)
-		runTheTreeRunWayBack(t, conn)
-		runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent(t, conn)
-		if _, err := conn.run(t, wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before this one: %v", claimSessionAgentRelease, err)
-		}
-		if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
-		}
-		runTheOutboxKindsWayBack(t, conn)
-		runTheMergedIntoIssueBaseWayBack(t, conn)
-		if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
-		}
-		if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
-		}
-		runTheTaskCopiesWayBack(t, conn)
+		runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
 		}

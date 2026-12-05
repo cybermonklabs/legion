@@ -411,9 +411,9 @@ type Issue struct {
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,
 	// stands where StandingOfTask puts it (the workflow's scopeStanding), which starts from that
-	// task's phase and hold (TaskStanding) and keeps the issue's own standing in four cases. It has
-	// no column, and PutIssue refuses a copy that names one, which the workflow writes as the
-	// issue, in the phase each of its tasks derives (workflow's putScope).
+	// task's phase and hold (TaskStanding) and keeps the issue's own standing in the cases
+	// StandingOfTask lists. It has no column, and PutIssue refuses a copy that names one, which the
+	// workflow writes as the issue, in the phase each of its tasks derives (workflow's putScope).
 	ViewTask string
 	// ObservedStepRole is the step role the issue's last write recorded (issues.observed_step_role:
 	// the role of the step the issue's task stands at where the issue stands at step, held or not,
@@ -735,8 +735,8 @@ const HoldForChildren HoldReason = "children"
 // (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
 // (HoldTaskStopped). It is the one reading of a task's own standing: the copy of an issue read for
 // one task (Issue.ViewTask) starts from it, and stands where StandingOfTask puts it, which keeps
-// the issue's own standing in four cases; and the derivation of an issue's phase from its tasks
-// ranks it (workflow's issuePhaseOfTasks).
+// the issue's own standing in the cases StandingOfTask lists; and the derivation of an issue's
+// phase from its tasks ranks it (workflow's issuePhaseOfTasks).
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Phase, *Hold) {
 	switch state {
 	case TaskHeld:

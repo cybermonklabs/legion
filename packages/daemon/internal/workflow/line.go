@@ -241,9 +241,9 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 // taskStanding is where an issue stands for w's task alone (record.TaskStanding) at the phase its
 // place derives (placePhase): the phase and the hold a copy of the issue read for that task
 // (record.Issue.ViewTask) starts from, which stands where scopeStanding puts it, keeping the
-// issue's own standing in four cases; and the one reading of each task that issuePhaseOfTasks
-// ranks. A held task is read by its own state (record.TaskHeld) and its own hold reason
-// (Walk.HoldReason), not from the issue's hold.
+// issue's own standing in the cases record.StandingOfTask lists; and the one reading of each task
+// that issuePhaseOfTasks ranks. A held task is read by its own state (record.TaskHeld) and its own
+// hold reason (Walk.HoldReason), not from the issue's hold.
 func taskStanding(w Walk) (phase.Phase, *record.Hold) {
 	return record.TaskStanding(w.placePhase(), w.State, w.HoldReason)
 }

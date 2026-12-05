@@ -357,29 +357,18 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // report a defect in verifying until it lands (mayReportDefect).
 func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, handoff record.PhaseRow, pr *record.PullRequest) error {
 	now := e.now()
-	entered, ended, err := e.mergedEntry(ctx, tx, s, pr, now)
+	ended, err := e.mergedEntry(ctx, tx, &s, pr, now)
 	if err != nil {
 		return err
 	}
-	s.issue = entered
 	entering := s.issue
 	entering.Phase, entering.Hold = phase.Verifying, nil
 	view, err := e.closeWaitFrom(ctx, tx, entering, now)
 	if err != nil {
 		return err
 	}
-	old, err := storedWaitOf(s.issue)
-	if err != nil {
+	if err := e.enterWait(&s.issue, view, ended, now); err != nil {
 		return err
-	}
-	stored := e.waitOf(s.issue, view, old, now)
-	stored.Entered, stored.Ended = now, ended
-	if err := putStoredWait(&s.issue, stored); err != nil {
-		return err
-	}
-	if s.issue.CloseWaitSince == nil && !s.issue.Merge.MergedAt.IsZero() {
-		since := s.issue.Merge.MergedAt.UTC()
-		s.issue.CloseWaitSince = &since
 	}
 	_, issue, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, nil, handoff, pr, "")
 	if err != nil {
@@ -389,6 +378,28 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		return err
 	}
 	return e.waitEntered(ctx, tx, issue, view, pr)
+}
+
+// enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
+// view (waitOf, over the wait the issue stored), entered at now and ended as the merge ended its
+// change (ended, mergedEntry), and, where the issue names no time since which its close waits, the
+// time of its merge snapshot (GitHub's merged_at). Both entries into verifying from a merge write
+// it, the table's (enterVerifying) and a lingering tree's (closeMerged).
+func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.WaitChangeEnd, now time.Time) error {
+	old, err := storedWaitOf(*issue)
+	if err != nil {
+		return err
+	}
+	stored := e.waitOf(*issue, view, old, now)
+	stored.Entered, stored.Ended = now, ended
+	if err := putStoredWait(issue, stored); err != nil {
+		return err
+	}
+	if issue.CloseWaitSince == nil && !issue.Merge.MergedAt.IsZero() {
+		since := issue.Merge.MergedAt.UTC()
+		issue.CloseWaitSince = &since
+	}
+	return nil
 }
 
 // waitEntered is what every entry into verifying queues after its write: the row that writes

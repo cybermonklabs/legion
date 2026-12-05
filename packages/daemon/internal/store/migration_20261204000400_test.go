@@ -27,23 +27,26 @@ func runTheTreeRunWayBack(t *testing.T, conn *wayBackConn) {
 	}
 }
 
-// runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent runs on conn, newest first, the ways back
-// of the four migrations that stand below the tree run's and above
-// 20261203110224_claim_session_agent, as a rollback past them runs them after the tree run's way
-// back (runTheTreeRunWayBack) and before the claim session agent's, each the last paragraph of its
-// migration's header: 20261204000300_delivery_branch's, which takes branch off each queued
-// supervise start and drops pending_task_deliveries.branch, 20261204000201_waited_starts' and
+// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the ways back of the
+// migrations from the tree run's down to the task copies', as a rollback past them runs them. The
+// tree run's runs first (runTheTreeRunWayBack). Then come those of the four migrations that stand
+// below it and above 20261203110224_claim_session_agent, each the last paragraph of its migration's
+// header: 20261204000300_delivery_branch's, which takes branch off each queued supervise start and
+// drops pending_task_deliveries.branch, 20261204000201_waited_starts' and
 // 20261204000200_step_wait's, which drop their columns of plan_tasks, and
 // 20261204000100_task_held's, which takes planTask off each queued supervise start, drops
 // pending_task_deliveries.plan_task and its columns of plan_tasks, writes each held task running
 // again and writes plan_tasks' state check again without held. Each deletes its own version row.
-func runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent(t *testing.T, conn *wayBackConn) {
+// Then come the claim session agent's, the phase step key's, the outbox kinds', the merged into
+// issue base's, the branch refusals', the pull requests by task's and last the task copies'.
+func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
+	runTheTreeRunWayBack(t, conn)
 	for _, wayBack := range []struct {
 		version int
 		release string
 	}{
-		{deliveryBranchVersion, "the delivery's branch"},
+		{deliveryBranchVersion, deliveryBranchRelease},
 		{waitedStartsVersion, waitedStartsRelease},
 		{stepWaitVersion, stepWaitRelease},
 		{taskHeldVersion, taskHeldRelease},
@@ -52,6 +55,21 @@ func runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent(t *testing.T, conn *
 			t.Fatalf("run the way back of %s, which runs after the tree run's: %v", wayBack.release, err)
 		}
 	}
+	if _, err := conn.run(t, wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", claimSessionAgentRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
+	}
+	runTheOutboxKindsWayBack(t, conn)
+	runTheMergedIntoIssueBaseWayBack(t, conn)
+	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
+	}
+	runTheTaskCopiesWayBack(t, conn)
 }
 
 // treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.

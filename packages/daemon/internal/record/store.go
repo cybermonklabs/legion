@@ -698,18 +698,21 @@ var handedOffSQL = "select " + issueColumns + ", handed.handed_commit, handed.ha
 // generation: 0 for a run with no plan rows.
 const handedOffTaskCount = "(select count(*) from plan_tasks n where n.issue = issues.key and n.generation = issues.generation)"
 
+// handedOffPullRequest is LetsImplementationMove's rule on pull request p of the outer row's issue.
+const handedOffPullRequest = "p.issue = issues.key and p.state = any($2) and not p.merged_into_issue_base"
+
 // handedOffNowSQL lists an issue in implementing of a run with no plan rows or of a plan of one
 // task once, with no task, at the commit of the implementer's row now (phaseRowNowOrder), where
-// no pull request of the issue is open or merged as the issue's own merge (LetsImplementationMove).
+// no pull request of the issue is open or merged as the issue's own merge (handedOffPullRequest).
 var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_commit from phases f" +
 	" where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "' order by " + phaseRowNowOrder + " limit 1) now_row" +
 	" where issues.phase = '" + string(phase.Implementing) + "' and " + handedOffTaskCount + " <= 1" +
-	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2) and not p.merged_into_issue_base)"
+	" and not exists (select 1 from pull_requests p where " + handedOffPullRequest + ")"
 
 // handedOffTasksSQL lists each task of a plan of several tasks that runs, unheld and waiting for no
 // agent, at its implementer's step while its issue stands at a step (issueStandsAtStepSQL), at the
 // commit of that step's row, where no pull request on the task's branch is open or merged as the
-// issue's own merge (LetsImplementationMove), every pull request of the issue for a task with no
+// issue's own merge (handedOffPullRequest), every pull request of the issue for a task with no
 // branch of its own. The row is StepRowOf's, whose rule its lateral read states in SQL: the row of
 // the task's step, else the implementer's row of no step, which its `order by` puts after it, on
 // whether the row names no step. A change of that rule changes StepRowOf and this statement
@@ -723,7 +726,7 @@ var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
 	" where t.issue = issues.key and t.generation = issues.generation and t.state = '" + string(TaskRunning) + "'" +
 	" and t.running_kind = '" + PlaceStep + "' and t.step_wait = '" + string(StepWaitNone) + "' and " + handedOffTaskCount + " > 1" +
 	" and " + issueStandsAtStepSQL +
-	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2) and not p.merged_into_issue_base and (t.branch = '' or p.branch = t.branch))"
+	" and not exists (select 1 from pull_requests p where " + handedOffPullRequest + " and (t.branch = '' or p.branch = t.branch))"
 
 // issueStandsAtStepSQL is the issue of the outer row standing at a step of its task, as RunningOf
 // reads it (standsAtStep, on Issue.WorkingPhase: the phase its hold is from while it is held, else

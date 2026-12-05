@@ -600,14 +600,15 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		if err != nil {
 			return intake.Result{}, err
 		}
-		// The issue is read again, and the scope with it: the snapshot is a field of its row
-		// (record.Issue.Merge), which the put of the pull request may also have written, and the
-		// move below reads it on the scope's copy.
+		// The issue is read again, and the scope taken again on it, on the plan the scope above
+		// read (pullRequestScopeIn): the snapshot is a field of the issue's row (record.Issue.Merge),
+		// which the put of the pull request may also have written, and the move below reads it on
+		// the scope's copy. The write of the snapshot writes no plan row.
 		fresh, err := e.store.Issue(ctx, tx, pr.Issue)
 		if err != nil || fresh == nil {
 			return intake.Result{}, err
 		}
-		if s, err = e.pullRequestScope(ctx, tx, *fresh, *pr); err != nil {
+		if s, err = pullRequestScopeIn(*fresh, s.plan, *pr); err != nil {
 			return intake.Result{}, err
 		}
 		issue = &s.issue
@@ -878,11 +879,10 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	}
 	w := s.walk
 	now := e.now()
-	entered, ended, err := e.mergedEntry(ctx, tx, s, pr, now)
+	ended, err := e.mergedEntry(ctx, tx, &s, pr, now)
 	if err != nil {
 		return err
 	}
-	s.issue = entered
 	entering := s.issue
 	entering.Phase = phase.Verifying
 	view, err := e.closeWaitFrom(ctx, tx, entering, now)
@@ -909,18 +909,8 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	if status != "" {
 		s.issue.Status = status
 	}
-	old, err := storedWaitOf(s.issue)
-	if err != nil {
+	if err := e.enterWait(&s.issue, view, ended, now); err != nil {
 		return err
-	}
-	stored := e.waitOf(s.issue, view, old, now)
-	stored.Entered, stored.Ended = now, ended
-	if err := putStoredWait(&s.issue, stored); err != nil {
-		return err
-	}
-	if s.issue.CloseWaitSince == nil && !s.issue.Merge.MergedAt.IsZero() {
-		since := s.issue.Merge.MergedAt.UTC()
-		s.issue.CloseWaitSince = &since
 	}
 	// The issue is written where its tasks put it (putScope): its task that merges done at its
 	// merge, and the issue in verifying over that done (derivedStanding).

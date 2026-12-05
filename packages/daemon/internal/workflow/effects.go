@@ -1169,10 +1169,8 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // copy of its own, and names none, so the start at the branch, the mark it raises and the head it
 // fills (record.Store.FillMergeHead) are the issue's working copy's alone.
 //
-// The merged handler writes the snapshot only for the merge of the task that merges (merged). The
-// store writes it too, from a merged row of any task: record.Store.PutPullRequest from the row it
-// replaces, and the clear from a row it deletes (record's clearPullRequests). Each such row is a
-// row of the task that merges only because plan.Supported refuses a plan of more than one task.
+// The merge snapshot, record.Issue.Merge, is the merge of the task that merges: merged says which
+// writers write it and why each writes only that task's merge.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
 	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {

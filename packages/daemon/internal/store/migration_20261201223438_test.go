@@ -183,23 +183,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	runTheTreeRunWayBack(t, conn)
-	runTheWaysBackBetweenTheTreeRunAndTheClaimSessionAgent(t, conn)
-	if _, err := conn.run(t, wayBackOf(t, claimSessionAgentVersion, claimSessionAgentRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", claimSessionAgentRelease, err)
-	}
-	if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
-	}
-	runTheOutboxKindsWayBack(t, conn)
-	runTheMergedIntoIssueBaseWayBack(t, conn)
-	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
-	}
-	if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
-	}
-	runTheTaskCopiesWayBack(t, conn)
+	runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
 	if _, err := conn.run(t, blockA, "ACME"); err != nil {
 		t.Fatalf("run block A of the done-by-checks way back for ACME: %v", err)
 	}
