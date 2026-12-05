@@ -174,15 +174,6 @@ for the same reason and `skipped` in the three of the jobs the lane does not run
 `continue-on-error` and 5 minutes, the merge job's 240 + 37 s, and posts no ci-ok report: a failure
 of it is the red check `dispatch-browser-pr / merge-references` and nothing a verdict reads.
 
-## Why GOPROXY falls through to direct
-
-A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-straight from the source and checks them against go.sum, so this is a second path, not a weaker
-check.
-
 ## Why the binaries job builds what the suite runs
 
 The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's

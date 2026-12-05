@@ -4,8 +4,8 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
 # A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: bazel`, the Bazel caches alone. No `paths:`. A push counts as `all`: the Bazel jobs run on
-# either choice, and every other job on `all` alone.
+# `only: bazel`, the Bazel caches and the Bazel input fills alone. No `paths:`. A push counts as
+# `all`: the Bazel jobs run on either choice, and every other job on `all` alone.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
@@ -14,11 +14,12 @@ on:
     inputs:
       only:
         description: >-
-          all runs every job. bazel runs the Bazel fill alone (bazel-units,
-          bazel-repository, bazel, bazel-superseded), as the fill of a branch before a measured run
-          of ci.yaml there asks: that run must restore the go-*, elan, architecture-check and
-          spec-check entries from main, as a merge group does, so the fill saves none of them on the
-          branch.
+          all runs every job. bazel runs the Bazel fills alone: bazel-units, bazel-repository (the
+          repository and repository contents caches), go-modules (the Go module cache), bun-cache
+          (Bun's install cache), bazel (each job's disk cache), and bazel-superseded and
+          input-fills-superseded, as the fill of a branch before a measured run of ci.yaml there
+          asks: that run must restore the go-*, elan, architecture-check and spec-check entries
+          from main, as a merge group does, so the fill saves none of them on the branch.
         type: choice
         options: [all, bazel]
         default: all
@@ -29,15 +30,17 @@ concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
-# Read-only, but for the three *-superseded jobs, which take `actions: write` to delete entries.
+# Read-only, but for the four *-superseded jobs, which take `actions: write` to delete entries.
 # why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
 permissions:
   contents: read
 
-# A go command falls through to the source on ANY error from proxy.golang.org, and checks the
-# bytes against go.sum (each ci-job-*.yaml file's env block says why).
+# One module host and the installed Go, as in every workflow that runs Bazel (R13): a go command
+# reads proxy.golang.org alone and fetches no toolchain.
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
 env:
-  GOPROXY: https://proxy.golang.org|direct
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
 
 jobs:
   # go-daemon: typecheck's build on both legs, daemon-go's on the x86_64 leg.
@@ -900,11 +903,11 @@ jobs:
           echo "matrix=$(bazel/cache-fill.sh matrix)" >> "$GITHUB_OUTPUT"
           echo "platforms=$(bazel/cache-fill.sh platforms)" >> "$GITHUB_OUTPUT"
 
-  # One shared repository cache per OS and architecture, analysed with --nobuild over //... and
-  # every configuration a job on that platform runs, then kept to what this fill used and saved
-  # under this commit (bazel/cache-fill.sh says how). Runs before bazel so the disk-cache legs
-  # restore this commit's repository cache rather than downloading in parallel on a cold fill or a
-  # dependency bump.
+  # One shared repository cache and repository contents cache per OS and architecture, analysed
+  # with --nobuild over //... and every configuration a job on that platform runs, then kept to
+  # what this fill used and saved under this commit (bazel/cache-fill.sh says how). Runs before
+  # bazel so the disk-cache legs restore this commit's caches rather than downloading in parallel
+  # on a cold fill or a dependency bump.
   # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-units
@@ -941,6 +944,7 @@ jobs:
           OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
           REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+          REPO_CONTENTS_CACHE: /tmp/legion-bazel/repo-contents-cache
         run: bazel/cache-fill.sh repository "$OS" "$ARCH"
       # setup-bazel's path, outside the runner's work directory: a container: job's restore (the
       # browser shard and alone jobs) hashes this same string into the entry's version, where it
@@ -948,7 +952,9 @@ jobs:
       # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/legion-bazel/repository-cache
+          path: |
+            /tmp/legion-bazel/repository-cache
+            /tmp/legion-bazel/repo-contents-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
   # For each (job, architecture) pair that restores a disk cache, a build with no test of what the
@@ -1036,3 +1042,166 @@ jobs:
             jq -r '.[] | "bazel-repository-\(.os)-\(.arch)"' <<<"$PLATFORMS"
             jq -r '.[] | "bazel-disk-\(.os)-\(.arch)-[\(.job)]"' <<<"$MATRIX"
           } | .github/scripts/cache-superseded.sh commit-batch bazel-
+
+  # go-modules: the Go module cache setup-bazel restores into each Bazel job, one entry for both
+  # architectures (a module's files are the same on each), filled from nothing on a key no entry
+  # holds and saved under the lookup's key.
+  # why: .github/ci-notes/ci-caches.md#the-go-module-cache
+  go-modules:
+    runs-on: ubuntu-24.04-arm
+    # Not measured: a cold fill downloads each module once and builds gcp_test's four tools.
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.go-modules.outputs.cache-primary-key }}
+      filled: ${{ steps.go-modules.outputs.cache-hit != 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # setup-bazel's key and path, looked up only.
+      - id: go-modules
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/gomodcache
+          key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go') }}
+          lookup-only: true
+      - if: steps.go-modules.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-bazel
+        with:
+          restore-disk-cache: 'false'
+          restore-fills: 'false'
+      # The workspace's modules as check-go-work-sum.sh downloads them (with the go.mod of each
+      # version go work sync reads), each pinned release's, the three hooked forced-order runs'
+      # (the -server runs of packages/envoy/scripts/BUILD.bazel), and the four tools gcp_test's
+      # natslive tests install, read off the test's own constants.
+      - name: Download the modules each host go and release build reads
+        if: steps.go-modules.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
+          export PATH="$goroot/bin:$PATH"
+          .github/scripts/check-go-work-sum.sh
+          execroot=$(bazel info execution_root)
+          for repo in dispatch_previous_source dispatch_first_rollout_source; do
+            mkdir -p "$RUNNER_TEMP/$repo"
+            tar -xzf "$execroot/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            (cd "$RUNNER_TEMP/$repo" && go mod download)
+          done
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/daemon -server 2.15.3 ./internal/testnats/
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/envoy -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/
+          packages/envoy/scripts/forced-order.sh -resolve-only -C packages/envoy -server 2.10.29 ./internal/testnats/hooktest/
+          live=packages/envoy/infra/gcp/clusteredhub_live_test.go
+          mapfile -t tools < <(sed -n 's/^\t[A-Za-z]*Tool *= "\(.*@v.*\)"$/\1/p' "$live")
+          if [ "${#tools[@]}" != 4 ]; then
+            echo "::error::$live names ${#tools[@]} tools in its *Tool constants, and gcp_test installs four" >&2
+            exit 1
+          fi
+          for tool in "${tools[@]}"; do
+            GOWORK=off GOBIN="$RUNNER_TEMP/tools" go install "$tool"
+          done
+      - if: steps.go-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/gomodcache
+          key: ${{ steps.go-modules.outputs.cache-primary-key }}
+
+  # bun-cache: Bun's install cache that setup-bazel restores, which MODULE.bazel's bun_install and
+  # each release build read, one entry per architecture (Bun keeps each platform's optional
+  # packages), filled from nothing on a key no entry holds and saved under the lookup's key.
+  # why: .github/ci-notes/ci-caches.md#the-bun-install-cache
+  bun-cache:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    # Not measured: a cold fill installs three bun.lock files once each.
+    timeout-minutes: 30
+    outputs:
+      key-x64: ${{ steps.leg.outputs.key-x64 }}
+      filled-x64: ${{ steps.leg.outputs.filled-x64 }}
+      key-arm64: ${{ steps.leg.outputs.key-arm64 }}
+      filled-arm64: ${{ steps.leg.outputs.filled-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # setup-bazel's key and path, looked up only.
+      - id: bun-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/bun-cache
+          key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bun-version', 'bun.lock', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt') }}
+          lookup-only: true
+      # The lookup's key and whether this leg fills it, as the job's outputs name them: RUNNER_ARCH
+      # is X64 or ARM64, lowercased here.
+      - name: Name this leg's key by its architecture
+        id: leg
+        env:
+          KEY: ${{ steps.bun-cache.outputs.cache-primary-key }}
+          FILLED: ${{ steps.bun-cache.outputs.cache-hit != 'true' }}
+        run: |
+          arch=${RUNNER_ARCH,,}
+          echo "key-$arch=$KEY" >>"$GITHUB_OUTPUT"
+          echo "filled-$arch=$FILLED" >>"$GITHUB_OUTPUT"
+      - if: steps.bun-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-bazel
+        with:
+          restore-disk-cache: 'false'
+          restore-fills: 'false'
+      # bun_install's own install of the root bun.lock, then each pinned release's bun.lock with
+      # the same Bun, both into BUN_INSTALL_CACHE_DIR, which setup-bazel set to this path.
+      - name: Install the root bun.lock and each pinned release's into the cache
+        if: steps.bun-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          bazel fetch --repo=@bun_deps
+          execroot=$(bazel info execution_root)
+          bun="$execroot/$(bazel cquery --output=files @bun//:bun)"
+          for repo in dispatch_previous_source dispatch_first_rollout_source; do
+            mkdir -p "$RUNNER_TEMP/$repo"
+            tar -xzf "$execroot/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            (cd "$RUNNER_TEMP/$repo" && "$bun" install --frozen-lockfile --ignore-scripts)
+          done
+      - if: steps.bun-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/legion-bazel/bun-cache
+          key: ${{ steps.bun-cache.outputs.cache-primary-key }}
+
+  # The go-modules and bun-cache entries of this ref that a new fill above superseded, deleted once
+  # it has saved, in a job of its own so the token that may delete caches is in no job that builds.
+  # why: .github/ci-notes/ci-caches.md#the-go-module-cache
+  input-fills-superseded:
+    needs: [go-modules, bun-cache]
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { job: go-modules, family: go-modules, key: key, filled: filled }
+          - { job: bun-cache, family: bun-cache, key: key-x64, filled: filled-x64 }
+          - { job: bun-cache, family: bun-cache, key: key-arm64, filled: filled-arm64 }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    env:
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    permissions:
+      actions: write
+    steps:
+      # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
+      # public, so the checkout needs no scope beyond the one the deletes need.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs[matrix.job].outputs[matrix.filled] == 'true'
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Delete this ref's entries of the family that the new one supersedes
+        if: needs[matrix.job].outputs[matrix.filled] == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FAMILY: ${{ matrix.family }}
+          KEEP: ${{ needs[matrix.job].outputs[matrix.key] }}
+          REF: ${{ github.ref }}
+        run: .github/scripts/cache-superseded.sh hash "$FAMILY"

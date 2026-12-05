@@ -24,6 +24,12 @@ on:
         type: string
         required: true
 
+# One module host and the installed Go, as in every workflow that runs Bazel (R13).
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
+env:
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
+
 jobs:
   conflicts-script:
     runs-on: ubuntu-24.04-arm

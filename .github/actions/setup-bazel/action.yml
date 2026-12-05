@@ -8,19 +8,26 @@ description: >-
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
   It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
-  among them), with a repository cache at /tmp/legion-bazel/repository-cache and a disk cache at
+  among them), with a repository cache at /tmp/legion-bazel/repository-cache, a repository
+  contents cache at /tmp/legion-bazel/repo-contents-cache and a disk cache at
   /tmp/legion-bazel/disk-cache: one fixed path outside the runner's work directory, which a
   `container:` job's steps see as the same string as a bare job's, so a container job restores
   what a fill on a bare runner saved
-  (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why).
-  It restores both from the Actions cache: neither where `restore-cache` is 'false', and the
-  shared repository cache alone where `restore-disk-cache` is 'false'. It restores and never
-  saves: the caches are saved only by .github/workflows/ci-caches.yaml, on a push to main, or a
-  dispatch of it on a branch, into that branch's scope (one shared repository cache per OS and
-  architecture, and one disk cache per job and architecture), so no pull request or merge group
-  writes what another run reads. `.bazelrc`'s ci configuration
+  (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why). It sets the Go
+  environment every job's host go reads at fixed paths: GOMODCACHE /tmp/legion-bazel/gomodcache,
+  GOCACHE /tmp/legion-bazel/gocache, GOPATH /tmp/legion-bazel/gopath, and BUN_INSTALL_CACHE_DIR
+  /tmp/legion-bazel/bun-cache, the install cache MODULE.bazel's bun_install reads.
+  It restores from the Actions cache, never where `restore-cache` is 'false': the repository and
+  contents caches (bazel-repository), the Go module cache (go-modules) and Bun's install cache
+  (bun-cache) unless `restore-fills` is 'false', and the job's disk cache unless
+  `restore-disk-cache` is 'false'. It restores and never saves: the caches are saved only by
+  .github/workflows/ci-caches.yaml, on a push to main, or a dispatch of it on a branch, into that
+  branch's scope, so no pull request or merge group writes what another run reads
+  (.github/ci-notes/ci-caches.md#the-bazel-caches gives each key). `.bazelrc`'s ci configuration
   runs every reached test again (--nocache_test_results), so a restored disk cache holds builds
-  and no test result a run would replay.
+  and no test result a run would replay. Last, in a job that restores its disk cache (one that
+  builds or tests), it puts the Go SDK that Bazel fetched for go.work's go line on PATH and sets
+  GOROOT to it, so each host go is that release.
 inputs:
   job:
     description: >-
@@ -34,12 +41,12 @@ inputs:
       'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
     required: false
     default: "false"
-  export-go-env:
+  restore-fills:
     description: >-
-      'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
-      for Bazel no-sandbox tests that invoke the host go command.
+      'false' to restore neither the Go module cache nor Bun's install cache, for the
+      .github/workflows/ci-caches.yaml jobs that fill them from nothing.
     required: false
-    default: "false"
+    default: "true"
   restore-cache:
     description: >-
       'false' to skip restoring the Actions caches (for jobs that only verify the installed
@@ -59,7 +66,6 @@ runs:
       shell: bash
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
-        EXPORT_GO_ENV: ${{ inputs.export-go-env }}
         JOB: ${{ inputs.job }}
         RESTORE_CACHE: ${{ inputs.restore-cache }}
         RESTORE_DISK_CACHE: ${{ inputs.restore-disk-cache }}
@@ -122,13 +128,15 @@ runs:
           echo "BAZELISK_HOME=$home"
           echo "BAZELISK_VERIFY_SHA256=$digest"
         } >> "$GITHUB_ENV"
-        if [ "$EXPORT_GO_ENV" = true ]; then
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
-        fi
+        # The host go's caches and the Bun install cache, at one path on every runner, so each
+        # target that reads them through .bazelrc's ci configuration (--test_env, --action_env)
+        # has the same key in every run (.github/ci-notes/ci-caches.md#the-go-module-cache).
+        {
+          echo "GOMODCACHE=/tmp/legion-bazel/gomodcache"
+          echo "GOCACHE=/tmp/legion-bazel/gocache"
+          echo "GOPATH=/tmp/legion-bazel/gopath"
+          echo "BUN_INSTALL_CACHE_DIR=/tmp/legion-bazel/bun-cache"
+        } >> "$GITHUB_ENV"
         if [ "$WITH_BAZEL_DIFF" = true ]; then
           ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
           chmod +x "$bin/bazel-diff"
@@ -140,23 +148,52 @@ runs:
         # $RUNNER_TEMP as /__w/_temp, and the restores below hash their path into the entry's
         # version, so a path under it would miss in a container every entry a bare fill saved
         # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
+        # The repository contents cache keeps each reproducible external repository whole (the
+        # Go SDK, each Go module of go_deps, the rulesets), which Bazel 8.9.0 keeps nowhere unless
+        # this flag names a directory (.github/ci-notes/ci-caches.md#the-repository-contents-cache).
         {
           echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
+          echo "common --repo_contents_cache=/tmp/legion-bazel/repo-contents-cache"
           echo "common --disk_cache=/tmp/legion-bazel/disk-cache"
         } > "$HOME/.bazelrc"
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, caches under /tmp/legion-bazel"
 
-    # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
-    # bazel-repository job saves it under this key). At the exact commit a fill saved (such as the
-    # disk-cache legs that run after bazel-repository, or a branch filled by `only: bazel`), the
-    # key hits directly; on every other commit the restore-keys prefix takes main's latest save
-    # for this platform. Any external repository the shared entry lacks is still downloaded.
+    # The shared repository cache and repository contents cache for this OS and architecture
+    # (.github/workflows/ci-caches.yaml's bazel-repository job saves both under this key). At the
+    # exact commit a fill saved (such as the disk-cache legs that run after bazel-repository, or a
+    # branch filled by `only: bazel`), the key hits directly; on every other commit the
+    # restore-keys prefix takes main's latest save for this platform. Any external repository the
+    # shared entry lacks is still downloaded.
     - if: inputs.restore-cache != 'false'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: /tmp/legion-bazel/repository-cache
+        path: |
+          /tmp/legion-bazel/repository-cache
+          /tmp/legion-bazel/repo-contents-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
+
+    # The Go module cache every host go of the job reads (ci-caches.yaml's go-modules job saves it
+    # under this key, from main, one entry for both architectures): the modules of the workspace,
+    # of each pinned release's source, of the forced-order runs and of the tools gcp_test installs,
+    # keyed by the files that name them. A key no fill saved yet takes the newest entry by prefix.
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/gomodcache
+        key: go-modules-${{ runner.os }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt', 'packages/envoy/scripts/forced-order.sum', 'packages/envoy/infra/gcp/clusteredhub_live_test.go') }}
+        restore-keys: go-modules-${{ runner.os }}-
+
+    # Bun's install cache that MODULE.bazel's bun_install and each release build read
+    # (ci-caches.yaml's bun-cache job saves it under this key, from main): the packages of the root
+    # bun.lock and of each pinned release's, for this architecture, whose optional packages are
+    # its own.
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/bun-cache
+        key: bun-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.bun-version', 'bun.lock', 'packages/envoy/scripts/dispatch-previous-build-commit.txt', 'packages/envoy/scripts/dispatch-first-rollout-commit.txt') }}
+        restore-keys: bun-cache-${{ runner.os }}-${{ runner.arch }}-
 
     # This job's disk cache for this architecture (.github/workflows/ci-caches.yaml's bazel job
     # saves it under this key). The job id stands in brackets, since one job's id starts another's
@@ -168,3 +205,22 @@ runs:
         path: /tmp/legion-bazel/disk-cache
         key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
         restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
+
+    # The Go SDK of go.work's go line, as Bazel fetched it for this tree (MODULE.bazel's go_sdk),
+    # first on PATH and as GOROOT, in place of any Go a step installed, so each target that runs the
+    # host go runs that release and no job installs Go (R8). Its directory is under the output
+    # base, one path on every runner of an architecture. A job that restores no disk cache runs no
+    # build or test, and so no host go, and does not build the go command's runner.
+    - if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
+      name: Put the Go SDK Bazel fetched on PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
+        if [ ! -x "$goroot/bin/go" ]; then
+          echo "::error::setup-bazel: bazel run @rules_go//go -- env GOROOT printed '$goroot', which holds no bin/go" >&2
+          exit 1
+        fi
+        echo "GOROOT=$goroot" >> "$GITHUB_ENV"
+        echo "$goroot/bin" >> "$GITHUB_PATH"
+        echo "setup-bazel: $("$goroot/bin/go" env GOVERSION) from Bazel's go_sdk at $goroot"

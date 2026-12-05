@@ -44,8 +44,9 @@ on:
         default: ""
 
 env:
-  # why: .github/ci-notes/dispatch-browser.md#why-goproxy-falls-through-to-direct
-  GOPROXY: https://proxy.golang.org|direct
+  # why: .github/ci-notes/ci-caches.md#the-go-module-cache
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
 
 jobs:
   # why: .github/ci-notes/dispatch-browser.md#why-the-binaries-job-builds-what-the-suite-runs

@@ -80,14 +80,13 @@ on:
         type: string
         required: true
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
+# One module host and the installed Go, as in every workflow that runs Bazel (R13): a go command
+# reads proxy.golang.org alone, with no `|direct` fall-through to a module's own host, and fetches
+# no toolchain; .bazelrc's ci configuration passes both to each test.
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
 env:
-  GOPROXY: https://proxy.golang.org|direct
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
 
 jobs:
   # The plain unit's legs, each over its share of the unit's reached targets; the
@@ -248,7 +247,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: daemon-go
-          export-go-env: 'true'
 
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
       # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
@@ -417,7 +415,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: daemon-go
-          export-go-env: 'true'
 
       # Runs this leg's share of internal/daemon's three race-test groups under --config=race.
       - name: Test internal/daemon under the race detector
@@ -575,7 +572,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: daemon-go
-          export-go-env: 'true'
       - name: Test intake, launcher, sessionproxy and shimwire under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test

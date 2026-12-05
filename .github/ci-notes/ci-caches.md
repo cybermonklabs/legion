@@ -44,7 +44,8 @@ entry; the other keys hold a Go version, that toolchain file's hash, the hash of
 packages/envoy/go.sum or, for go-envoy-infra, the hash of the infra workspace's module files, not
 a file list, so what the push touched decides nothing for them.
 
-A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-units, bazel-repository, bazel and bazel-superseded jobs.
+A dispatch with `only: bazel` runs the Bazel fills alone: the bazel-units, bazel-repository, go-modules, bun-cache, bazel, bazel-superseded and input-fills-superseded jobs ([The Bazel caches](#the-bazel-caches) and [The Bazel input fills](#the-bazel-input-fills)).
+The command that fills a branch so: `gh workflow run ci-caches.yaml -R cybermonklabs/legion --ref <branch> -f only=bazel`.
 It fills a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
 Such a run must restore the go-*, elan, architecture-check and spec-check entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
 A push counts as `all`.
@@ -198,8 +199,8 @@ go. The test binaries are compiled and never run (`go test -c -o /dev/null` link
 writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
 service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
 daemon-go, plugin-pack, step-models-chain and pi-legion run on ubuntu-24.04; their tests are
-Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's
-`export-go-env`, and Stage 1's `go build ./cmd/legion`) reads these objects.
+Bazel runs, and the host go they run (the Bazel tests that call it, now on setup-bazel's fixed
+GOCACHE, and Stage 1's `go build ./cmd/legion`) reads these objects.
 
 Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
 odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
@@ -793,16 +794,16 @@ the same mode deletes every other.
 
 ## The Bazel caches
 
-Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache` and a disk cache (`--disk_cache`) at `/tmp/legion-bazel/disk-cache` and restores both from the Actions cache without saving.
+Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache`, a repository contents cache (`--repo_contents_cache`) at `/tmp/legion-bazel/repo-contents-cache` and a disk cache (`--disk_cache`) at `/tmp/legion-bazel/disk-cache` and restores them from the Actions cache without saving.
 [Why the caches are at /tmp/legion-bazel](#why-the-caches-are-at-tmplegion-bazel), at the end of this section, says why that path and not one under `runner.temp`.
-`.github/workflows/ci-caches.yaml` fills both on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in four jobs: `bazel-units`, `bazel-repository`, `bazel` and `bazel-superseded`.
+`.github/workflows/ci-caches.yaml` fills them on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in four jobs: `bazel-units`, `bazel-repository`, `bazel` and `bazel-superseded`; the Go module cache and Bun's install cache that setup-bazel also restores have fills of their own ([The Bazel input fills](#the-bazel-input-fills)).
 
 The repository cache is shared per OS and architecture, one entry per platform (`bazel-repository-<os>-<arch>-<sha>`, restored with prefix `bazel-repository-<os>-<arch>-`), while the disk cache is per job and architecture (`bazel-disk-<os>-<arch>-[<job>]-<sha>`, restored with prefix `bazel-disk-<os>-<arch>-[<job>]-`).
 Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all: two entries (`Linux/ARM64` and `Linux/X64`, ~0.46 GB together), where one for each of the 49 jobs would repeat the same archives (~7.62 GB).
 A job whose build needs an external repository the shared entry lacks downloads it.
 
 `bazel-units` runs `bazel/cache-fill.sh matrix` (the 48 `(job, runner, os, arch)` pairs that restore a disk cache; `changes` runs only queries with `restore-disk-cache: 'false'` and gets no disk leg) and `bazel/cache-fill.sh platforms` (one `(os, arch, runner)` leg per distinct OS and architecture across those jobs and `changes`).
-`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...` and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.
+`bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...` and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` and `$REPO_CONTENTS_CACHE` to entries touched or written during that fill; the leg saves both directories as one entry.
 `bazel-repository` runs configured `--nobuild` analysis rather than `bazel fetch --all` (which pulls foreign-platform toolchains no Linux runner uses) or a union of the 48 disk legs' artifacts (which would upload and download ~9 GB of workflow artifacts on every push): `--nobuild` executes zero build actions, resolves every toolchain and `select()` branch for the host platform, and updates repository cache mtimes so the working-set prune keeps exactly what the platform needs.
 
 `bazel` needs both `bazel-units` and `bazel-repository` (with `!cancelled() && needs.bazel-units.result == 'success'`), so on a cold branch fill or after a dependency bump all 48 disk legs restore this commit's shared repository cache instead of downloading the same archives in parallel; if one platform of `bazel-repository` fails, the disk legs still run on main's previous repository entry.
@@ -824,6 +825,42 @@ Room: on ubuntu-24.04, `/tmp` is on the root file system, the one that holds `ru
 On a run of main, envoy-smoke on ubuntu-24.04 read "/tmp, /home/runner/.cache/go-build, /home/runner/go/pkg/mod, /var/lib/docker on /: total 151263856 kB, free 77656116 kB", where `/var/lib/docker` holds a container's own `/tmp`, and tool-fallback there read `runner.temp` on the same `/` with 87,103,444 kB free.
 On ubuntu-24.04-arm, tool-fallback-arm read "/home/runner/work/_temp, /home/runner/go/pkg/mod, /var/lib/docker on /: total 151263856 kB, free 110104964 kB"; no job there measures `/tmp` itself.
 All 50 Bazel entries come to about 11.6 GB ([The cache footprint on main and the storage limit](#the-cache-footprint-on-main-and-the-storage-limit)), and a job restores two of them.
+
+## The Bazel input fills
+
+R13 asks that a job read each fetched input from the bucket, from Bazel's repository cache or from a cache that setup-bazel restores from main's fill, and from its upstream source only what none of them holds.
+These are the fills setup-bazel restores besides the disk cache, each saved by `.github/workflows/ci-caches.yaml` on a push to main or a dispatch with `only: all` or `only: bazel`, and restored in every job that restores caches.
+On a branch, `gh workflow run ci-caches.yaml -R cybermonklabs/legion --ref <branch> -f only=bazel` fills them into that branch's scope.
+
+| Fill (job) | Key | Path | Restored by |
+| --- | --- | --- | --- |
+| repository cache and repository contents cache (`bazel-repository`) | `bazel-repository-<os>-<arch>-<sha>` | `/tmp/legion-bazel/repository-cache`, `/tmp/legion-bazel/repo-contents-cache` | setup-bazel, prefix `bazel-repository-<os>-<arch>-` |
+| Go module cache (`go-modules`) | `go-modules-<os>-<hash>`: `go.work`, `go.work.sum`, each module's `go.mod` and `go.sum`, the two release pin files, `packages/envoy/scripts/forced-order.sum` and `packages/envoy/infra/gcp/clusteredhub_live_test.go` | `/tmp/legion-bazel/gomodcache` | setup-bazel, prefix `go-modules-<os>-`, unless `restore-fills: 'false'` |
+| Bun's install cache (`bun-cache`) | `bun-cache-<os>-<arch>-<hash>`: `.bun-version`, `bun.lock` and the two release pin files | `/tmp/legion-bazel/bun-cache` | setup-bazel, prefix `bun-cache-<os>-<arch>-`, unless `restore-fills: 'false'` |
+
+go-modules and bun-cache are looked up first (`lookup-only`), fill from nothing on a miss (setup-bazel with `restore-fills: 'false'`), and save under the lookup's key ([Why a lookup's save takes the lookup's key](#why-a-lookups-save-takes-the-lookups-key)); `input-fills-superseded` then deletes the ref's older entries of each family whose fill saved (`cache-superseded.sh hash`).
+The sizes of each fill against the repository's Actions cache limit are measured after the first `only=bazel` dispatch on the branch of INFRA-7803, and a fill that does not fit moves to the bucket (the plan's "Fetched inputs" section).
+
+### The repository contents cache
+
+Bazel 8.9.0 keeps a repository contents cache only when `--repo_contents_cache` names a directory: an empty value turns it off, and the flag is empty unless set (`RepositoryOptions` at 8.9.0).
+Gazelle 0.54.0's `go_repository` of a module with a version and a sum is reproducible (`repo_metadata(reproducible = True)`), so each Go module of `go_deps` is kept whole there, as are the Go SDK and the rulesets; setup-bazel's `~/.bazelrc` sets the flag.
+In a pod, a fetch of two Go targets with a contents cache wrote 37 entries, 19 of them `go_deps` repositories that the output base linked into it; a second fetch in a fresh output base with the same cache and `--repo_env=GOPROXY=off` passed in 22 s against 154 s, and the same fetch with an empty contents cache failed with `module lookup disabled by GOPROXY=off`.
+A fetch that reads an entry touches its `<uuid>.recorded_inputs`, so the fill's prune keeps the entries the fill read, as it keeps the repository cache's.
+
+### The Go module cache
+
+Every workflow that runs Bazel sets `GOPROXY=https://proxy.golang.org`, with no `|direct`, and `GOTOOLCHAIN=local`, and `.bazelrc`'s ci configuration passes both, with `GOMODCACHE`, `GOCACHE`, `GOPATH` and `GOROOT`, to each test: a host go reaches one module host and fetches no toolchain.
+setup-bazel sets `GOMODCACHE=/tmp/legion-bazel/gomodcache`, `GOCACHE=/tmp/legion-bazel/gocache` and `GOPATH=/tmp/legion-bazel/gopath`, one path on every runner, so a target that reads them has one key in every run, and, in a job that restores its disk cache, puts the Go SDK Bazel fetched first on PATH as `GOROOT` (`bazel run @rules_go//go -- env GOROOT`).
+The release builds (`bazel/dispatch/defs.bzl`) read the same cache through `--action_env=GOMODCACHE`.
+The go-modules job fills it from nothing with what each target that runs the host go reads: `.github/scripts/check-go-work-sum.sh`, whose `go mod download all` also takes the `go.mod` of versions no build selects; `go mod download` in the source of each pinned release; `packages/envoy/scripts/forced-order.sh -resolve-only` for each hooked `-server` run, whose checksums `forced-order.sum` holds; and a `go install` of each tool `gcp_test`'s natslive tests install, read off the `*Tool` constants of `packages/envoy/infra/gcp/clusteredhub_live_test.go`.
+One entry serves both architectures: a module's files are the same on each.
+
+### The Bun install cache
+
+MODULE.bazel's `bun_install` runs `bun install --frozen-lockfile --ignore-scripts --cache-dir=/tmp/legion-bazel/bun-cache` and keeps the cache (Bun 1.4.4 takes `BUN_INSTALL_CACHE_DIR` over `--cache-dir`, so the rule sets both to that path), and the release builds read it through `--action_env=BUN_INSTALL_CACHE_DIR`, which setup-bazel sets to the same path.
+The bun-cache job fills it from nothing on each architecture, whose optional packages are its own: `bazel fetch --repo=@bun_deps`, the root `bun.lock`, then each pinned release's `bun.lock` with the same Bun.
+This is the plan's departure 1: Bun reads no tarball Bazel's downloader fetched, and the installed `node_modules` is read at run time and is no action input.
 
 ## The cache footprint on main and the storage limit
 

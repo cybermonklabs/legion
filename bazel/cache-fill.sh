@@ -30,8 +30,12 @@
 #       covering manual targets and tag-gated dependencies), executing zero build actions. Any
 #       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
 #       only repository cache entries read or written by this run (newer than the moment this verb
-#       started) and prints the cache's size (to $GITHUB_STEP_SUMMARY too where it is set).
-#       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
+#       started), and, where REPO_CONTENTS_CACHE names one, only the repository contents cache's
+#       entries this run read or wrote: Bazel 8.9.0 touches an entry's <uuid>.recorded_inputs file
+#       on each fetch that reads it and writes it with the entry. It prints both caches' sizes (to
+#       $GITHUB_STEP_SUMMARY too where it is set).
+#       Env: REPOSITORY_CACHE, and REPO_CONTENTS_CACHE, the directories setup-bazel gave the job's
+#       Bazel (--repository_cache, --repo_contents_cache).
 #
 #   build <job> <runner>
 #       Builds what the job's sub-jobs on that runner run with Bazel, with --config=ci as their
@@ -191,7 +195,18 @@ PY
     find "$REPOSITORY_CACHE" -mindepth 3 -maxdepth 3 -type d | while IFS= read -r entry; do
       [ "$entry/file" -nt "$work/stamp" ] || rm -rf -- "$entry"
     done
-    line="cache-fill: repository on $os/$arch: $(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE after keeping what this fill used"
+    sizes="$(du -sh "$REPOSITORY_CACHE" | cut -f1) in $REPOSITORY_CACHE"
+    if [ -n "${REPO_CONTENTS_CACHE:-}" ]; then
+      # The cache Bazel makes on its first write; the save takes the directory either way.
+      mkdir -p "$REPO_CONTENTS_CACHE"
+      find "$REPO_CONTENTS_CACHE" -mindepth 2 -maxdepth 2 -name '*.recorded_inputs' ! -newer "$work/stamp" |
+        while IFS= read -r recorded; do
+          rm -rf -- "${recorded%.recorded_inputs}" "$recorded"
+        done
+      find "$REPO_CONTENTS_CACHE" -mindepth 1 -maxdepth 1 -type d -empty -delete
+      sizes="$sizes and $(du -sh "$REPO_CONTENTS_CACHE" | cut -f1) in $REPO_CONTENTS_CACHE"
+    fi
+    line="cache-fill: repository on $os/$arch: $sizes after keeping what this fill used"
     echo "$line"
     [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$line" >> "$GITHUB_STEP_SUMMARY"
     ;;

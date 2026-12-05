@@ -24,10 +24,13 @@ field of another workspace's manifest it installs from leaves the target's actio
 a run that reads the cache serves the target from it; CI's change selection (bazel-diff) still
 reaches the target, since the field rule's input is that whole manifest. Its own workspace's
 manifest is a source of the target whole, through the package's files; the runner puts each other
-manifest's package_fields.json in place of that manifest.
+manifest's package_fields.json in place of that manifest. A target that bazel/fetch/targets.json
+lists, one that fetches at its own run time, also holds its own marker of @cache_fetch_drill
+(bazel/fetch/defs.bzl), which the copy leaves out.
 """
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/fetch:defs.bzl", "fetch_marker")
 
 _PINS = [
     "@bun//:bun",
@@ -144,7 +147,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # A file a target names twice (a package glob and a shared list both holding it, or the
         # workspace's package_fields the macro adds and a BUILD file names too) is named once:
         # Bazel refuses a label given twice in one attribute, however it is spelled.
-        data = {native.package_relative_label(label): label for label in held}.values(),
+        data = {native.package_relative_label(label): label for label in held + fetch_marker(name)}.values(),
         args = [
             "$(rlocationpath @bun//:bun)",
             "$(rlocationpath @bun_deps//:install_fields.json)" if install else "-",

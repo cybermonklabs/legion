@@ -37,14 +37,13 @@ on:
         required: false
         default: ''
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
+# One module host and the installed Go, as in every workflow that runs Bazel (R13): a go command
+# reads proxy.golang.org alone, with no `|direct` fall-through to a module's own host, and fetches
+# no toolchain; .bazelrc's ci configuration passes both to each test.
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
 env:
-  GOPROXY: https://proxy.golang.org|direct
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
   # Every go test of these jobs, the scripts' among them, runs each test binary through the
   # wrapper, which records its CPU time; go vet, list and build ignore -exec.
   # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
@@ -215,7 +214,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-          export-go-env: 'true'
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -392,7 +390,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-          export-go-env: 'true'
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -525,7 +522,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-          export-go-env: 'true'
       # The priorities read's four tests need a Postgres that preloads pg_stat_statements. The
       # service above is held to postgres-service-settings.sh --command (check-workflow-files.sh
       # rule 7), which preloads nothing, so start a second container on port 5433 for
@@ -689,7 +685,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-          export-go-env: 'true'
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -865,7 +860,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-          export-go-env: 'true'
       # Only what the natslive tag adds across the five packages
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: List the natslive-tagged tests to run

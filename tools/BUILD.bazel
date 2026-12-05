@@ -46,6 +46,7 @@ filegroup(
         "//tools/bazelci/cmd/bazel-pins:all_files",
         "//tools/bazelci/cmd/bazel-tags:all_files",
         "//tools/bazelci/cmd/bun-manifest-fields:all_files",
+        "//tools/bazelci/fetch:all_files",
         "//tools/bazelci/pins:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",

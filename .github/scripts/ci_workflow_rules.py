@@ -234,10 +234,12 @@ def job_up_to(job: dict, step: dict, including: bool = True) -> dict:
 
 # The env names a step of a rule 17 pair may run under, each one go compiles the same objects
 # with. GOPROXY says where a module's bytes come from, never which version, and enters no key;
-# both files set it in their workflow env. JOB_TIMEOUT_MINUTES is the job's timeout-minutes, which
-# .github/scripts/gh-read.sh's wait stays within, and go reads it nowhere. Any other name - GOFLAGS,
-# GOOS, GOARCH, CGO_ENABLED, or one this list has not weighed - is refused.
-GO_ENV_ALLOWED = frozenset({"GOPROXY", "JOB_TIMEOUT_MINUTES"})
+# GOTOOLCHAIN=local keeps go on the installed Go, which the pair's setup-go installs from the same
+# go.mod, so it changes no object; both files set the two in their workflow env.
+# JOB_TIMEOUT_MINUTES is the job's timeout-minutes, which .github/scripts/gh-read.sh's wait stays
+# within, and go reads it nowhere. Any other name - GOFLAGS, GOOS, GOARCH, CGO_ENABLED, or one
+# this list has not weighed - is refused.
+GO_ENV_ALLOWED = frozenset({"GOPROXY", "GOTOOLCHAIN", "JOB_TIMEOUT_MINUTES"})
 # A run: step that changes every later step's environment, which a go command reads beyond its line.
 ENV_WRITE = re.compile(r"\$\{?GITHUB_(?:ENV|PATH)\b|\bgo\s+env\s+-w\b")
 

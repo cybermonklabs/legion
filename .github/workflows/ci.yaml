@@ -68,6 +68,10 @@ permissions:
   checks: write
 
 env:
+  # One module host and the installed Go, as in every workflow that runs Bazel (R13).
+  # why: .github/ci-notes/ci-caches.md#the-go-module-cache
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [

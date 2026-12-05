@@ -55,14 +55,13 @@ on:
         type: string
         required: true
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
+# One module host and the installed Go, as in every workflow that runs Bazel (R13): a go command
+# reads proxy.golang.org alone, with no `|direct` fall-through to a module's own host, and fetches
+# no toolchain; .bazelrc's ci configuration passes both to each test.
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
 env:
-  GOPROXY: https://proxy.golang.org|direct
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
 
 jobs:
   dispatch-two-builds:
@@ -219,7 +218,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-two-builds
-          export-go-env: 'true'
       # The first-rollout build: the newest release before the first that registers its schema
       # numbers, pinned by packages/envoy/scripts/dispatch-first-rollout-commit.txt, which
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go reads too. The
@@ -450,7 +448,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-two-builds
-          export-go-env: 'true'
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back

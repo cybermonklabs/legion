@@ -10,7 +10,9 @@ go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion an
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
-either reaches every Go test.
+either reaches every Go test. A go_test or go_test_part that bazel/fetch/targets.json lists, one
+that fetches at its own run time, also holds its own marker of @cache_fetch_drill
+(bazel/fetch/defs.bzl).
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -21,6 +23,7 @@ load(
     _go_library = "go_library",
     _go_test = "go_test",
 )
+load("//bazel/fetch:defs.bzl", "fetch_marker")
 load("//bazel/sh:defs.bzl", "step_test")
 
 def all_files():
@@ -44,7 +47,7 @@ def go_test(name, data = [], **kwargs):
     all_files()
     _go_test(
         name = name,
-        data = data + [":all_files", "//:bazel_pins"],
+        data = data + [":all_files", "//:bazel_pins"] + fetch_marker(name),
         **kwargs
     )
 
@@ -67,7 +70,9 @@ def go_test_part(name, of, args, data = None, **kwargs):
 
     The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
     all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
-    size, timeout and tags, unless the part gives its own."""
+    size, timeout and tags, unless the part gives its own. It also holds its own fetch marker
+    (bazel/fetch/defs.bzl), beside `of`'s where it takes `of`'s data: a select in that data cannot
+    be taken apart, and the drill counts a target forced by its own marker alone."""
     base = native.existing_rule(of)
     if not base:
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))
@@ -84,8 +89,10 @@ def go_test_part(name, of, args, data = None, **kwargs):
         **kwargs
     )
     if data == None:
-        # `of`'s data already holds the package's all_files and //:bazel_pins.
-        _go_test(data = base["data"], **common)
+        # `of`'s data already holds the package's all_files and //:bazel_pins. existing_rule gives
+        # a list as a tuple, and a select as itself, which takes a list added to it.
+        inherited = base["data"] if type(base["data"]) == "select" else list(base["data"])
+        _go_test(data = inherited + fetch_marker(name), **common)
     else:
         go_test(data = data, **common)
 

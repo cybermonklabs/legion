@@ -16,10 +16,16 @@ dispatch_build: the directory packages/envoy/scripts/build-dispatch-build.sh wri
   the script builds with GOTOOLCHAIN=local, -trimpath, -buildvcs=false and CGO_ENABLED=0, and its
   stamp is the pin's commit or stamp. It downloads the source's Go modules and Bun packages, which
   its lock files pin, so it is tagged requires-network, and it runs outside the sandbox
-  (no-sandbox), as the script's installs need a writable HOME and caches. The Go SDK's files it
-  holds are the go command, the SDK's tools and its standard library's sources and headers, which
-  rules_go's toolchain names; the go command's digest decides the SDK's version.
+  (no-sandbox), as the script's installs need a writable HOME and caches. It reads them from the
+  Go module cache and Bun's install cache that .bazelrc's ci configuration names
+  (--action_env), which .github/workflows/ci-caches.yaml fills on main for each pinned release.
+  The Go SDK's files it holds are the go command, the SDK's tools and its standard library's
+  sources and headers, which rules_go's toolchain names; the go command's digest decides the
+  SDK's version. The action also holds the target's marker of @cache_fetch_drill
+  (bazel/fetch/defs.bzl), so the outage drill's forced run executes it again.
 """
+
+load("//bazel/fetch:defs.bzl", "fetch_marker")
 
 def _is_hex(text, length):
     return len(text) == length and all([c in "0123456789abcdef" for c in text.elems()])
@@ -60,7 +66,7 @@ def _dispatch_build_impl(ctx):
         executable = ctx.executable._script,
         arguments = [args],
         inputs = depset(
-            sources + [commit_file, ctx.file._bun, sdk.go, sdk.root_file],
+            sources + [commit_file, ctx.file._bun, sdk.go, sdk.root_file] + ctx.files.fetch_markers,
             transitive = [sdk.srcs, sdk.headers, sdk.tools],
         ),
         outputs = [out],
@@ -76,7 +82,16 @@ def _dispatch_build_impl(ctx):
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
 
-dispatch_build = rule(
+def dispatch_build(name, **kwargs):
+    """One Dispatch build (_dispatch_build), holding its fetch marker where bazel/fetch/targets.json lists it.
+
+    Args:
+      name: the target's name.
+      **kwargs: the rule's attributes.
+    """
+    _dispatch_build(name = name, fetch_markers = fetch_marker(name), **kwargs)
+
+_dispatch_build = rule(
     implementation = _dispatch_build_impl,
     attrs = {
         "archive": attr.label(
@@ -93,6 +108,10 @@ dispatch_build = rule(
         ),
         "stamp": attr.string(
             doc = "With srcs: the 40 lower-case hex the build of this tree is stamped with.",
+        ),
+        "fetch_markers": attr.label_list(
+            allow_files = True,
+            doc = "The target's marker of @cache_fetch_drill, which dispatch_build gives it: an input of the action.",
         ),
         "_bun": attr.label(
             default = "@bun//:bun",

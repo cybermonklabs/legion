@@ -36,14 +36,13 @@ on:
         type: string
         required: true
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
+# One module host and the installed Go, as in every workflow that runs Bazel (R13): a go command
+# reads proxy.golang.org alone, with no `|direct` fall-through to a module's own host, and fetches
+# no toolchain; .bazelrc's ci configuration passes both to each test.
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
 env:
-  GOPROXY: https://proxy.golang.org|direct
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
 
 jobs:
   envoy-e2e-local:
@@ -84,7 +83,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-e2e-local
-          export-go-env: 'true'
       # scripts/e2e-local.test.sh drives the driver's refusals, which the acceptance run below
       # never reaches: an unknown option, --help, and an E2E_NATS_PORT, E2E_PORT or E2E_SESSION_PORT
       # another process already holds, which the driver uses as given and fails on rather than
@@ -157,7 +155,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-refill
-          export-go-env: 'true'
       # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
       # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script
       # needs curl, flock, go, jq and setsid, which the runner image carries and setup-go adds. Each

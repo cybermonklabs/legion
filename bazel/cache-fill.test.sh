@@ -65,6 +65,9 @@ if [ -n "${STUB_TOUCH_DISK:-}" ]; then
   mkdir -p "$(dirname "$STUB_TOUCH_DISK")"
   touch "$STUB_TOUCH_DISK"
 fi
+if [ -n "${STUB_TOUCH_CONTENTS:-}" ]; then
+  touch "$STUB_TOUCH_CONTENTS"
+fi
 if [ "${STUB_FAIL:-0}" = 1 ]; then
   exit 1
 fi
@@ -145,13 +148,19 @@ repo_cache="$work/repo-cache-x64"
 mkdir -p "$repo_cache/content_addressable/sha256/stale111" "$repo_cache/content_addressable/sha256/fresh222"
 touch -t 202001010000 "$repo_cache/content_addressable/sha256/stale111/file"
 touch -t 202001010000 "$repo_cache/content_addressable/sha256/fresh222/file"
+# The repository contents cache's layout under Bazel 8.9.0: <hash>/<uuid> and its
+# <uuid>.recorded_inputs, which a fetch that reads the entry touches.
+contents="$work/repo-contents-x64"
+mkdir -p "$contents/stalehash/stale-uuid" "$contents/freshhash/fresh-uuid"
+touch -t 202001010000 "$contents/stalehash/stale-uuid.recorded_inputs" "$contents/freshhash/fresh-uuid.recorded_inputs"
 log="$work/repo-x64.log"
 : > "$log"
 summary_file="$work/repo-summary.txt"
 : > "$summary_file"
 out=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" \
   STUB_TOUCH_REPO="$repo_cache/content_addressable/sha256/fresh222/file" \
-  REPOSITORY_CACHE="$repo_cache" GITHUB_STEP_SUMMARY="$summary_file" \
+  STUB_TOUCH_CONTENTS="$contents/freshhash/fresh-uuid.recorded_inputs" \
+  REPOSITORY_CACHE="$repo_cache" REPO_CONTENTS_CACHE="$contents" GITHUB_STEP_SUMMARY="$summary_file" \
   bazel/cache-fill.sh repository Linux X64)
 calls=$(cat "$log")
 check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
@@ -166,6 +175,11 @@ check "does not include ARM64-only --config=natslive on X64" \
 check "prunes stale repository cache entry" "$(is "$(test -e "$repo_cache/content_addressable/sha256/stale111" && echo yes || echo no)" no)"
 check "keeps repository cache entry touched by the fill" "$(is "$(test -e "$repo_cache/content_addressable/sha256/fresh222/file" && echo yes || echo no)" yes)"
 check "writes step summary" "$(contains "$(cat "$summary_file")" 'cache-fill: repository on Linux/X64:')"
+check "prunes the contents cache entry no fetch read, and its emptied directory" \
+  "$(is "$(test -e "$contents/stalehash" && echo yes || echo no)" no)"
+check "keeps the contents cache entry the fill read" \
+  "$(is "$(test -d "$contents/freshhash/fresh-uuid" && test -e "$contents/freshhash/fresh-uuid.recorded_inputs" && echo yes || echo no)" yes)"
+check "names both caches' sizes" "$(contains "$(cat "$summary_file")" "and .* in $contents after keeping")"
 
 echo "case: repository fails on a platform with no jobs or when bazel fails"
 status=0

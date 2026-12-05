@@ -5,6 +5,9 @@ harness's file, with each - and . as _ (check-workflow-files.test.sh is check_wo
 in the BUILD.bazel of the harness's own directory. It holds //:bazel_pins in its data, as every test
 target does; data holds the scripts and fixtures the harness reads.
 
+A harness_test or step_test that bazel/fetch/targets.json lists, one that fetches at its own run
+time, also holds its own marker of @cache_fetch_drill in its data (bazel/fetch/defs.bzl).
+
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs
   the harness by its own path there, so the harness reads its declared files alone and writes no
@@ -29,6 +32,7 @@ passes bash -n, a Python script compiles.
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/fetch:defs.bzl", "fetch_marker")
 
 def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], **kwargs):
     """The harness src.
@@ -58,7 +62,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
         sh_test(
             name = name,
             srcs = [src],
-            data = data + ["//:bazel_pins"],
+            data = data + ["//:bazel_pins"] + fetch_marker(name),
             args = args,
             tags = tags,
             **kwargs
@@ -77,7 +81,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
     sh_test(
         name = name,
         srcs = [runner],
-        data = [src] + data + ["//:bazel_pins"],
+        data = [src] + data + ["//:bazel_pins"] + fetch_marker(name),
         args = runner_args + args,
         tags = tags,
         **kwargs
@@ -104,7 +108,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
     sh_test(
         name = name,
         srcs = ["//bazel/sh:checkout.sh"],
-        data = data + ["//:bazel_pins"],
+        data = data + ["//:bazel_pins"] + fetch_marker(name),
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
         tags = tags,
         **kwargs

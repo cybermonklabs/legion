@@ -1,0 +1,9 @@
+digraph mygraph {
+  node [shape=box];
+  "//packages/pi-legion:bun_test" -> "//packages/daemon/internal/workflow:workflow_test"
+  "//packages/envoy/internal/dispatch/api:api_alone_test" -> "@cache_fetch_drill//:%2F%2Fpackages%2Fenvoy%2Finternal%2Fdispatch%2Fapi%3Aapi_alone_test"
+  "//packages/envoy/internal/dispatch/api:api_alone_test" -> "@cache_fetch_drill//:%2F%2Fpackages%2Fenvoy%2Finternal%2Fdispatch%2Fapi%3Aapi_test"
+  "//packages/envoy/internal/dispatch/api:api_test" -> "@cache_fetch_drill//:%2F%2Fpackages%2Fenvoy%2Finternal%2Fdispatch%2Fapi%3Aapi_test"
+  "//.github/scripts:check_go_work_sum" -> "@cache_fetch_drill//:%2F%2F.github%2Fscripts%3Acheck_go_work_sum"
+  "//packages/envoy/scripts:dispatch_previous_build" -> "@cache_fetch_drill//:%2F%2Fpackages%2Fenvoy%2Fscripts%3Adispatch_previous_build"
+}

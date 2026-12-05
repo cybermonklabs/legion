@@ -37,14 +37,13 @@ on:
         type: string
         required: true
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
+# One module host and the installed Go, as in every workflow that runs Bazel (R13): a go command
+# reads proxy.golang.org alone, with no `|direct` fall-through to a module's own host, and fetches
+# no toolchain; .bazelrc's ci configuration passes both to each test.
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
 env:
-  GOPROXY: https://proxy.golang.org|direct
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
 
 jobs:
   # The cmd/listener race test groups (2 legs).
@@ -119,7 +118,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-race
-          export-go-env: 'true'
       - name: Race-test cmd/listener
         uses: ./.github/actions/bazel-test
         with:
@@ -236,7 +234,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-race
-          export-go-env: 'true'
       - name: Race-test delivery, bus, store helpers, session, kvwatch, natscred, testnats, natscallout and oidc
         uses: ./.github/actions/bazel-test
         with:
@@ -417,7 +414,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-race
-          export-go-env: 'true'
       - name: Run the forced-order tests on the hooked nats-server
         uses: ./.github/actions/bazel-test
         with:

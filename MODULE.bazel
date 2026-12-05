@@ -104,3 +104,16 @@ dispatch_release_source(
     archive = "//bazel/dispatch:testdata/archive.txt",
     pin = "//bazel/dispatch:testdata/mismatch-pin.txt",
 )
+
+# The outage drill's markers (bazel/fetch/repositories.bzl): one file holding 0 for each target of
+# bazel/fetch/targets.json, the targets that fetch at their own run time, but R13's eight
+# exceptions, which each such target holds through its macro (bazel/fetch/defs.bzl). The scratch
+# branch of c-fetch-outage writes its run's id into them with
+# --repo_env=LEGION_FETCH_FORCE_ID=<run id>, and leaves one at 0 with
+# --repo_env=LEGION_FETCH_FORCE_OMIT=<label>.
+cache_fetch_drill = use_repo_rule("//bazel/fetch:repositories.bzl", "cache_fetch_drill")
+
+cache_fetch_drill(
+    name = "cache_fetch_drill",
+    targets = "//bazel/fetch:targets.json",
+)

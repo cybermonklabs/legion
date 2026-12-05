@@ -96,6 +96,12 @@ permissions:
   actions: read
   checks: write
 
+# One module host and the installed Go, as in every workflow that runs Bazel (R13).
+# why: .github/ci-notes/ci-caches.md#the-go-module-cache
+env:
+  GOPROXY: https://proxy.golang.org
+  GOTOOLCHAIN: local
+
 jobs:
   build:
     # An attest-only call (attest_digest) attests what the caller's earlier call built, so it skips

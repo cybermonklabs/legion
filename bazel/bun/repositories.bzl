@@ -3,11 +3,16 @@
 bun_toolchain: the Bun binary for the host, of the version .bun-version pins, held to the digest
   of its row of .github/ci-tools.yaml, as .github/actions/setup-bun holds the Bun a CI job runs.
 bun_install: the node_modules of the whole workspace, from `bun install --frozen-lockfile
-  --ignore-scripts` over bun.lock, the root package.json, every workspace manifest it lists, each
-  file: tarball a manifest installs, and patches/. It exports install_fields.json, the root
-  manifest's read fields (_MANIFEST_FIELDS), by which the runner finds the
-  install: a change to another field re-runs the install and changes no Bun target's inputs.
+  --ignore-scripts --cache-dir=/tmp/legion-bazel/bun-cache` over bun.lock, the root package.json,
+  every workspace manifest it lists, each file: tarball a manifest installs, and patches/. It
+  exports install_fields.json, the root manifest's read fields (_MANIFEST_FIELDS), by which the
+  runner finds the install: a change to another field re-runs the install and changes no Bun
+  target's inputs.
 """
+
+# Bun's install cache for bun_install: setup-bazel's path, outside the runner's work directory as
+# its other caches are (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
+_BUN_CACHE = "/tmp/legion-bazel/bun-cache"
 
 # rctx.os.arch spells a machine as the JVM does; Bun's assets and the rows of
 # .github/ci-tools.yaml spell it as Bun does.
@@ -181,23 +186,26 @@ def _bun_install_impl(rctx):
     for patch in patches.readdir():
         _copy(rctx, root, "patches/" + patch.basename)
 
-    # Bun's install cache lives in this repository's own directory and goes with the install:
-    # no path outside Bazel holds a byte of it.
-    cache = rctx.path(".bun-cache")
+    # Bun's install cache, at the one path .github/actions/setup-bazel restores from the bun-cache
+    # fill of .github/workflows/ci-caches.yaml on main, so a run whose bun.lock that fill installed
+    # takes no package from the network (R13; .github/ci-notes/ci-caches.md#the-bun-install-cache).
+    # The install reads each package there or fetches it into it, and the cache stays for the next
+    # install; bun.lock's integrity of each package decides what is installed, not the cache. Bun
+    # takes BUN_INSTALL_CACHE_DIR over --cache-dir (Bun 1.4.4), so the environment names the same
+    # directory, whatever the caller's names.
     home = rctx.path(".home")
     result = rctx.execute(
-        [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts"],
+        [rctx.path(rctx.attr.bun), "install", "--frozen-lockfile", "--ignore-scripts", "--cache-dir=" + _BUN_CACHE],
         timeout = 1800,
         quiet = False,
         environment = {
-            "BUN_INSTALL_CACHE_DIR": str(cache),
+            "BUN_INSTALL_CACHE_DIR": _BUN_CACHE,
             "DO_NOT_TRACK": "1",
             "HOME": str(home),
         },
     )
     if result.return_code != 0:
         fail("bun install failed:\n" + result.stdout + result.stderr)
-    rctx.delete(cache)
     rctx.delete(home)
 
     # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's
