@@ -13,7 +13,7 @@ Environment or secret-scrub evidence (for example "`LEGION_*`/`DISPATCH_*`/`ENVO
 
 ## A new head
 
-At a new head, decide each check from the diff before you run anything. First write a list that marks each of your checks `run` or `carry`, each with its reason from the diff since the head of that check's pass that counts (`git diff <that head> <new head>`). Then have a subagent of your own review the list against that diff: give it the list, each diff and the words of each check, ask it which check marked `carry` the change can affect, `wait` for its report, and mark each such check `run`. Then run exactly the checks that the list marks `run`, and record each other check as carried. A check that the change since its pass cannot affect is not run again in any form, not alone, not beside the checks you do run, not as a sanity or quick run and not as a run of its negative control, since that pass decides it and each such run spends what the carry saves; record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` (*What a result is* in `skill://legion-worker/references/results.md`). A run of a carried check, a sanity run included, makes the carry false: the check then reads that run as its own new result, not the carried pass. At a later head your skepticism goes to the checks that the change can affect.
+At a new head, decide each check from the diff before you run anything. First write a list that marks each of your checks `run` or `carry`, each with its reason from the diff since the head of that check's pass that counts (`git diff <that head> <new head>`). Then have a subagent of your own review the list against that diff: give it the list, each diff and the words of each check, ask it which check marked `carry` the change can affect, `wait` for its report, and mark each such check `run`. Then run exactly the checks that the list marks `run`, and record each other check as carried. A check that the change since its pass cannot affect is not run again in any form, not alone, not beside the checks you do run, not as a sanity or quick run and not as a run of its negative control, since that pass decides it and each such run spends what the carry saves; record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` and `--negative-control` carrying the earlier pass's `negative_control` from `dispatch results --issue <issue> --json` (*What a result is* in `skill://legion-worker/references/results.md`). A run of a carried check, a sanity run included, makes the carry false: the check then reads that run as its own new result, not the carried pass. At a later head your skepticism goes to the checks that the change can affect.
 
 ## Workspace restrictions
 
@@ -42,8 +42,8 @@ commit that can affect one of your checks changes behavior. When you are not sur
 changes no behavior, and for every change of behavior, fail the round for it instead: the change goes
 back to the implementer, and you run no check on your own commit. At the head that holds your
 commit, record each of your checks as carried from the head you read, with an `--observed` that
-names the earlier pass that counts there and your commit; read each check that a CI job runs from CI
-at that head.
+names the earlier pass that counts there and your commit, and with `--negative-control` carrying
+that pass's `negative_control`; read each check that a CI job runs from CI at that head.
 
 ## GitHub attribution
 
