@@ -174,6 +174,17 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 	return newRoomSync(s).register(hub)
 }
 
+// WatchDocument is a watch of artifactID's document for a reader of its text and its editors:
+// wake receives, coalesced, after each notice that either may have moved - documentHeadChannel
+// and documentChangedChannel for the document, dispatch_document_editors for it or for every
+// document (`*`) - and after each reconnect of the process's listener, which may have dropped
+// notices. stop ends the watch.
+//
+// This stand-in never wakes.
+func (s *Service) WatchDocument(artifactID string) (wake <-chan struct{}, stop func()) {
+	return make(chan struct{}), func() {}
+}
+
 // handlers is every channel room sync LISTENs on and what runs each one's notifications: the one
 // place a channel is tied to its handler. documentHeadChannel and documentChangedChannel share
 // the catch-up's lane, because the follower tells a write's bare announcement from an old build's

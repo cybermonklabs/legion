@@ -545,6 +545,8 @@ func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) er
 // its ask blocks, its replica and its instance, and the update observer that classifies and
 // credits every update the room commits.
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
+	// A test's hold of the room's load (HoldRoomLoad) waits here, before the load reads anything.
+	s.hooks.awaitLoadHold(room)
 	// A refusal of this hook is, but for one, this service's own answer to the load - the
 	// document is being rebuilt, the room has already failed, the store did not answer - and not
 	// one to fail the room for a second time. The load it refuses is failed here, where that

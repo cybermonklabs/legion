@@ -504,6 +504,13 @@ type Service struct {
 	// to ygo. Nil outside tests; tests use it to hold two cold sockets of one room until both have
 	// offered theirs, and to watch what becomes of each one's state.
 	afterSocketPreload func(room string, loaded *persistence.LoadResult)
+	// failHijackedWrites, while a test sets it, makes the first write of the connection each
+	// document socket's upgrade hijacks fail (failingHijackWriter): the upgrade then fails after
+	// the provider took the connection, and no peer joins the room. Never set outside tests.
+	failHijackedWrites atomic.Bool
+	// afterPeerJoin runs once the provider's join hook (OnPeerJoin) has marked a document socket
+	// joined. Nil outside tests; tests count the joins a socket's open makes.
+	afterPeerJoin func(room string)
 	// beforeUnloadEndsLoad runs in ygo's OnUnloadDocument (releaseUnloadedRoom) before the unload
 	// reads which load of the room to end. Nil outside tests; tests use it to hold one room's
 	// unload there while a later room of the same name loads and unloads in full. The rule it
