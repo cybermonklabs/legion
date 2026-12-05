@@ -797,11 +797,12 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // (retroHoldsRole) is not closed: the retro's end closes it (finishRetroAfterClose), and the
 // suspension waits while it holds the pod. The end of the issue's retention that waited for this
 // check is due now (rearmRetentionEnd).
-// An issue that waits in verifying (D6) has only the checking role's claim closed, and nothing of
-// its pod is deleted, since its leave at its close queues that suspension (leave). The production
-// term of its close changed, so its checks are read again (askCloseRead), and the owning architect
-// is told once of a close as not run, or of checks still without a pass at the close, with each
-// check and its state (closeWaitNoResult, D5).
+// An issue still in Legion's work that waits in verifying (D6) has only the checking role's claim
+// closed, and nothing of its pod is deleted, since its leave at its close queues that suspension
+// (leave). A person's done keeps the phase on this branch, so phase verifying alone is not that
+// wait: once the issue left, the check's close releases its pod. The production term of a waiting
+// close changed, so its checks are read again (askCloseRead), and the owning architect is told once
+// of a close as not run, or of checks still without a pass (closeWaitNoResult, D5).
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -822,7 +823,7 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 			return err
 		}
 	}
-	if issue.Phase == phase.Verifying {
+	if issue.Phase == phase.Verifying && record.InLegionsWork(issue) {
 		if err := e.closeWaitNoResult(ctx, tx, issue, *check); err != nil {
 			return err
 		}

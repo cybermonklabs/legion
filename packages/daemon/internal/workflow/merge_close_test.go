@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,7 +116,7 @@ func TestAnOffProjectsMergedRootCloseRetiresEveryClaim(t *testing.T) {
 	pool := rig.pool
 	assertPhase(t, pool, phase.Verifying)
 
-	rig.apply("child-done", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
+	closeIssue(t, pool, rig.engine, "LEGION-209", "LEGION-208", "done", 2)
 	assertPhase(t, pool, phase.Verifying)
 	readPassing(t, rig.apply, "LEGION-208")
 	assertPhase(t, pool, phase.Verifying)
@@ -213,7 +214,7 @@ func TestAMergedRootWaitsWhileItsChildRuns(t *testing.T) {
 	if got := slottedIssues(t, rig.pool); len(got) != 1 || got[0] != "LEGION-209" {
 		t.Fatalf("slots = %v, want the running child's alone: the merged root holds none while it waits", got)
 	}
-	assertWaitNotice(t, rig.pool, "LEGION-209 (in_progress)")
+	assertWaitNotice(t, rig.pool, "LEGION-209")
 }
 
 // While its root's merged close waits, the child stays in Legion's work, so the child's
@@ -245,7 +246,7 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 		record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"},
 		record.Issue{Key: "LEGION-210", Phase: phase.Testing, Status: "in_progress"},
 		record.Issue{Key: "LEGION-211", Phase: phase.Reviewing, Status: "needs_review"})
-	waiting := "LEGION-209 (in_progress), LEGION-210 (in_progress), LEGION-211 (needs_review)"
+	waiting := "LEGION-209, LEGION-210, LEGION-211"
 	assertWaitNotice(t, rig.pool, waiting)
 
 	rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-210", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-210", Parent: "LEGION-208", Rank: "V2"})
@@ -331,15 +332,13 @@ func TestAnIssueReachingMergingOnAMergedPullRequestWaitsForItsTree(t *testing.T)
 	if got := superviseRequests(t, pool, "suspend"); len(got) != 0 {
 		t.Fatalf("suspend rows = %v, want none while the close waits", got)
 	}
-	assertWaitNotice(t, pool, "LEGION-209 (in_progress)")
+	assertWaitNotice(t, pool, "LEGION-209")
 }
 
-// Which members hold a merged root's close up: an issue is in the workflow when its status is one
-// the workflow runs in and its phase is short of done, so a child in backlog and a child already
-// done hold it not at all, while one held because its worker ran out of launches does. So does a
-// released child that has not started a phase: it stood pinned at admitted under its root while the
-// root stood in merging (record.AcceptedAncestor), and a root in verifying is no longer accepted,
-// so the child is free to start and its root's close waits for it (D10).
+// Every child not done holds a merged root's close. An issue in Legion's work is named beneath
+// the root, including a released child that has not started a phase: the root in verifying no
+// longer holds it under its acceptance (D10). A child in backlog is outside Legion's work but
+// still not done, so the copied Dispatch children name that wait instead.
 func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -365,8 +364,10 @@ func TestWhichChildrenHoldAMergedRootsCloseUp(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if held := len(wait.Beneath) == 1 && wait.Beneath[0].Key == "LEGION-209"; held != tc.waits {
-				t.Fatalf("the stored wait's issues beneath = %+v, want LEGION-209 there %t", wait.Beneath, tc.waits)
+			held := slices.ContainsFunc(wait.Beneath, func(issue record.WaitIssue) bool { return issue.Key == "LEGION-209" }) ||
+				slices.ContainsFunc(wait.OpenChildren, func(issue record.WaitIssue) bool { return issue.Key == "LEGION-209" })
+			if held != tc.waits {
+				t.Fatalf("the stored wait's issues beneath = %+v, open children = %+v; want LEGION-209 holding the close %t", wait.Beneath, wait.OpenChildren, tc.waits)
 			}
 		})
 	}
@@ -417,7 +418,7 @@ func TestANewPullRequestFromAWaitingRootsBranchLeavesItsMergeStanding(t *testing
 		UpdatedAt: time.Date(2026, 10, 20, 4, 0, 0, 0, time.UTC)})
 	assertPhase(t, rig.pool, phase.Verifying)
 
-	rig.apply("child-parked", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-209", Parent: "LEGION-208", Rank: "V1"})
+	closeIssue(t, rig.pool, rig.engine, "LEGION-209", "LEGION-208", "done", 2)
 	readPassing(t, rig.apply, "LEGION-208")
 	assertPhase(t, rig.pool, phase.Verifying)
 	landClose(t, rig.pool, rig.engine, "LEGION-208")

@@ -57,12 +57,20 @@ func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 	return rig
 }
 
-// fact applies fact under an id of its own, after the clock moved a second.
+// fact applies fact under an id of its own, after the clock moved a second. Dispatch events pass
+// through the mirror before the engine, as in the daemon; every other fact uses the rig's apply.
 func (r *waitRig) fact(fact intake.Fact) intake.Result {
 	r.t.Helper()
 	r.facts++
 	r.now = r.now.Add(time.Second)
-	return r.apply(fmt.Sprintf("wait-fact-%d", r.facts), fact)
+	id := fmt.Sprintf("wait-fact-%d", r.facts)
+	if _, dispatchEvent := fact.(intake.DispatchIssue); dispatchEvent {
+		bootBefore(r.t, r.pool, r.engine)
+		result := applyMirrored(r.t, r.pool, r.engine, id, fact)
+		factLeft(r.t, r.pool)
+		return result
+	}
+	return r.apply(id, fact)
 }
 
 // seedRoot records the root standing at at with status, with its merger's row and its open pull
@@ -455,7 +463,8 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 
 // A merge in merging with an issue beneath it in the workflow enters verifying: the issue beneath
 // is a term of what the close waits for (F01), named in the stored wait and in the close-waits
-// notice. The child's leave judges the root again, and the read it queues closes it.
+// notice. The child's leave judges the root again: a leave to backlog leaves the child not done,
+// so the read it queues keeps the close waiting for it, and the read after its done closes it.
 func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -479,12 +488,49 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 		t.Fatalf("the root's close_read rows after its child left = %d, want one", got)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "backlog"}}, passing("c-after", waitRootMerge)))
+	childHoldsClose(t, rig, waitChild, "backlog")
+
+	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V"})
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
+}
+
+// childHoldsClose fails the test unless the root's close waits for child, which Dispatch shows at
+// status: the root stands in verifying with no done written, and closeWait and the stored wait,
+// which close-wait.md renders, name the child among the open children at that status.
+func childHoldsClose(t *testing.T, rig *waitRig, child, status string) {
+	t.Helper()
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if got := rig.statusWrites(waitRoot, "done"); got != 0 {
+		t.Fatalf("done status writes of %s while %s stands at %s = %d, want none", waitRoot, child, status, got)
+	}
+	var view closeView
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		view, err = rig.engine.closeWait(t.Context(), tx, rig.issue(waitRoot))
+		return err
+	})
+	if !slices.Contains(view.wait.OpenChildren, child) {
+		t.Fatalf("closeWait's open children = %v, want %s, at %s, which is not done", view.wait.OpenChildren, child, status)
+	}
+	stored := rig.stored(waitRoot)
+	if !slices.ContainsFunc(stored.OpenChildren, func(open record.WaitIssue) bool { return open.Key == child && open.Status == status }) {
+		t.Fatalf("the stored wait's open children = %+v, want %s at %s", stored.OpenChildren, child, status)
+	}
+	document, err := record.CloseWaitDocument(rig.issue(waitRoot))
+	if err != nil {
+		t.Fatalf("render close-wait.md: %v", err)
+	}
+	if !strings.Contains(document, child+" ("+status+")") {
+		t.Fatalf("close-wait.md = %q, want it to name %s (%s)", document, child, status)
+	}
 }
 
 // Each read of the checks reads the issue's children from Dispatch: a child in backlog that the
 // record does not hold keeps the close waiting, and closeWait's open children name it. Its move to
-// icebox frees the close at the next read.
+// icebox leaves it not done, so the close still waits for it and names it (the architect's ruling,
+// dispatch://INFRA-4730/comment/4bbf10ce-838c-4e72-b3af-418cbffa51da); the read after its done
+// closes the issue.
 func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -506,6 +552,8 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 		t.Fatalf("the stored wait's open children = %+v, want LEGION-300", stored.OpenChildren)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
+	childHoldsClose(t, rig, "LEGION-300", "icebox")
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "done"}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
 
@@ -513,10 +561,12 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 // issue beneath it (record.OpenBeneath, which reads the copy's chain), so only the open children
 // count it. Its record is read from the store wherever the chain places it, so a rule that drops
 // every child the record holds in the workflow dropped this one too, and neither term counted it:
-// the root closed while Dispatch held its child open and at work. Once that child has merged and
-// stands in verifying it holds the close no longer: the parent waits for its work to land, and its
-// checks are its own (D10, the lead's ruling on the second read). The control is the same child
-// done, which holds nothing.
+// the root closed while Dispatch held its child open and at work. A child that has merged and
+// stands in verifying (Dispatch's testing) holds the close as well: it is not done, and Dispatch's
+// parent rule refuses the parent's done until it is (the architect's ruling,
+// dispatch://INFRA-4730/comment/4bbf10ce-838c-4e72-b3af-418cbffa51da; INFRA-5580's design: a
+// child in verifying holds the close of its parent). The control is the same child done, which
+// holds nothing.
 func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 	t.Parallel()
 	const own = "LEGION-301"
@@ -526,7 +576,7 @@ func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 		holds        bool
 	}{
 		{name: "unlinked child at work", status: "in_progress", stands: phase.Implementing, holds: true},
-		{name: "unlinked child merged, waiting for its checks", status: "testing", stands: phase.Verifying},
+		{name: "unlinked child merged, waiting for its checks", status: "testing", stands: phase.Verifying, holds: true},
 		{name: "control: unlinked child done", status: "done", stands: phase.Done},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -614,7 +664,7 @@ func TestTheWaitIsOneDocumentReplacedAtEachChange(t *testing.T) {
 // that child alone, and the root closes at that read, with no controller tick (M4). The child here
 // leaves by its own close on its checks, a leave no Dispatch event of the child brings, so only
 // the leave's own read can wake the root. A child that moves to icebox in Dispatch queues one read
-// as well.
+// as well, which keeps the close waiting for that child, since it is not done.
 func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 	t.Parallel()
 	t.Run("the child closes on its checks", func(t *testing.T) {
@@ -653,6 +703,9 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 		}
 		rig.stands(waitRoot, phase.Verifying, "testing")
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "icebox"}}, passing("c-after", waitRootMerge)))
+		childHoldsClose(t, rig, waitChild, "icebox")
+		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V"})
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
 }

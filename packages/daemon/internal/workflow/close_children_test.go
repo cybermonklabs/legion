@@ -7,12 +7,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -174,12 +176,15 @@ func TestTheEchoOfTheDaemonsCloseLandsItWhileItsRowIsStillQueued(t *testing.T) {
 	assertOutboxCount(t, pool, "issue_suspend", 1)
 }
 
-// A merged issue's close waits in merging for each Dispatch child of it that is not done, one in
-// the backlog or in icebox included (R24 of dispatch://INFRA-3320): the merge queues no close, and
-// its pr-merged notice names each child with its status. Its close is queued on the first pass
-// whose copy shows each child done, a child the daemon records nothing of included, and the issue
-// leaves merging only when Dispatch shows it done, opening its production check then.
-func TestAMergedIssueWaitsInMergingForEachChildNotDone(t *testing.T) {
+// A merged issue's close waits for each Dispatch child of it that is not done, one in the backlog or
+// in icebox included (R24 of dispatch://INFRA-3320; the architect's ruling on the merge of #5975,
+// dispatch://INFRA-4730/comment/4bbf10ce-838c-4e72-b3af-418cbffa51da). The merge moves it into
+// verifying and queues no close. A read with a child in backlog, and then a read with only a child
+// in icebox not done, queue no close, and the wait names the child at its status. The read once each
+// child is done queues the close on the issue's checks, once, and the issue leaves verifying only
+// when Dispatch shows it done. The project checks nothing in production, whose wait is not this
+// test's.
+func TestAMergedIssueWaitsInVerifyingForEachChildNotDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1",
@@ -188,39 +193,83 @@ func TestAMergedIssueWaitsInMergingForEachChildNotDone(t *testing.T) {
 		Branch: claim.IssueBranch("LEGION-1"), HeadSHA: "c0de", State: record.PullRequestOpen})
 	mirrorChild(t, pool, "LEGION-2", "LEGION-1", "backlog", 1)
 	mirrorChild(t, pool, "LEGION-3", "LEGION-1", "icebox", 1)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	now := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3,
+		ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 	apply := applyFacts(t, pool, engine)
+	dones := func() int {
+		t.Helper()
+		count := 0
+		for _, status := range statusWritesOf(t, pool, "LEGION-1") {
+			if status == "done" {
+				count++
+			}
+		}
+		return count
+	}
+	read := func(id string, after time.Duration, children ...dispatch.IssueChild) {
+		t.Helper()
+		apply(id, intake.CloseChecksRead{Issue: "LEGION-1", Generation: 1, ReadAt: now.Add(after),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "LEGION-1"}, Children: children}})
+	}
+	waitsFor := func(when, child, status string) {
+		t.Helper()
+		got := storedIssue(t, pool, "LEGION-1")
+		if got.Phase != phase.Verifying || got.PendingClose != nil || dones() != 0 {
+			t.Fatalf("%s: the issue = phase %s, pending %+v, %d done writes; want it waiting in verifying with no close queued",
+				when, got.Phase, got.PendingClose, dones())
+		}
+		stored, err := storedWaitOf(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(stored.OpenChildren, func(open record.WaitIssue) bool { return open.Key == child && open.Status == status }) {
+			t.Fatalf("%s: the stored wait's open children = %+v, want %s at %s", when, stored.OpenChildren, child, status)
+		}
+	}
 
 	apply("merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, HeadSHA: "c0de", MergeSHA: "m3r9e"})
-	if got := storedIssue(t, pool, "LEGION-1"); got.Phase != phase.Merging || got.PendingClose != nil {
-		t.Fatalf("the merged issue = phase %s, pending %+v; want it in merging with no close queued", got.Phase, got.PendingClose)
+	if got := storedIssue(t, pool, "LEGION-1"); got.Phase != phase.Verifying || got.PendingClose != nil || dones() != 0 {
+		t.Fatalf("the merged issue = phase %s, pending %+v, %d done writes; want it in verifying with no close queued", got.Phase, got.PendingClose, dones())
 	}
-	assertOutboxCount(t, pool, "dispatch_status", 0)
-	merged := noticesOfKind(t, pool, "LEGION-1", "pr-merged")
-	if len(merged) != 1 || !strings.Contains(merged[0].Reason, "LEGION-2 (backlog), LEGION-3 (icebox)") {
-		t.Fatalf("pr-merged notices = %+v, want one naming each child not done with its status", merged)
-	}
+	read("read-backlog", time.Second, dispatch.IssueChild{Key: "LEGION-2", Status: "backlog"}, dispatch.IssueChild{Key: "LEGION-3", Status: "icebox"})
+	waitsFor("a child in backlog", "LEGION-2", "backlog")
 
 	mirrorChild(t, pool, "LEGION-2", "LEGION-1", "done", 2)
+	read("read-icebox", 2*time.Second, dispatch.IssueChild{Key: "LEGION-2", Status: "done"}, dispatch.IssueChild{Key: "LEGION-3", Status: "icebox"})
+	waitsFor("only a child in icebox not done", "LEGION-3", "icebox")
+	assertCloseWaitsNames(t, pool, "LEGION-1", "LEGION-2 (backlog)", "LEGION-3 (icebox)")
 	closePass(t, pool, engine)
-	assertOutboxCount(t, pool, "dispatch_status", 0)
+	waitsFor("a pass while a child is in icebox", "LEGION-3", "icebox")
+
 	mirrorChild(t, pool, "LEGION-3", "LEGION-1", "done", 2)
+	read("read-done", 3*time.Second, dispatch.IssueChild{Key: "LEGION-2", Status: "done"}, dispatch.IssueChild{Key: "LEGION-3", Status: "done"})
 	closePass(t, pool, engine)
-	closePass(t, pool, engine)
-	want := []record.StatusWrite{record.CloseStatusWrite("done", "in_progress", "", 1)}
-	if got := statusWrites(t, pool, "LEGION-1"); !reflect.DeepEqual(got, want) {
-		t.Fatalf("status writes = %#v, want the one close the pass queued once each child is done, %#v", got, want)
+	if got := dones(); got != 1 {
+		t.Fatalf("done writes once each child is done = %d, want the one close on the checks", got)
 	}
-	if got := storedIssue(t, pool, "LEGION-1"); got.Phase != phase.Merging || got.PendingClose == nil || got.PendingClose.Kind != "merge" {
-		t.Fatalf("the issue before Dispatch shows done = phase %s, pending %+v; want it in merging with the merge's close pending", got.Phase, got.PendingClose)
+	if got := storedIssue(t, pool, "LEGION-1"); got.Phase != phase.Verifying || got.PendingClose == nil || got.PendingClose.Kind != closeKindChecks {
+		t.Fatalf("the issue before Dispatch shows done = phase %s, pending %+v; want it in verifying with the close on its checks pending", got.Phase, got.PendingClose)
 	}
-	assertOutboxCount(t, pool, "check_bound", 0)
 
 	landClose(t, pool, engine, "LEGION-1")
 	if got := storedIssue(t, pool, "LEGION-1"); got.Phase != phase.Done || got.PendingClose != nil {
 		t.Fatalf("the issue once Dispatch shows done = phase %s, pending %+v; want done", got.Phase, got.PendingClose)
 	}
-	assertOutboxCount(t, pool, "check_bound", 1)
+}
+
+// assertCloseWaitsNames fails the test unless one close-waits notice of issue names each of named
+// on a line of its own: a key beneath it, or a child that is not done as "KEY (status)"
+// (closeWaitsReason).
+func assertCloseWaitsNames(t *testing.T, pool *pgxpool.Pool, issue string, named ...string) {
+	t.Helper()
+	notices := noticesOfKind(t, pool, issue, "close-waits")
+	for _, notice := range notices {
+		if !slices.ContainsFunc(named, func(name string) bool { return !strings.Contains(notice.Reason, "\n- "+name+"\n") }) {
+			return
+		}
+	}
+	t.Fatalf("close-waits notices of %s = %+v, want one naming each of %s", issue, notices, strings.Join(named, ", "))
 }
 
 // A close Dispatch refuses for a child it was not done changes nothing (R24 of

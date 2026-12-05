@@ -133,7 +133,9 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 
 // A child the architect filed in Dispatch and never released, standing in backlog with no record
 // of its own, holds its root's close: the read answers it under the issue, and the children-first
-// rule reads it as open. Its move to icebox frees the close at the next read.
+// rule reads it as open. Its move to icebox leaves it not done, so the close still waits for it
+// (the architect's ruling, dispatch://INFRA-4730/comment/4bbf10ce-838c-4e72-b3af-418cbffa51da);
+// the read after its done closes the issue.
 func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -150,6 +152,8 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	}
 
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "icebox"}}, passing("c-after", waitRootMerge)))
+	childHoldsClose(t, rig, "LEGION-290", "icebox")
 
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "done"}}, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }

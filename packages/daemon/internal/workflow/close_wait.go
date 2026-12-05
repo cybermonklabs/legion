@@ -23,10 +23,11 @@ import (
 // decodes, and the issue's Dispatch chains as the reading found them, which the stored wait names
 // the items beneath by.
 type closeView struct {
-	facts  record.CloseFacts
-	wait   record.CloseWait
-	answer *record.CheckReadAnswer
-	chains *record.Chains
+	facts    record.CloseFacts
+	wait     record.CloseWait
+	answer   *record.CheckReadAnswer
+	chains   *record.Chains
+	children map[string]string
 }
 
 // closeWait is the one reader of the predicate's inputs: it reads each of them for issue in tx and
@@ -73,46 +74,45 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		var answer record.CheckReadAnswer
 		if err := json.Unmarshal(read.Answer, &answer); err == nil {
 			view.answer = &answer
-			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, chains, beneath); err != nil {
-				return closeView{}, err
-			}
 		}
 	}
+	var children []dispatch.IssueChild
+	if view.answer != nil {
+		children = view.answer.Children
+	}
+	view.facts.OpenChildren, view.children = openChildren(children, chains.Children(issue.Key), beneath)
 	view.wait = record.CloseWaitOf(view.facts)
 	return view, nil
 }
 
-// openChildren is each child of the read's Dispatch issue that the children-first rule reads as
-// open (record.ChildOpen) and that the issues beneath do not already count: a child among beneath
-// (record.OpenBeneath on chains) is judged by its own record there. Any other child, one of another
-// project or one the copy does not yet show under the issue, is kept here as ChildOpen answers, its
-// record read from chains or the store. So no close comes past such a child while its work has
-// still to land; once it stands in verifying it holds the close no longer (D10), and Dispatch's
-// parent rule still holds the issue's done until it is done (R24).
-func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatch.IssueChild, chains *record.Chains, beneath []string) ([]string, error) {
+// openChildren is each child that the Dispatch chain or the checks read shows not done, less
+// those Beneath already counts, with its status for the stored wait and close-wait.md.
+// This includes every child the children-first rule (record.ChildOpen) reads as open, and also
+// children in icebox, backlog or triage out of Legion's work, and verifying (Dispatch testing).
+// Every child that is not done holds the close (R24 of dispatch://INFRA-3320, INFRA-5580's R2;
+// dispatch://INFRA-4730/comment/4bbf10ce-838c-4e72-b3af-418cbffa51da). A child either read still
+// shows not done keeps the close waiting until the copy and the checks read agree it is done
+// or no longer a child. The checks read can name children the copy has not seen, of any project.
+func openChildren(children []dispatch.IssueChild, copied []record.DispatchIssueRow, beneath []string) ([]string, map[string]string) {
 	var open []string
+	statuses := make(map[string]string, len(children)+len(copied))
+	add := func(key, status string) {
+		if status == record.DoneStatus || slices.Contains(beneath, key) {
+			return
+		}
+		if _, known := statuses[key]; !known {
+			open = append(open, key)
+		}
+		statuses[key] = status
+	}
+	for _, child := range copied {
+		add(child.Key, child.Status)
+	}
 	for _, child := range children {
-		if slices.Contains(beneath, child.Key) {
-			continue
-		}
-		recorded, known := chains.Record(child.Key)
-		var read *record.Issue
-		if known {
-			read = &recorded
-		} else {
-			stored, err := e.store.Issue(ctx, tx, child.Key)
-			if err != nil {
-				return nil, err
-			}
-			read = stored
-		}
-		if !record.ChildOpen(record.DispatchIssueRow{Key: child.Key, Status: child.Status}, read) {
-			continue
-		}
-		open = append(open, child.Key)
+		add(child.Key, child.Status)
 	}
 	slices.Sort(open)
-	return open, nil
+	return open, statuses
 }
 
 // storedWaitOf is the stored wait the issue's row holds (issues.close_wait), the zero wait where
@@ -188,13 +188,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		}
 	}
 	stored.Beneath = waitIssues(wait.Beneath, statuses, old.Beneath, now)
-	children := map[string]string{}
-	if view.answer != nil {
-		for _, child := range view.answer.Children {
-			children[child.Key] = child.Status
-		}
-	}
-	stored.OpenChildren = waitIssues(wait.OpenChildren, children, old.OpenChildren, now)
+	stored.OpenChildren = waitIssues(wait.OpenChildren, view.children, old.OpenChildren, now)
 	for _, id := range wait.Defects {
 		for _, defect := range view.facts.Defects {
 			if strconv.FormatInt(defect.ID, 10) == id {
@@ -358,17 +352,21 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err != nil {
 		return err
 	}
-	entering := s.issue
-	entering.Phase, entering.Hold = phase.Verifying, nil
-	view, err := e.closeWaitFrom(ctx, tx, entering, now)
-	if err != nil {
-		return err
-	}
-	if err := e.enterWait(&s.issue, view, ended, now); err != nil {
-		return err
-	}
 	_, issue, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, nil, handoff, pr, "")
 	if err != nil {
+		return err
+	}
+	// Read the chain after the phase write: a root in merging still holds admitted children
+	// under its acceptance, whereas the verifying root releases that hold. Reading before
+	// arrive would leave those children out of the wait and its first notice.
+	view, err := e.closeWaitFrom(ctx, tx, issue, now)
+	if err != nil {
+		return err
+	}
+	if err := e.enterWait(&issue, view, ended, now); err != nil {
+		return err
+	}
+	if err := e.store.PutIssue(ctx, tx, issue); err != nil {
 		return err
 	}
 	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
@@ -412,22 +410,32 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if pr != nil {
 		number = pr.Number
 	}
+	children := make([]string, len(view.wait.OpenChildren))
+	for i, key := range view.wait.OpenChildren {
+		children[i] = fmt.Sprintf("%s (%s)", key, view.children[key])
+	}
 	e.logOnCommit(ctx, "workflow: a merged issue waits in verifying for the checks of its goal", "issue", issue.Key, "tree", issue.Tree,
-		"pullRequest", number, "beneath", view.wait.Beneath)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: closeWaitsReason(issue, number, view.wait)})
+		"pullRequest", number, "beneath", view.wait.Beneath, "children", children)
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
+		Reason: closeWaitsReason(issue, number, view.wait, children)})
 }
 
 // closeWaitsReason is the close-waits notice of an entry into verifying: the merge, that the issue
-// waits there with the status testing, each issue beneath it the close waits for, and where the
-// wait is read.
-func closeWaitsReason(issue record.Issue, number int, wait record.CloseWait) string {
+// waits there with the status testing, each issue beneath it and each child of it that is not done
+// (children, waitingChildren) that the close waits for, and where the wait is read.
+func closeWaitsReason(issue record.Issue, number int, wait record.CloseWait, children []string) string {
 	reason := fmt.Sprintf("Pull request #%d of %s merged. %s now waits in verifying for the checks of its goal, with the status testing.", number, issue.Key, issue.Key)
+	var lists []string
 	if len(wait.Beneath) > 0 {
-		reason += " Its close also waits for these issues beneath it:" + bulleted(wait.Beneath) + "\n"
-	} else {
-		reason += " "
+		lists = append(lists, "Its close also waits for these issues beneath it:"+bulleted(wait.Beneath))
 	}
-	return reason + "Read what the close waits for in close-wait.md and in legion state."
+	if len(children) > 0 {
+		lists = append(lists, "Its close also waits for these children of it that are not done:"+bulleted(children))
+	}
+	if len(lists) == 0 {
+		return reason + " Read what the close waits for in close-wait.md and in legion state."
+	}
+	return reason + " " + strings.Join(lists, "\n") + "\nRead what the close waits for in close-wait.md and in legion state."
 }
 
 // bulleted is items one to a line, each after a dash, so a notice that names many items keeps each

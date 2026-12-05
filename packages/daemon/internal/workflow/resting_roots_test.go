@@ -374,43 +374,62 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 
-	// P's merge waits in merging while R, a Dispatch child of P parked on the backlog, is not done,
-	// and its close is queued once R is done or a person moves R out from under P, which the
-	// decision pass reads (WriteDueClose).
+	// P's merge moves it into verifying, where its close waits while R, a Dispatch child of P parked
+	// on the backlog, is not done: the close-waits notice names R, and a read with R on the backlog
+	// queues no close. The read once R is done, or once a person moved R out from under P, queues
+	// the close on P's checks. The project checks nothing in production, whose wait is not this
+	// case's.
 	for _, tc := range []struct {
-		name string
-		end  func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
+		name     string
+		end      func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
+		children []dispatch.IssueChild
 	}{
 		{"until it is done", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 			closeIssue(t, pool, engine, gatedRoot, basisAncestor, "done", 22)
-		}},
+		}, []dispatch.IssueChild{{Key: gatedRoot, Status: "done"}}},
 		{"until a person unlinks it", func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 			applyMirrored(t, pool, engine, gatedRoot+"-unlinked", intake.DispatchIssue{Key: gatedRoot, Seq: 22, Type: "issue.updated", Status: "backlog",
 				Title: gatedRoot, Rank: "V"})
 			closePass(t, pool, engine)
-		}},
+		}, nil},
 	} {
-		t.Run("a merged ancestor waits in merging for a resting child on the backlog "+tc.name, func(t *testing.T) {
+		t.Run("a merged ancestor waits in verifying for a resting child on the backlog "+tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			now := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
+			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3,
+				ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
 			seedAcceptingAncestor(t, pool)
 			registerResting(t, pool, applyFacts(t, pool, engine))
 			// R is a Dispatch child of P, parked on the backlog before P's merge.
 			mirrorChild(t, pool, gatedRoot, basisAncestor, "in_progress", 20)
 			closeIssue(t, pool, engine, gatedRoot, basisAncestor, "backlog", 21)
+			read := func(after time.Duration, children []dispatch.IssueChild) {
+				t.Helper()
+				applyRefusingNothing(t, pool, engine, intake.CloseChecksRead{Issue: basisAncestor, Generation: storedIssue(t, pool, basisAncestor).Generation,
+					ReadAt: now.Add(after), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: basisAncestor}, Children: children}})
+			}
 
 			leave(t, pool, basisAncestor, phase.Merging, "retro")
 			applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 41, MergeSHA: "merge-41"})
-			if got, pending := phaseOf(t, pool, basisAncestor), storedIssue(t, pool, basisAncestor).PendingClose; got != phase.Merging || pending != nil {
-				t.Fatalf("P after its merge = %s with close %+v, want merging with no close queued while R is on the backlog", got, pending)
+			if got, pending := phaseOf(t, pool, basisAncestor), storedIssue(t, pool, basisAncestor).PendingClose; got != phase.Verifying || pending != nil {
+				t.Fatalf("P after its merge = %s with close %+v, want verifying with no close queued while R is on the backlog", got, pending)
 			}
-			if merged := noticesOfKind(t, pool, basisAncestor, "pr-merged"); len(merged) != 1 || !strings.Contains(merged[0].Reason, gatedRoot+" (backlog)") {
-				t.Fatalf("P's pr-merged notices = %+v, want one naming R and its status", merged)
+			assertCloseWaitsNames(t, pool, basisAncestor, gatedRoot+" (backlog)")
+			read(time.Second, []dispatch.IssueChild{{Key: gatedRoot, Status: "backlog"}})
+			if got, pending := phaseOf(t, pool, basisAncestor), storedIssue(t, pool, basisAncestor).PendingClose; got != phase.Verifying || pending != nil ||
+				slices.Contains(statusWritesOf(t, pool, basisAncestor), "done") {
+				t.Fatalf("P after a read with R on the backlog = %s with close %+v and status writes %v, want verifying with no close queued",
+					got, pending, statusWritesOf(t, pool, basisAncestor))
 			}
 
 			tc.end(t, pool, engine)
-			if pending := storedIssue(t, pool, basisAncestor).PendingClose; pending == nil || pending.Kind != "merge" {
-				t.Fatalf("P's close once R is no child of P that is not done = %+v, want the merge's close queued", pending)
+			read(2*time.Second, tc.children)
+			if pending := storedIssue(t, pool, basisAncestor).PendingClose; pending == nil || pending.Kind != closeKindChecks {
+				t.Fatalf("P's close once R is no child of P that is not done = %+v, want the close on its checks queued", pending)
+			}
+			landClose(t, pool, engine, basisAncestor)
+			if closed := storedIssue(t, pool, basisAncestor); closed.Phase != phase.Done || closed.PendingClose != nil {
+				t.Fatalf("P after Dispatch's done = phase %s, pending %+v; want done with no close pending", closed.Phase, closed.PendingClose)
 			}
 		})
 	}
