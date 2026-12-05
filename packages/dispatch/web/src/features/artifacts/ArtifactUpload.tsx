@@ -1,3 +1,4 @@
+import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
@@ -52,6 +53,8 @@ export interface UploadResult {
   artifact: Artifact;
   version: Version;
 }
+
+type UploadSource = typeof DISPATCH_FILE_PICKER_UPLOAD_SOURCE;
 
 /** The media type of `file` as Dispatch reads it: the server parses what the browser declared
  *  with `mime.ParseMediaType` (`artifactKind` in the server's `api/artifacts.go`), which drops
@@ -136,7 +139,7 @@ export class UploadBaseUnreadableError extends Error {
 export async function uploadFile(
   owner: ArtifactOwner,
   file: File,
-  options: { base: UploadBase; name?: string; summary?: string },
+  options: { base: UploadBase; name?: string; summary?: string; uploadSource?: UploadSource },
   bounds: WriteBounds
 ): Promise<UploadResult> {
   if ("unreadable" in options.base) {
@@ -150,6 +153,7 @@ export async function uploadFile(
       name: uploadName(file, options.name),
       summary: options.summary,
       ...(base === undefined ? {} : { precondition: { document: base } }),
+      uploadSource: options.uploadSource,
     },
     bounds
   );
@@ -248,9 +252,9 @@ export function appendToDraft(draft: string, text: string): string {
 }
 
 /**
- * What an uploaded file adds to the draft it was pasted or dropped into. A picture (a PNG, JPEG,
- * GIF or WebP by the browser's reading of its type, the four kinds the server stores as a picture
- * and a model is shown) is Markdown's image syntax captioned with the file's name and addressed by
+ * What an uploaded file adds to its draft. A picture (a PNG, JPEG, GIF or WebP by the browser's
+ * reading of its type, the four kinds the server stores as a picture and a model is shown) is
+ * Markdown's image syntax captioned with the file's name and addressed by
  * its own reference at the version the upload created -
  * `![shot.png](dispatch://CORE-1/artifact/shot-png@v1)` - so the picture is part of what is sent
  * and shows wherever the text renders. Any other file, an SVG included, is its plain reference.
@@ -274,9 +278,9 @@ export function uploadedFileText(
   return `![${caption}](${buildDispatchReference({ ...route, version: pinned })})`;
 }
 
-/** Files pasted or dropped into a draft's field, each uploaded and its text added to the draft:
- *  the one the paste or the drop names (`Draft`) where a host draws one field for one draft after
- *  another, and the field's own where it names none. */
+/** Files selected, pasted or dropped into a draft's field, each uploaded and its text added to
+ *  the draft the caller names (`Draft`) where a host draws one field for one draft after another,
+ *  and the field's own where it names none. */
 export interface DraftUpload<Draft = void> {
   /** Uploads the files a paste holds to `owner`, in place of the paste, and adds their text to
    *  `draft`; a paste of text alone is left to the field. */
@@ -284,6 +288,8 @@ export interface DraftUpload<Draft = void> {
   /** Uploads the files a drop holds to `owner`, in place of the drop, and adds their text to
    *  `draft`. */
   drop(event: DragEvent<HTMLElement>, owner: ArtifactOwner, draft: Draft): void;
+  /** Uploads the selected files to `owner`, adds their text to `draft`, and resets the picker. */
+  selectFiles(event: ChangeEvent<HTMLInputElement>, owner: ArtifactOwner, draft: Draft): void;
   /** Uploads still out. */
   pending: number;
   error: unknown;
@@ -298,11 +304,11 @@ export interface DraftUpload<Draft = void> {
   /** The draft the newest press was made for, which the refusal on screen is about and to which
    *  Retry adds the file's text (`retry`); undefined before any press. */
   refusedDraft: Draft | undefined;
-  /** Uploads the last refused file again, to the owner it was sent to and for the draft it was
-   *  pasted into. Where that refusal is one the reader stopped, the press behind it may have
-   *  reached Dispatch, so this makes that press again, base and all: it goes under its key, and
-   *  Dispatch answers it with what the first one did rather than storing the file a second time.
-   *  A paste of several files is several presses at once, and the reader can stop more than one
+  /** Uploads the last refused file again, to the same owner and for the same draft. Where that
+   *  refusal is one the reader stopped, the press behind it may have reached Dispatch, so this
+   *  makes that press again, base and all, under its key.
+   *  Dispatch answers with what the first press did rather than storing the file a second time.
+   *  Several files are several presses at once, and the reader can stop more than one
    *  of them, so the press made again is the one of the file whose refusal is on screen
    *  (`stopped`), never whichever press stopped last. Where Dispatch itself decided the refusal,
    *  that file has no stopped press: it is sent afresh, its base read again and the press under a
@@ -310,90 +316,110 @@ export interface DraftUpload<Draft = void> {
   retry(): void;
 }
 
-/**
- * The one upload behind a draft's field - a composer's, an ask's answer, a reply under an ask:
- * every file pasted or dropped into it uploads to the owner the paste or drop named, and once the
- * server has it, `insert` receives the text to add (`uploadedFileText`) and the draft to add it
- * to. The owner rides the upload as its own mutation variable, as a send carries its request:
- * TanStack gives a pending mutation each new render's options before `mutationFn` runs, so an
- * owner read from the closure would follow a pick made in the paste's own task. The text, the
- * refreshed lists and a Retry all read that same owner. The draft rides with it for the same
- * reason: `insert` is the newest render's, and a host may draw one field for one draft after
- * another - an ask's card for the next ask - so the text of a file that lands, or that Retry
- * makes again, after the field moved on goes into the draft it was pasted into, not the one the
- * field shows. The base rides too (`captureUploadBase`), read once for the press before the write
- * is made, so every attempt of that press sends the same bytes.
- */
+interface DraftUploadCounter<Draft> {
+  readonly pending: number;
+  /** Counts uploads out for `draft`, the draft their press carries. */
+  add(count: number, draft: Draft): void;
+  /** Finishes one upload and adds its reference to the draft when Dispatch returns one. */
+  settle(reference: string | undefined, draft: Draft): void;
+}
+
+/** Uploads into a draft whose pending count belongs to this hook. */
 export function useDraftUpload<Draft = void>(
-  insert: (text: string, draft: Draft) => void
+  insert: (reference: string, draft: Draft) => void
 ): DraftUpload<Draft> {
-  const queryClient = useQueryClient();
   const [pending, setPending] = useState(0);
+  return useDraftUploadWithCounter<Draft>({
+    add: (count) => setPending((current) => current + count),
+    pending,
+    settle: (reference, draft) => {
+      if (reference !== undefined) insert(reference, draft);
+      setPending((current) => current - 1);
+    },
+  });
+}
+
+/**
+ * Uploads into a draft whose caller owns the pending count.
+ *
+ * The owner and draft travel with the press. TanStack can give a pending mutation a later
+ * render's callbacks, but the reference and refreshed lists still belong to the original owner
+ * and draft. The base (`captureUploadBase`) stays with the press for retries under its key.
+ * The picker marker stays with the file, owner and draft through both kinds of Retry.
+ */
+export function useDraftUploadWithCounter<Draft = void>({
+  add,
+  pending,
+  settle,
+}: DraftUploadCounter<Draft>): DraftUpload<Draft> {
+  const queryClient = useQueryClient();
   const retryGuard = useSubmitGuard();
   // Each file is one write under a key of its own, its refusal shown here beside the draft, and
   // its file kept across a reload with it.
   const upload = useKeyedWrite<
-    { file: File; owner: ArtifactOwner; result: UploadResult },
-    { base: UploadBase; draft: Draft; file: File; owner: ArtifactOwner }
+    UploadResult,
+    {
+      base: UploadBase;
+      draft: Draft;
+      file: File;
+      owner: ArtifactOwner;
+      uploadSource?: UploadSource;
+    }
   >({
     method: "POST",
-    write: async ({ base, file, owner }, bounds) => ({
-      file,
-      owner,
-      result: await uploadFile(owner, file, { base }, bounds),
-    }),
+    write: ({ base, file, owner, uploadSource }, bounds) =>
+      uploadFile(owner, file, { base, uploadSource }, bounds),
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
-    // Stored either way; with no answer to give, its reference cannot be added to the draft, and
-    // the field says so (`upload.unanswered`).
-    onSuccess: (landed, { draft, file, owner }) => {
+    // Refresh the list even when Dispatch stored the file but returned no reference.
+    onSuccess: (_landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
-      if (landed !== null) insert(uploadedFileText(owner, file, landed.result), draft);
     },
-    onSettled: () => {
-      setPending((count) => count - 1);
+    onSettled: (landed, _error, { draft, file, owner }) => {
+      settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
       retryGuard.release();
     },
   });
-  /** Uploads `files` to `owner` for `draft`, each as a press of its own, in the order they were
-   *  taken in: each base is read before its press is made, which holds that order through the
-   *  reads. `pending` counts from the press rather than from `onMutate`, which the base read
-   *  comes before: a draft that said nothing was uploading would take a Reply over an upload to
-   *  come. */
+  // Count the whole batch before reading the first base. Read each base before making its
+  // press so the writes start in the order the files were accepted.
   const send = async (
     files: readonly File[],
     owner: ArtifactOwner,
-    draft: Draft
+    draft: Draft,
+    uploadSource?: UploadSource
   ): Promise<void> => {
+    add(files.length, draft);
     for (const file of files) {
-      setPending((count) => count + 1);
-      upload.mutate({ base: await captureUploadBase(owner, file), draft, file, owner });
+      const base = await captureUploadBase(owner, file);
+      upload.mutate({ base, draft, file, owner, uploadSource });
     }
   };
   const receive = (
-    files: FileList,
+    files: FileList | null,
     owner: ArtifactOwner,
     draft: Draft,
-    event: { preventDefault(): void }
-  ) => {
-    if (files.length === 0) {
-      return;
-    }
-    event.preventDefault();
+    uploadSource?: UploadSource
+  ): boolean => {
+    if (files === null || files.length === 0) return false;
     upload.forgetUnanswered();
-    // The files are taken here: a clipboard event's own list is good for this task alone.
-    void send([...files], owner, draft);
+    // Copy the files before a chooser resets or a clipboard or drop event ends.
+    void send([...files], owner, draft, uploadSource);
+    return true;
   };
   return {
-    drop: (event, owner, draft) => receive(event.dataTransfer.files, owner, draft, event),
+    drop: (event, owner, draft) => {
+      if (receive(event.dataTransfer.files, owner, draft)) event.preventDefault();
+    },
     error: upload.error,
     isError: upload.isError,
     isPending: upload.isPending,
     madeUnanswered:
       upload.unanswered === undefined ? null : upload.unanswered.variables.file.name || "the file",
     method: upload.method,
-    paste: (event, owner, draft) => receive(event.clipboardData.files, owner, draft, event),
+    paste: (event, owner, draft) => {
+      if (receive(event.clipboardData.files, owner, draft)) event.preventDefault();
+    },
     pending,
     refusedDraft: upload.variables?.draft,
     retry: () => {
@@ -403,21 +429,25 @@ export function useDraftUpload<Draft = void>(
       }
       retryGuard.guard(() => {
         // The refusal on screen is the newest press's, which is not always the press the reader
-        // stopped last, so the press made again is the one that sent this very file, reached by
-        // the handle the hook gives for it; a refusal Dispatch decided has no stopped press of
-        // its own to make again.
+        // stopped last, so match this press's exact variables, including its owner, draft and
+        // picker marker. A refusal Dispatch decided has no stopped press of its own to make again.
         const stopped = retriesUnderItsKey(upload.error ?? undefined)
-          ? upload.stopped((variables) => variables.file === last.file)
+          ? upload.stopped((variables) => variables === last)
           : undefined;
         if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft);
+          void send([last.file], last.owner, last.draft, last.uploadSource);
           return;
         }
         // The very same press, base and all: nothing is read for it, so the write counts as
         // pending from here, as `send` counts one of its own.
-        setPending((count) => count + 1);
+        add(1, last.draft);
         upload.again(stopped);
       });
+    },
+    selectFiles: (event, owner, draft) => {
+      const input = event.currentTarget;
+      receive(input.files, owner, draft, DISPATCH_FILE_PICKER_UPLOAD_SOURCE);
+      input.value = "";
     },
   };
 }
