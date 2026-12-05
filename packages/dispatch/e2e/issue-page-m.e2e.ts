@@ -1517,6 +1517,12 @@ const UNDER_COMMENTS = 30;
  *  history: more than the log's first page of 200 events holds, so that page holds no entry. */
 const OVER_ENTRIES = 205;
 
+/** The events the issue's creation appends after its own, once its write has committed: the
+ *  hash gate's `artifact.digest` of its spec's version 1 and of its decisions query's version 1
+ *  (R14 of the issue-tree spec, `fencePassesOverSQL` in api/issue_patch.go). The history draws no
+ *  line for either (`history-model.ts`), as it draws none for a person's comment. */
+const CREATION_DIGESTS = 2;
+
 // The log's first page is its newest 200 events, and on a real issue most of them are comments
 // of people, which the outline draws and the history leaves out. The history reads the log
 // without the events that write a post (`exclude_types`), so a log of thousands of comments is
@@ -1546,7 +1552,11 @@ test("the history leaves the comments of people out of its read of the log, so i
   expect(
     events.length,
     "the seed wrote events the row does not count, so its count of entries proves nothing"
-  ).toBe(1 + UNDER_COMMENTS + OVER_ENTRIES);
+  ).toBe(1 + CREATION_DIGESTS + UNDER_COMMENTS + OVER_ENTRIES);
+  expect(
+    events.filter((event) => event.type === "artifact.digest"),
+    "the issue's creation appended other digests than its spec's and its decisions query's"
+  ).toHaveLength(CREATION_DIGESTS);
   expect(
     events.slice(0, 200).filter((event) => event.type !== "comment.created"),
     "the log's first page holds events other than the person's comments, so the row proves nothing"

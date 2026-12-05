@@ -591,9 +591,13 @@ test("`[[` lists a block from its holder's ArrowRight and from a whole search th
     const paragraphRow = list.getByRole("option", { name: /^The failover runbook step\./ });
 
     // ArrowRight on the document's row lists its blocks while the whole search is still out,
-    // and a block taken there is written as its own address.
+    // and a block taken there is written as its own address. The keyword search already names
+    // the block whose words matched (R17 of the issue-tree spec), a row of its own under the
+    // words the hit's snippet shows: the document's text, which the paragraph's row does not.
     await openFresh(field, "[[failover");
-    await expect.poll(() => pickerRows(list)).toEqual(["Documents: failover.md"]);
+    await expect
+      .poll(() => pickerRows(list))
+      .toEqual(["Documents: failover.md", "Document blocks: Failover The failover runbook step."]);
     await expect(highlightedRow(list)).toContainText("failover.md");
     await field.press("ArrowRight");
     await expect(rowsOfKind(list, "Document blocks").and(paragraphRow)).toBeVisible();

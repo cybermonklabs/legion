@@ -221,9 +221,17 @@ export async function seedArchitecture(): Promise<void> {
   expect(source.last_error).toBeNull();
 }
 
-/** The rows every box lists for `QUERY`, in match order within each trigger. */
+/** The rows every box lists for `QUERY`, in match order within each trigger. The keyword search
+ *  answers the block of `zephyr.md` that holds the word (R17 of the issue-tree spec: the lexical
+ *  document arm reads `node_search` and answers the node that matched), so `[[` lists that block
+ *  as a row of its own, named by the words the hit's snippet shows: the document's text. */
 export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
-  "[[": ["Documents: zephyr.md", "Issues: Zephyr rollout", `Agents: ${SESSION.title}`],
+  "[[": [
+    "Documents: zephyr.md",
+    "Issues: Zephyr rollout",
+    `Agents: ${SESSION.title}`,
+    "Document blocks: Zephyr The zephyr plan.",
+  ],
   "@": [`Agents: ${SESSION.title}`],
   "#": ["Issues: Zephyr rollout"],
 };
