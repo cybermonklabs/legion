@@ -1010,13 +1010,18 @@ function InboxBody({
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
   const threadCache = useQueryClient();
-  // The list's one response carries each ask's thread, so it seeds them all: a card the reader
+  // In the drawer the list's one response seeds every ask's thread: there a card the reader
   // opens draws from that seed and asks for nothing the list already answered
-  // (`seedAskThreads`). On the layout lane, so the seed is in the cache before the commit that
-  // draws a card can read it.
+  // (`seedAskThreads`). Only there, because only there did every row draw a card of its own
+  // before this part drew one at a time, and a page that seeded a thread no card of its is
+  // about to draw would take away a read another surface makes - the reading column's own
+  // thread body for a reply row (`e2e/ask-body-today.e2e.ts`'s ThreadBody). Beside the column
+  // the card seeds its own thread as it always did (`ReadingPane`'s `initialThread`). On the
+  // layout lane, so the seed is in the cache before the commit that draws a card can read it.
   useLayoutEffect(() => {
+    if (pane) return;
     seedAskThreads(threadCache, inbox.data, inbox.dataUpdatedAt);
-  }, [inbox.data, inbox.dataUpdatedAt, threadCache]);
+  }, [inbox.data, inbox.dataUpdatedAt, pane, threadCache]);
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
    *  it. A thread stays in the Inbox, read or not, until it is dismissed. */
   const show: InboxShow = filter.show ?? "inbox";

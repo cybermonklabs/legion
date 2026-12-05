@@ -11,10 +11,12 @@ import {
 
 /**
  * Puts every ask thread the Inbox's own read carries into the cache (`["ask-thread", <id>]`), so
- * the list's one response is what each card draws from and no card asks again for a thread that
- * response already answered. The Inbox draws one card at a time now (the design's Part 2, 9.1),
- * and a card is where the seed used to land (`useAskThreadRead`'s `initialThread`), so the list
- * seeds the threads itself.
+ * the list's one response is what each card of the drawer draws from and no card asks again for
+ * a thread that response already answered. The drawer drew every row as a card before this part
+ * drew one at a time (the design's Part 2, 9.1), and a card is where the seed used to land
+ * (`useAskThreadRead`'s `initialThread`), so the list seeds the threads itself. The Inbox's own
+ * page seeds nothing: beside the reading column the card seeds its own thread as it always did,
+ * and a seed there would answer a read another surface makes for itself (`Inbox.tsx`).
  *
  * A thread the cache already holds is left as it is - it is a card's own read, or a write that
  * went over it - and so is one whose ask an event invalidated while the list was in flight

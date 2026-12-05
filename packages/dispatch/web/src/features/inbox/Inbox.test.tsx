@@ -3967,29 +3967,39 @@ function scrollWindowFrom(scrollY: number): () => void {
 /** How tall `layRowsDown` draws each row. */
 const LAID_ROW_PX = 100;
 
-/** Lays the Inbox's rows down a page the window scrolls, as happy-dom does not: each row and its
- *  mark `LAID_ROW_PX` tall, stacked in the order the list draws them below `above()`, the height
- *  of what stands above the rows now, less `window.scrollY`. The list's own box (the anchor's
- *  root) starts where the rows do. `window.scrollY` starts at `scrollY`, and `window.scrollBy`
- *  moves it (`scrollWindowFrom`), so a row the list's own scroll keeping (`ViewportAnchor`) holds
- *  in place moves the window. Every other element keeps happy-dom's own box. Answers the function
- *  that gives happy-dom its own boxes and scroll back. */
+/** How far the list column the reading column stands beside is scrolled in itself. From the
+ *  split width the Inbox scrolls its list in that column rather than in the window (`Inbox`'s
+ *  `mode === "columns"`, the `<section>`'s `overflow-y-auto`), so it is the column, not the
+ *  window, that the list's own scroll keeping moves (`ViewportAnchor`'s `scroller`). */
+function listColumnScroll(): number {
+  return document.querySelector<HTMLElement>('[data-testid="inbox-list"]')?.scrollTop ?? 0;
+}
+
+/** Lays the Inbox's rows down a page, as happy-dom does not: each row and its mark `LAID_ROW_PX`
+ *  tall, stacked in the order the list draws them below `above()`, the height of what stands
+ *  above the rows now, less the window's scroll and the list column's own (`listColumnScroll`).
+ *  The list's own box (the anchor's root) starts where the rows do. `window.scrollY` starts at
+ *  `scrollY`, and `window.scrollBy` moves it (`scrollWindowFrom`), so a row the list's own scroll
+ *  keeping (`ViewportAnchor`) holds in place moves whichever of the two scrolls it. Every other
+ *  element keeps happy-dom's own box. Answers the function that gives happy-dom its own boxes and
+ *  scroll back. */
 function layRowsDown(scrollY: number, above: () => number = () => 0): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const scrolled = scrollWindowFrom(scrollY);
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
+    const over = window.scrollY + listColumnScroll();
     if (this.matches('[data-testid="inbox-list"] > *')) {
       const count = document.querySelectorAll("[data-inbox-row]").length;
-      return new DOMRect(0, above() - window.scrollY, 200, count * LAID_ROW_PX);
+      return new DOMRect(0, above() - over, 200, count * LAID_ROW_PX);
     }
     const row = this.matches('[data-inbox-row], input[type="checkbox"]')
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
     const rows = [...document.querySelectorAll("[data-inbox-row]")];
-    const top = above() + rows.indexOf(row) * LAID_ROW_PX - window.scrollY;
+    const top = above() + rows.indexOf(row) * LAID_ROW_PX - over;
     return new DOMRect(0, top, 200, LAID_ROW_PX);
   });
   return () => {
@@ -4536,6 +4546,9 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
     document.querySelector("[data-inbox-mark-all]") === null ? 0 : MARK_ALL_LINE
   );
   const moves = watchMoves();
+  // Made up for in the window: below the split width the list scrolls with it. From that width
+  // the list scrolls in its own column instead, where no page scroll answers for the header's
+  // own line (`Inbox`'s `mode`, `ViewportAnchor`'s `scroller`).
   const { unmount } = renderInbox("/?group=none");
   try {
     await waitFor(() => expect(rowIds()).toHaveLength(14));
@@ -4875,14 +4888,15 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
 /** How tall `layItemsDown` draws a band's heading. */
 const LAID_HEADING_PX = 40;
 
-/** Lays the items of the Inbox's list down a page the window scrolls, as happy-dom does not: each
- *  row `LAID_ROW_PX` tall and every other item - a band's heading - `LAID_HEADING_PX`, stacked in
- *  the order the list draws them from the page's top, less `window.scrollY`, and every element in
- *  an item given that item's box. The list's own box (the anchor's root) holds them all, and a
- *  point of the window names the item drawn there (`document.elementFromPoint`). `window.scrollY`
- *  starts at `scrollY`, and `window.scrollBy` moves it (`scrollWindowFrom`), so a row the list's
- *  anchor holds in place moves the window. Answers the function that gives happy-dom its own
- *  boxes, points and scroll back. */
+/** Lays the items of the Inbox's list down a page, as happy-dom does not: each row `LAID_ROW_PX`
+ *  tall and every other item - a band's heading - `LAID_HEADING_PX`, stacked in the order the
+ *  list draws them from the page's top, less the window's scroll and the list column's own
+ *  (`listColumnScroll`), and every element in an item given that item's box. The list's own box
+ *  (the anchor's root) holds them all, and a point of the window names the item drawn there
+ *  (`document.elementFromPoint`). `window.scrollY` starts at `scrollY`, and `window.scrollBy`
+ *  moves it (`scrollWindowFrom`), so a row the list's anchor holds in place moves whichever of
+ *  the two scrolls it. Answers the function that gives happy-dom its own boxes, points and
+ *  scroll back. */
 function layItemsDown(scrollY: number): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const scrolled = scrollWindowFrom(scrollY);
@@ -4901,15 +4915,16 @@ function layItemsDown(scrollY: number): () => void {
     this: Element
   ) {
     const items = laid();
+    const over = window.scrollY + listColumnScroll();
     if (this.matches('[data-testid="inbox-list"] > *')) {
-      return new DOMRect(0, -window.scrollY, 200, items.at(-1)?.bottom ?? 0);
+      return new DOMRect(0, -over, 200, items.at(-1)?.bottom ?? 0);
     }
     const at = items.find(({ item }) => item.contains(this));
     if (at === undefined) return real.call(this);
-    return new DOMRect(0, at.top - window.scrollY, 200, at.bottom - at.top);
+    return new DOMRect(0, at.top - over, 200, at.bottom - at.top);
   });
   const point = spyOn(document, "elementFromPoint").mockImplementation((_x, y) => {
-    const page = y + window.scrollY;
+    const page = y + window.scrollY + listColumnScroll();
     return laid().find(({ bottom, top }) => top <= page && page < bottom)?.item ?? null;
   });
   return () => {
@@ -5019,6 +5034,9 @@ test("a row a live update draws above the list's centre row after a band's unfol
   const live = inboxIssue("ask-p0-11", "CORE-11", "Urgent 11?", { priority: 0 });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([...PRIORITY_BANDS]);
   const getAsk = mockAskReads([...PRIORITY_BANDS, live]);
+  // Made up for in the window: below the split width the list scrolls with it. From that width
+  // the list scrolls in its own column instead, where no page scroll answers for it (`Inbox`'s
+  // `mode`, `ViewportAnchor`'s `scroller`).
   const laidOut = layItemsDown(LAID_HEADING_PX + 2 * LAID_ROW_PX);
   const { queryClient, unmount } = renderInbox();
   try {
@@ -5501,8 +5519,11 @@ test("Escape onto a row whose own snooze is saving leaves the focus on the body 
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
     expect(drawnSnooze("ask-b", "CORE-2: Which format?")).toBe("Snooze held");
     expect(trigger).toHaveFocus();
-    const mark = within(rowOf("ask-b")).getByRole("checkbox", { name: /^Select / });
-    act(() => mark.focus());
+    // The drawer's open card draws no mark checkbox - its short row does, and the checkbox comes
+    // back as the row closes (the design's Part 2, 9.1) - so the Escape is pressed from the
+    // card's own "⋯", another control of the row that the snooze does not hold.
+    const notHeld = within(rowOf("ask-b")).getByRole("button", { name: /^More for / });
+    act(() => notHeld.focus());
 
     await user.keyboard("{Escape}");
     expect(rowOf("ask-b")).toHaveFocus();
