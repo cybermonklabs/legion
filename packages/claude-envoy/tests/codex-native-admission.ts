@@ -434,13 +434,14 @@ async function startCapability(rig: Rig, capability: string, profiled = false) {
   ])
   if (capability === "untrusted") {
     // Continue without trusting at Codex's own review, as the person does in this control.
-    await until(
-      () => (terminalText(rig).includes("Hooks need review") ? true : undefined),
-      "the untrusted host's hook review",
-    )
+    await until(() => {
+      const text = terminalText(rig)
+      return text.includes("Hooks need review") &&
+        text.includes("Press enter to confirm or esc to go back")
+        ? true
+        : undefined
+    }, "the untrusted host's hook review")
     terminal.write("3")
-    await Bun.sleep(250)
-    terminal.write("\r")
   }
   const transcript = await until(
     () => rollouts().find((path) => !before.has(path)),
