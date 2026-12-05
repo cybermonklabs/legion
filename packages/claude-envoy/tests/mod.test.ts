@@ -8,6 +8,7 @@
  * shares one session: it is started once and every test drives steps through it.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdtemp, rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { join } from "node:path"
@@ -40,8 +41,14 @@ import {
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_ROUTE_EVENTS,
+  MOD_ROUTE_REQUESTS,
+  MOD_ROUTE_RESULTS,
   type ModCallResults,
   type ModEvent,
+  type ModEventsBody,
+  type ModRequestsBody,
+  type ModResultsBody,
   RECOVERY_MARKER_PREFIX,
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
@@ -137,7 +144,11 @@ let scratch: string | undefined
 let over = false
 
 /** One request over the socket, as the host's own `$.http.fetch({ socketPath })` makes it. */
-function fetchOverSocket(url: string, init: HttpInit = {}): Promise<HttpResponse> {
+function fetchOverSocket(
+  url: string,
+  init: HttpInit = {},
+  signal?: AbortSignal,
+): Promise<HttpResponse> {
   const { promise, resolve, reject } = Promise.withResolvers<HttpResponse>()
   const target = new URL(url)
   const sent = httpRequest(
@@ -146,6 +157,7 @@ function fetchOverSocket(url: string, init: HttpInit = {}): Promise<HttpResponse
       path: target.pathname,
       method: init.method ?? "GET",
       headers: { host: target.host, ...(init.headers ?? {}) },
+      signal,
     },
     (response) => {
       let text = ""
@@ -169,6 +181,76 @@ function fetchOverSocket(url: string, init: HttpInit = {}): Promise<HttpResponse
 }
 
 const requested: { readonly method: string; readonly instance: string | undefined }[] = []
+
+/** Native HTTP cancellation follows the calling hook's async context, not the closure that
+ *  saved its host call. A session.start worker has no turn signal, even when a turn wakes it. */
+const nativeCancellation = new AsyncLocalStorage<AbortSignal>()
+
+interface TransportBoundary {
+  readonly eventUuid: string
+  readonly poll: PromiseWithResolvers<void>
+  readonly releasePoll: PromiseWithResolvers<void>
+  readonly event: PromiseWithResolvers<void>
+  readonly releaseEvent: PromiseWithResolvers<void>
+  readonly eventSettled: PromiseWithResolvers<boolean>
+  readonly eventFailure: AbortSignal | undefined
+  readonly requestIds: string[]
+  readonly resultIds: string[]
+  pollHeld: boolean
+  pollReleased: boolean
+  pollsWhileHeld: number
+  eventHeld: boolean
+}
+
+let transportBoundary: TransportBoundary | undefined
+
+/** Keep the real socket response intact while the mod cannot consume its poll yet.
+ *  The event gate lets cancellation happen before that socket call completes. */
+async function fetchFromContext(url: string, init?: HttpInit): Promise<HttpResponse> {
+  let boundary = transportBoundary
+  const route = new URL(url).pathname
+  let signal = nativeCancellation.getStore()
+  let heldEvent = false
+  if (boundary !== undefined) {
+    if (route === MOD_ROUTE_REQUESTS && boundary.pollHeld && !boundary.pollReleased) {
+      boundary.pollsWhileHeld += 1
+    }
+    if (route === MOD_ROUTE_RESULTS) {
+      const body = JSON.parse(init?.body ?? "{}") as ModResultsBody
+      boundary.resultIds.push(...body.results.map((result) => result.id))
+    }
+    if (route === MOD_ROUTE_EVENTS && !boundary.eventHeld) {
+      const body = JSON.parse(init?.body ?? "{}") as ModEventsBody
+      const eventUuid = boundary.eventUuid
+      if (body.events.some((event) => event.kind === "append" && event.uuid === eventUuid)) {
+        boundary.eventHeld = true
+        heldEvent = true
+        signal = boundary.eventFailure ?? signal
+        boundary.event.resolve()
+        await boundary.releaseEvent.promise
+      }
+    }
+  }
+  let succeeded = false
+  try {
+    const response = await fetchOverSocket(url, init, signal)
+    // The poll may already be on the socket when the test arms the boundary.
+    if (route === MOD_ROUTE_REQUESTS) boundary = transportBoundary
+    if (boundary !== undefined && route === MOD_ROUTE_REQUESTS) {
+      const body = JSON.parse(response.text) as ModRequestsBody
+      boundary.requestIds.push(...body.requests.map((request) => request.id))
+      if (!boundary.pollHeld && body.requests.length > 0) {
+        boundary.pollHeld = true
+        boundary.poll.resolve()
+        await boundary.releasePoll.promise
+      }
+    }
+    succeeded = response.ok
+    return response
+  } finally {
+    if (heldEvent) boundary?.eventSettled.resolve(succeeded)
+  }
+}
 
 function engineOn(directory: string): EngineInterface {
   const unused = (call: string): Promise<never> =>
@@ -234,7 +316,7 @@ function engineOn(directory: string): EngineInterface {
           method: init?.method ?? "GET",
           instance: init?.headers?.[MOD_INSTANCE_HEADER],
         })
-        return fetchOverSocket(url, init)
+        return fetchFromContext(url, init)
       },
     },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
@@ -989,6 +1071,110 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   expect(submits[sent]?.text).not.toContain(unread)
   await turn("person-reads-card", 1)
 })
+
+test.each(["turn-context cancellation", "an event socket failure"] as const)(
+  "events cross a held requests poll after %s without abandoning its requests",
+  async (cause) => {
+    const { engine, server, turnStart, turnComplete } = started()
+    const turnId = `held-poll-${cause}`
+    const cancellation = new AbortController()
+    const failure = new AbortController()
+    const boundary: TransportBoundary = {
+      eventUuid: `${turnId}-inflight`,
+      poll: Promise.withResolvers<void>(),
+      releasePoll: Promise.withResolvers<void>(),
+      event: Promise.withResolvers<void>(),
+      releaseEvent: Promise.withResolvers<void>(),
+      eventSettled: Promise.withResolvers<boolean>(),
+      eventFailure: cause === "an event socket failure" ? failure.signal : undefined,
+      requestIds: [],
+      resultIds: [],
+      pollHeld: false,
+      pollReleased: false,
+      pollsWhileHeld: 0,
+      eventHeld: false,
+    }
+    const appendResponse = async (uuid: string): Promise<void> => {
+      await started().appended(
+        engine,
+        {
+          door: "response",
+          uuid,
+          origin: { kind: "model", model: MODEL_WITH_EFFORT },
+          message: {
+            type: "assistant",
+            role: "assistant",
+            content: [{ type: "text", text: "partial answer" }],
+          },
+        },
+        async (e) => ({ message: e.message, uuid: e.uuid }),
+      )
+    }
+    try {
+      await nativeCancellation.run(cancellation.signal, async () => {
+        await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
+        expect((await message("unread across cancellation", undefined, "person")).as).toBe("row")
+        expect(await armWithdrawal(turnId)).toEqual({ armed: true })
+        transportBoundary = boundary
+        // This is a real server request inside the held response, not an empty fake poll.
+        const pendingState = server.request("session.state", undefined)
+        await boundary.poll.promise
+        await appendResponse(boundary.eventUuid)
+        await boundary.event.promise
+        cancellation.abort(new Error("user-cancel"))
+        if (boundary.eventFailure !== undefined) failure.abort(new Error("event socket closed"))
+        boundary.releaseEvent.resolve()
+        expect(await boundary.eventSettled.promise).toBe(cause === "turn-context cancellation")
+        // Another native row precedes completion, but only turn.complete may confirm the end.
+        const uuid = `${turnId}-after-cancel`
+        await appendResponse(uuid)
+        const stored = appends.length
+        await turnComplete(
+          engine,
+          { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
+          async (e) => ({ text: e.answer }),
+        )
+        // Completion must arrive before this test releases the poll. No clock decides it.
+        const events = await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === turnId)
+        expect(events.at(-1)).toMatchObject({
+          stopReason: "aborted",
+          turnId,
+          stop: { token: turnId, withdrawn: [MESSAGE] },
+        })
+        expect(
+          events.findIndex((e) => e.kind === "append" && e.uuid === uuid),
+        ).toBeGreaterThanOrEqual(0)
+        expect(boundary.pollsWhileHeld).toBe(0)
+        expect(boundary.resultIds).toEqual([])
+        expect(appends).toHaveLength(stored + 1)
+        expect(appends[stored]?.text).toContain("unread across cancellation")
+        boundary.pollReleased = true
+        boundary.releasePoll.resolve()
+        expect((await pendingState).turnId).toBeUndefined()
+      })
+      // The held request still completes once. A later mutating request also writes once.
+      const next = `${turnId}-next`
+      await turnStart(engine, { text: "next", turnId: next }, async (e) => ({ turnId: e.turnId }))
+      const stored = appends.length
+      expect((await message("one later write")).as).toBe("row")
+      expect(appends).toHaveLength(stored + 1)
+      await runStep({ turnId: next, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+      await server.request("session.state", undefined)
+      expect(boundary.resultIds.toSorted()).toEqual(boundary.requestIds.toSorted())
+      expect(new Set(boundary.resultIds).size).toBe(boundary.resultIds.length)
+      await turnComplete(
+        engine,
+        { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: next },
+        async (e) => ({ text: e.answer }),
+      )
+    } finally {
+      boundary.pollReleased = true
+      boundary.releasePoll.resolve()
+      boundary.releaseEvent.resolve()
+      transportBoundary = undefined
+    }
+  },
+)
 
 test("a natural or cancelled stop leaves the person's row in the watch until a request reads it", async () => {
   const { server } = started()

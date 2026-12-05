@@ -154,7 +154,7 @@ interface ModHost extends WriterHost {
 /** What the hooks below drive: the session's half of the link. The server's half is `ModLink` in
  *  `../src/mod-link.ts`; the two meet on the socket alone. */
 interface SessionLink {
-  /** Name the socket and start the poll loop, once, at the first `session.start`. */
+  /** Name the socket and start both transport workers, once, at the first `session.start`. */
   readonly begin: (host: ModHost, interactive: boolean) => Promise<void>
   /** Queue one event and start it on its way; never throws. */
   readonly send: (event: ModEvent) => void
@@ -260,7 +260,8 @@ function createLink(): SessionLink {
   let currentSessionId: string | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
-  let flushing = false
+  let wakeEvents: (() => void) | undefined
+  let connecting: Promise<boolean> | undefined
 
   const sleep = async (ms: number): Promise<void> => {
     try {
@@ -292,6 +293,7 @@ function createLink(): SessionLink {
         finished = true
         connected = false
         queued.length = 0
+        wakeEvents?.()
         return undefined
       }
       return response.ok ? response.text : undefined
@@ -313,43 +315,64 @@ function createLink(): SessionLink {
     return body.link === MOD_HEALTH_MARKER
   }
 
-  const connect = async (): Promise<boolean> => {
-    for (const delay of CONNECT_DELAYS_MS) {
-      if (await probe()) {
-        connected = true
-        return true
-      }
-      await sleep(delay)
-    }
-    connected = await probe()
-    return connected
-  }
-
-  /** Post everything queued, oldest first, one batch at a time so no event overtakes another. A
-   *  batch that fails is dropped and the link counts as lost: the poll loop reconnects. */
-  const flush = async (): Promise<void> => {
-    if (flushing) return
-    flushing = true
-    try {
-      while (connected && queued.length > 0) {
-        const events = queued.splice(0, queued.length)
-        const body = { events } satisfies ModEventsBody
-        if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) {
-          connected = false
-          return
+  /** Both workers share one bounded reconnect. Neither waits for the other's HTTP request. */
+  const connect = (): Promise<boolean> => {
+    if (connecting !== undefined) return connecting
+    const attempt = async (): Promise<boolean> => {
+      for (const delay of CONNECT_DELAYS_MS) {
+        if (finished) return false
+        if (await probe()) {
+          connected = !finished
+          return connected
         }
+        if (!finished) await sleep(delay)
       }
-    } finally {
-      flushing = false
+      connected = !finished && (await probe())
+      return connected
+    }
+    connecting = attempt().then((ready) => {
+      connecting = undefined
+      if (!ready) {
+        finished = true
+        // Nothing can read these after the reconnect budget is spent. A step snapshot
+        // carries its accumulated text, so do not retain the queue for the session's life.
+        queued.length = 0
+        wakeEvents?.()
+      }
+      return ready
+    })
+    return connecting
+  }
+
+  /** One event worker, started from session.start. Hooks only wake it: calling host.fetch
+   *  from a hook would inherit that turn's cancellation context, even through a saved closure.
+   *  Batches stay FIFO. A failed batch is dropped, as before, and reconnect does not wait for
+   *  the request worker's outstanding poll. */
+  const flush = async (): Promise<void> => {
+    while (!finished) {
+      if (!connected && !(await connect())) return
+      if (finished) return
+      if (queued.length === 0) {
+        const waiting = Promise.withResolvers<void>()
+        wakeEvents = waiting.resolve
+        await waiting.promise
+        wakeEvents = undefined
+        continue
+      }
+      const events = queued.splice(0, queued.length)
+      const body = { events } satisfies ModEventsBody
+      if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) {
+        connected = false
+      }
     }
   }
 
-  /** Queue one event and start it on its way. Never throws: every hook calls this. */
+  /** Queue one event and wake the session-owned worker. Never makes a host call in a hook. */
   const send = (event: ModEvent): void => {
     if (finished) return
     queued.push(event)
     if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
-    void flush().catch(() => undefined)
+    wakeEvents?.()
   }
 
   /** What a message becomes in this session, and what points the model at a row no request
@@ -606,17 +629,9 @@ function createLink(): SessionLink {
 
   const pump = async (): Promise<void> => {
     while (!finished) {
-      if (!connected && !(await connect())) {
-        finished = true
-        // Dropped rather than kept: `send` refuses every later event now, and `flush` only posts
-        // while connected, so nothing will ever read these again. They are not free to hold - a
-        // queued `step` carries its whole accumulated text, so a step that streamed through the
-        // backoff leaves one full copy of itself per snapshot pinned for the session's life.
-        queued.length = 0
-        return
-      }
+      if (!connected && !(await connect())) return
+      if (finished) return
       const pollStartedAt = Date.now()
-      await flush()
       const text = await fetch(MOD_ROUTE_REQUESTS, "{}")
       if (text === undefined) {
         // The server stopped, or refused: back to the bounded backoff rather than spinning.
@@ -663,7 +678,7 @@ function createLink(): SessionLink {
   }
 
   /** Name the socket, refuse a Claude Code too old for the hooks and calls this mod is written
-   *  against, and start the poll loop. Never throws, and never waits on the connect: a session
+   *  against, and start both workers. Never throws, and never waits on the connect: a session
    *  does not start more slowly because a server is not up yet. */
   const begin = async (engine: ModHost, interactive: boolean): Promise<void> => {
     if (started) return
@@ -692,6 +707,7 @@ function createLink(): SessionLink {
       socketPath = resolved.path
       send({ kind: "hello", sessionId, claudeVersion: version.version, interactive })
       void sendModel(engine).catch(() => undefined)
+      void flush().catch(() => undefined)
       void pump().catch(() => undefined)
     } catch {
       finished = true

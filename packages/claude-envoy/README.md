@@ -584,6 +584,14 @@ mod: the first mod instance to name itself holds it, and a second Claude Code pr
 the same session id is refused and stops, so one conversation is in the live view and a person's
 Send has one place to go.
 
+The mod starts separate event and request workers from `session.start`.
+Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
+The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
+Both workers share one bounded reconnect attempt.
+The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
+A failed event batch is dropped, as before, rather than replayed.
+An aborted turn is confirmed only by its named `turn-complete` event, after the writer finishes any withdrawal note.
+
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
 recording that this session accepted that attempt, whose stored body is what is injected. During
