@@ -16,6 +16,7 @@ import {
   patchIssue,
   replyToMessageDelivery,
 } from "./api";
+import { openFilterFields } from "./inbox-filter";
 import { backToList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { agentRowId, asSession, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
@@ -108,11 +109,11 @@ function landedTurn(page: Page, turn: string): Locator {
 }
 
 /** Narrows the page's own Type filter to the value named `label`, or takes that value off again:
- *  the option toggles. The bar's Filter control and the Type trigger each say whether what they
- *  open is open, read once the page has drawn them (`expandedState`). */
+ *  the option toggles. The bar's one Filter panel opens unless it is open (`openFilterFields`), and
+ *  the Type trigger says whether its popover is open, read once the page has drawn it
+ *  (`expandedState`). */
 async function toggleType(page: Page, label: string): Promise<void> {
-  const filter = page.locator("[data-inbox-filter]");
-  if ((await expandedState("the Inbox's Filter", filter)) === "shut") await filter.click();
+  await openFilterFields(page);
   const trigger = page.getByRole("button", { name: "Filter by type" });
   if ((await expandedState("the Type filter", trigger)) === "shut") await trigger.click();
   await page
