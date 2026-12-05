@@ -230,7 +230,9 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The response still carries the original IDs. This request line must not time the Send.
+	// The response still carries the original IDs.
+	// Replay does not call noteAgentSend, so this request line has no timing message_id.
+	// NoteDirectMessage still records the separate dispatch_message_id for source attribution.
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
 }

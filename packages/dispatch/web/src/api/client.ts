@@ -1262,7 +1262,9 @@ export class DispatchApiClient {
     );
   }
 
-  /** Timed POSTs take this wrapper too, so an immediate refusal settles at the same async step. */
+  /** Timed ask-answer and issue-comment POSTs use this async wrapper.
+   *  Immediate refusals settle at the same async step as untimed calls.
+   *  Timed live Send calls use send directly. */
   private async post<P extends PathsOf<"post">>(
     pattern: P,
     params: PathParams<Op<P, "post">>,

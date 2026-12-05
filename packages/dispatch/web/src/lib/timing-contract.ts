@@ -108,7 +108,11 @@ export type RawTimingContext = Readonly<
 /** Measurements belong to one connection, even after the page replaces it. */
 export interface SocketRoundTrip {
   latest(): number | undefined;
-  /** Calls once with the first RTT, or undefined if the socket ends first. Returns the cancel.
+  /** Unless canceled, waitForFirst calls done once:
+   *  - If the socket ended, it calls immediately with undefined, even after an earlier RTT.
+   *  - If the live socket has a measurement, it calls immediately with the latest RTT.
+   *  - Otherwise, it waits, then calls with the first RTT or with undefined if the socket ends first.
+   *  The returned function cancels the wait.
    *  Callers bound their pending samples and cancel this wait when a sample is released. */
   waitForFirst(done: (roundTripMs: number | undefined) => void): () => void;
 }
