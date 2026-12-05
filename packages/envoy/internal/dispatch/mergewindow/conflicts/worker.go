@@ -187,16 +187,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // An owner starts with a letter or digit and can include an underscore for a managed user.
 // Neither part starts with '.' or '-', so a clone cannot meet the worker's own directories
-// and neither part reads as a Git option. repoRule matches the whole value: exactly an owner of
-// at most 39 characters, one '/' and a name of at most 100, counting any .git suffix supplied.
+// and neither part reads as a Git option.
 var repoRule = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`)
 
 // A commit is its full SHA-1 in lowercase hex: no ref name, no abbreviation, nothing an option.
 var shaRule = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules, as
-// parseRepo does. The name must fit with any .git suffix it was supplied with, and callers keep
-// that suffix as supplied.
+// CheckRepo checks GitHub's owner/name grammar and the conflict worker's clone path rules.
+// The name must fit with any .git suffix it was supplied with, and callers keep that suffix as
+// supplied.
 func CheckRepo(repo string) error {
 	_, err := parseRepo(repo)
 	return err

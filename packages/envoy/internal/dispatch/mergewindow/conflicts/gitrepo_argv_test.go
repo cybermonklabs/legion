@@ -58,18 +58,15 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	to := paired(ForwardMergePair{From: sha, To: planted})
 	commits := append(atBase("o/r", planted), head, protected, below, from, to)
 
-	// The calls whose argv holds constants alone, their outside values reaching git on stdin, have
-	// no row: gitrepo.go's `cat-file --batch-check=%(objecttype)` (fetchMissing), `for-each-ref ...
-	// -- refs/fetched/`, `update-ref --stdin` and `pack-refs --all --prune` (pruneFetchedRefs), and
-	// method.go's `merge-tree --write-tree -z --stdin` (mergeTreeFullBatch) and `cat-file --batch`
-	// (unlabelledBlobHashes). Each git error a planted call answers is expected: a row reads the
-	// argv git was given, not git's answer.
+	// A call whose argv holds constants alone, its outside values reaching git on stdin, has no row.
+	// Each git error a planted call answers is expected: a row reads the argv git was given, not
+	// git's answer.
 	rows := []struct {
 		name string
 		run  func(t *testing.T)
 	}{
 		{"gitrepo.go/execute/-c remote.origin.url", func(t *testing.T) {
-			// Alert 457's sink: every run hands git -c remote.origin.url=<origin>/<repo>.git.
+			// Every run hands git -c remote.origin.url=<origin>/<repo>.git.
 			git.refusedBeforeGit(t, slices.Concat(atBase(planted+"/r", sha), atBase("o/"+planted, sha))...)
 		}},
 		{"gitrepo.go/fetchMissing/cat-file -e", func(t *testing.T) {
