@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# The packed @sjawhar/claude-envoy tarball, read back before the publish job is handed it: it names
-# the publishing repository, it declares this release's version in all three of its manifests, it
-# holds the two generated directories the installed plugin runs from, and it holds the skills.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/release-claude-envoy-check-packed.sh
-#
-# No arguments. It reads one variable of the step's environment, $VERSION, the version this run
-# releases, which the step's `env:` carries from the version step, and asks
-# .github/scripts/repo-paths.sh for this repository's url. The tarball it reads is
-# packages/claude-envoy/*.tgz, the one the pack step left there, named by its path from the
-# repository root, so that is the working directory.
-#
-# Run from the repository root: .github/scripts/release-claude-envoy-check-packed.sh
-# CI runs it in release.yaml's claude_envoy_build job, at the step "Check the packed tarball names
-# the publishing repository and the release, and holds the build and the skills".
 set -euo pipefail
 
 # pi_envoy_build's check, over this package's tarball, and four more: the version

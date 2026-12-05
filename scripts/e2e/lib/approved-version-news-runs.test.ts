@@ -198,8 +198,6 @@ const callerVariables = [
   "GIT_INDEX_FILE",
 ];
 
-/** Runs git ARGS in CHECKOUT as the fixture's committer, with none of callerVariables, and
- * answers what it printed, trimmed. */
 function git(checkout: string, ...args: string[]): string {
   const env = { ...process.env } as Record<string, string>;
   for (const name of callerVariables) delete env[name];

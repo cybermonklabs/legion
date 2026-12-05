@@ -36,7 +36,8 @@ const cgroupMaxGap = 30 * time.Second
 
 // cgroupSample is one line of the cluster sampler's cgroup.jsonl: one container's cgroup v2
 // counters at one 5 s sample, on the sampler's clock. A read that failed is a line with Error set
-// and no number.
+// and no number. MemoryMax is the text of memory.max: digits, or "max" for no limit; it is "" on a
+// failed read and on a line without the key, and a sample written with it empty has no such key.
 type cgroupSample struct {
 	At            time.Time `json:"at"`
 	Role          string    `json:"role"`
@@ -47,11 +48,12 @@ type cgroupSample struct {
 	CPUMax        string    `json:"cpu_max"`
 	MemoryCurrent *int64    `json:"memory_current"`
 	InactiveFile  *int64    `json:"inactive_file"`
+	MemoryMax     string    `json:"memory_max,omitempty"`
 	Error         string    `json:"error"`
 }
 
 // good is true for a sample that holds every number and no error; any other line is a failed read,
-// never a zero.
+// never a zero. memory.max is not one of them: a line without it is good.
 func (s *cgroupSample) good() bool {
 	return s.Error == "" && s.UsageUsec != nil && s.ThrottledUsec != nil && s.MemoryCurrent != nil && s.InactiveFile != nil
 }

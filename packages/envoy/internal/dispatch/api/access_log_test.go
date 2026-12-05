@@ -552,10 +552,12 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 
 // A search at a cut names its key and its shape on its request line as a search of the present
 // does (TestASearchsRequestLineNamesItsKeyAndShape): keyword and keyword-degraded for the keyword
-// statement at the cut, meaning-as-of for the one meaning statement a search at a cut runs, whatever
-// project or filter it names, and none for a query of stop words alone. The line holds no query
-// text and no hash of it a reader could make without the key, the cut among the request's members
-// (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
+// statement at the cut, meaning-as-of for the meaning statement a search at a cut runs while the
+// embeddings project_key fill is not done, whatever project or filter it names, meaning-as-of-scoped
+// for the one a search of one project runs once the fill is recorded done, whatever filter it
+// names (meaningStatementAtACut), and none for a query of stop words alone. The line holds no
+// query text and no hash of it a reader could make without the key, the cut among the request's
+// members (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
 //
 // Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
 // a timer of another process that no test clock reaches; it bounds statements over the row's few
@@ -582,22 +584,28 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	for _, shape := range []struct {
 		name, path string
 		query      url.Values
+		filled     bool
 		want       string
 	}{
 		{"keywords only at a cut", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), "keyword"},
+			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), false, "keyword"},
 		{"keywords because no embedder answered, at a cut", "/api/v1/search",
-			at(url.Values{"q": {degradedQuery}}), "keyword-degraded"},
+			at(url.Values{"q": {degradedQuery}}), false, "keyword-degraded"},
 		{"meaning at a cut", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}}), false, "meaning-as-of"},
 		{"meaning at a cut over one project", "/api/v1/search",
-			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), false, "meaning-as-of"},
 		{"meaning at a cut narrowed by an author", "/api/v1/search/results",
-			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), "meaning-as-of"},
+			at(url.Values{"q": {"lighthouse"}, "author": {"alice"}}), false, "meaning-as-of"},
+		{"meaning at a cut over one project, the fill done", "/api/v1/search",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}}), true, "meaning-as-of-scoped"},
+		{"meaning at a cut over one project narrowed by an author, the fill done", "/api/v1/search/results",
+			at(url.Values{"q": {"lighthouse"}, "project": {"CUTSHAPE"}, "author": {"alice"}}), true, "meaning-as-of-scoped"},
 		{"stop words alone at a cut", "/api/v1/search",
-			at(url.Values{"q": {"the of"}}), "none"},
+			at(url.Values{"q": {"the of"}}), false, "none"},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
+			recordEmbeddingProjectKeyFill(t, database, shape.filled)
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
 			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)
