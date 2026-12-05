@@ -515,10 +515,20 @@ type tscSteps struct {
 	// Build is each program that a composite program of Check references, which one `tsc -b
 	// --noCheck` builds before any check: a check reads a referenced program through the
 	// declarations its build writes, and reports TS6305 for each import of one that is not built.
-	// The build writes those declarations and checks no type, since the referenced program's own
-	// check type-checks it with the report's flags, which `tsc -b` refuses (TS5094): a checked
-	// build would type-check each referenced program a second time. One process builds them all,
-	// so no two compilers write one output.
+	// Run reads no diagnostic of the build, only its exit, and every finding comes from a check,
+	// so the build writes those declarations and checks no type. One process builds them all, so
+	// no two compilers write one output.
+	//
+	// tsc prints a literal union in the order it created the union's types. A check creates them
+	// in the order it checks the source, and `--noCheck` in the order the declaration emit asks
+	// for them, so a program that reads an inferred export through these declarations can print
+	// the union in another order than a check of the export's source. A finding is keyed by its
+	// message, so a report whose base reads a program from source and whose head reads it through
+	// these declarations, or the reverse, can count an untouched error that prints such a union as
+	// one new and one fixed finding. Where both sides read it through these declarations, a change
+	// that leaves the order of that program's declaration emit as it was leaves the error
+	// unchanged (TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged), as a
+	// change that leaves the order of a check leaves a checked program's message.
 	Build []string
 	// Check is each program but the solutions, with the flags of its `tsc -p`.
 	Check []tscCheck
@@ -556,10 +566,10 @@ func tscStepsFor(programs []string, configs map[string]tscConfig) tscSteps {
 }
 
 // tscBuild runs `tsc -b --noCheck <programs>` in root, or with clean `tsc -b --clean <programs>`,
-// and with no program runs nothing. An exit of 0, 1 or 2 is a build that ran: the build reports
-// no type error, and each program's diagnostics are its own, which that program's check prints.
-// Any other exit (3, a project it could not read; 4, a reference cycle) is a build that could not
-// run, named with its last lines.
+// and with no program runs nothing. Run reads none of the build's output, so an exit of 0, 1 or 2
+// is a build that ran, whatever it printed, such as a declaration-emit error. Any other exit (3, a
+// project it could not read; 4, a reference cycle) is a build that could not run, named with its
+// last lines.
 func tscBuild(ctx context.Context, compiler, root string, clean bool, programs []string) error {
 	if len(programs) == 0 {
 		return nil

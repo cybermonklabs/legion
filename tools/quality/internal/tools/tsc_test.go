@@ -409,6 +409,106 @@ func tscRequireNoOutput(t *testing.T, root string) {
 	}
 }
 
+// tsc orders a union's members by when it first made each of them. A check of the source of the
+// app program's file below meets letter's "a" before pick's "z", and orders pick's inferred return
+// type "a" | "z"; Run's `tsc -b --noCheck` build of the program reads no function body that no
+// declaration needs, meets "z" first, and declares the type "z" | "a". The test program reads pick
+// through those declarations, so the test's error prints the type in their order. The report keys
+// a finding by its message, so a change after which the base reads the app program from source and
+// the head reads it through the build, as a split of one plain program into composite ones is,
+// shows that untouched error as one new and one fixed finding. This row bounds the effect to such
+// a change: where both sides read the app program through the build's declarations, an untouched
+// error is unchanged.
+func TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged(t *testing.T) {
+	requireTools(t, "bun", "git")
+	repo := prepareJSFixture(t, map[string]string{
+		"packages/app/tsconfig.app.json":  tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json": tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/src/pick.ts":        "export function letter(): string {\n  return \"a\";\n}\n\nexport function pick(first: boolean) {\n  return first ? \"z\" : \"a\";\n}\n",
+		"packages/app/test/pick.test.ts":  "import { pick } from \"../src/pick\";\n\nexport const y: \"y\" = pick(true);\n",
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	// The head adds a file to the app program, which selects it and the test program that
+	// references it, and touches neither the error nor the union.
+	testgit.Commit(t, repo, map[string]string{
+		"packages/app/src/other.ts": "export const other = 1;\n",
+	}, nil, "add a file to the app program")
+	env := prepareJSEnv(t, repo, base)
+	files := []string{"packages/app/src/other.ts"}
+	tool := NewTsc()
+	ctx := context.Background()
+	plan, err := tool.Plan(ctx, env, nil, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) || len(plan.Unread) != 0 {
+		t.Fatalf("plan units %v, unread %v; want %v and nothing unread", plan.Units, plan.Unread, want)
+	}
+	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each side prints the union in the build's order, so each read pick through the build's
+	// declarations, and the row tests the effect it bounds.
+	for _, r := range []run.Result{before, after} {
+		if r.Inputs != 2 || len(r.Findings) != 1 || r.Findings[0].Rule != "TS2322" || r.Findings[0].Path != "packages/app/test/pick.test.ts" || r.Findings[0].Line != 3 || !strings.HasPrefix(r.Findings[0].Message, `Type '"z" | "a"'`) {
+			t.Fatalf("inputs %d, findings %#v; want 2 programs and exactly TS2322 at packages/app/test/pick.test.ts:3, of type '\"z\" | \"a\"'", r.Inputs, r.Findings)
+		}
+	}
+	if delta := diag.Compare(before.Findings, after.Findings, nil); len(delta.New) != 0 || len(delta.Fixed) != 0 {
+		t.Fatalf("new %#v, fixed %#v; want none of either", delta.New, delta.Fixed)
+	}
+	tscRequireNoOutput(t, repo)
+}
+
+// Run's build passes --noCheck, so it writes a referenced program's declarations and reports no
+// type error in it. This row plants an error in the app program's file: the test program
+// references the app program, so Run builds it with --noCheck, and the app program holds the
+// changed file, so Run checks it too, and that check must find the error.
+func TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound(t *testing.T) {
+	requireTools(t, "bun", "git")
+	repo := prepareJSFixture(t, map[string]string{
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/src/values.ts":       tscAppValues,
+		"packages/app/test/values.test.ts": tscTestValues,
+	})
+	base := testgit.Git(t, repo, "rev-parse", "HEAD")
+	testgit.Commit(t, repo, map[string]string{
+		"packages/app/src/values.ts": tscAppValues + "export const wrong: number = \"x\";\n",
+	}, nil, "plant TS2322 in the app program")
+	env := prepareJSEnv(t, repo, base)
+	files := []string{"packages/app/src/values.ts"}
+	tool := NewTsc()
+	ctx := context.Background()
+	plan, err := tool.Plan(ctx, env, files, files, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) || len(plan.Unread) != 0 {
+		t.Fatalf("plan units %v, unread %v; want %v and nothing unread", plan.Units, plan.Unread, want)
+	}
+	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot, Files: files}, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Inputs != 2 || len(after.Findings) != 1 || after.Findings[0].Rule != "TS2322" || after.Findings[0].Path != "packages/app/src/values.ts" || after.Findings[0].Line != 4 {
+		t.Fatalf("head inputs %d, findings %#v; want 2 programs and exactly TS2322 at packages/app/src/values.ts:4", after.Inputs, after.Findings)
+	}
+	if added := prepareJSNew(before.Findings, after.Findings); len(before.Findings) != 0 || !reflect.DeepEqual(added, after.Findings) {
+		t.Fatalf("base findings %#v, new findings %#v; want none at the base and the head's TS2322 new", before.Findings, added)
+	}
+	tscRequireNoOutput(t, repo)
+}
+
 // A context that is already cancelled ends Run before it reads a configuration, so it reaches no
 // build and no clean. This row cancels its context the moment Run's own build has written the app
 // program's .tsbuildinfo, which the test program's check reads, so the cancel ends the build or a
@@ -500,7 +600,8 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 	if err := PrepareJS(ctx, repo); err != nil {
 		t.Fatal(err)
 	}
-	// An earlier build of both programs, as Run's build runs tsc, declares y a number.
+	// A developer's own checked `tsc -b` of both programs, as packages/dispatch/package.json's
+	// typecheck script runs it, declares y a number: unlike Run's build, it passes no --noCheck.
 	compiler := tscCompiler(run.Env{HeadRoot: repo})
 	out, err := command(ctx, repo, nil, "bun", compiler, "-b", "packages/app/tsconfig.test.json")
 	if err != nil {
