@@ -416,15 +416,16 @@ func planStepAt(steps []record.PlanStep, place record.TaskPlace) (record.PlanSte
 	return record.PlanStep{}, false
 }
 
-// stepToken resolves the claim of the plan step that works place, or the role's own claim
-// when the walk has no step for that place (including a merge or an unstored walk).
+// stepToken resolves the claim of the plan step that works place (record.StepToken, where claims go
+// by task as w says, Walk.ClaimsByTask), or the role's own claim when the walk has no step for that
+// place (including a merge or an unstored walk).
 func stepToken(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
 	if step, ok := stepOf(w, place); ok {
 		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return "", err
 		}
-		return record.StepToken(project, issue.Key, step)
+		return record.StepToken(project, issue.Key, step, w.ClaimsByTask)
 	}
 	return stepClaim(issue, issue.Key, role)
 }

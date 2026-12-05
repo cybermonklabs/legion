@@ -362,23 +362,40 @@ func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
-// RunsInAgentClaim reports whether the step's agent is named for its step's role. An agent named
-// for its step's role has that role's own claim token (claim.AgentToken of the role's name is
-// claim.NewToken of the role), so every step except the owner's runs in its role's own claim
-// (StepToken).
+// RunsInAgentClaim reports whether the step's agent is named for its step's role: the role's own
+// name (RoleName), or a numbered name of it (claim.NumberedAgentName, read back by
+// claim.NumberedAgentRole over that role alone), the name NameAgents' pass 4 gives a second agent
+// with no key of a role. Where claims go by task such an agent runs in its name's claim
+// (StepToken), which for the role's own name is the role's own token (claim.AgentToken of the
+// role's name is claim.NewToken of the role). NameAgents numbers no agent of a key, so a step of a
+// key named for its role holds the role's own name, whose claim is the role's own token wherever
+// it runs (the workflow's Walk.keyedAgent).
 func (s PlanStep) RunsInAgentClaim() bool {
 	name := s.AgentName()
-	return name != "" && name == claim.Agent(s.Role)
+	if name == "" {
+		return false
+	}
+	if name == RoleName(s.Role) {
+		return true
+	}
+	_, numbered := claim.NumberedAgentRole(string(name), []claim.Role{claim.Role(s.Role)})
+	return numbered
 }
 
-// StepToken is the claim of the agent that runs step. The owner's step runs in the issue's own
-// architect claim. An agent named for its step's role has that role's own token
-// (RunsInAgentClaim), so every other step runs in its role's own claim.
-func StepToken(project, issue string, step PlanStep) (claim.Token, error) {
+// StepToken is the claim of the agent that runs step, where byTask says whether claims go by task in
+// its run (ClaimsByTask, the workflow's Walk.ClaimsByTask), as PlaceAgent takes it. The owner's step
+// runs in the issue's own architect claim. Where claims go by task, an agent named for its step's
+// role (RunsInAgentClaim) runs in its name's claim, the claim the step runs on (PlanAgentClaim, the
+// workflow's taskWorker) and the one its place's name ends in (PlaceAgent): the role's own token
+// for the role's own name, and a claim of its own for a numbered name such as implementer-2. Every
+// other step answers its role's own claim: a step where claims do not go by task, whose entry
+// records that claim (the workflow's stepClaim) whatever name the step keeps from a version of
+// several tasks, and a step of a key named for another role.
+func StepToken(project, issue string, step PlanStep, byTask bool) (claim.Token, error) {
 	if step.PlanAgent().Owner() {
 		return claim.NewToken(project, issue, claim.RoleArchitect)
 	}
-	if step.RunsInAgentClaim() {
+	if byTask && step.RunsInAgentClaim() {
 		return claim.AgentToken(project, issue, step.AgentName())
 	}
 	return claim.NewToken(project, issue, claim.Role(step.Role))
