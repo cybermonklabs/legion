@@ -777,10 +777,10 @@ the stream's names; it has no metric of whether a copy is current. An alert on a
 than three current copies therefore counts the servers whose copy's `nats_stream_last_seq` equals
 the stream's highest; a KV bucket is the stream `KV_<bucket>`, so the same query covers it. The
 PodMonitoring drops every series named `nats_consumer_*`, each of which names a JetStream consumer,
-so none reaches Managed Prometheus but those of the OSS Verify find-index runner's two consumers,
-`ossv-find-builder` and `ossv-find-test`, whose names carry no project's text and which it keeps
-without their `consumer_desc`; `-jsz=streams` would serve none of them, but no
-`nats_stream_limit_bytes` or `nats_stream_limit_messages` either.
+but those of the OSS Verify find-index runner's two consumers, `ossv-find-builder` and
+`ossv-find-test`, whose names carry no project's text and which it keeps without their
+`consumer_desc`, so no other consumer's series reaches Managed Prometheus; `-jsz=streams` would
+serve none of them, but no `nats_stream_limit_bytes` or `nats_stream_limit_messages` either.
 [Metrics and alerts](docs/nats-hub.md#metrics-and-alerts) in `docs/nats-hub.md` gives the metric
 names, their labels and the PromQL. A pod that is down, a hub pod (container `nats`), a tailnet
 host (container `tailscale`) or the session listener's pod (container `listener`), is read from
@@ -5302,8 +5302,9 @@ filters it reads through, and no stored-message get and no direct get.
 it publishes `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<durable>`, the create of a durable whose
 filter subjects are in the request's body, which also updates an existing one, and
 `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>`, and it subscribes `_INBOX_ossv_find_consumers.>`
-(`natsgrant.OSSVFindConsumersInbox`) alone; it holds no next message, no acknowledgement, no
-consumer delete, no stored-message get and no direct get. Each prefix is one subject token, so
+(`natsgrant.OSSVFindConsumersInbox`) alone, so the Job connects with the inbox prefix
+`_INBOX_ossv_find_consumers`; it holds no next message, no acknowledgement, no consumer delete, no
+stored-message get and no direct get. Each prefix is one subject token, with no trailing dot, so
 neither kind's subscribe reaches the other's inbox. NATS authorizes subjects alone, so a create's
 body can name any filter subject, and a push consumer's deliver subject under the Job's own inbox
 prefix: a holder of `ossv-find-consumers` can read every message a filter it names admits, as for

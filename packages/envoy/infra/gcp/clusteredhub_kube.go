@@ -185,7 +185,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	//     nats_consumer_.+ would also mark a consumer named <anything>;ossv-find-builder.
 	//   - The drop removes each series whose name and __tmp_kept_consumer match nats_consumer_.+;
 	//     (:254-257), each consumer series without the mark, an absent label's value being empty
-	//     (:249), as the one drop of nats_consumer_.+ before it removed them all.
+	//     (:249).
 	//   - The labeldrop removes the mark, and consumer_desc from each kept series (:302-307): a
 	//     description is the one free-text label left on a kept series, which the creator of a
 	//     consumer of that name chooses, so no kept series carries text the two names do not. Only

@@ -397,38 +397,15 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
-// requireExactly requires got, the grant the call name builds, to be want, every subject of which
-// its test writes out as a string literal rather than building it from the package's names: first
-// each entry got holds in a direction that want does not, then each entry want holds that got does
-// not, each failing by the entry, and then the whole value, order and deny lists included.
-func requireExactly(t *testing.T, want, got natsgrant.Permissions, name string) {
-	t.Helper()
-	for _, direction := range []struct {
-		name      string
-		want, got []string
-	}{
-		{"publish", want.Publish, got.Publish},
-		{"subscribe", want.Subscribe, got.Subscribe},
-	} {
-		for _, entry := range direction.got {
-			require.Contains(t, direction.want, entry, "%s holds %q in its %s list, which the kind's list does not hold", name, entry, direction.name)
-		}
-		for _, entry := range direction.want {
-			require.Contains(t, direction.got, entry, "%s does not hold %q in its %s list, which the kind's list holds", name, entry, direction.name)
-		}
-	}
-	require.Equal(t, want, got, "%s", name)
-}
-
 // The OSS Verify find-index runner's grant is exactly the list its kind's specification writes,
 // entry for entry and in order: for each of its two durables, ossv-find-builder then
 // ossv-find-test, the durable's info, its pull and its acknowledgements, and a subscribe of its
 // own inbox prefix alone, with no deny list. So an entry added to either list or dropped from it,
-// _INBOX.> in its subscribe, or a consumer create in its publish fails here, naming the entry.
+// _INBOX.> in its subscribe, or a consumer create in its publish fails here.
 // OSSVFindDurables is the two durables in that order, and a caller's change to the slice one call
 // returns changes no later call's.
 func TestOSSVFindIsExactly(t *testing.T) {
-	requireExactly(t, natsgrant.Permissions{
+	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder",
@@ -452,9 +429,9 @@ func TestOSSVFindIsExactly(t *testing.T) {
 // that a create of more than one filter subject takes and that also updates the durable, and its
 // info, and a subscribe of its own inbox prefix alone, with no deny list. So an entry added to
 // either list or dropped from it, _INBOX.> in its subscribe, or a pull, an acknowledgement or a
-// consumer delete in its publish fails here, naming the entry.
+// consumer delete in its publish fails here.
 func TestOSSVFindConsumersIsExactly(t *testing.T) {
-	requireExactly(t, natsgrant.Permissions{
+	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",

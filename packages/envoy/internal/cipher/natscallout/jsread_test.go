@@ -32,12 +32,14 @@ const (
 
 // jsreadHub is a lone hub with JetStream behind the auth service, on which an admin static user
 // made ENVOY_NOTIFICATIONS (subjects notifications.>), stored one message on it and gave it one
-// durable consumer, as the listener and Dispatch give it theirs. The auth service admits the
-// services its settings list, reads every platform token without verifying it
-// (readUnsignedToken), and counts its decisions in registry.
+// durable consumer, as the listener and Dispatch give it theirs. js is the admin's JetStream
+// context, through which a test stores more messages. The auth service admits the services its
+// settings list, reads every platform token without verifying it (readUnsignedToken), and counts
+// its decisions in registry.
 type jsreadHub struct {
 	server   *testnats.Server
 	url      string
+	js       nats.JetStreamContext
 	registry *metrics.Registry
 }
 
@@ -61,7 +63,7 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	settings := serviceSettings(t, url, keys)
 	settings.Services = services
 	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
-	return jsreadHub{server: server, url: url, registry: registry}
+	return jsreadHub{server: server, url: url, js: js, registry: registry}
 }
 
 // authorizedUser is the user server authorized its open client connection cid as, which for a

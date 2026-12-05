@@ -37,9 +37,7 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAlone(t *testing.T) {
 		for _, metric := range pending {
 			s := notificationConsumerSeries(metric, consumer)
 			served = append(served, s)
-			kept := promSeries{name: s.name, labels: maps.Clone(s.labels), value: s.value}
-			delete(kept.labels, "consumer_desc")
-			keptConsumers = append(keptConsumers, kept)
+			keptConsumers = append(keptConsumers, withoutDescription(s))
 		}
 	}
 	for _, consumer := range []string{
@@ -116,6 +114,14 @@ type promSeries struct {
 	name   string
 	labels map[string]string
 	value  float64
+}
+
+// withoutDescription is a copy of s whose labels lack consumer_desc, as the hub's scrape keeps a
+// series of the OSS Verify find-index runner's consumers; s is left as it was.
+func withoutDescription(s promSeries) promSeries {
+	labels := maps.Clone(s.labels)
+	delete(labels, "consumer_desc")
+	return promSeries{name: s.name, labels: labels, value: s.value}
 }
 
 // relabelRule is one entry of a PodMonitoring endpoint's metricRelabeling, of the four actions
@@ -197,9 +203,7 @@ func hubMetricRelabeling(t *testing.T, m *pulumitest.Mocks) (string, []relabelRu
 	metadata, ok := podMonitoring["metadata"].(map[string]any)
 	require.True(t, ok, "the PodMonitoring's metadata is an object: %v", podMonitoring)
 	name := fmt.Sprintf("%v/%v", metadata["namespace"], metadata["name"])
-	spec, ok := podMonitoring["spec"].(map[string]any)
-	require.True(t, ok, "the PodMonitoring %s's spec is an object", name)
-	endpoints, ok := spec["endpoints"].([]any)
+	endpoints, ok := dig(t, podMonitoring, "spec", "endpoints").([]any)
 	require.True(t, ok, "the PodMonitoring's endpoints are a list")
 	require.Len(t, endpoints, 1, "the PodMonitoring scrapes one endpoint")
 	endpoint, ok := endpoints[0].(map[string]any)
@@ -210,6 +214,26 @@ func hubMetricRelabeling(t *testing.T, m *pulumitest.Mocks) (string, []relabelRu
 		require.True(t, ok, "the endpoint's metricRelabeling is a list: %v", v)
 	}
 	return name, relabelRules(t, entries)
+}
+
+// dig is the value at path in v, each step a key of an object or an index of an array, failing
+// the test when a step is missing.
+func dig(t *testing.T, v any, path ...any) any {
+	t.Helper()
+	for i, step := range path {
+		switch key := step.(type) {
+		case string:
+			object, ok := v.(map[string]any)
+			require.True(t, ok, "%v is an object", path[:i])
+			v, ok = object[key]
+			require.True(t, ok, "%v is set", path[:i+1])
+		case int:
+			array, ok := v.([]any)
+			require.True(t, ok && key < len(array), "%v has an item %d", path[:i], key)
+			v = array[key]
+		}
+	}
+	return v
 }
 
 // relabelRules is entries, a metricRelabeling list, as the rules the model applies. It accepts the

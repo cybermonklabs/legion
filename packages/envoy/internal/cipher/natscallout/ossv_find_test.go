@@ -14,8 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -43,14 +41,6 @@ func ossvFindFilters() []string {
 	return []string{ossvFindProofsBranches, ossvFindVerifyMain, ossvFindSemanticsMain}
 }
 
-// ossvFindOtherDurable is the durable consumer the admin gives the notification stream, as the
-// listener and Dispatch give it theirs, which neither grant names; ossvFindOffFilter is the subject
-// of a message the admin stores there that no filter of the runner's durables admits.
-const (
-	ossvFindOtherDurable = "example-durable"
-	ossvFindOffFilter    = "notifications.slack.example.message"
-)
-
 // ossvFindServices is BROKER_NATS_SERVICES listing the runner's entry and the Job's, each with
 // the whole grant and no machine id, as config.ParseNATSServices reads them.
 func ossvFindServices(t *testing.T) []config.NATSService {
@@ -60,43 +50,9 @@ func ossvFindServices(t *testing.T) []config.NATSService {
 	return services
 }
 
-// ossvFindHub is a lone hub with JetStream behind the auth service, on which an admin static user
-// made ENVOY_NOTIFICATIONS (subjects notifications.>, memory storage) and gave it one durable of
-// its own (ossvFindOtherDurable), which neither grant names. js is the admin's JetStream context,
-// through which a test stores the messages it reads. The auth service admits the services its
-// settings list, reads every platform token without verifying it (readUnsignedToken), and counts
-// its decisions in registry.
-type ossvFindHub struct {
-	server   *testnats.Server
-	url      string
-	js       nats.JetStreamContext
-	registry *metrics.Registry
-}
-
-// startOSSVFindHub starts an ossvFindHub whose auth service admits services.
-func startOSSVFindHub(t *testing.T, services []config.NATSService) ossvFindHub {
-	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	server, url := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	admin, err := testnats.ConnectSeed(t, url, adminSeed)
-	require.NoError(t, err)
-	t.Cleanup(admin.Close)
-	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
-	js, err := admin.JetStream()
-	require.NoError(t, err)
-	_, err = js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: ossvFindOtherDurable, AckPolicy: nats.AckExplicitPolicy})
-	require.NoError(t, err)
-	registry := metrics.New()
-	settings := serviceSettings(t, url, keys)
-	settings.Services = services
-	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
-	return ossvFindHub{server: server, url: url, js: js, registry: registry}
-}
-
 // connectsAs connects a service presenting the platform token of account, with its inbox prefix
 // set to inbox, and requires the hub to have admitted it as name (/connz).
-func (h ossvFindHub) connectsAs(t *testing.T, account, inbox, name string) *operatorConn {
+func (h jsreadHub) connectsAs(t *testing.T, account, inbox, name string) *operatorConn {
 	t.Helper()
 	conn := connectService(t, h.url, hourLong(account), inbox)
 	cid, err := conn.GetClientID()
@@ -108,7 +64,7 @@ func (h ossvFindHub) connectsAs(t *testing.T, account, inbox, name string) *oper
 // refusesUnlisted requires the hub to refuse a connection presenting the platform token of
 // account, with its inbox prefix set to inbox, and its auth service to count that refusal
 // service_not_listed.
-func (h ossvFindHub) refusesUnlisted(t *testing.T, account, inbox string) {
+func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
 	t.Helper()
 	option, _ := natscred.Service(hourLong(account))
 	nc, err := nats.Connect(h.url, option, nats.CustomInboxPrefix(inbox), nats.NoReconnect(), nats.Timeout(5*time.Second))
@@ -208,7 +164,7 @@ func TestAnOSSVFindConsumersServiceMakesItsDurablesThroughTheHub(t *testing.T) {
 	listed := ossvFindServices(t)
 
 	t.Run("listed", func(t *testing.T) {
-		hub := startOSSVFindHub(t, listed)
+		hub := startJSReadHub(t, listed)
 		job := hub.connectsAs(t, ossvFindConsumersAccount, natsgrant.OSSVFindConsumersInbox, "ossv-find-consumers/"+ossvFindConsumersAccount)
 		js, err := jetstream.New(job.Conn)
 		require.NoError(t, err)
@@ -236,32 +192,33 @@ func TestAnOSSVFindConsumersServiceMakesItsDurablesThroughTheHub(t *testing.T) {
 		})
 
 		t.Run("refused: a pull of "+ossvFindBuilder, func(t *testing.T) {
-			job.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder", []byte(noWaitPull))
+			job.refused(t, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+ossvFindBuilder, []byte(noWaitPull))
 		})
 		t.Run("refused: the delete of "+ossvFindBuilder, func(t *testing.T) {
-			job.refused(t, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.ossv-find-builder", nil)
+			job.refused(t, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+ossvFindBuilder, nil)
 		})
 	})
 
 	t.Run("control: both entries left out of BROKER_NATS_SERVICES", func(t *testing.T) {
-		startOSSVFindHub(t, nil).refusesUnlisted(t, ossvFindConsumersAccount, natsgrant.OSSVFindConsumersInbox)
+		startJSReadHub(t, nil).refusesUnlisted(t, ossvFindConsumersAccount, natsgrant.OSSVFindConsumersInbox)
 	})
 }
 
 // TestAnOSSVFindServiceReadsAndAcknowledgesItsDurableThroughTheHub: on a hub behind the auth
 // service whose BROKER_NATS_SERVICES lists an ossv-find and an ossv-find-consumers entry, the Job
 // makes ossv-find-builder with its three filter subjects, as the deployment's apply does before
-// the runner starts, and the admin stores one message on a filter subject and one on a subject no
-// filter admits. The OSS Verify find-index runner's connection, presenting the platform token of
-// the account its ossv-find entry lists, with its inbox prefix set to natsgrant.OSSVFindInbox, is
-// admitted as ossv-find/<account> (/connz). Through nats.go's jetstream it binds ossv-find-builder
-// with Consumer, which reads the consumer's info and not the stream's, which its grant does not
-// hold; fetches the one message a filter admits; acknowledges it with a synchronous
-// acknowledgement (DoubleAck), which the server answers once it has recorded it; and the durable's
-// info then shows no pending and no acknowledgement-pending message. A create of ossv-find-builder
-// that would widen its filters to notifications.> is refused by the server, by name, and the
-// durable keeps the Job's filters; a pull of a durable the admin made, which the grant does not
-// name, is refused by name too. The control is the same hub with both entries left out of
+// the runner starts, and the admin stores one message on a filter subject; the message the hub
+// stored at its start, on jsreadSubject, is the one no filter admits. The OSS Verify find-index
+// runner's connection, presenting the platform token of the account its ossv-find entry lists,
+// with its inbox prefix set to natsgrant.OSSVFindInbox, is admitted as ossv-find/<account>
+// (/connz). Through nats.go's jetstream it binds ossv-find-builder with Consumer, which reads the
+// consumer's info and not the stream's, which its grant does not hold; fetches the one message a
+// filter admits; acknowledges it with a synchronous acknowledgement (DoubleAck), which the server
+// answers once it has recorded it; and the durable's info then shows no pending and no
+// acknowledgement-pending message. A create of ossv-find-builder that would widen its filters to
+// notifications.> is refused by the server, by name, and the durable keeps the Job's filters; a
+// pull of the durable the hub's admin made (jsreadDurable), which the grant does not name, is
+// refused by name too. The control is the same hub with both entries left out of
 // BROKER_NATS_SERVICES, which refuses the runner's connection service_not_listed.
 //
 // Run by hand, each of these fails a row: OSSVFind() without ossv-find-builder's acknowledgements
@@ -273,14 +230,12 @@ func TestAnOSSVFindServiceReadsAndAcknowledgesItsDurableThroughTheHub(t *testing
 	listed := ossvFindServices(t)
 
 	t.Run("listed", func(t *testing.T) {
-		hub := startOSSVFindHub(t, listed)
+		hub := startJSReadHub(t, listed)
 		job := hub.connectsAs(t, ossvFindConsumersAccount, natsgrant.OSSVFindConsumersInbox, "ossv-find-consumers/"+ossvFindConsumersAccount)
 		jobJS, err := jetstream.New(job.Conn)
 		require.NoError(t, err)
 		makesDurable(t, job, jobJS, ossvFindBuilder, ossvFindFilters())
 		_, err = hub.js.Publish(ossvFindVerifyMain, []byte("a push of oss-verify's main"))
-		require.NoError(t, err)
-		_, err = hub.js.Publish(ossvFindOffFilter, []byte("no filter of the runner's admits this"))
 		require.NoError(t, err)
 
 		runner := hub.connectsAs(t, ossvFindAccount, natsgrant.OSSVFindInbox, "ossv-find/"+ossvFindAccount)
@@ -312,7 +267,7 @@ func TestAnOSSVFindServiceReadsAndAcknowledgesItsDurableThroughTheHub(t *testing
 		require.Zero(t, info.NumAckPending, "%s's messages pending an acknowledgement after it", ossvFindBuilder)
 
 		t.Run("refused: a create of "+ossvFindBuilder+" that widens its filters", func(t *testing.T) {
-			runner.refused(t, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder", map[string]any{
+			runner.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+ossvFindBuilder, map[string]any{
 				"stream_name": bus.Stream,
 				"config":      map[string]any{"durable_name": ossvFindBuilder, "filter_subjects": []string{"notifications.>"}, "ack_policy": "explicit"},
 			})
@@ -320,11 +275,11 @@ func TestAnOSSVFindServiceReadsAndAcknowledgesItsDurableThroughTheHub(t *testing
 			require.Equal(t, ossvFindFilters(), info.Config.FilterSubjects, "%s's filters after the refused create", ossvFindBuilder)
 		})
 		t.Run("refused: a pull of a durable the admin made", func(t *testing.T) {
-			runner.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.example-durable", []byte(noWaitPull))
+			runner.refused(t, "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+jsreadDurable, []byte(noWaitPull))
 		})
 	})
 
 	t.Run("control: both entries left out of BROKER_NATS_SERVICES", func(t *testing.T) {
-		startOSSVFindHub(t, nil).refusesUnlisted(t, ossvFindAccount, natsgrant.OSSVFindInbox)
+		startJSReadHub(t, nil).refusesUnlisted(t, ossvFindAccount, natsgrant.OSSVFindInbox)
 	})
 }

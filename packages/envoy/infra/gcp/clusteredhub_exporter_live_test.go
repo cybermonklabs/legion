@@ -5,7 +5,6 @@ package gcp_test
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"os/exec"
 	"slices"
@@ -111,9 +110,7 @@ func TestTheHubsScrapeKeepsTheFindIndexConsumersSeriesAloneOnEveryRender(t *test
 				switch {
 				case namesConsumer(s):
 				case ofKeptConsumer(s):
-					labels := maps.Clone(s.labels)
-					delete(labels, "consumer_desc")
-					want = append(want, promSeries{name: s.name, labels: labels, value: s.value})
+					want = append(want, withoutDescription(s))
 				default:
 					want = append(want, s)
 				}
