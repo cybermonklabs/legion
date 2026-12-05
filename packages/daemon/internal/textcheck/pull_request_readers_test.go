@@ -168,7 +168,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow"},
 	{file: "internal/workflow/plan_given.go", fn: "Engine.closeRemovedPullRequests"}: {reads: []string{"TaskPullRequestRows"}, class: eachTask, part: "P7",
 		test: "TestARemovedTaskClosesItsPullRequest"},
-	{file: "internal/workflow/pullrequest.go", fn: "Engine.closeOtherTaskPullRequests"}: {reads: []string{"MergePullRequestRow", "TaskPullRequestRows"}, class: eachTask, part: "P7",
+	{file: "internal/workflow/pullrequest.go", fn: "Engine.closeOtherTaskPullRequests"}: {reads: []string{"TaskPullRequestRows"}, class: eachTask, part: "P7",
 		test: "TestTheMergeClosesEachOtherPullRequestOfTheIssue"},
 	{file: "internal/workflow/pullrequest.go", fn: "Engine.putPullRequest"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P5",
 		test: "TestAReviewOfOneTasksPullRequestMovesThatTask"},

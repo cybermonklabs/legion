@@ -2149,6 +2149,11 @@ type PullRequest struct {
 	MergedIntoIssueBase bool
 }
 
+// Merges says whether pr is a row of the issue's merge (the field merges says which rows are), so
+// a reader of each task's rows (Store.TaskPullRequestRows) finds the row MergePullRequestRow reads
+// as the first of them that merges.
+func (pr PullRequest) Merges() bool { return pr.merges }
+
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
 // the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
 type StackedCheckWait struct {

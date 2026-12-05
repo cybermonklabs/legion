@@ -595,24 +595,25 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 // closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
 // that a task of its plan holds, in one row (record.TaskPullRequestsClose) with the comment
 // `Merged in #<n>.`, where merged, the pull request the fact just recorded merged, is the pull
-// request of the task that merges (record.Store.MergePullRequestRow): its merge put the work of
-// every task into its base, and GitHub leaves the pull request of each other task open. It closes
-// only a pull request that is a task's (record.PullRequest.Task, the rule by which the record reads
-// the pull request of a task: a task of the plan holds the row's branch), so the implement App
-// closes no pull request Legion did not open: a person's pull request on the issue's own branch
-// that no task holds, and one on a branch whose task a later version removed, are left as they
-// are. The merge of any other task's pull request closes nothing, and neither does the merge of an
-// issue whose other pull requests are closed or that has none, as an issue of one task has none.
-// It is written in the merge's own transaction, so the row is queued once, as GitHub sends the
-// merge once.
+// request of the task that merges: the first of the issue's rows that merges
+// (record.PullRequest.Merges), the row record.Store.MergePullRequestRow reads, found among the rows
+// of each task it reads once. Its merge put the work of every task into its base, and GitHub leaves
+// the pull request of each other task open. It closes only a pull request that is a task's
+// (record.PullRequest.Task, the rule by which the record reads the pull request of a task: a task
+// of the plan holds the row's branch), so the implement App closes no pull request Legion did not
+// open: a person's pull request on the issue's own branch that no task holds, and one on a branch
+// whose task a later version removed, are left as they are. The merge of any other task's pull
+// request closes nothing, and neither does the merge of an issue whose other pull requests are
+// closed or that has none, as an issue of one task has none. It is written in the merge's own
+// transaction, so the row is queued once, as GitHub sends the merge once.
 func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
-	sink, err := e.store.MergePullRequestRow(ctx, tx, merged.Issue)
-	if err != nil || sink == nil || sink.Number != merged.Number || !e.sameRepository(sink.Repo, merged.Repo) {
-		return err
-	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, merged.Issue)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the merge pull request of %s: %w", merged.Issue, err)
+	}
+	at := slices.IndexFunc(prs, record.PullRequest.Merges)
+	if at < 0 || prs[at].Number != merged.Number || !e.sameRepository(prs[at].Repo, merged.Repo) {
+		return nil
 	}
 	var open []int
 	for _, pr := range prs {
