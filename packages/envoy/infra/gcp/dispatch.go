@@ -636,6 +636,16 @@ type DispatchArgs struct {
 	// nothing made under it is left.
 	SigningKeyGenerations []int `pulumi:"signingKeyGenerations,optional"`
 
+	// SharedAgentToken, true when unset, gives Dispatch the shared agent token: the RandomPassword
+	// <hostname>-agent-token, which the Secret <hostname>-dispatch holds as DISPATCH_AGENT_TOKEN,
+	// the app's envoy-dispatch container reads and the agentToken output carries. False registers
+	// no such password, puts DISPATCH_AGENT_TOKEN in no Secret and no container, and makes
+	// agentToken "", so Dispatch accepts no shared agent token and every caller presents a
+	// credential of its own. An envoy-dispatch built before DISPATCH_AGENT_TOKEN became optional
+	// refuses to start without it, so false needs an envoyImage whose envoy-dispatch does not
+	// require the setting.
+	SharedAgentToken *bool `pulumi:"sharedAgentToken,optional"`
+
 	// AppCpu and appMemory size the app Deployment's envoy-dispatch container, as Kubernetes
 	// quantities set as both its request and its limit: 1 CPU and 4Gi by default. The pod's
 	// cloud-sql-proxy sidecar is sized by proxyCpu and proxyMemory, and the front door and the
@@ -748,6 +758,27 @@ type DispatchArgs struct {
 	AzureTenantId           pulumi.StringInput `pulumi:"azureTenantId,optional"`
 	AzureClientId           pulumi.StringInput `pulumi:"azureClientId,optional"`
 	AzureFederationAudience *string            `pulumi:"azureFederationAudience,optional"`
+}
+
+// Annotate sets the schema description of sharedAgentToken: pulumi-go-provider's infer reads an
+// input's description from Annotate alone, never from the field's Go comment. It describes only
+// sharedAgentToken, sets no default (nil stays true in code, and a schema default would change what
+// the engine sends) and sets no token (DispatchArgs's inputs are inline in the component's schema,
+// not a named type).
+func (a *DispatchArgs) Annotate(an infer.Annotator) {
+	an.Describe(&a.SharedAgentToken,
+		"Whether to give Dispatch a shared agent token. "+
+			"When true (the default when unset), the component generates the RandomPassword "+
+			"<hostname>-agent-token, puts it in the Secret <hostname>-dispatch as "+
+			"DISPATCH_AGENT_TOKEN for the app's envoy-dispatch container to read, and exports it "+
+			"as the agentToken output. "+
+			"When false, it generates no such password, sets DISPATCH_AGENT_TOKEN in no Secret "+
+			"and no container, and exports agentToken as the empty string, so Dispatch accepts "+
+			"no shared agent token and every caller presents a credential of its own. "+
+			"An envoyImage whose envoy-dispatch still requires DISPATCH_AGENT_TOKEN (one built "+
+			"before the Dispatch release that makes the setting optional) refuses to start with "+
+			"false. "+
+			"clusterOnly refuses this input.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -921,7 +952,10 @@ type Dispatch struct {
 	DatabaseInstance pulumi.StringOutput `pulumi:"databaseInstance"`
 	Kubeconfig       pulumi.StringOutput `pulumi:"kubeconfig"`
 	Principal        pulumi.StringOutput `pulumi:"principal"`
-	AgentToken       pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
+	// AgentToken is the shared agent token, DISPATCH_AGENT_TOKEN on the app's container. It is ""
+	// with sharedAgentToken false, where Dispatch takes no shared agent token, and under
+	// clusterOnly.
+	AgentToken pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
 	// ServiceAccountIssuer and ServiceAccountSubject are the issuer and subject of the app's
 	// service-account tokens: the cluster's OIDC issuer, and those pods' Kubernetes service
 	// account. A federated credential trusting the pair (an Azure identity's, for the keyless form)
@@ -959,11 +993,13 @@ type Dispatch struct {
 // inputs are unset, where the component renders none of those settings, consumerNames is "" when
 // its input is unset, where it renders no ENVOY_CONSUMER_NAMES, and signingKeyGenerations is the
 // generations the component registers a signing key for, in the order the server holds them, [0]
-// when its input is unset. replaceUnderHold is the writer hold's update rule for the app's and the
-// listener's Deployments (heldReplacement). frontDoor and signInOn are the two groups of inputs a
-// consumer sets together or not at all: frontDoor is set when any tailnet input is, where the
-// component builds the front door and Dispatch is reached at its tailnet name, and signInOn when
-// any sign-in input is, where the app runs browser sign-in. publicOrigin is Dispatch's canonical
+// when its input is unset. sharedAgentToken is true unless its input is false, where the component
+// generates no shared agent token and renders DISPATCH_AGENT_TOKEN nowhere. replaceUnderHold is the
+// writer hold's update rule for the app's and the listener's Deployments (heldReplacement).
+// frontDoor and signInOn are the two groups of inputs a consumer sets together or not at all:
+// frontDoor is set when any tailnet input is, where the component builds the front door and
+// Dispatch is reached at its tailnet name, and signInOn when any sign-in input is, where the app
+// runs browser sign-in. publicOrigin is Dispatch's canonical
 // address where its input is set, beside a front door or without one, and "" where it is unset,
 // and iap is iapAudience set, where a browser's person is the one IAP's signed header names; the
 // Input itself is rendered from args, since it may be another resource's output. servedOrigins
@@ -1034,6 +1070,7 @@ type dispatchSettings struct {
 	consumerNames                               string
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
+	sharedAgentToken                            bool
 	appResources                                dispatchAppResources
 	pprofPort                                   int
 	apiV1End                                    string
@@ -1425,6 +1462,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"senderMessagesPerMinute", args.SenderMessagesPerMinute != nil},
 		{"senderMessageBurst", args.SenderMessageBurst != nil},
 		{"signingKeyGenerations", len(args.SigningKeyGenerations) > 0},
+		{"sharedAgentToken", args.SharedAgentToken != nil},
 		{"appCpu", args.AppCpu != nil},
 		{"appMemory", args.AppMemory != nil},
 		{"proxyCpu", args.ProxyCpu != nil},
@@ -2526,6 +2564,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.signingKeyGenerations, err = newDispatchSigningKeyGenerations(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	s.sharedAgentToken = args.SharedAgentToken == nil || *args.SharedAgentToken
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -3066,7 +3105,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Principal = database.principal
 	comp.ServiceAccountUid = uids.app
 	comp.ListenerServiceAccountUid = uids.listener
-	comp.AgentToken = database.agentToken.Result
+	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	// The app's pods run as ServiceAccount <hostname> in the component's namespace, the account
 	// newDispatchKubernetes registers, and Kubernetes names a token's subject after it. The
