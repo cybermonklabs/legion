@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The issue's thread pages, `GET /api/v1/issues/{key}/comments`, `/messages` and `/asks` with
+  `order`, take a search and new sorts and filters. `q` keeps the threads one of whose entries
+  holds the words, read as full-text search reads them (`websearch_to_tsquery`): a comment, a
+  message at any depth, or an ask's question, options, answer and comments. `order=started` sorts
+  the threads by the time their first entry was written, and `dir=asc` puts the oldest first under
+  either order; `before` and `remaining` page and count in that order. The comments route takes
+  `on_text=true` or `false` (the threads on text, or the others), the messages route
+  `target=agent` or `none` (the threads whose root targets an agent, or nobody), and the asks
+  route `kind`, once for each of `question`, `approval` and `decision`. The asks route's `state`,
+  and a document's ask list's, take `resolved`: the asks closed without an answer. Each anchored
+  comment of the comment page, and of `GET /api/v1/comments/{id}` and `GET /api/v2/comments/{id}`,
+  carries `anchor.block_deleted`: true where the block its anchor names is gone from its
+  document; a read at a past time leaves it out and names it in `Dispatch-As-Of-Absent`. A request
+  without these parameters answers as before, but for the refusals' words, which now name
+  `started`: `order must be activity or started`, and `must be absent without order`.
+time: 2026-12-05T13:50:44Z
+custom:
+    Issue: INFRA-6935

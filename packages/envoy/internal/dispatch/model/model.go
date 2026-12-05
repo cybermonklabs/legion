@@ -419,6 +419,11 @@ type Anchor struct {
 	Version    int     `json:"version"`
 	Quote      string  `json:"quote"`
 	Orphaned   bool    `json:"orphaned"`
+	// BlockDeleted is whether the block the anchor names has left its document: set by the two
+	// reads that answer it, an issue's comment page and one comment's read
+	// (api.anchorBlockDeletedOf), and nil, so absent, on every other answer, on every event and
+	// in the stored row.
+	BlockDeleted *bool `json:"block_deleted,omitempty"`
 }
 
 // DecodeAnchor decodes a stored anchor row, reading artifact_id only where the stored value is a

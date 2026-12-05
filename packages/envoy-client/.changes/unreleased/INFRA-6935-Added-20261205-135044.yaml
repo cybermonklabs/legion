@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A read command at a past time names `anchor/block_deleted` on its `Left out at` line in words:
+  "whether each anchor's block was deleted from its document", which a comment's read leaves out
+  at a cut.
+time: 2026-12-05T13:50:44Z
+custom:
+    Issue: INFRA-6935

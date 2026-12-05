@@ -152,6 +152,9 @@ export const anchorFields = {
   version: z.number().int(),
   quote: z.string(),
   orphaned: z.boolean(),
+  /** Whether the block the anchor names has left its document: answered by an issue's comment
+   *  page and one comment's read alone, absent from every other answer and every event. */
+  block_deleted: z.boolean().optional(),
 };
 
 export const AnchorSchema = z.strictObject(anchorFields).readonly();

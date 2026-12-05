@@ -23579,6 +23579,9 @@
           "artifact_id": {
             "type": "string"
           },
+          "block_deleted": {
+            "type": "boolean"
+          },
           "block_id": {
             "type": [
               "null",
