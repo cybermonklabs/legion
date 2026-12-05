@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Editor presence (editor_presence.go; plan section 1, items 1 to 3): each process writes one
+// Editor presence (editor_presence.go): each process writes one
 // document_room_editors row for each distinct actor holding an editing socket on a room it
 // holds, and EditorCount counts the people the rows of every process name, or answers that the
 // count is not known while a process of an earlier build serves. An editing socket is one that
@@ -191,7 +191,7 @@ func newEditedDocument(t *testing.T, database *store.Store, logger *slog.Logger)
 // closes the socket, takes its row away. A socket of the document opened once the issue closed is
 // admitted read-only and writes none, so the last editor's close leaves the room no row though a
 // follower and that socket are still on it. Each wait reads the room's whole set, which the
-// writer writes whole (plan section 1, item 1), so a socket that wrongly wrote a row would show in
+// writer writes whole, so a socket that wrongly wrote a row would show in
 // the set the next change writes.
 func TestEditorPresenceWritesOneRowPerEditorOfARoom(t *testing.T) {
 	t.Parallel()
@@ -429,8 +429,7 @@ const registryLockKey int64 = 0x4450524F43524547
 // this build wake nothing. One renewal crosses the expiry while it waits: it begins inside the
 // window, waits on the registry's lock while a second transaction holds it past the row's lapse,
 // and writes after: the trigger reads the clock as the write runs, not the renewal's now(), so it
-// wakes the watches, and the count reads null once they wake (plan section 4.2, state row 19,
-// whose 2 s bound the multiprocess rows hold). Each watch that must not wake is read after a
+// wakes the watches, and the count reads null once they wake. Each watch that must not wake is read after a
 // notice for the other document alone, sent after the write, has woken that document's watch:
 // the hub delivers one channel's notices in order, so by then any wake the write sent has
 // arrived.
@@ -453,7 +452,7 @@ func TestAnEarlierBuildsRowWakesEveryWatchAsItJoinsRenewsOrLeaves(t *testing.T) 
 	}
 	quiet := func(what string) {
 		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `select pg_notify('dispatch_document_editors', $1)`, bystander); err != nil {
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentEditorsChannel, bystander); err != nil {
 			t.Fatalf("%s: notify the other document's editors: %v", what, err)
 		}
 		testwait.Receive(t, what+": the other document's own notice to wake its watch", wakeBystander)
@@ -466,7 +465,7 @@ func TestAnEarlierBuildsRowWakesEveryWatchAsItJoinsRenewsOrLeaves(t *testing.T) 
 	// The editors' lane wakes every watch as its LISTEN stands (wakeEveryWatch), which may come
 	// after the watches began. A notice for the other document, handled on that lane after it, is
 	// the bracket, and the watched document's wake is drained after it.
-	if _, err := database.Pool.Exec(ctx, `select pg_notify('dispatch_document_editors', $1)`, bystander); err != nil {
+	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentEditorsChannel, bystander); err != nil {
 		t.Fatalf("notify the other document's editors: %v", err)
 	}
 	testwait.Receive(t, "the other document's own notice to wake its watch", wakeBystander)
@@ -568,8 +567,8 @@ func TestAnEarlierBuildsRowWakesEveryWatchAsItJoinsRenewsOrLeaves(t *testing.T) 
 	woken("the renewed earlier build's deregistration")
 }
 
-// An editor counts from the provider's join hook to its leave hook, never from its admission
-// (plan section 1, item 2). alice's tokenless editor is admitted and registered by authorize while
+// An editor counts from the provider's join hook to its leave hook, never from its admission.
+// alice's tokenless editor is admitted and registered by authorize while
 // the room's load is held (HoldRoomLoad): it counts nothing until its join, then 1, then 0 once it
 // closes. With the room's peer cap at its one peer, a read-only reader, a writable socket that
 // authorize admitted is refused "room full" and counts nothing. An upgrade that fails after the

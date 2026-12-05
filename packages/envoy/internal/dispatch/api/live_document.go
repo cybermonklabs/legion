@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The document view (plan section 1, items 6 and 7) is one document's text token and editor count
+// The document view is one document's text token and editor count
 // on a page's live socket: {"kind":"document","artifact_id":...} is answered one document_start,
 // then a document frame at each later change of the token or of the count, each carrying the
 // token, unsettled and version the text read answers (GET /api/v1/artifacts/{id}/text, read for a
@@ -53,7 +53,7 @@ import (
 // write path.
 
 // documentViewReread is how often a watch reads its document again while it has a subscription,
-// whatever notice it heard or lost (plan section 1, item 7).
+// whatever notice it heard or lost.
 const documentViewReread = 5 * time.Second
 
 // documentViewLinger is how long a watch waits after a wake before it reads, so the wakes of one
@@ -91,13 +91,7 @@ func (state documentViewState) change(sub string) LiveDocumentFrame {
 // the token or of the editor count. Unsettled and version move with the text or with a settlement
 // of the same text, and a settlement alone is no change a page reads.
 func (state documentViewState) sends(sent documentViewState) bool {
-	if state.token != sent.token {
-		return true
-	}
-	if (state.editors == nil) != (sent.editors == nil) {
-		return true
-	}
-	return state.editors != nil && *state.editors != *sent.editors
+	return state.token != sent.token || !intPointersEqual(state.editors, sent.editors)
 }
 
 // documentViewRefusal is the error frame refusing a document view for err, as the text read would
@@ -108,23 +102,12 @@ func (state documentViewState) sends(sent documentViewState) bool {
 func documentViewRefusal(err error) LiveError {
 	code, message := apicode.InternalError, "the document's text could not be read"
 	var apiErr *apiError
-	var newer *docs.NewerContentError
-	var outside *docs.OutsideSchemaError
-	documentCode, documentError := documentErrorCode(err)
+	documentCode, documentMessage, documentError := documentErrorAnswer(err)
 	switch {
 	case errors.As(err, &apiErr):
 		code, message = apiErr.code, apiErr.message
-	case documentError && documentCode == apicode.DocServiceUnavailable:
-		code, message = documentCode, docs.ErrServiceUnavailable.Error()
-	case documentError && documentCode == apicode.DocumentUnloadable:
-		code, message = documentCode, docs.ErrDocumentUnloadable.Error()
-	case documentError && documentCode == apicode.DocNewerContent:
-		code, message = documentCode, docs.ErrDocNewerContent.Error()
-		if errors.As(err, &newer) {
-			message = newer.Error()
-		}
-	case documentError && documentCode == apicode.DocSchema && errors.As(err, &outside):
-		code, message = documentCode, outside.Error()
+	case documentError:
+		code, message = documentCode, documentMessage
 	}
 	if !slices.Contains(contracts.LiveDocumentRefusalCodes, code.V1Name()) {
 		code, message = apicode.InternalError, "the document's text could not be read"
@@ -147,11 +130,11 @@ type deferredStreamer interface {
 	SendDeferred(ctx context.Context, take func() any) error
 }
 
-// startDocumentView checks a document view and starts its subscription. The view names its kind
-// and its artifact_id and nothing else a view declares; a member no view declares is ignored, as
-// every client frame ignores one. An artifact_id that is no string is no id, ARTIFACT_NOT_FOUND as
-// the text read answers one. The subscription's goroutine reads the access the text read reads
-// (textDocument) with the socket's own context, and then joins the document's watch.
+// startDocumentView checks a document view and starts its subscription. It refuses session_id,
+// window, query, at and project; a member no view declares is ignored, as every client frame
+// ignores one. An artifact_id that is no string is no id, ARTIFACT_NOT_FOUND as the text read
+// answers one. The subscription's goroutine reads the access the text read reads (textDocument)
+// with the socket's own context, and then joins the document's watch.
 func (s *server) startDocumentView(ctx context.Context, stream liveStreamer, sub string, view LiveView, _ *EventsLiveResume) (liveSubscription, *LiveError) {
 	if view.SessionID != nil || view.Window != nil || view.Query != nil || view.At != nil || view.Project != nil {
 		refusal := liveRefusal(sub, "INVALID_FRAME", "a document view names its kind and its artifact_id and nothing else")

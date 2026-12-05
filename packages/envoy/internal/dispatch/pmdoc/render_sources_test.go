@@ -8,9 +8,7 @@ import (
 
 func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 	t.Parallel()
-	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
-	paragraph := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
-	document := func(children ...*Node) *Node { return &Node{Type: "doc", Children: children} }
+	text, paragraph, document := synthText, synthParagraph, synthDoc
 	prose := func(value string) *Node { return document(paragraph(text(value))) }
 	link := func(url string) *Node {
 		return text(url, Mark{Type: "link", Attrs: Attrs{"href": url, "title": nil}})
@@ -88,7 +86,7 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 			var live []rune
 			textblock := 0
 			Walk(row.tree, func(n *Node) bool {
-				if isTextblock(n.Type) {
+				if IsTextblock(n.Type) {
 					offset := 0
 					for _, char := range TextContent(n) {
 						end := offset + len16(string(char))
@@ -117,7 +115,7 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 				t.Fatalf("fixture has %d live characters but %d expected spellings", len(wants), len(wantBytes))
 			}
 
-			markdown, offsets, _, ranges, err := RenderWithSources(row.tree, wants)
+			markdown, offsets, top, ranges, err := RenderWithSources(row.tree, wants)
 			if err != nil {
 				t.Fatalf("RenderWithSources: %v", err)
 			}
@@ -130,6 +128,27 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 			}
 			if markdown != baseMarkdown || !reflect.DeepEqual(offsets, baseOffsets) {
 				t.Fatalf("RenderWithSources = (%q, %+v), RenderWithBlockOffsets = (%q, %+v)", markdown, offsets, baseMarkdown, baseOffsets)
+			}
+			valid, err := ValidateDocument(row.tree, "RenderWithSources")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, withLayout := range []bool{false, true} {
+				gotMarkdown, gotOffsets, layout, gotTop, gotRanges, err := valid.RenderWithSources(wants, withLayout)
+				if err != nil || gotMarkdown != markdown || !reflect.DeepEqual(gotOffsets, offsets) ||
+					!reflect.DeepEqual(gotTop, top) || !reflect.DeepEqual(gotRanges, ranges) {
+					t.Fatalf("validated render with layout=%t = (%q, %+v, %+v, %+v, %v), want (%q, %+v, %+v, %+v, nil)",
+						withLayout, gotMarkdown, gotOffsets, gotTop, gotRanges, err, markdown, offsets, top, ranges)
+				}
+				if withLayout {
+					baseMarkdown, baseOffsets, baseLayout, err := valid.RenderWithLayout()
+					if err != nil || gotMarkdown != baseMarkdown || !reflect.DeepEqual(gotOffsets, baseOffsets) ||
+						!reflect.DeepEqual(layout, baseLayout) {
+						t.Fatalf("validated render's layout differs from RenderWithLayout: %v", err)
+					}
+				} else if layout != nil {
+					t.Fatal("validated render recorded an unrequested layout")
+				}
 			}
 
 			if len(ranges) != len(wants) {

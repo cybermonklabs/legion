@@ -393,7 +393,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	if r.err != nil {
 		return
 	}
-	if s := r.sources; s != nil && isTextblock(n.Type) {
+	if s := r.sources; s != nil && IsTextblock(n.Type) {
 		s.begin(n)
 		defer s.finish()
 	}

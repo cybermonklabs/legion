@@ -236,16 +236,20 @@ func (w *documentWatches) remove(artifactID string, watch *documentWatch) {
 func (w *documentWatches) wake(artifactID string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for watched, watches := range w.watches {
-		if artifactID != everyDocument && watched != artifactID {
-			continue
-		}
+	wakeEach := func(watches map[*documentWatch]struct{}) {
 		for watch := range watches {
 			select {
 			case watch.wake <- struct{}{}:
 			default:
 			}
 		}
+	}
+	if artifactID != everyDocument {
+		wakeEach(w.watches[artifactID])
+		return
+	}
+	for _, watches := range w.watches {
+		wakeEach(watches)
 	}
 }
 
@@ -265,14 +269,21 @@ func (s *Service) watchedNotice(room func(payload string) string, next func(ctx 
 	}
 }
 
-// documentHeadRoom is the document a documentHeadChannel payload names, "" for one that does not
-// decode (roomCatchUps.headNotified logs that).
-func documentHeadRoom(payload string) string {
+// documentHeadNotified decodes the head once for catch-up and the document's watches.
+func (s *Service) documentHeadNotified(ctx context.Context, payload string) {
 	var head documentHead
-	if json.Unmarshal([]byte(payload), &head) != nil {
-		return ""
+	err := json.Unmarshal([]byte(payload), &head)
+	room := ""
+	if err == nil {
+		room = head.R
 	}
-	return head.R
+	if room != "" && s.hooks.dropDocumentNotice(room) {
+		return
+	}
+	s.catchUps.headNotified(head, payload, err)
+	if room != "" {
+		s.watches.wake(room)
+	}
 }
 
 // documentEditorsChanged is documentEditorsChannel's handler: it wakes the watches of the document
@@ -311,7 +322,7 @@ func (r *roomSync) handlers() []roomSyncHandler {
 	return []roomSyncHandler{
 		{
 			channels: []roomSyncChannel{
-				{name: documentHeadChannel, notified: r.service.watchedNotice(documentHeadRoom, catchUps.headNotified)},
+				{name: documentHeadChannel, notified: r.service.documentHeadNotified},
 				{name: documentChangedChannel, notified: r.service.watchedNotice(bareRoom, catchUps.changed)},
 			},
 			connected: r.connected,

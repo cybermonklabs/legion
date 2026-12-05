@@ -2136,7 +2136,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A refused follow upgrade means that process admits no follower: a client writes nothing through a socket it opened to follow.
   A client never resends a refused quoted comment through `/comments`, whose quote and occurrence resolve against the current text instead.
   On build N+1, `editors` is `null`, not 0, while any live `server_processes` row has `room_editors = 0`.
-  This build registers `processes.RoomEditors` (1) in its initial insert; an earlier build keeps the column's default 0.
+  `processes.Register` inserts `room_editors = 1` (`processes.RoomEditors`); a build before the column leaves its default 0.
   The count becomes known after the last earlier process deregisters or its heartbeat leaves `processes.LiveWindow` (15 s).
   The document view reads that change on a notice or its next 5 s reread (`api/live_document.go`, `docs/editor_presence.go`).
 
@@ -5247,14 +5247,14 @@ The reads of the `block_refs` rows themselves, a document's links out (`refs.Edg
 Those keys describe text, not a document's identity: two documents with the same markdown share the stored tree.
 `text_tree_sources` uses the same key and stores the byte ranges that connect a document text's displayed nodes and characters to its markdown (`pmdoc.ReadForDisplayWithSources`, `AppendDisplaySources`).
 Only document texts get source rows.
-The live ids and anchor marks added to a current text's answer are never written into either text-keyed cache, and this addition does not raise `DisplayTreeVersion`.
+The live ids and anchor marks in a current text's answer are never written into either text-keyed cache and are not part of `DisplayTreeVersion`.
 
 There are three writers of display sources:
 
 - A document version's post-commit store (`docs/ledger.go`, `Ledger.storeVersionTrees`) calls `texttrees.Table.StoreDocumentTexts` to store its latest-mode tree and sources.
 
 - The background fill (`texttreefill.textsOf`, `storeTexts`) calls the same function for the document versions it reads.
-  Its cursor remains the existing `text_tree_rebuild` cursor; a version whose fill already finished is not filled again merely because sources were added.
+  Its cursor is `text_tree_rebuild`; a version whose fill already finished is not filled again for missing sources.
 
 - A current-text read with trees (`api/text_sources.go`, `resolveCurrentTextSources`) reads missing source rows together through `texttrees.Table.ReadSourceKeys`.
   A missing tree or source row takes one display parse, and `StoreModeSources` stores the sources and any missing tree before the answer, outside the request's transaction.

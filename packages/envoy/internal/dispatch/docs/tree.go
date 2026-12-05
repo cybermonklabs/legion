@@ -436,14 +436,6 @@ func replicaRenderingOf(tree *pmdoc.Node) (*replicaRendering, error) {
 	return &replicaRendering{markdown: markdown, layout: layout}, nil
 }
 
-// documentRenderingValidWithLayout is documentRenderingWithLayout of a tree readForkTree already
-// validated, which the render then does not validate again (pmdoc.ValidDocument.RenderWithLayout).
-func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := tree.RenderWithLayout()
-	countDocumentRender(markdown)
-	return markdown, offsets, layout, documentSchemaError(err)
-}
-
 // documentMarkdownValid is documentMarkdown of a tree readForkTree already validated, which the
 // render then does not validate again (pmdoc.ValidDocument.RenderWithBlockOffsets).
 func documentMarkdownValid(tree pmdoc.ValidDocument) (string, error) {

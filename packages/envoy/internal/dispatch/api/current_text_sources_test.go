@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -259,6 +260,9 @@ func TestASettledResidentReadWithNoVersionRecordRendersOnceThenNever(t *testing.
 	handler, database, documents := sourceDocumentServer(t, nil)
 	id, version, ids, anchor := settledMarkedSources(t, handler, documents)
 	requireStoredSourceRows(t, database, id, version, true)
+	// Keep docs/replica.go's weak load rendering alive until the other server's first read.
+	old := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(old) })
 	other, otherDocuments := newerBuildDocuments(t, database, time.Hour)
 	connectBrowserPeer(t, otherDocuments, id)
 	settledSourceWork(t, otherDocuments)
@@ -461,7 +465,7 @@ func TestASettledReadPairsFromItsStoredRecordAsAFreshReadDoes(t *testing.T) {
 	// The persisted display input represents a display reader that drew the middle directive as
 	// literal Markdown. Keeping its byte range but no character sources makes its type and its
 	// anchor independently unprovable. The surrounding paragraphs keep the real source readings.
-	encoded, sources := pmdoc.DisplayTreeWithSourcesToStore(markdown, pmdoc.DisplayLatest)
+	encoded, sources := pmdoc.DisplayTreeWithSourcesToStore(pmdoc.TextSum(markdown), markdown, pmdoc.DisplayLatest)
 	var tree sourceTextNode
 	if err := json.Unmarshal(encoded, &tree); err != nil || len(tree.Content) != 3 || len(sources.Blocks) != 3 || len(sources.Textblocks) != 3 {
 		t.Fatalf("fixture needs three display blocks and three textblocks: tree=%s blocks=%v textblocks=%d error=%v", encoded, sources.Blocks, len(sources.Textblocks), err)

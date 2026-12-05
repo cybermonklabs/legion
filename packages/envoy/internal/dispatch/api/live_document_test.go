@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The document view's rows (plan section 4.3, the view's state table, and the API rows of section
-// 4.1's R1): a page subscribes {"kind":"document","artifact_id":...} on GET /ws/live and is sent
+// The document view's rows (dispatch://INFRA-7714/spec): a page subscribes
+// {"kind":"document","artifact_id":...} on GET /ws/live and is sent
 // one document_start, then a document frame at each change of the text read's token or of the
 // editor count, and nothing for a read that changed neither. Every "no frame" row is bracketed: a
 // row whose subscription stays reads the frame of a later change it makes as the very next frame
@@ -393,41 +393,10 @@ func subscribeDocument(t *testing.T, client *socketClient, sub, artifactID strin
 	return awaitDocumentStart(t, client, sub)
 }
 
-// documentViewFrame decodes one frame Dispatch sent as its type's struct, the document view's
-// frames among them, refusing a member the type does not declare.
-func documentViewFrame(t *testing.T, data []byte) any {
-	t.Helper()
-	var head struct {
-		Type string `json:"type"`
-	}
-	if err := json.Unmarshal(data, &head); err != nil {
-		t.Fatalf("a frame that is not a JSON object: %.300s: %v", data, err)
-	}
-	switch head.Type {
-	case "document_start":
-		return decodeSocketFrameAs[LiveDocumentStart](t, data)
-	case "document":
-		return decodeSocketFrameAs[LiveDocumentFrame](t, data)
-	}
-	return decodeSocketFrame(t, data)
-}
-
-// nextDocumentViewFrame is the client's next frame but a heartbeat. Its one bound is the test
-// binary's deadline (socketClient.take).
-func nextDocumentViewFrame(t *testing.T, client *socketClient, what string) any {
-	t.Helper()
-	for {
-		frame := documentViewFrame(t, client.take(t, what))
-		if _, beat := frame.(LiveHeartbeat); !beat {
-			return frame
-		}
-	}
-}
-
 // awaitDocumentStart is the client's next frame, which must be sub's document_start.
 func awaitDocumentStart(t *testing.T, client *socketClient, sub string) LiveDocumentStart {
 	t.Helper()
-	frame := nextDocumentViewFrame(t, client, "the document_start of "+sub)
+	frame := client.next(t, "the document_start of "+sub)
 	start, ok := frame.(LiveDocumentStart)
 	if !ok || start.Sub != sub {
 		t.Fatalf("frame = %+v, want the document_start of %s", frame, sub)
@@ -439,7 +408,7 @@ func awaitDocumentStart(t *testing.T, client *socketClient, sub string) LiveDocu
 // other frame before it, of sub or of another subscription the row holds or held, fails the row.
 func awaitDocumentFrame(t *testing.T, client *socketClient, sub string) LiveDocumentFrame {
 	t.Helper()
-	frame := nextDocumentViewFrame(t, client, "a document frame of "+sub)
+	frame := client.next(t, "a document frame of "+sub)
 	change, ok := frame.(LiveDocumentFrame)
 	if !ok || change.Sub != sub {
 		t.Fatalf("frame = %+v, want a document frame of %s and nothing before it", frame, sub)
@@ -450,7 +419,7 @@ func awaitDocumentFrame(t *testing.T, client *socketClient, sub string) LiveDocu
 // awaitDocumentRefusal is the client's next frame, which must be an error frame refusing sub.
 func awaitDocumentRefusal(t *testing.T, client *socketClient, sub string) LiveError {
 	t.Helper()
-	frame := nextDocumentViewFrame(t, client, "the error frame of "+sub)
+	frame := client.next(t, "the error frame of "+sub)
 	refusal, ok := frame.(LiveError)
 	if !ok || refusal.Sub != sub {
 		t.Fatalf("frame = %+v, want an error frame refusing %s", frame, sub)
@@ -466,7 +435,7 @@ func requireNoFrameUnread(t *testing.T, client *socketClient, what string) {
 	for {
 		select {
 		case data := <-client.frames:
-			if _, beat := documentViewFrame(t, data).(LiveHeartbeat); !beat {
+			if _, beat := decodeSocketFrame(t, data).(LiveHeartbeat); !beat {
 				t.Fatalf("%s: the socket sent %.300s", what, data)
 			}
 		default:
@@ -573,7 +542,7 @@ func TestADocumentViewAnswersASubscribeWithItsStart(t *testing.T) {
 	requireDocumentState(t, "doc-1's frame after its start", frame.Token, frame.Unsettled, frame.Version, edited)
 }
 
-// State table rows 2 to 5, and section 4.1's R1 refusal: a view is refused with the code the text
+// A view is refused with the code the text
 // read of the same id refuses alice with, and no start: an id no artifact holds and a string that
 // is no id ARTIFACT_NOT_FOUND, a file NOT_DOCUMENT, a document the service cannot read the code
 // documentErrorCode gives (a document holding an element this build does not know,
@@ -624,7 +593,7 @@ func TestADocumentViewRefusesWhatTheTextReadRefuses(t *testing.T) {
 
 // State table row 4a: a view member other than kind and artifact_id is ignored, as every client
 // frame ignores a member it does not declare (decodeSocketClientFrame), so the view is served as
-// one without it. The views of main decode as at main beside an artifact_id member of any type,
+// one without it. The other views decode beside an artifact_id member of any type,
 // which they do not read: an events view is started, and an agent view is answered what this
 // deployment, with no agent relay, answers it.
 func TestADocumentViewIgnoresAViewMemberItDoesNotDeclare(t *testing.T) {
@@ -647,7 +616,7 @@ func TestADocumentViewIgnoresAViewMemberItDoesNotDeclare(t *testing.T) {
 	other.refusal(t, "agent-1", apicode.StreamUnavailable.V1Name())
 }
 
-// State table row 6, section 4.1's R1: an API edit, with no room, changes the token, and the view
+// An API edit, with no room, changes the token, and the view
 // sends a document frame whose token, unsettled and version are the text read's after the edit.
 func TestADocumentViewSendsAFrameWhenItsTokenChanges(t *testing.T) {
 	t.Parallel()
@@ -666,7 +635,7 @@ func TestADocumentViewSendsAFrameWhenItsTokenChanges(t *testing.T) {
 	requireEditors(t, "the frame of the edit", frame.Editors, 0)
 }
 
-// State table row 7, section 4.1's R1: a comment's mark alone changes the token, not the markdown,
+// A comment's mark alone changes the token, not the markdown,
 // and the view sends a document frame with the text read's new token.
 func TestADocumentViewSendsAFrameWhenAMarkChangesItsToken(t *testing.T) {
 	t.Parallel()
@@ -737,7 +706,7 @@ func TestADocumentViewSendsNoFrameForAReadThatChangedNothing(t *testing.T) {
 	}
 }
 
-// State table row 9, section 4.1's R1: an editor's join sends a frame with 1, its leave a frame
+// An editor's join sends a frame with 1, its leave a frame
 // with 0, each carrying the text read's token.
 func TestADocumentViewSendsAFrameWhenItsEditorsChange(t *testing.T) {
 	t.Parallel()
@@ -761,7 +730,7 @@ func TestADocumentViewSendsAFrameWhenItsEditorsChange(t *testing.T) {
 		readDocumentText(t, rig.handler, artifactID))
 }
 
-// State table row 11, section 4.1's R1 (a lost notice): every notice of an edit is dropped on the
+// With a lost notice, every notice of an edit is dropped on the
 // subscriber's process, and the watch's reread brings the frame at its deadline,
 // documentViewReread after the read before it, which the row moves the watch's fake clock to.
 func TestADocumentViewRereadsWhenANoticeIsLost(t *testing.T) {
@@ -838,7 +807,7 @@ func TestADocumentViewRereadsAPruneAndReappendAtOneHead(t *testing.T) {
 // budget ends first. The hold has no release: an append already waiting keeps the deadline it read.
 const residentEditHold = 5 * time.Second
 
-// Plan item 6's reread and section 4.1's R1 (a lost notice): an edit this process's resident room
+// An edit this process's resident room
 // took and has not stored yet moves neither the document's stamp nor any notice, and the reread
 // renders the text again because the room moved since its last render. Alice's editor types into
 // the room while every notice of the document is dropped and the room's appends are held, the
@@ -1038,7 +1007,7 @@ func TestADocumentViewSendsNothingForAFailedReread(t *testing.T) {
 	requireDocumentState(t, "the frame of the read after the failed one", frame.Token, frame.Unsettled, frame.Version, edited)
 }
 
-// State table row 15b, section 4.1's R1 (v14): the socket's writer and the watch's reads each held
+// The socket's writer and the watch's reads are each held
 // by a server field only tests set. The count sent as 0 is read as 1, and doc-1 waits ready on the
 // stream; the undo commits and its notice reaches the process, which wakes the watch, whose read is
 // held. The writer is released and sends nothing, since a wake reached the watch after the read of
@@ -1083,7 +1052,7 @@ func TestADocumentViewSendsNoFrameForAChangeUndoneBeforeItsSend(t *testing.T) {
 	requireEditors(t, "the frame of the later change", frame.Editors, 0)
 }
 
-// State table row 15c, section 4.1's R1 (v14): the socket's writer held, the count is read as 1;
+// The socket's writer is held, the count is read as 1;
 // the undo commits while its notice is held back at the process (the drop hook takes it); the
 // writer is released and sends 1, the values as the process last read them; the notice is let
 // through, but it was dropped, so the reread brings the undo as its own frame, 0, at its deadline.

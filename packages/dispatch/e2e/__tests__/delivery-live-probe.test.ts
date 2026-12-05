@@ -12,6 +12,9 @@ import type { ServerWebSocket } from "bun";
 
 import after from "../../../contracts/fixtures/live/after.json";
 import delta from "../../../contracts/fixtures/live/delta.json";
+import documentFrame from "../../../contracts/fixtures/live/document.json";
+import documentError from "../../../contracts/fixtures/live/document_error.json";
+import documentStart from "../../../contracts/fixtures/live/document_start.json";
 import error from "../../../contracts/fixtures/live/error.json";
 import heartbeat from "../../../contracts/fixtures/live/heartbeat.json";
 import legionDelta from "../../../contracts/fixtures/live/legion_delta.json";
@@ -38,7 +41,6 @@ import {
   type ProbeOpenLine,
   reconnectWaitMs,
 } from "../delivery-live-probe";
-import { answerTo, documentFrame, documentText } from "../stub/live-frames";
 import {
   beforeDeadline,
   bounds,
@@ -1142,7 +1144,19 @@ const documentView: DocumentLiveView = {
   kind: "document",
 };
 const documentTarget = `/api/v1/artifacts/${documentView.artifact_id}/text`;
-type DocumentTextState = Parameters<typeof documentText>[0];
+type DocumentTextState = "document_start" | "document";
+
+/** A text read with the state of the named document fixture. */
+function documentText(name: DocumentTextState = "document_start") {
+  const state = name === "document_start" ? documentStart : documentFrame;
+  return {
+    markdown:
+      name === "document_start" ? "A document before its edit.\n" : "A document after its edit.\n",
+    token: state.token,
+    unsettled: state.unsettled,
+    version: state.version,
+  };
+}
 
 /** The normal argv with a document view, watched for 600 ms unless the row drives it itself. */
 const documentArgs = (dispatch: { readonly url: string }, minutes = "0.01") =>
@@ -1184,17 +1198,13 @@ function documentDispatch(
     live(socket, sent) {
       if (sent.type !== "subscribe") return;
       if (script.refusal !== undefined) {
-        socket.send(
-          JSON.stringify({ ...documentFrame("document_error", sent.sub), code: script.refusal })
-        );
+        socket.send(forSub({ ...documentError, code: script.refusal }, sent.sub));
         return;
       }
-      const opening = answerTo(sent);
-      if (opening === undefined) throw new Error("the stub has no opening frame for this view");
       order.push("document_start");
-      socket.send(JSON.stringify(opening));
+      socket.send(forSub(documentStart, sent.sub));
       started = true;
-      socket.send(JSON.stringify(documentFrame("document", sent.sub)));
+      socket.send(forSub(documentFrame, sent.sub));
     },
   });
   servers.push(dispatch);
@@ -1206,9 +1216,8 @@ test(
   async () => {
     const dispatch = documentDispatch();
     const run = await runProbeToEnd(documentArgs(dispatch));
-    const start = answerTo({ type: "subscribe", sub: "probe", view: documentView });
-    if (start === undefined) throw new Error("the stub has no document_start fixture");
-    const changed = documentFrame("document", "probe");
+    const start = { ...documentStart, sub: "probe" };
+    const changed = { ...documentFrame, sub: "probe" };
     const frames = linesOf(run.stdout).filter((line) => line.type.startsWith("document"));
     expect(frames, "the document start and change frames were not printed").toEqual([
       expect.objectContaining(start),

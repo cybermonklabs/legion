@@ -23,13 +23,13 @@ import (
 )
 
 // A follower is a document socket opened on the follow route, the document socket's URL with
-// contracts.DocumentFollowSocketSuffix (plan section 1, items 4 and 5): it reads the room's live
+// contracts.DocumentFollowSocketSuffix: it reads the room's live
 // edits and writes nothing, it is answered contracts.DocumentFollowSocketScope whatever token it
 // sends, and it changes no attribution. The readers of the room's record that decide presence
 // keep it as they keep every socket (the awareness relay, the unused check, the caps), and the
 // readers that decide who wrote what pass over it (the edit's credit, the share answer, the
 // composer a mark's author holds open). A plain read-only socket, one that follows nothing,
-// keeps the credit it had at main.
+// keeps the credit it had before followers existed.
 
 // newDocumentRoutes serves service's two document socket routes as the api mounts them
 // (api/server.go): GET /ws/doc/{room}, an editor's or a reader's socket, through ServeHTTP, and
@@ -171,7 +171,7 @@ func newFollowedDocument(t *testing.T) (*Service, *httptest.Server, string, stri
 // contracts.DocumentFollowSocketScope whatever token it sends: the page's own schema version,
 // which an editor's socket of the same page is answered read-write for, or a token no page sends.
 // What the follower then types reaches neither the editor's browser nor the store. The route is
-// mounted in api (plan section 1 item 4, api/server.go), which this package does not import, so
+// mounted in api (api/server.go), which this package does not import, so
 // the docs entry point the route serves, ServeFollowHTTP, is mounted here at the route's path as
 // the api mounts it (newDocumentRoutes).
 func TestAFollowerSocketIsTheContractsRouteAnsweredItsScope(t *testing.T) {
@@ -345,7 +345,7 @@ func TestAFollowerTakesNoCreditForAnEdit(t *testing.T) {
 	requireEditCredit(t, service, artifactID, false, &aliceActor, aliceActor)
 }
 
-// A plain read-only socket keeps its credit as at main: bob's socket presents no schema, so it is
+// A plain read-only socket keeps its credit from before followers existed: bob's socket presents no schema, so it is
 // admitted read-only and its token is answered read-only, and it follows nothing. alice edits,
 // and the room credits both sockets on it, as it credits every socket it cannot tell from the
 // sender: both are pending authors, the edit is pinned on neither, and the ask block her edit

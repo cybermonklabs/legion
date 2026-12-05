@@ -7,7 +7,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"log/slog"
 	"maps"
-	"sort"
 
 	"golang.org/x/sync/singleflight"
 
@@ -217,34 +216,16 @@ func (c currentTextField) stamp(tree json.RawMessage, sources pmdoc.DisplaySourc
 		case docs.MarkComment:
 			anchor.Mark.Attrs["resolved"] = state.resolved
 		case docs.MarkSuggestion:
-			status := "pending"
-			if state.suggestion.Accepted != nil {
-				status = "rejected"
-				if *state.suggestion.Accepted {
-					status = "accepted"
+			if state.suggestion.Accepted == nil {
+				if suggestionKind := anchor.Mark.Attrs["kind"]; suggestionKind == "insert" || suggestionKind == "replace" {
+					anchor.Mark.Attrs["content"] = state.suggestion.ReplaceWith
 				}
-			} else if kind := anchor.Mark.Attrs["kind"]; kind == "insert" || kind == "replace" {
-				anchor.Mark.Attrs["content"] = state.suggestion.ReplaceWith
 			}
-			anchor.Mark.Attrs["status"] = status
+			anchor.Mark.Attrs["status"] = suggestionStatus(state.suggestion)
 		}
 		anchors = append(anchors, anchor)
 	}
-	pmdoc.StampAnchorMarks(&served, sources, anchors, func(message string, args ...any) {
-		for i := 0; i < len(args); i += 2 {
-			if args[i] != "offset" {
-				continue
-			}
-			offset, _ := args[i+1].(int)
-			blocks := c.live.TopLevel
-			at := sort.Search(len(blocks), func(i int) bool { return blocks[i].To > offset })
-			if at < len(blocks) && blocks[at].From <= offset && blocks[at].ID != "" {
-				args = append(args, "block_id", blocks[at].ID)
-			}
-			break
-		}
-		warn(message, args...)
-	})
+	pmdoc.StampAnchorMarks(&served, sources, c.live.TopLevel, anchors, warn)
 	encoded, err := jsonv2.Marshal(&served, currentDisplayMarshalers, jsonv2.Deterministic(true))
 	if err != nil {
 		slog.Warn("dispatch: encode current display tree failed", "artifact", c.artifactID, "error", err)
@@ -279,13 +260,11 @@ func (r *displayTreeReader) readCurrentTextMarks() map[textAnchorKey]textAnchorR
 				if id == "" {
 					continue
 				}
+				// The two comment kinds use the same row lookup. A split mark needs only one.
+				key := textAnchorKey{artifactID: current.artifactID, id: id}
 				batch := &comments
 				if segment.Mark.Type == string(docs.MarkAsk) {
 					batch = &asks
-				}
-				// The two comment kinds use the same row lookup. A split mark needs only one.
-				key := textAnchorKey{artifactID: current.artifactID, id: id}
-				if batch == &asks {
 					key.kind = docs.MarkAsk
 				}
 				if seen[key] {
@@ -320,13 +299,11 @@ func (r *displayTreeReader) readCurrentTextMarks() map[textAnchorKey]textAnchorR
 
 const currentAnchorColumns = `anchor->>'artifact_id', anchor->>'mark_id'`
 
-const currentAnchorPairs = `, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[]))`
-
 var currentCommentMarksQuery = readableCommentRows(currentAnchorColumns+`, resolved, suggestion`,
-	`anchor is not null and ((anchor->>'artifact_id')::uuid`+currentAnchorPairs) + ` order by created_at, id`
+	`anchor is not null and ((anchor->>'artifact_id')::uuid, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[]))`) + ` order by created_at, id`
 
 var currentAskMarksQuery = `select ` + currentAnchorColumns + ` from asks where anchor is not null and (` +
-	store.CanonicalUUID(`anchor->>'artifact_id'`) + currentAnchorPairs
+	store.CanonicalUUID(`anchor->>'artifact_id'`) + `, anchor->>'mark_id') in (select * from unnest($1::uuid[], $2::text[]))`
 
 func readCurrentCommentMarks(ctx context.Context, q queryer, keys textAnchorRows, result map[textAnchorKey]textAnchorRecord) error {
 	rows, err := q.Query(ctx, currentCommentMarksQuery, keys.artifacts, keys.marks)

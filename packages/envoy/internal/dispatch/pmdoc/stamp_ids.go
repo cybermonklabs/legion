@@ -128,7 +128,7 @@ type stampMarkEdge struct {
 // StampAnchorMarks maps both endpoints before adding a segment. A refused
 // segment emits one warning with its mark's ID and the failed byte offset.
 // Block identity is independent of whether its characters can be mapped.
-func StampAnchorMarks(served *Node, sources DisplaySources, segments []AnchorMarkSegment, warn func(string, ...any)) {
+func StampAnchorMarks(served *Node, sources DisplaySources, blocks []BlockOffset, segments []AnchorMarkSegment, warn func(string, ...any)) {
 	if served == nil || len(segments) == 0 {
 		return
 	}
@@ -188,7 +188,7 @@ func StampAnchorMarks(served *Node, sources DisplaySources, segments []AnchorMar
 		if textblock >= len(edges) {
 			return false
 		}
-		if isTextblock(node.Type) {
+		if IsTextblock(node.Type) {
 			if edits := edges[textblock]; len(edits) != 0 {
 				stampTextblock(node, edits, segments, refusedAt)
 			}
@@ -198,7 +198,12 @@ func StampAnchorMarks(served *Node, sources DisplaySources, segments []AnchorMar
 	})
 	for i, offset := range refusedAt {
 		if offset >= 0 {
-			warn("anchor mark does not map to served text", "mark_id", segments[i].Mark.Attrs["id"], "offset", offset)
+			args := []any{"mark_id", segments[i].Mark.Attrs["id"], "offset", offset}
+			at := sort.Search(len(blocks), func(i int) bool { return blocks[i].To > offset })
+			if at < len(blocks) && blocks[at].From <= offset && blocks[at].ID != "" {
+				args = append(args, "block_id", blocks[at].ID)
+			}
+			warn("anchor mark does not map to served text", args...)
 		}
 	}
 }

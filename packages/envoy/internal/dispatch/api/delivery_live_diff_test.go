@@ -4,8 +4,6 @@ package api
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -1123,8 +1121,8 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 
 	event := liveFixtureEventFrame(t)
 	version := 3
-	documentStart := documentViewState{token: liveFixtureDocumentToken("the document at its start"), version: &version, editors: new(0)}
-	documentTyped := documentViewState{token: liveFixtureDocumentToken("the document once an editor typed"), unsettled: true, version: &version, editors: new(1)}
+	documentStart := documentViewState{token: fileVersionTokenOf([]byte("the document at its start")), version: &version, editors: new(0)}
+	documentTyped := documentViewState{token: fileVersionTokenOf([]byte("the document once an editor typed")), unsettled: true, version: &version, editors: new(1)}
 	documentError := documentViewRefusal(errorf(apicode.ArtifactNotFound, "artifact not found"))
 	documentError.Sub = "doc-1"
 	frames := map[string]any{
@@ -1183,13 +1181,6 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 // liveFixtureDocumentID is the document the fixtures' document view watches.
 const liveFixtureDocumentID = "8d3f1c52-6a0e-4b7d-9c21-5e4f7a90b6d3"
 
-// liveFixtureDocumentToken is a document token of the form the text read answers, sha256: and 64
-// hex digits, made from what.
-func liveFixtureDocumentToken(what string) string {
-	sum := sha256.Sum256([]byte(what))
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
 // TestTheClientLiveFixturesAreFramesTheSocketReads holds the page's frames in
 // packages/contracts/fixtures/live, which the contracts' Bun tests hold to LiveSubscribe and
 // LiveUnsubscribe key for key, to what the socket reads: each decodes into the struct the socket
@@ -1240,7 +1231,7 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			if err = json.Unmarshal(frame.View.ArtifactID, &artifactID); err == nil {
 				_, err = uuid.Parse(artifactID)
 			}
-			complete = !hasLiveResume(frame.Resume) && len(frame.View.ArtifactID) > 0
+			complete = !hasLiveResume(frame.Resume)
 		}
 		if err != nil || !complete {
 			t.Errorf("%s = %+v with resume %s, want every member its view's kind takes, as that kind's (%v)", name, frame, frame.Resume, err)

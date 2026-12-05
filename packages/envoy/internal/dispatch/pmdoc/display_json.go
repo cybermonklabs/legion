@@ -70,14 +70,12 @@ func DisplayJSONWithSourcesOf(sum [32]byte, markdown string, mode DisplayMode) (
 		return nil, DisplaySources{}
 	}
 	key := displayCacheKey{sum: sum, mode: mode}
-	tree, _ := displayCache.Get(key)
-	if len(tree) != 0 {
-		if sources, ok := heldDisplaySources(key); ok {
-			return tree, sources
-		}
+	tree, sources, held := heldTreeAndSources(key)
+	if held {
+		return tree, sources
 	}
 	displayTreeBuilds.Add(1)
-	tree, sources := readDisplayTreeWithSources(markdown, mode, tree)
+	tree, sources = readDisplayTreeWithSources(markdown, mode, tree)
 	if len(tree) != 0 {
 		keepDisplayTree(key, tree)
 		keepDisplaySources(key, AppendDisplaySources(nil, sources))
@@ -108,19 +106,27 @@ func DisplayTreeToStore(markdown string, mode DisplayMode) json.RawMessage {
 }
 
 // DisplayTreeWithSourcesToStore returns the display tree and its sources for
-// storage, without filling either cache or counting a display build.
-func DisplayTreeWithSourcesToStore(markdown string, mode DisplayMode) (json.RawMessage, DisplaySources) {
+// storage, without filling either cache or counting a display build. The sum must be TextSum of markdown.
+func DisplayTreeWithSourcesToStore(sum [32]byte, markdown string, mode DisplayMode) (json.RawMessage, DisplaySources) {
 	if markdown == "" {
 		return nil, DisplaySources{}
 	}
-	key := displayCacheKey{sum: TextSum(markdown), mode: mode}
-	tree, _ := displayCache.Get(key)
-	if len(tree) != 0 {
-		if sources, ok := heldDisplaySources(key); ok {
-			return tree, sources
-		}
+	key := displayCacheKey{sum: sum, mode: mode}
+	tree, sources, held := heldTreeAndSources(key)
+	if held {
+		return tree, sources
 	}
 	return readDisplayTreeWithSources(markdown, mode, tree)
+}
+
+func heldTreeAndSources(key displayCacheKey) (json.RawMessage, DisplaySources, bool) {
+	tree, _ := displayCache.Get(key)
+	if len(tree) != 0 {
+		if sources, held := heldDisplaySources(key); held {
+			return tree, sources, true
+		}
+	}
+	return tree, DisplaySources{}, false
 }
 
 func readDisplayTreeWithSources(markdown string, mode DisplayMode, tree json.RawMessage) (json.RawMessage, DisplaySources) {

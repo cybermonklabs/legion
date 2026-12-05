@@ -173,7 +173,7 @@ func (t Table) StoreDocumentTexts(ctx context.Context, texts ...string) error {
 		encoded, _ := pmdoc.HeldDisplaySources(sum, mode)
 		if len(tree) == 0 || len(encoded) == 0 {
 			var sources pmdoc.DisplaySources
-			tree, sources = pmdoc.DisplayTreeWithSourcesToStore(text, mode)
+			tree, sources = pmdoc.DisplayTreeWithSourcesToStore(sum, text, mode)
 			if len(tree) == 0 {
 				continue
 			}

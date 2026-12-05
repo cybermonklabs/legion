@@ -2,8 +2,8 @@
 
 package main
 
-// The document view across two processes (check d-document-view, plan section 4.1's rows marked
-// MP and section 5): a reader subscribed on process A's live socket (GET /ws/live) to a document's
+// The document view across two processes (dispatch://INFRA-7714/spec): a reader subscribed on
+// process A's live socket (GET /ws/live) to a document's
 // `document` view reads the token the document's text read answers and the count of people editing
 // it, then a frame at each change of either, on whichever process the change happens. Each row
 // starts the two processes with startPair (startSettling for the row about unsettled text), drives
@@ -45,8 +45,7 @@ const (
 	// an editor's join or leave and of a keystroke, steps 2, 5 and 6.
 	documentViewLive = 2 * time.Second
 	// documentViewRereadBound is the bound on the frame of a change whose every notice the
-	// subscriber's process dropped: the watch's 5 s reread, and 2 s for its read and its send
-	// (plan section 5, step 6).
+	// subscriber's process dropped: the watch's 5 s reread, and 2 s for its read and its send.
 	documentViewRereadBound = 7 * time.Second
 	// documentViewKilledBound is the bound on a killed process's editors leaving the count (R1,
 	// step 7).
@@ -573,7 +572,7 @@ func TestADocumentViewRereadsAfterALostNotice(t *testing.T) {
 	requireEditorCount(t, "step (1): the start", start, 0)
 
 	notices := "/api/v1/artifacts/" + artifactID + "/_test/document-notices"
-	stands := documentViewListenStands(t, pair.a, artifactID)
+	stands := pair.a.roomCounters(t, artifactID).ListenStands
 	pair.a.call(t, http.MethodPut, notices, "", http.StatusNoContent)
 	released := false
 	t.Cleanup(func() {
@@ -597,25 +596,11 @@ func TestADocumentViewRereadsAfterALostNotice(t *testing.T) {
 	if dropped.Dropped < 1 {
 		t.Fatalf("step (6): A's hook dropped no notice of the edit, so the frame may have come from a notice")
 	}
-	if after := documentViewListenStands(t, pair.a, artifactID); after != stands {
+	if after := pair.a.roomCounters(t, artifactID).ListenStands; after != stands {
 		t.Fatalf("step (6): A's listener stood its LISTEN %d times before the edit and %d after: the frame may have come from a reconnect's read", stands, after)
 	}
 	pair.a.call(t, http.MethodDelete, notices, "", http.StatusOK)
 	released = true
-}
-
-// documentViewListenStands is how many times p's document listener has stood its LISTEN since p
-// started, as its room counters of artifactID say (GET /api/v1/artifacts/{id}/_test/room-counters).
-func documentViewListenStands(t *testing.T, p *dispatchProcess, artifactID string) int64 {
-	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/_test/room-counters", "", http.StatusOK)
-	var counters struct {
-		ListenStands int64 `json:"listen_stands"`
-	}
-	if err := json.Unmarshal(answer, &counters); err != nil {
-		t.Fatalf("decode the room counters: %v: %s", err, answer)
-	}
-	return counters.ListenStands
 }
 
 // R1, step (7): alice's editing socket on B makes the count 1; once B's presence writer has stamped
@@ -802,7 +787,7 @@ func uploadNotADocument(t *testing.T, p *dispatchProcess, key string) string {
 	return created.Artifact.ID
 }
 
-// R1 (v8), step (9): a server_processes row of an earlier build - room_editors at its default 0,
+// A server_processes row of an earlier build - room_editors at its default 0,
 // its heartbeat fresh, every other column copied from a live process of this pair - inserted
 // through the test's own database handle makes the reader on A read editors null within 2 s of
 // the insert's commit, and its delete a number within 2 s of the delete's. Such a row whose

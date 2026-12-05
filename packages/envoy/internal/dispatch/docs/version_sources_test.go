@@ -78,11 +78,12 @@ func TestAColdReadKeepsItsMarginTimesWithoutHoldingTheTree(t *testing.T) {
 	}
 	ctx := WithTextSources(t.Context())
 	for _, mode := range []struct {
-		name string
-		read func() (AskedText, error)
+		name       string
+		withBlocks bool
+		read       func() (AskedText, error)
 	}{
-		{"kept", func() (AskedText, error) { return service.KeptText(ctx, artifactID, false) }},
-		{"with asks", func() (AskedText, error) { return service.TextWithAsks(ctx, artifactID, true) }},
+		{"kept", false, func() (AskedText, error) { return service.KeptText(ctx, artifactID, false) }},
+		{"with asks", true, func() (AskedText, error) { return service.TextWithAsks(ctx, artifactID, true) }},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			got, err := mode.read()
@@ -95,11 +96,14 @@ func TestAColdReadKeepsItsMarginTimesWithoutHoldingTheTree(t *testing.T) {
 			if len(got.Sources.TopLevel) != 3 || len(got.Sources.Anchors) != 3 {
 				t.Fatalf("cached read returned %d top-level ranges and %d anchor segments, want 3 of each", len(got.Sources.TopLevel), len(got.Sources.Anchors))
 			}
+			if mode.withBlocks && len(got.Blocks) != len(got.Sources.TopLevel) {
+				t.Fatalf("cached read returned %d blocks, want %d top-level ranges", len(got.Blocks), len(got.Sources.TopLevel))
+			}
 			for index, block := range got.Sources.TopLevel {
 				if block.ID == "" || block.Type != "paragraph" || block.From != index*len("Before marked words after.\n\n") {
 					t.Errorf("top-level child %d = %#v, want the paragraph's ID, type and byte range", index, block)
 				}
-				if len(got.Blocks) != 0 && got.Blocks[index].ID != block.ID {
+				if mode.withBlocks && got.Blocks[index].ID != block.ID {
 					t.Errorf("top-level child %d ID = %q, blocks entry ID = %q; want the same ID", index, block.ID, got.Blocks[index].ID)
 				}
 				anchor := got.Sources.Anchors[index]

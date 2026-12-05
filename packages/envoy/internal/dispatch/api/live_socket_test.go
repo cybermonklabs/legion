@@ -507,6 +507,10 @@ func decodeSocketFrame(t *testing.T, data []byte) any {
 		return decodeSocketFrameAs[LiveEventFrame](t, data)
 	case "agent":
 		return decodeSocketFrameAs[LiveAgentFrame](t, data)
+	case "document_start":
+		return decodeSocketFrameAs[LiveDocumentStart](t, data)
+	case "document":
+		return decodeSocketFrameAs[LiveDocumentFrame](t, data)
 	case "ended":
 		return decodeSocketFrameAs[LiveEnded](t, data)
 	}

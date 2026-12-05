@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func stampText(value string, marks ...Mark) *Node {
-	return &Node{Type: "text", Text: value, Marks: marks}
-}
-
-func stampParagraph(children ...*Node) *Node {
-	return &Node{Type: "paragraph", Children: children}
-}
-
-func stampDoc(children ...*Node) *Node {
-	return &Node{Type: "doc", Children: children}
-}
-
 func stampIdentified(id string, node *Node) *Node {
 	node.Attrs = withAttr(node.Attrs, BlockIDAttr, id)
 	return node
@@ -33,7 +21,7 @@ func stampIdentified(id string, node *Node) *Node {
 // rule for an ask's children. The display reader draws its fences separately.
 func stampSplitDirective(body *Node) *Node {
 	return stampIdentified("ask-block", &Node{Type: "ask", Children: []*Node{
-		body, {Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{stampText("Other")}},
+		body, {Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{synthText("Other")}},
 	}})
 }
 
@@ -81,7 +69,7 @@ func stampedAnchorText(t *testing.T, served *Node) []stampedText {
 	var got []stampedText
 	ordinal := 0
 	Walk(served, func(n *Node) bool {
-		if !isTextblock(n.Type) {
+		if !IsTextblock(n.Type) {
 			return true
 		}
 		offset := 0
@@ -114,7 +102,7 @@ func renderStampFixture(t *testing.T, live *Node, records map[string]Attrs) (str
 	var marks []Mark
 	ordinal := 0
 	Walk(live, func(n *Node) bool {
-		if !isTextblock(n.Type) {
+		if !IsTextblock(n.Type) {
 			return true
 		}
 		offset := 0
@@ -170,13 +158,13 @@ func renderStampFixture(t *testing.T, live *Node, records map[string]Attrs) (str
 func TestStampAnchorMarks(t *testing.T) {
 	t.Parallel()
 	comment := writtenCommentMark("c1")
-	marked := func(value string) *Node { return stampText(value, comment) }
-	prose := func(children ...*Node) *Node { return stampDoc(stampParagraph(children...)) }
-	code := func(children ...*Node) *Node { return stampDoc(&Node{Type: "code_block", Children: children}) }
+	marked := func(value string) *Node { return synthText(value, comment) }
+	prose := func(children ...*Node) *Node { return synthDoc(synthParagraph(children...)) }
+	code := func(children ...*Node) *Node { return synthDoc(&Node{Type: "code_block", Children: children}) }
 	list := func(children ...*Node) *Node {
 		node := &Node{Type: "bullet_list"}
 		for _, child := range children {
-			node.Children = append(node.Children, &Node{Type: "list_item", Children: []*Node{stampParagraph(child)}})
+			node.Children = append(node.Children, &Node{Type: "list_item", Children: []*Node{synthParagraph(child)}})
 		}
 		return node
 	}
@@ -208,13 +196,13 @@ func TestStampAnchorMarks(t *testing.T) {
 	unreadable.Children[0].Children = append(children, marked("lorem ipsum"))
 
 	table := &Node{Type: "table", Children: []*Node{
-		{Type: "table_header_row", Children: []*Node{{Type: "table_header", Children: []*Node{stampParagraph(stampText("h"))}}}},
-		{Type: "table_row", Children: []*Node{{Type: "table_cell", Children: []*Node{stampParagraph(stampText("a|"), marked("cell"))}}}},
+		{Type: "table_header_row", Children: []*Node{{Type: "table_header", Children: []*Node{synthParagraph(synthText("h"))}}}},
+		{Type: "table_row", Children: []*Node{{Type: "table_cell", Children: []*Node{synthParagraph(synthText("a|"), marked("cell"))}}}},
 	}}
 	noSources := func() *Node {
 		// CR is not a line ending for the writer's escaping rules. The display
 		// read normalizes it, so the opening becomes a literal directive fence.
-		return stampParagraph(stampText("lead\r\r:::"), marked("mystery"), stampText("\rbody\r:::"))
+		return synthParagraph(synthText("lead\r\r:::"), marked("mystery"), synthText("\rbody\r:::"))
 	}
 
 	for _, row := range []struct {
@@ -228,36 +216,36 @@ func TestStampAnchorMarks(t *testing.T) {
 		ids       []string
 		records   map[string]Attrs
 	}{
-		{name: "middle code space", live: code(stampText("a "), marked(" "), stampText(" b")), want: single(0, 2, " "), spelled: "```\na   b\n```\n"},
-		{name: "after code CRLF", live: code(stampText("a\r\n"), marked("b"), stampText("c")), want: single(0, 2, "b"), spelled: "```\na\r\nbc\n```\n"},
-		{name: "CR of code CRLF", live: code(stampText("a"), marked("\r"), stampText("\nbc")), want: single(0, 1, "\n"), spelled: "```\na\r\nbc\n```\n"},
+		{name: "middle code space", live: code(synthText("a "), marked(" "), synthText(" b")), want: single(0, 2, " "), spelled: "```\na   b\n```\n"},
+		{name: "after code CRLF", live: code(synthText("a\r\n"), marked("b"), synthText("c")), want: single(0, 2, "b"), spelled: "```\na\r\nbc\n```\n"},
+		{name: "CR of code CRLF", live: code(synthText("a"), marked("\r"), synthText("\nbc")), want: single(0, 1, "\n"), spelled: "```\na\r\nbc\n```\n"},
 		{name: "respelling restores first writing", live: unreadable, want: single(0, -1, "lorem ipsum")},
-		{name: "respelling keeps later writing", live: prose(stampText("Note:", emphasis, strong), stampText(" ", emphasis), stampText("see below", emphasis, comment)), want: single(0, 6, "see below"), spelled: "***Note:** see below*\n"},
-		{name: "lone CRs split the paragraph", live: stampDoc(stampIdentified("split", stampParagraph(marked("a\r\rb")))), want: []stampedText{at(0, 0, "a"), at(1, 0, "b")}, ids: []string{"", ""}},
-		{name: "two paragraphs with line feeds", live: stampDoc(stampParagraph(stampText("a\n"), marked("b")), stampParagraph(stampText("a\nb\n"))), want: single(0, 2, "b"), breaks: 2},
-		{name: "adjacent lists with equal final items", live: stampDoc(list(stampText("a\n"), stampText("b c"), stampText("hit")), list(stampText("ab\n"), stampText("c"), marked("hit"))), want: single(5, 0, "hit")},
-		{name: "escaped asterisks", live: prose(marked("**not"), stampText(" bold**")), want: single(0, 0, "**not"), spelled: `\*\*not bold\*\*` + "\n"},
-		{name: "escaped link punctuation", live: prose(marked("[not"), stampText(" link](x)")), want: single(0, 0, "[not"), spelled: `\[not link]\(x)` + "\n"},
-		{name: "unescaped underscore", live: prose(stampText("snake_"), marked("case")), want: single(0, 6, "case"), spelled: "snake_case\n"},
-		{name: "ampersand", live: prose(stampText("a"), marked("&"), stampText("amp;")), want: single(0, 1, "&")},
-		{name: "after NUL", live: prose(stampText("a\x00"), marked("b")), want: single(0, 2, "b"), spelled: "a�b\n"},
+		{name: "respelling keeps later writing", live: prose(synthText("Note:", emphasis, strong), synthText(" ", emphasis), synthText("see below", emphasis, comment)), want: single(0, 6, "see below"), spelled: "***Note:** see below*\n"},
+		{name: "lone CRs split the paragraph", live: synthDoc(stampIdentified("split", synthParagraph(marked("a\r\rb")))), want: []stampedText{at(0, 0, "a"), at(1, 0, "b")}, ids: []string{"", ""}},
+		{name: "two paragraphs with line feeds", live: synthDoc(synthParagraph(synthText("a\n"), marked("b")), synthParagraph(synthText("a\nb\n"))), want: single(0, 2, "b"), breaks: 2},
+		{name: "adjacent lists with equal final items", live: synthDoc(list(synthText("a\n"), synthText("b c"), synthText("hit")), list(synthText("ab\n"), synthText("c"), marked("hit"))), want: single(5, 0, "hit")},
+		{name: "escaped asterisks", live: prose(marked("**not"), synthText(" bold**")), want: single(0, 0, "**not"), spelled: `\*\*not bold\*\*` + "\n"},
+		{name: "escaped link punctuation", live: prose(marked("[not"), synthText(" link](x)")), want: single(0, 0, "[not"), spelled: `\[not link]\(x)` + "\n"},
+		{name: "unescaped underscore", live: prose(synthText("snake_"), marked("case")), want: single(0, 6, "case"), spelled: "snake_case\n"},
+		{name: "ampersand", live: prose(synthText("a"), marked("&"), synthText("amp;")), want: single(0, 1, "&")},
+		{name: "after NUL", live: prose(synthText("a\x00"), marked("b")), want: single(0, 2, "b"), spelled: "a�b\n"},
 		{name: "mark spans written hard break", live: prose(marked("a\nb")), want: []stampedText{at(0, 0, "a"), at(0, 2, "b")}, breaks: 1},
-		{name: "mark on written hard break alone", live: prose(stampText("a"), marked("\n"), stampText("b")), warn: true, breaks: 1},
+		{name: "mark on written hard break alone", live: prose(synthText("a"), marked("\n"), synthText("b")), warn: true, breaks: 1},
 		{name: "live hard break between marked words", live: prose(marked("one"), &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}, marked("two")), want: []stampedText{at(0, 0, "one"), at(0, 4, "two")}, breaks: 1},
-		{name: "astral character", live: prose(stampText("a"), marked("😀"), stampText("b")), want: single(0, 1, "😀")},
-		{name: "bare autolink", live: prose(stampText("https://example.com/", link(bare)), stampText("docs", link(bare), comment)), want: single(0, 20, "docs"), spelled: bare + "\n"},
-		{name: "angle autolink", live: prose(stampText("https://x.com/", link(angle)), stampText("a", link(angle), comment), stampText("`b", link(angle))), want: single(0, 14, "a"), spelled: "<" + angle + ">\n"},
-		{name: "inside one served text node", live: prose(stampText("start "), marked("middle"), stampText(" end")), want: single(0, 6, "middle")},
-		{name: "over two formatted nodes", live: prose(stampText("x "), stampText("bold", strong, comment), stampText("italic", emphasis, comment), stampText(" y")), want: []stampedText{at(0, 2, "bold"), at(0, 6, "italic")}},
-		{name: "over two paragraphs", live: stampDoc(stampParagraph(stampText("x "), marked("first")), stampParagraph(marked("second"), stampText(" y"))), want: []stampedText{at(0, 2, "first"), at(1, 0, "second")}},
-		{name: "table cell after escaped pipe", live: stampDoc(table), want: single(1, 2, "cell"), spelled: "| h |\n| --- |\n| a\\|cell |\n"},
-		{name: "second equal phrase", live: prose(stampText("same / "), marked("same")), want: single(0, 7, "same")},
-		{name: "overlapping marks and record attributes", live: prose(stampText("x "), stampText("both", suggestion, comment, otherComment)), want: []stampedText{{0, 2, "both", []Mark{otherComment, enrichedComment, enrichedSuggestion}}}, records: records},
-		{name: "directive child keeps mark without ID", live: stampDoc(stampSplitDirective(stampParagraph(marked("Body")))), want: single(1, 0, "Body"), ids: []string{"", "", "", ""}},
-		{name: "node with no sources", live: stampDoc(noSources()), warn: true, noSources: true},
-		{name: "marked paragraph after node with no sources", live: stampDoc(noSources(), stampParagraph(stampText("then "), marked("kept"))), want: single(4, 5, "kept"), warn: true, noSources: true},
-		{name: "duplicate ID does not block the mark", live: stampDoc(stampIdentified("duplicate", stampParagraph(marked("first"))), stampIdentified("duplicate", stampParagraph(stampText("second")))), want: single(0, 0, "first"), ids: []string{"", ""}},
-		{name: "trailing LF draws no character", live: prose(stampText("x "), marked("words\n")), want: single(0, 2, "words")},
+		{name: "astral character", live: prose(synthText("a"), marked("😀"), synthText("b")), want: single(0, 1, "😀")},
+		{name: "bare autolink", live: prose(synthText("https://example.com/", link(bare)), synthText("docs", link(bare), comment)), want: single(0, 20, "docs"), spelled: bare + "\n"},
+		{name: "angle autolink", live: prose(synthText("https://x.com/", link(angle)), synthText("a", link(angle), comment), synthText("`b", link(angle))), want: single(0, 14, "a"), spelled: "<" + angle + ">\n"},
+		{name: "inside one served text node", live: prose(synthText("start "), marked("middle"), synthText(" end")), want: single(0, 6, "middle")},
+		{name: "over two formatted nodes", live: prose(synthText("x "), synthText("bold", strong, comment), synthText("italic", emphasis, comment), synthText(" y")), want: []stampedText{at(0, 2, "bold"), at(0, 6, "italic")}},
+		{name: "over two paragraphs", live: synthDoc(synthParagraph(synthText("x "), marked("first")), synthParagraph(marked("second"), synthText(" y"))), want: []stampedText{at(0, 2, "first"), at(1, 0, "second")}},
+		{name: "table cell after escaped pipe", live: synthDoc(table), want: single(1, 2, "cell"), spelled: "| h |\n| --- |\n| a\\|cell |\n"},
+		{name: "second equal phrase", live: prose(synthText("same / "), marked("same")), want: single(0, 7, "same")},
+		{name: "overlapping marks and record attributes", live: prose(synthText("x "), synthText("both", suggestion, comment, otherComment)), want: []stampedText{{0, 2, "both", []Mark{otherComment, enrichedComment, enrichedSuggestion}}}, records: records},
+		{name: "directive child keeps mark without ID", live: synthDoc(stampSplitDirective(synthParagraph(marked("Body")))), want: single(1, 0, "Body"), ids: []string{"", "", "", ""}},
+		{name: "node with no sources", live: synthDoc(noSources()), warn: true, noSources: true},
+		{name: "marked paragraph after node with no sources", live: synthDoc(noSources(), synthParagraph(synthText("then "), marked("kept"))), want: single(4, 5, "kept"), warn: true, noSources: true},
+		{name: "duplicate ID does not block the mark", live: synthDoc(stampIdentified("duplicate", synthParagraph(marked("first"))), stampIdentified("duplicate", synthParagraph(synthText("second")))), want: single(0, 0, "first"), ids: []string{"", ""}},
+		{name: "trailing LF draws no character", live: prose(synthText("x "), marked("words\n")), want: single(0, 2, "words")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			markdown, blocks, segments := renderStampFixture(t, row.live, row.records)
@@ -298,7 +286,7 @@ func TestStampAnchorMarks(t *testing.T) {
 				}
 			}
 			logger, output := stampLog(t)
-			StampAnchorMarks(served, sources, segments, logger.Warn)
+			StampAnchorMarks(served, sources, blocks, segments, logger.Warn)
 			if got := stampedAnchorText(t, served); !reflect.DeepEqual(got, row.want) {
 				t.Errorf("stamped text = %+v, want %+v", got, row.want)
 			}
@@ -314,14 +302,14 @@ func TestStampAnchorMarks(t *testing.T) {
 func TestStampAnchorMarksLeavesOffAnEndpointNoServedCharacterDraws(t *testing.T) {
 	t.Parallel()
 	// Byte 7 is the last colon of the closing fence, not a live character.
-	served := stampDoc(stampParagraph(stampText("body")), stampParagraph(stampText(":::")))
+	served := synthDoc(synthParagraph(synthText("body")), synthParagraph(synthText(":::")))
 	sources := DisplaySources{
 		Blocks:     []DisplaySourceRange{{From: 0, To: 4}, {From: 5, To: 8}},
 		Textblocks: [][]DisplaySourceRun{{{ByteFrom: 0, ByteLen: 4}}, nil},
 	}
 	segments := []AnchorMarkSegment{{Mark: writtenCommentMark("c-fence"), Range: RenderSourceRange{From: 1, To: 8, OK: true}}}
 	logger, output := stampLog(t)
-	StampAnchorMarks(served, sources, segments, logger.Warn)
+	StampAnchorMarks(served, sources, nil, segments, logger.Warn)
 	if got := stampedAnchorText(t, served); len(got) != 0 {
 		t.Errorf("stamped text = %+v, want none when the endpoint is on a fence", got)
 	}
@@ -336,10 +324,10 @@ func TestEveryAnchorMarkTypeReachesTheServedTree(t *testing.T) {
 			if kind == "proofSuggestion" {
 				mark.Attrs["kind"] = "replace"
 			}
-			live := stampDoc(stampParagraph(stampText("x "), stampText("marked", mark), stampText(" y")))
-			markdown, _, segments := renderStampFixture(t, live, nil)
+			live := synthDoc(synthParagraph(synthText("x "), synthText("marked", mark), synthText(" y")))
+			markdown, blocks, segments := renderStampFixture(t, live, nil)
 			served, sources := ReadForDisplayWithSources(markdown, DisplayLatest)
-			StampAnchorMarks(served, sources, segments, nil)
+			StampAnchorMarks(served, sources, blocks, segments, nil)
 			if got, want := stampedAnchorText(t, served), ([]stampedText{{0, 2, "marked", []Mark{mark}}}); !reflect.DeepEqual(got, want) {
 				t.Errorf("served %s text = %+v, want %+v", kind, got, want)
 			}

@@ -26,7 +26,7 @@ Segments use UTF-16 offsets within live textblocks; only the requested character
 Missing or duplicate ids and a live block drawn as several served nodes prove no id.
 `StampAnchorMarks` maps the live marks' byte endpoints onto served characters, splitting text nodes as needed; a block can carry a mark even where its identity could not be proved.
 An unpaired mark is left off and logged, never relocated by matching its words.
-The API applies both stamp functions only to the answer, so text-keyed cached trees retain no document's live ids or anchor marks and `DisplayTreeVersion` does not change.
+The API applies both stamp functions only to the answer, so text-keyed cached trees retain no document's live ids or anchor marks, which are not part of `DisplayTreeVersion`.
 
 `FindPlace` finds a quote by its top-level endpoint blocks and surrounding text (`place.go`), over the same flattened, whitespace-normalized text as `FindQuote`.
 A `QuotePlace` endpoint can name a live id or a whole block's text, and `WholeBlockPlace` derives all the context around a range in a pinned version.

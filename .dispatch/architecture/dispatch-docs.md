@@ -38,7 +38,7 @@ Only `roomConnection.editing` counts editors: the peer has joined, was admitted 
 Its state-based loop coalesces dirty rooms for 50 ms, writes each room's whole set, retries failures with a 1 s to 30 s backoff, heartbeats every 5 s and rewrites each held set every 15 s.
 It prunes rows unseen for 10 minutes and deletes its process's rows at shutdown.
 `EditorCount` counts distinct actors across processes whose rows were seen within 15 s of the database clock, but returns nil while any live `server_processes` row has `room_editors = 0`.
-This build's registration inserts `processes.RoomEditors` (1); the earlier build keeps the column's default 0.
+`processes.Register` inserts `room_editors = 1` (`processes.RoomEditors`); a build before the column leaves its default 0.
 `WatchDocument` (`room_sync.go`) signals subscribers for document head, change, removal and editor notices and each listener reconnect, including `dispatch_document_editors`' `*` when an earlier process arrives or leaves.
 The API's document live view shares those signals without joining a room.
 

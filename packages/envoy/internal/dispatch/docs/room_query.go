@@ -479,13 +479,18 @@ func roomAnswerPayloads(logger *slog.Logger, answer roomAnswerPart, actors []mod
 // names as the room's participants (lostWriteParticipants). A follower writes nothing, so it is
 // no participant.
 func (s *Service) connectedActors(room string) []model.Actor {
+	return s.actorsOf(room, func(connection roomConnection) bool { return !connection.follows })
+}
+
+// actorsOf returns the distinct actors of room's connections that keep selects, sorted by actor.
+func (s *Service) actorsOf(room string, keep func(roomConnection) bool) []model.Actor {
 	state := s.lockExistingState(room)
 	if state == nil {
 		return nil
 	}
 	distinct := make(map[string]model.Actor, len(state.connected))
 	for _, connection := range state.connected {
-		if !connection.follows {
+		if keep(connection) {
 			distinct[actorKey(connection.actor)] = connection.actor
 		}
 	}

@@ -17,7 +17,6 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { ArtifactText, LiveDocumentStart } from "@legion/contracts";
 
 const fixtures = fileURLToPath(new URL("../../../contracts/fixtures/live/", import.meta.url));
 
@@ -41,7 +40,6 @@ function frame(name: string): Record<string, unknown> {
  *  same thing it gets from a server that has not answered yet. */
 const openingFrames: Record<string, string> = {
   agent: "agent",
-  document: "document_start",
   events: "events_start",
   timeline: "snapshot",
 };
@@ -61,24 +59,4 @@ export function answerTo(sent: LiveClientFrame): Record<string, unknown> | undef
   const opening = openingFrames[sent.view?.kind ?? ""];
   if (opening === undefined) return undefined;
   return { ...frame(opening), sub: sent.sub };
-}
-
-/** A document's next state or refusal, from the same contract fixtures as its opening frame. */
-export function documentFrame(
-  name: "document" | "document_error",
-  sub: string
-): Record<string, unknown> {
-  return { ...frame(name), sub };
-}
-
-/** The text read's required fields, with the token and state of the named document fixture. */
-export function documentText(name: "document_start" | "document" = "document_start"): ArtifactText {
-  const state = frame(name) as unknown as LiveDocumentStart;
-  return {
-    markdown:
-      name === "document_start" ? "A document before its edit.\n" : "A document after its edit.\n",
-    token: state.token,
-    unsettled: state.unsettled,
-    version: state.version,
-  };
 }

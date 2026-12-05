@@ -148,10 +148,10 @@ export interface ProbeFrameLine {
 
 /** One frame of a document view, whole, with when it arrived and its size on the wire in UTF-8
  *  bytes: the document's token, whether it is unsettled, its version and its editors. */
-export type ProbeDocumentLine = { readonly at: string; readonly bytes: number } & (
-  | LiveDocumentStart
-  | LiveDocumentFrame
-);
+export type ProbeDocumentLine = {
+  readonly at: string;
+  readonly bytes: number;
+} & DocumentServerFrame;
 
 /** A connection opening, and the change it resumes from (null on the first subscribe). */
 export interface ProbeOpenLine {

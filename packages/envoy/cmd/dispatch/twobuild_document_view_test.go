@@ -3,7 +3,7 @@
 package main
 
 // The quoted comment, the follower socket, the document view and its editor count beside the
-// previous build (check d-contract steps 3, 4 and 6; plan section 4.1's rows marked TB). Each row
+// previous build (dispatch://INFRA-7714/spec). Each row
 // starts the previous build's process first and reads which kind of build it is from the
 // room_editors value it registers in server_processes while its row is the registry's only one
 // (besidePairingOf), as twobuild_owner_lock_test.go reads owner_lock_protocol (ownerLockPairingOf),
@@ -32,7 +32,6 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -80,40 +79,6 @@ func besidePairingOf(roomEditors int) (besidePairing, error) {
 	return 0, fmt.Errorf("the previous build registers room_editors %d, and the document view rows state a case only for 0, a build that reports no editors, and 1, this tree's", roomEditors)
 }
 
-// registeredRoomEditors waits up to within for the one server process database's registry holds
-// and answers the room_editors it registered with. process is that process and name what a failure
-// calls it. The read polls, since a build may serve a moment before its registration commits. It
-// fails the test when the registry holds more than one process, when process exits before its row
-// reads, or when within passes first.
-func registeredRoomEditors(t *testing.T, database *store.Store, process *dispatchProcess, name string, within time.Duration) int {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		rows, err := database.Pool.Query(context.Background(), `select room_editors::int from server_processes`)
-		if err != nil {
-			t.Fatalf("read the registered server processes: %v", err)
-		}
-		values, err := pgx.CollectRows(rows, pgx.RowTo[int])
-		if err != nil {
-			t.Fatalf("read the registered server processes: %v", err)
-		}
-		switch {
-		case len(values) == 1:
-			return values[0]
-		case len(values) > 1:
-			t.Fatalf("the registry holds %d server processes, at room_editors %v, where the %s's should be its only one", len(values), values, name)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s registered no server process within %s:\n%s", name, within, process.Output.String())
-		}
-		select {
-		case <-process.Exited:
-			t.Fatalf("the %s exited before it registered:\n%s", name, process.Output.String())
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-}
-
 // startBesideBuilds starts the previous build's process, reads its pairing from the room_editors
 // it registers while its row is the registry's only one, and then starts this tree's process
 // beside it.
@@ -121,7 +86,7 @@ func startBesideBuilds(t *testing.T) (*twoBuilds, besidePairing) {
 	t.Helper()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
-	pairing, err := besidePairingOf(registeredRoomEditors(t, builds.database, previous, builds.previousName(), 30*time.Second))
+	pairing, err := besidePairingOf(registeredProcessColumn(t, builds.database, previous, builds.previousName(), 30*time.Second, "room_editors::int", "room_editors"))
 	if err != nil {
 		t.Fatal(err)
 	}

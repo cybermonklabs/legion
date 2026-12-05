@@ -389,7 +389,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			active = next
 			if isAngleURLLink(n, marks, escapePipes) || spelling.angleURLs && isBareURLLink(n, marks, escapePipes) {
 				// An autolink's text is literal to both parsers, so it takes no escape.
-				if s := r.sources; s != nil && s.active != nil {
+				if s := r.activeSources(); s != nil {
 					s.literal(n.Text, r.b.Len()+1, sourceVerbatim)
 				}
 				r.writeSyntax("<" + n.Text + ">")
@@ -449,7 +449,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			r.writeSyntax(marker)
 			r.endLine(true)
-			if s := r.sources; s != nil && s.active != nil {
+			if s := r.activeSources(); s != nil {
 				end := r.b.Len()
 				s.character(1, end-len(marker), end+1)
 			}
@@ -527,7 +527,7 @@ func (r *renderer) endLine(continues bool) {
 	r.b.Truncate(candidate.at)
 	r.b.WriteString(escape)
 	r.b.WriteString(tail)
-	if s := r.sources; s != nil && s.active != nil {
+	if s := r.activeSources(); s != nil {
 		s.replace(candidate.at+width, len(escape)-width)
 	}
 	// The openers after the escaped character are on its line, the last ones recorded.
@@ -717,7 +717,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			// reads back, unless the spelling writes that backslash `\\` (pairBackslash).
 			r.writeSourceText(value[segmentStart:byteOffset], sourceInline)
 			if context.pairBackslash && escapedByBackslashes(r.b.Bytes(), r.b.Len()) {
-				if s := r.sources; s != nil && s.active != nil {
+				if s := r.activeSources(); s != nil {
 					s.replace(r.b.Len(), 1)
 				}
 				r.writeSyntax(`\`)

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -66,7 +65,7 @@ type quotedCommentText struct {
 
 func (r quotedCommentRig) read(t *testing.T) quotedCommentText {
 	t.Helper()
-	return decodeBody[quotedCommentText](t, r.readTree(t, r.textRoute()))
+	return decodeBody[quotedCommentText](t, treesRequest(t, r.handler, r.textRoute(), true))
 }
 
 func (r quotedCommentRig) readPinned(t *testing.T, version int) *sourceTextNode {
@@ -75,23 +74,11 @@ func (r quotedCommentRig) readPinned(t *testing.T, version int) *sourceTextNode 
 	answer := decodeBody[struct {
 		Number int             `json:"number"`
 		Tree   *sourceTextNode `json:"markdown_tree"`
-	}](t, r.readTree(t, path))
+	}](t, treesRequest(t, r.handler, path, true))
 	if answer.Number != version || answer.Tree == nil {
 		t.Fatalf("GET %s: version=%d tree=%v, want version %d and its tree", path, answer.Number, answer.Tree, version)
 	}
 	return answer.Tree
-}
-
-func (r quotedCommentRig) readTree(t *testing.T, path string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := newDispatchRequest(t, http.MethodGet, path, nil, "alice")
-	req.Header.Set("Dispatch-Trees", "1")
-	res := httptest.NewRecorder()
-	r.handler.ServeHTTP(res, req)
-	if res.Code != http.StatusOK {
-		t.Fatalf("GET %s with Dispatch-Trees: 1: status=%d body=%s", path, res.Code, res.Body.String())
-	}
-	return res
 }
 
 func (text quotedCommentText) pinnedVersion(t *testing.T) int {

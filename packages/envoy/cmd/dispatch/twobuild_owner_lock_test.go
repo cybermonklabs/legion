@@ -353,7 +353,7 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startNamed(t, true, previousApplication)
-	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName(), 30*time.Second))
+	pairing, err := ownerLockPairingOf(registeredProcessColumn(t, builds.database, previous, builds.previousName(), 30*time.Second, "owner_lock_protocol", "owner lock protocols"))
 	if err != nil {
 		t.Fatal(err)
 	}

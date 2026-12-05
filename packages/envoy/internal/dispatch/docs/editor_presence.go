@@ -9,13 +9,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Editor presence is how every envoy-dispatch process learns how many people edit a document on
-// any of them (plan section 1, items 1 to 3): each process writes, for each room it holds, one
+// any of them: each process writes, for each room it holds, one
 // document_room_editors row for each distinct actor holding an editing socket there
 // (roomConnection.editing), and EditorCount reads the rows of every process. The writer is
 // state-based: a change of a room's editors marks the room dirty, and the writer's one loop
@@ -81,18 +82,21 @@ func (s *Service) EditorCount(ctx context.Context, artifactID string) (*int, err
 // actors of its editing sockets (roomConnection.editing), sorted by actor. A room with no record
 // here has none.
 func (s *Service) roomEditors(room string) []model.Actor {
+	return s.actorsOf(room, roomConnection.editing)
+}
+
+func (s *Service) hasEditors(room string) bool {
 	state := s.lockExistingState(room)
 	if state == nil {
-		return nil
+		return false
 	}
-	distinct := make(map[string]model.Actor)
+	defer s.unlockState(room, state)
 	for _, connection := range state.connected {
 		if connection.editing() {
-			distinct[actorKey(connection.actor)] = connection.actor
+			return true
 		}
 	}
-	s.unlockState(room, state)
-	return actorSlice(distinct)
+	return false
 }
 
 // noteEditorsLocked marks room dirty for the presence writer when one of its connections went
@@ -172,7 +176,7 @@ func (p *editorPresence) run(ctx context.Context) {
 	resync := time.NewTicker(editorLiveWindow)
 	defer resync.Stop()
 	var retry *time.Timer
-	var backoff time.Duration
+	backoff := duty.Backoff{First: editorRetryFirst, Max: editorRetryMost}
 	for {
 		var retried <-chan time.Time
 		if retry != nil {
@@ -208,11 +212,10 @@ func (p *editorPresence) run(ctx context.Context) {
 			retry = nil
 		}
 		if p.flush(ctx) {
-			backoff = 0
+			backoff.Reset()
 			continue
 		}
-		backoff = min(max(2*backoff, editorRetryFirst), editorRetryMost)
-		retry = time.NewTimer(backoff)
+		retry = time.NewTimer(backoff.Next())
 	}
 }
 
@@ -302,7 +305,7 @@ func (p *editorPresence) stamp(ctx context.Context) {
 // back, and a row of a room that has no editor here any more goes.
 func (p *editorPresence) markHeldRooms() {
 	p.service.rooms.Range(func(key, _ any) bool {
-		if room := key.(string); len(p.service.roomEditors(room)) > 0 {
+		if room := key.(string); p.service.hasEditors(room) {
 			p.markDirty(room)
 		}
 		return true

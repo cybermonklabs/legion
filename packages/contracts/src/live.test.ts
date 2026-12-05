@@ -447,7 +447,6 @@ test("a document view names its kind and its artifact_id", () => {
   );
   expect(keysOf(subscribeDocument.view)).toEqual(sorted(documentViewKeys));
   expect(subscribeDocument.view.kind).toBe("document");
-  expect(VIEW_KINDS).toContain(subscribeDocument.view.kind as LiveView["kind"]);
   expect(subscribeDocument.view.artifact_id).toMatch(UUID);
 });
 

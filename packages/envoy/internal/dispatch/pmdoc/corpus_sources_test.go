@@ -179,7 +179,7 @@ func walkCorpusCharacters(doc *Node, visit func(top, ordinal, unit int, char run
 	ordinal := 0
 	for top, block := range doc.Children {
 		Walk(block, func(n *Node) bool {
-			if !isTextblock(n.Type) {
+			if !IsTextblock(n.Type) {
 				return true
 			}
 			unit := 0
