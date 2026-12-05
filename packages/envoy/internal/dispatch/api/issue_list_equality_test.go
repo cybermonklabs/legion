@@ -241,21 +241,21 @@ var main8d354c25PinnedListing string
 var main8d354c25PinnedPagedListing string
 
 // mainListingText is main's text at 8d354c25 of sent, one of the listing statements (the four
-// /api/v1 texts, walked or stored), the oracle the listing's comparisons hold its answers to
-// (compareWithMergeBase).
+// /api/v1 texts, walked, stored or resolved), the oracle the listing's comparisons hold its
+// answers to (compareWithMergeBase).
 func mainListingText(t *testing.T, sent string) string {
 	t.Helper()
 	switch sent {
-	case listIssuesQuery, listIssuesStoredQuery:
+	case listIssuesQuery, listIssuesStoredQuery, listIssuesResolvedQuery:
 		return main8d354c25Listing
-	case listIssuesPageQuery, listIssuesPageStoredQuery:
+	case listIssuesPageQuery, listIssuesPageStoredQuery, listIssuesPageResolvedQuery:
 		return main8d354c25PagedListing
-	case listPinnedIssuesQuery, listPinnedIssuesStoredQuery:
+	case listPinnedIssuesQuery, listPinnedIssuesStoredQuery, listPinnedIssuesResolvedQuery:
 		return main8d354c25PinnedListing
-	case listPinnedIssuesPageQuery, listPinnedIssuesPageStoredQuery:
+	case listPinnedIssuesPageQuery, listPinnedIssuesPageStoredQuery, listPinnedIssuesPageResolvedQuery:
 		return main8d354c25PinnedPagedListing
 	}
-	t.Fatalf("the listing sent a statement that is none of its eight /api/v1 texts")
+	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts")
 	return ""
 }
 

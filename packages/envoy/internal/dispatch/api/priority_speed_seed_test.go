@@ -259,6 +259,25 @@ func requirePriorityMembersRead(t testing.TB, s *server, want bool, over string)
 	}
 }
 
+// fillIssueResolved runs the fill of issue_resolved over database (store.FillIssueResolved), as
+// a deployment's boot runs it once this release has migrated the store, and stops the test unless
+// the fill then reads done, so a server over the corpus reads each listed row's repository,
+// priority and component owner from the table (issueResolvedFilled). Its record's migration_xid is
+// set below every transaction id first, for the reason fillPriorityMembers gives.
+func fillIssueResolved(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `update issue_resolved_fill set migration_xid = '0'::xid8`); err != nil {
+		t.Fatalf("set the issue_resolved fill's migration_xid below every transaction: %v", err)
+	}
+	if _, err := database.FillIssueResolved(ctx); err != nil {
+		t.Fatalf("fill issue_resolved: %v", err)
+	}
+	if done, err := database.IssueResolvedFillDone(ctx); err != nil || !done {
+		t.Fatalf("after the fill, issue_resolved_fill reads done = %t (%v), want done", done, err)
+	}
+}
+
 // settleSpeedCorpus leaves the corpus as a deployment's database stands between writes: every
 // table vacuumed and analyzed, which autovacuum does for a deployment some time after its writes.
 // Left to autovacuum here, each read runs the plan Postgres makes from no statistics until
