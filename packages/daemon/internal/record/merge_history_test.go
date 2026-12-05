@@ -123,8 +123,9 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 // ACME-2 keep their merged row: ACME-1's is another row of the evidence (PARTIAL, no known merge)
 // and ACME-2's its merge (ANSWERED). ACME-3 and ACME-4 are cleared to a new generation: the clear
 // saves ACME-4's merge as its snapshot and none of ACME-3's, whose clock alone stays (PARTIAL).
-// ACME-5 and ACME-6 open a later pull request on the merged branch, which replaces the row with no
-// clear: the replacement saves ACME-6's merge as its snapshot and none of ACME-5's.
+// ACME-5 and ACME-6 open a later pull request on the merged branch, which replaces no row
+// (dispatch://INFRA-5910 D1): ACME-6's merged row stays its merge (ANSWERED) with no snapshot,
+// and ACME-5's stacked merged row stays another row (PARTIAL).
 func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -173,7 +174,7 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 	}{
 		{"ACME-1", MergeHistoryPartial, 0}, {"ACME-2", MergeHistoryAnswered, 0},
 		{"ACME-3", MergeHistoryPartial, 0}, {"ACME-4", MergeHistoryAnswered, 14},
-		{"ACME-5", MergeHistoryPartial, 0}, {"ACME-6", MergeHistoryAnswered, 16},
+		{"ACME-5", MergeHistoryPartial, 0}, {"ACME-6", MergeHistoryAnswered, 0},
 	} {
 		history := histories[tc.key]
 		if history.Class != tc.class {
