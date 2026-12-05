@@ -1,5 +1,5 @@
 kind: Added
-body: Agent conversation lists can include an optional `send_request_key` on the browser author's own direct messages and replies, so a pending Send can be matched before its POST answers.
+body: Agent conversation lists can include an optional `send_request_key` on the browser author's own direct messages and replies, so a pending Send can be matched before its POST answers. The shell report writer and reader share the report sentences, the output cap, and the rule for a completed report.
 time: 2026-12-04T09:04:04Z
 custom:
   Issue: pr7080
