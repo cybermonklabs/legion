@@ -1937,3 +1937,108 @@ func TestWorkHoldOpensEachAgentOfARoleOnItsOwnStep(t *testing.T) {
 		})
 	}
 }
+
+// HeldStep on a claim whose own agent stands on a held task (RunningStep.Held, task_held) answers
+// false rather than falling through to an unnamed open step of the same role in another task.
+func TestWorkHoldHeldStepNeverStealsAnUnnamedStepFromAHeldTask(t *testing.T) {
+	t.Parallel()
+	other, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := record.Issue{
+		Key:   "LEGION-208",
+		Phase: phase.Implementing,
+		Running: []record.RunningStep{
+			{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "implementer-2", Held: true},
+			{Task: "b", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: "", Held: false},
+		},
+	}
+	if step, ok := HeldStep(issue, claim.RoleImplementer, other); ok {
+		t.Fatalf("HeldStep for held agent %s returned %+v, want false: its own task is held and it must not take task b's unnamed step", other, step)
+	}
+}
+
+// The work hold's opening carries a stopped task's branch and plan task (startHeldPhase,
+// scopeOfStep, nameStartBranch) and never releases a task held by task_held: task a is held
+// (TaskHeld) on implementer while task b runs on tester on its own branch (legion/LEGION-208.b).
+// Opening the work hold starts tester with PlanTask "b", Branch "legion/LEGION-208.b", and its
+// task's working-copy line behind the opening's sentences, leaves task a TaskHeld, and gives
+// implementer only a no-phase opening start.
+func TestWorkHoldOpeningCarriesATasksBranchAndKeepsAHeldTaskHeld(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Testing)
+	seedGate(t, pool, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-208",
+		LatestVersion: 3, ApprovedVersion: new(3), ApprovedMark: record.EventMark{Seq: 3}, EverOpened: true})
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: holdNow})
+	const heldReason = record.HoldEscalated
+	const wantBranch = "legion/LEGION-208.b"
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		version := record.PlanVersion{Issue: root.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), GivenAt: holdNow}
+		tasks := []record.PlanTask{
+			{Issue: root.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build part A.", State: record.TaskWaiting},
+			{Issue: root.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Test part B.", State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: root.Key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: "implementer"},
+			{Issue: root.Key, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleTester), Type: "testing", Agent: "tester"},
+		}
+		if err := store.PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			if _, err := store.AssignTaskBranch(t.Context(), tx, root.Key, 1, id); err != nil {
+				return err
+			}
+		}
+		if err := store.MoveTask(t.Context(), tx, root.Key, 1, "a", stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		if err := store.HoldTask(t.Context(), tx, root.Key, 1, "a", heldReason); err != nil {
+			return err
+		}
+		return store.MoveTask(t.Context(), tx, root.Key, 1, "b", stepPlace(1), record.TaskRunning)
+	})
+	engine := holdEngine("LEGION", config.HoldWork, config.DesignGateRootIssues.Steps(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	seedHoldClaim(t, pool, "legion", root.Key, root.Key, claim.RoleImplementer, supervise.StateIdle, "")
+	seedHoldClaim(t, pool, "legion", root.Key, root.Key, claim.RoleTester, supervise.StateIdle, "")
+
+	applyMirrored(t, pool, engine, "version-4", intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-208",
+		Kind: intake.DispatchArtifactVersion, Version: 4})
+	stopByTheHold(t, pool, treeRoleToken(t, root.Key, claim.RoleImplementer))
+	stopByTheHold(t, pool, treeRoleToken(t, root.Key, claim.RoleTester))
+	applyMirrored(t, pool, engine, "approved-4", stepApproval(root.Key, "artifact-208", 4, record.EventMark{Seq: 12}))
+
+	var planAfter *record.StoredPlan
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		planAfter, err = record.NewStore().Plan(t.Context(), tx, root.Key, 1)
+		return err
+	})
+	taskA, _ := planAfter.TaskOf("a")
+	if taskA.State != record.TaskHeld || taskA.HoldReason != heldReason {
+		t.Fatalf("task a after the work hold opened = %s (%q), want held (%q): the work hold's opening must not release task_held",
+			taskA.State, taskA.HoldReason, heldReason)
+	}
+	var testerStart, implStart *record.SuperviseRequest
+	for _, start := range holdStartsOf(t, pool, root.Key) {
+		s := start
+		switch start.Role {
+		case claim.RoleTester:
+			testerStart = &s
+		case claim.RoleImplementer:
+			implStart = &s
+		}
+	}
+	if testerStart == nil || testerStart.Phase != phase.Testing || testerStart.PlanTask != "b" || testerStart.Branch != wantBranch ||
+		!strings.HasPrefix(testerStart.Task, legionHold.opening(4, 4)+"\n\n") || !strings.Contains(testerStart.Task, "branch "+wantBranch) {
+		t.Fatalf("tester's opening start = %+v, want phase testing, PlanTask \"b\", Branch %q, and task branch line behind the opening",
+			testerStart, wantBranch)
+	}
+	if implStart == nil || implStart.Phase != "" || implStart.Opening == "" {
+		t.Fatalf("implementer's opening start = %+v, want a no-phase opening start: its task a stays held by task_held", implStart)
+	}
+}

@@ -149,10 +149,11 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, nil
 	}
 	plan.retroStart = *newest.RetroStartedAt
-	w, err := e.walk(ctx, tx, issue)
+	rs, err := e.mergingScope(ctx, tx, issue)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
+	w := rs.walk
 	if step, ok := stepAt(w, issue, phase.Retro); ok {
 		latest, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {
@@ -241,7 +242,7 @@ func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact int
 		return intake.Result{}, err
 	}
 	stood := retroStood(*issue, open.Generation)
-	w, err := e.walk(ctx, tx, stood)
+	rs, err := e.retroScope(ctx, tx, stood)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -249,7 +250,7 @@ func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact int
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.startRetroAfterClose(ctx, tx, *issue, stood, w, role, open.Generation, pr); err != nil {
+	if err := e.startRetroAfterClose(ctx, tx, *issue, rs, role, open.Generation, pr); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: the work hold's stop of the retro's agent was written after the close; the retro's start ends that hold",
@@ -275,13 +276,14 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		return nil
 	}
 	stood := retroStood(issue, plan.run)
-	var w Walk
+	var rs TaskScope
 	if plan.handsTask() {
 		var err error
-		if w, err = e.walk(ctx, tx, stood); err != nil {
+		if rs, err = e.retroScope(ctx, tx, stood); err != nil {
 			return err
 		}
 	}
+	w := rs.walk
 	retroStart := plan.retroStart
 	if plan.kind == retroCloseOwed {
 		step, ok := standingStep(w, stood)
@@ -314,19 +316,19 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if !plan.handsTask() {
 		return nil
 	}
-	return e.startRetroAfterClose(ctx, tx, issue, stood, w, plan.role, plan.run, pr)
+	return e.startRetroAfterClose(ctx, tx, issue, rs, plan.role, plan.run, pr)
 }
 
 // startRetroAfterClose queues the start that hands the agent of the retro after issue's close, of
-// role, the task of the retro of run (retroAfterCloseTask): stood is the issue as it stood in that
-// retro (retroStood), w the walk of its run, and pr the issue's pull request row, nil for none. The
-// start names the run and no phase, at the issue's generation, as a production check's look names
-// its check, and the outbox fences it on the run's open retro. It is the one writer of that start:
-// the close's (openRetroAfterClose), and the stop of the retro's agent written after the close
-// (workHoldStopAfterLeave).
-func (e *Engine) startRetroAfterClose(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, w Walk, role claim.Role, run uint64,
+// role, the task of the retro of run (retroAfterCloseTask): rs is the scope of the issue as it
+// stood in that retro (retroScope, on retroStood), whose walk is of its run, and pr the issue's
+// pull request row, nil for none. The start names the run and no phase, at the issue's generation,
+// as a production check's look names its check, and the outbox fences it on the run's open retro.
+// It is the one writer of that start: the close's (openRetroAfterClose), and the stop of the
+// retro's agent written after the close (workHoldStopAfterLeave).
+func (e *Engine) startRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, rs TaskScope, role claim.Role, run uint64,
 	pr *record.PullRequest) error {
-	at, err := e.standingPart(ctx, tx, stood, w, nil)
+	at, err := e.standingPart(ctx, tx, rs, nil)
 	if err != nil {
 		return err
 	}
@@ -335,7 +337,7 @@ func (e *Engine) startRetroAfterClose(ctx context.Context, tx pgx.Tx, issue, sto
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Generation: issue.Generation,
-		RetroRun: run, Task: retroAfterCloseTask(stood, at, pr, topic)})
+		RetroRun: run, Task: retroAfterCloseTask(rs.issue, at, pr, topic)})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
@@ -354,6 +356,15 @@ func (e *Engine) taskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Is
 func retroStood(issue record.Issue, run uint64) record.Issue {
 	issue.Generation, issue.Phase, issue.Hold, issue.Awaiting = run, phase.Retro, nil, nil
 	return issue
+}
+
+// retroScope is the scope of the retro of stood, the issue as it stood in the retro of its run
+// (retroStood): the scope of its task that merges (mergingScope), whose line holds the retro, read
+// on stood itself. A run with no plan rows is stood itself.
+func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) (TaskScope, error) {
+	s, err := e.mergingScope(ctx, tx, stood)
+	s.issue = stood
+	return s, err
 }
 
 // rootArchitectTopic is the Envoy role topic of the architect of issue's tree root: the role topic
@@ -464,7 +475,11 @@ func (e *Engine) retroReported(ctx context.Context, tx pgx.Tx, fact intake.Retro
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.rateRetro(ctx, tx, retroStood(*issue, run.Generation), fact.PlanRating); err != nil {
+	rs, err := e.retroScope(ctx, tx, retroStood(*issue, run.Generation))
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.rateRetro(ctx, tx, rs, fact.PlanRating); err != nil {
 		return intake.Result{}, err
 	}
 	// The report is a completion, which marks the issue moved as handoff's does.
@@ -551,7 +566,8 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 // fact's settle writes once the run's record no longer holds the row open (runOver).
 func (e *Engine) nameRetroEnd(ctx context.Context, tx pgx.Tx, issue record.Issue, run uint64, end StepEnd) error {
 	stood := retroStood(issue, run)
-	w, err := e.walk(ctx, tx, stood)
+	rs, err := e.retroScope(ctx, tx, stood)
+	w := rs.walk
 	if err != nil {
 		return err
 	}

@@ -545,8 +545,11 @@ func (r *workHoldRig) resumeTask() string {
 	issue := r.issue()
 	var task string
 	r.inTx(func(tx pgx.Tx) error {
-		var err error
-		task, err = r.engine.ResumeTask(r.ctx, tx, issue)
+		s, err := r.engine.PromotedScope(r.ctx, tx, issue, workflow.RoleFor(issue.Phase))
+		if err != nil {
+			return err
+		}
+		task, err = r.engine.ResumeTask(r.ctx, tx, s)
 		return err
 	})
 	return task
@@ -862,6 +865,95 @@ func awaitingChildrenAtTheClose(t *testing.T) *workHoldRig {
 	return r
 }
 
+// readyTaskAtTheClose is a tree under `work` with a two-task plan: task a runs at its single
+// implementer step on the issue's own branch, and task b needs a and waits at no act for its
+// tester step. The root's architect is at work, and its implementer and tester, released before
+// the close, are stopped by the close at version 4. Completing task a moves a to done and calls
+// workflow's startReady, which assigns task b's branch (legion/LEGION-208.b) and queues a start
+// of the tester for task b.
+func readyTaskAtTheClose(t *testing.T) *workHoldRig {
+	t.Helper()
+	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
+	r.live(claim.RoleArchitect)
+	r.released(claim.RoleImplementer)
+	r.released(claim.RoleTester)
+	r.inTx(func(tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: r.tree.key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: r.clock.Now()}
+		tasks := []record.PlanTask{
+			{Issue: r.tree.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskWaiting},
+			{Issue: r.tree.key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Test task b.", Needs: []string{"a"}, State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: r.tree.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: "implementer"},
+			{Issue: r.tree.key, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleTester), Type: "testing", Agent: "tester"},
+		}
+		if err := r.records.PutPlan(r.ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := r.records.AssignTaskBranch(r.ctx, tx, r.tree.key, 1, "a"); err != nil {
+			return err
+		}
+		if err := r.records.MoveTask(r.ctx, tx, r.tree.key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleImplementer, Claim: r.token(claim.RoleImplementer),
+			StepTask: "a", StepPlace: 1, Entry: 1})
+	})
+	r.close(4)
+	return r
+}
+
+// waitingStepAtTheClose is a tree under `work` with a plan of three tasks: task a runs at its
+// tester step on the issue's own branch, task b stands at its tester step on its own branch
+// (legion/LEGION-208.b) waiting for the tester agent (StepWaitAgent, waited_starts), and task c
+// needs a and b and waits as the unique merging task. The root's architect is at work, and its
+// tester, released before the close, is stopped by the close at version 4. Completing task a frees
+// the tester, so SettleFact runs workflow's handOnAgents -> handOn and queues a start of the
+// tester for task b.
+func waitingStepAtTheClose(t *testing.T) *workHoldRig {
+	t.Helper()
+	r := newWorkHoldRig(t, legionTree(phase.Testing, config.HoldWork))
+	r.live(claim.RoleArchitect)
+	r.released(claim.RoleTester)
+	r.inTx(func(tx pgx.Tx) error {
+		at := r.clock.Now()
+		version := record.PlanVersion{Issue: r.tree.key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: at}
+		tasks := []record.PlanTask{
+			{Issue: r.tree.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Test task a.", State: record.TaskWaiting},
+			{Issue: r.tree.key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Test task b.", State: record.TaskWaiting},
+			{Issue: r.tree.key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Review task c.", Needs: []string{"a", "b"}, State: record.TaskWaiting},
+		}
+		steps := []record.PlanStep{
+			{Issue: r.tree.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleTester), Type: "testing", Agent: "tester"},
+			{Issue: r.tree.key, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleTester), Type: "testing", Agent: "tester"},
+			{Issue: r.tree.key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RoleReviewer), Type: "review", Agent: "reviewer"},
+		}
+		if err := r.records.PutPlan(r.ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			if _, err := r.records.AssignTaskBranch(r.ctx, tx, r.tree.key, 1, id); err != nil {
+				return err
+			}
+			if err := r.records.MoveTask(r.ctx, tx, r.tree.key, 1, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		if err := r.records.SetStepWait(r.ctx, tx, r.tree.key, 1, "b", record.StepWaitAgent, &at); err != nil {
+			return err
+		}
+		if err := r.records.KeepWaitedStart(r.ctx, tx, r.tree.key, 1, "b", record.WaitedStart{StepWaitFrom: phase.Implementing}); err != nil {
+			return err
+		}
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester),
+			StepTask: "a", StepPlace: 1, Entry: 1})
+	})
+	r.close(4)
+	return r
+}
+
 // cutoverMergerRepaired is the cutover's repair of the merger the `awaiting_merge` cutover left
 // released in r, whose merger's phase row holds a READY head: the repair writes the merger's start.
 func cutoverMergerRepaired(r *workHoldRig) {
@@ -929,7 +1021,11 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 		}, left: []record.OutboxKind{record.OutboxKindHookPrompt}},
 		{name: "StartPromotedWorker", starts: claim.RoleTester, act: func(r *workHoldRig) {
 			r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
-				_, err := r.engine.StartPromotedWorker(ctx, tx, r.issue(), claim.RoleTester, false)
+				s, err := r.engine.PromotedScope(ctx, tx, r.issue(), claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				_, err = r.engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, false)
 				return err
 			})
 		}},
@@ -938,7 +1034,11 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 				EntryTask: "Test entry 2 of LEGION-208."}
 			r.inTx(func(tx pgx.Tx) error { return r.records.PutPhase(r.ctx, tx, row) })
 			r.asAFact(func(ctx context.Context, tx pgx.Tx) error {
-				return r.engine.SendOwedEntry(ctx, tx, r.issue(), claim.RoleTester, row)
+				s, err := r.engine.PromotedScope(ctx, tx, r.issue(), claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				return r.engine.SendOwedEntry(ctx, tx, s, claim.RoleTester, row)
 			})
 		}},
 		{name: "the held phase's retry", starts: claim.RoleTester, act: func(r *workHoldRig) {
@@ -1050,6 +1150,26 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 				refusedByTheHold(r, agentRetry, claim.RoleTester)
 				refusedByTheHold(r, agentFreshSession, claim.RoleTester)
 			}, afterOpening: func(r *workHoldRig) { takenOnceOpen(r, agentRetry, claim.RoleTester) }},
+		{name: "startReady, which starts a waiting task once its need finishes", rig: readyTaskAtTheClose,
+			held: []claim.Role{claim.RoleImplementer, claim.RoleTester}, starts: claim.RoleTester, act: func(r *workHoldRig) {
+				r.apply("complete-a", intake.HandoffComplete{Generation: 1, Issue: r.tree.key, Role: claim.RoleImplementer,
+					Claim: r.token(claim.RoleImplementer), Summary: "implemented a", Commit: "head1", HandoffRecord: "impl-a", HandoffVersion: 1})
+			}, afterOpening: func(r *workHoldRig) {
+				wantBranch := "legion/" + r.tree.key + ".b"
+				if p := r.machine(claim.RoleTester).Claim().Pending; p == nil || p.PlanTask != "b" || p.Branch != wantBranch {
+					r.t.Fatalf("tester's pending delivery after the opening = %+v, want PlanTask \"b\" and Branch %q", p, wantBranch)
+				}
+			}},
+		{name: "handOn, which starts a step waiting for its agent once that agent finishes", rig: waitingStepAtTheClose,
+			held: []claim.Role{claim.RoleTester}, starts: claim.RoleTester, act: func(r *workHoldRig) {
+				r.apply("complete-a", intake.HandoffComplete{Generation: 1, Issue: r.tree.key, Role: claim.RoleTester,
+					Claim: r.token(claim.RoleTester), Verdict: "pass", Summary: "tested a", Commit: "head1", HandoffRecord: "test-a", HandoffVersion: 1})
+			}, afterOpening: func(r *workHoldRig) {
+				wantBranch := "legion/" + r.tree.key + ".b"
+				if p := r.machine(claim.RoleTester).Claim().Pending; p == nil || p.PlanTask != "b" || p.Branch != wantBranch {
+					r.t.Fatalf("tester's pending delivery after the opening = %+v, want PlanTask \"b\" and Branch %q", p, wantBranch)
+				}
+			}},
 	}
 	for _, w := range writers {
 		t.Run(w.name, func(t *testing.T) {
@@ -5196,4 +5316,115 @@ func TestWorkHoldGivesWayToTheDaemonsSuspensionOfAMemberMovedOutOfTheWorkflow(t 
 			}
 		})
 	}
+}
+
+// A held task (task_held) and the work hold are separate holds; neither releases the other.
+//  1. Retrying a held task (intake.RetryOrEscalate) while the work hold stands clears task_held
+//     and queues its worker's start, but the tree's work hold stays standing and the start waits
+//     at startWaitsForTheHold until the gate opens.
+//  2. Opening the work hold while a task is held by task_held starts the running task on its own
+//     branch and leaves the held task in TaskHeld, giving its worker only a no-phase opening start.
+func TestWorkHoldAndHeldTaskNeverReleaseEachOther(t *testing.T) {
+	t.Parallel()
+	const wantBranch = "legion/LEGION-208.b"
+	setup := func(t *testing.T) *workHoldRig {
+		t.Helper()
+		r := newWorkHoldRig(t, legionTree(phase.Testing, config.HoldWork))
+		r.live(claim.RoleArchitect)
+		r.released(claim.RoleImplementer)
+		r.released(claim.RoleTester)
+		r.inTx(func(tx pgx.Tx) error {
+			version := record.PlanVersion{Issue: r.tree.key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+				Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: r.clock.Now()}
+			tasks := []record.PlanTask{
+				{Issue: r.tree.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskWaiting},
+				{Issue: r.tree.key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Test task b.", State: record.TaskWaiting},
+				{Issue: r.tree.key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Review task c.", Needs: []string{"a", "b"}, State: record.TaskWaiting},
+			}
+			steps := []record.PlanStep{
+				{Issue: r.tree.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: "implementer"},
+				{Issue: r.tree.key, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleTester), Type: "testing", Agent: "tester"},
+				{Issue: r.tree.key, Generation: 1, Task: "c", Position: 1, Role: string(claim.RoleReviewer), Type: "review", Agent: "reviewer"},
+			}
+			if err := r.records.PutPlan(r.ctx, tx, version, tasks, steps); err != nil {
+				return err
+			}
+			for _, id := range []string{"a", "b"} {
+				if _, err := r.records.AssignTaskBranch(r.ctx, tx, r.tree.key, 1, id); err != nil {
+					return err
+				}
+				if err := r.records.MoveTask(r.ctx, tx, r.tree.key, 1, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+					return err
+				}
+			}
+			if err := r.records.HoldTask(r.ctx, tx, r.tree.key, 1, "a", record.HoldEscalated); err != nil {
+				return err
+			}
+			if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleImplementer, Claim: r.token(claim.RoleImplementer),
+				StepTask: "a", StepPlace: 1, Entry: 1}); err != nil {
+				return err
+			}
+			return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: r.tree.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester),
+				StepTask: "b", StepPlace: 1, Entry: 1})
+		})
+		r.close(4)
+		r.drain()
+		r.wantHeld(claim.RoleImplementer, 0, "after the close")
+		r.wantHeld(claim.RoleTester, 0, "after the close")
+		return r
+	}
+
+	t.Run("retrying a held task leaves the work hold standing", func(t *testing.T) {
+		r := setup(t)
+		r.apply("retry-a", intake.RetryOrEscalate{Issue: r.tree.key, Decision: intake.RetryDecision, Task: "a"})
+		r.drain()
+		var hold *record.WorkHold
+		var plan *record.StoredPlan
+		r.inTx(func(tx pgx.Tx) error {
+			var err error
+			if hold, err = r.records.TreeWorkHold(r.ctx, tx, r.tree.key); err != nil {
+				return err
+			}
+			plan, err = r.records.Plan(r.ctx, tx, r.tree.key, 1)
+			return err
+		})
+		if hold == nil || !hold.Standing() {
+			t.Fatalf("work hold after retrying held task a = %+v, want it still standing", hold)
+		}
+		if taskA, _ := plan.TaskOf("a"); taskA.State != record.TaskRunning {
+			t.Fatalf("task a after retry = %s, want running", taskA.State)
+		}
+		r.wantHeld(claim.RoleImplementer, 0, "after retrying task a while the work hold stands")
+		r.wantHeld(claim.RoleTester, 0, "after retrying task a while the work hold stands")
+	})
+
+	t.Run("opening the work hold leaves task_held held", func(t *testing.T) {
+		r := setup(t)
+		r.approve(4, 12)
+		r.drain()
+		var hold *record.WorkHold
+		var plan *record.StoredPlan
+		r.inTx(func(tx pgx.Tx) error {
+			var err error
+			if hold, err = r.records.TreeWorkHold(r.ctx, tx, r.tree.key); err != nil {
+				return err
+			}
+			plan, err = r.records.Plan(r.ctx, tx, r.tree.key, 1)
+			return err
+		})
+		if hold != nil && hold.Standing() {
+			t.Fatalf("work hold after approval = %+v, want it ended", hold)
+		}
+		if taskA, _ := plan.TaskOf("a"); taskA.State != record.TaskHeld || taskA.HoldReason != record.HoldEscalated {
+			t.Fatalf("task a after the work hold opened = %s (%q), want held (%q)", taskA.State, taskA.HoldReason, record.HoldEscalated)
+		}
+		if p := r.machine(claim.RoleTester).Claim().Pending; p == nil || p.PlanTask != "b" || p.Branch != wantBranch ||
+			!strings.HasPrefix(p.Task, r.opening(4, 4)+"\n\n") {
+			t.Fatalf("tester's pending delivery after opening = %+v, want PlanTask \"b\", Branch %q behind the opening", p, wantBranch)
+		}
+		if p := r.machine(claim.RoleImplementer).Claim().Pending; p == nil || p.Phase != "" ||
+			p.Task != r.opening(4, 4)+"\n\n"+noPhaseOpeningWork {
+			t.Fatalf("implementer's pending delivery after opening = %+v, want the no-phase opening start alone", p)
+		}
+	})
 }

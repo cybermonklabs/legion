@@ -24,7 +24,6 @@ echo "$3"
 echo "$4" >&2
 `;
 
-/** The run with its transcript at file: its exit status and both streams. */
 function run(file: string) {
   const result = Bun.spawnSync(["bash", "-c", entry, "run", helper, file, pass, diagnostic], {
     stderr: "pipe",

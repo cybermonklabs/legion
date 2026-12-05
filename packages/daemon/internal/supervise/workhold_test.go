@@ -1730,3 +1730,46 @@ func TestWorkHoldOpeningKeepsAnOperatorsTaskQueuedBehindTheHeldStop(t *testing.T
 		t.Fatalf("after the hold's end the claim holds %+v (delivery log %v): the opening retired the operator's task", p, h.store.deliveryLog())
 	}
 }
+
+// The hold's opening that keeps a phase task the claim kept (OpeningKeeps) keeps the task's
+// plan task id and working-copy branch (openingTask, Delivery.PlanTask and Delivery.Branch),
+// even when the opening's start itself names no phase or branch (as NoPhaseOpeningStart and
+// openingOfALeftPhase write it). Without them, the adoption of the kept delivery adopts the
+// issue's own branch instead of the task's branch and the send-time read of the task's text
+// loses its plan task id.
+func TestWorkHoldOpeningKeepsThePlanTaskAndBranchOfAKeptDelivery(t *testing.T) {
+	const (
+		planTask = "b"
+		branch   = "legion/LEGION-209.b"
+	)
+	h := newHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+	}
+	h.restart()
+	h.reach(StateRegistered)
+	h.must(RequestDeliver{Claim: h.token, Task: phaseTask, ID: "outbox:7", Row: 7, Phase: phase.Implementing,
+		Generation: 1, Entry: 2, PlanTask: planTask, Branch: branch})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "the idle pod was released"})
+	h.must(directHoldStop(h))
+	h.wantHeld()
+
+	start := openingStart(h)
+	start.Phase, start.Entry = "", 0
+	if resumed, err := h.m.EndHold(h.ctx, &start); !resumed || err != nil {
+		t.Fatalf("the hold's end = %v, %v; want the claim started", resumed, err)
+	}
+	want := holdOpening + "\n\n" + phaseTask
+	if p := h.claim().Pending; p == nil || p.ID != start.ID || p.Task != want || p.PlanTask != planTask || p.Branch != branch {
+		t.Fatalf("the claim holds %+v, want the kept delivery with PlanTask %q and Branch %q", p, planTask, branch)
+	}
+	if stored := h.store.load(h.token).Pending; stored == nil || stored.PlanTask != planTask || stored.Branch != branch {
+		t.Fatalf("the store holds %+v, want PlanTask %q and Branch %q persisted", stored, planTask, branch)
+	}
+	h.connect()
+	h.register()
+	h.ready()
+	if adoptions := h.wantCalls("AdoptWorkingCopy", 1); adoptions[0].Branch != branch {
+		t.Fatalf("the adoption names the branch %q, want the kept delivery's branch %q", adoptions[0].Branch, branch)
+	}
+}

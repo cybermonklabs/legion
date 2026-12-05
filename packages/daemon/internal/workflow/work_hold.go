@@ -632,20 +632,21 @@ func (e *Engine) tellAcceptancesAtTheOpening(ctx context.Context, tx pgx.Tx, roo
 }
 
 // ownersAcceptanceNotice is the phase-finished notice that moved issue, standing in its owner's
-// acceptance, there: the notice of the step before the acceptance on its walk (acceptedRoleOn, the
+// acceptance, there: the notice of the step before the acceptance on the walk of the task that
+// stands where issue stands (standingScope, as owedOwnersStep reads it; acceptedRoleOn, the
 // review on today's line), at the phase that step's role runs as (record.BuiltinDeployment, the
 // roles a step of this release runs as), with the handoff that step's phases row keeps, as the
 // move wrote it (noticeFor).
 func (e *Engine) ownersAcceptanceNotice(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Notice, error) {
-	w, err := e.walk(ctx, tx, issue)
+	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return record.Notice{}, err
 	}
-	role, err := acceptedRoleOn(issue, w)
+	role, err := acceptedRoleOn(s.issue, s.walk)
 	if err != nil {
 		return record.Notice{}, err
 	}
-	row, err := e.phaseRowOn(ctx, tx, issue, w, role)
+	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, role)
 	if err != nil {
 		return record.Notice{}, err
 	}
@@ -741,14 +742,15 @@ func (e *Engine) heldOpeningMessage(ctx context.Context, tx pgx.Tx, opening *hel
 // that names no agent of its own (record.RunningStep.Agent empty: a step record.NameAgents left
 // with no name, since another step of its role holds the role's name). ok is false for an
 // architect, which works no step of its issue here (accepting is its own), for a role no such step
-// names, and where each open step of the role that token's agent does not work names an agent of
-// its own: that step is its agent's, and so is the told record of that agent
-// (record.Store.SettleOpening), which only the opening of that agent's claim settles, never a
-// claim of another agent of the role. Such a claim, an idle one whose step finished among them,
-// holds no phase at the opening. The opening tells and starts a holder by it (heldOpeningMessage,
-// openHeldClaims), and a start that ends the hold of a claim settles the opening on the record of
-// its step's agent by it (internal/daemon's settleHeldOpening), whatever role the plan gives the
-// step, a role the deployment defines among them.
+// names, where token's own agent stands on a held step (RunningStep.Held, task_held: it must not
+// fall back to an unnamed step of another task), and where each open step of the role that token's
+// agent does not work names an agent of its own: that step is its agent's, and so is the told
+// record of that agent (record.Store.SettleOpening), which only the opening of that agent's claim
+// settles, never a claim of another agent of the role. Such a claim, an idle one whose step
+// finished among them, holds no phase at the opening. The opening tells and starts a holder by it
+// (heldOpeningMessage, openHeldClaims), and a start that ends the hold of a claim settles the
+// opening on the record of its step's agent by it (internal/daemon's settleHeldOpening), whatever
+// role the plan gives the step, a role the deployment defines among them.
 func HeldStep(issue record.Issue, role claim.Role, token claim.Token) (record.RunningStep, bool) {
 	if role == claim.RoleArchitect {
 		return record.RunningStep{}, false
@@ -757,13 +759,16 @@ func HeldStep(issue record.Issue, role claim.Role, token claim.Token) (record.Ru
 	var unnamed record.RunningStep
 	var hasUnnamed bool
 	for _, step := range issue.Running {
-		if step.Role != role || !issue.TakesWork(step) {
+		if step.Role != role {
 			continue
 		}
 		if step.Agent == agent {
+			if !issue.TakesWork(step) {
+				return record.RunningStep{}, false
+			}
 			return step, true
 		}
-		if step.Agent == "" && !hasUnnamed {
+		if step.Agent == "" && issue.TakesWork(step) && !hasUnnamed {
 			unnamed, hasUnnamed = step, true
 		}
 	}
@@ -846,7 +851,7 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 		}
 		var current phase.Phase
 		if holds {
-			current = c.issue.Phase
+			current = step.Phase
 		}
 		if OpeningStartStands(c.run, root, current, 0) {
 			continue
@@ -854,7 +859,7 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 		var err error
 		switch {
 		case holds:
-			err = e.startHeldPhase(ctx, tx, c, opening)
+			err = e.startHeldPhase(ctx, tx, c, step, opening)
 		default:
 			err = e.enqueue(ctx, tx, c.issue.Key, record.NoPhaseOpeningStart(c.issue.Tree, c.role, c.issue.Generation, opening))
 		}
@@ -868,30 +873,34 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 }
 
 // startHeldPhase is the opening's start of c, a claim the hold stopped that holds its issue's
-// phase: the work of the entry its phases row names where the claim stands behind it, and the
-// phase's resume task where it does not, as ResumeTask composes it, each behind opening. The walk
-// of the issue's run is read once for both.
-func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, opening string) error {
-	w, err := e.walk(ctx, tx, c.issue)
+// phase on step (HeldStep): the work of the entry its phases row names where the claim stands
+// behind it, and the phase's resume task where it does not, as ResumeTask composes it, each behind
+// opening. Both are built on the scope of step's task, on the issue standing at the phase step runs
+// as (scopeOfStep), as the boot's resume builds the start of a suspended owner of a step
+// (suspendedPhaseOwners, startSuspendedOwner), so the start names step's plan task and its
+// branch, as every start of that step does (startRequest, nameStartBranch). That scope is read
+// once for both.
+func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, step record.RunningStep, opening string) error {
+	s, err := e.scopeOfStep(ctx, tx, c.issue, step)
 	if err != nil {
 		return err
 	}
-	row, err := e.phaseRowOn(ctx, tx, c.issue, w, c.role)
+	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, c.role)
 	if err != nil {
 		return err
 	}
 	if GivenEntry(c.run) < row.Entry {
-		return e.sendOwedEntry(ctx, tx, c.issue, c.role, row, nil, startMarks{opening: opening})
+		return e.sendOwedEntry(ctx, tx, s, c.role, row, nil, startMarks{opening: opening})
 	}
-	work, err := e.resumeTaskOn(ctx, tx, c.issue, w, nil)
+	work, err := e.resumeTaskOn(ctx, tx, s, nil)
 	if err != nil {
 		return err
 	}
-	resume, err := e.withBaseMergeRun(ctx, tx, c.issue, work)
+	resume, err := e.withBaseMergeRun(ctx, tx, s.issue, work)
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, c.issue, c.role, resume, 0, startMarks{resumeTask: true, reasserts: true, opening: opening})
+	return e.started(ctx, tx, s, c.role, resume, 0, startMarks{resumeTask: true, reasserts: true, opening: opening})
 }
 
 // workHoldBooted is the boot's reconcile of the work hold over the project's running trees

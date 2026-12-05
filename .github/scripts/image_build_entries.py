@@ -24,9 +24,6 @@ The steps are few and kept by hand; what each build reads is derived. A new RUN 
 build in any Dockerfile and is no step here fails the check until a row names it.
 """
 
-# The Oh My Pi packages both plugins' bundles leave out, which the build of each plugin's package
-# names (`--external`, packages/pi-envoy/package.json and packages/pi-legion/package.json), and
-# the notices both plugins' prepacks write (scripts/third-party-notices.ts, run with Bun).
 PI_PLUGIN_ARGS = ["--target", "bun"] + [
     word
     for package in ["@oh-my-pi/pi-ai", "@oh-my-pi/pi-coding-agent", "@oh-my-pi/pi-tui", "@oh-my-pi/pi-utils"]
@@ -43,8 +40,6 @@ PI_ENVOY_BUILDS = [
     PI_PLUGIN_NOTICES,
 ]
 
-# The Legion plugin's prepack runs its package's `build` (packages/pi-legion/package.json) and the
-# same notices script.
 PI_LEGION_BUILDS = [
     ("bundle", "packages/pi-legion", "extensions/legion.ts", PI_PLUGIN_ARGS),
     PI_PLUGIN_NOTICES,
