@@ -46,12 +46,18 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { isViewer } from "../refs/actor";
-import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { stoppedNote } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
+import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
-import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
+import {
+  AskAnswerWritesContext,
+  AskClarificationWritesContext,
+  type OutstandingAnswerWrite,
+  useOutstandingAnswerWrite,
+} from "./outstanding-answers";
 import { invalidateOwnerReads } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
@@ -158,7 +164,7 @@ export interface AskAnswerForm {
   readonly changing: boolean;
   /** Whether the choice a question-shaped answer offers is drawn, read as `answerRefusal` is. */
   readonly choiceShown: boolean;
-  readonly clarification: KeyedWriteResult<Comment, ClarificationPress, unknown>;
+  readonly clarification: OutstandingAnswerWrite<ClarificationPress>;
   /** Why Ask back refuses the draft as it stands: it posts what the box holds, and the box is
    *  empty. Read as `answerRefusal` is. */
   readonly clarificationRefusal: string | null;
@@ -171,7 +177,7 @@ export interface AskAnswerForm {
   /** Dispatch's refusal of this form's Approve for the form of The Spec, kept for the ask. */
   readonly formRefusal: ApiError | null;
   readonly isApproval: boolean;
-  readonly mutation: KeyedWriteResult<Ask, AnswerPress, unknown>;
+  readonly mutation: OutstandingAnswerWrite<AnswerPress>;
   readonly otherSelected: boolean;
   /** Reads the names of the references the question's projection holds, for the labels of this
    *  form's writes; the card mounts it wherever it draws. */
@@ -217,9 +223,10 @@ export interface AskAnswerForm {
  * text (`ApiError.refusal`), with its own next step: Dispatch's names Request changes, which the
  * card has already picked, so the card's names the press that is left (`CARD_FORM_NEXT_STEP`).
  * An answer the reader stopped may have been saved, and the card's Retry makes that very press
- * again (`retryLast`). Any other failure may pass on a retry.
+ * again (`retryLast`). Any other failure may pass on a retry. The Inbox's short row says the same
+ * words of a refused answer (`AskShortRow`).
  */
-function answerFailure(answer: {
+export function answerFailure(answer: {
   readonly error: Error;
   readonly method: WriteMethod | undefined;
 }): AskAnswerFailure {
@@ -271,6 +278,22 @@ function answerFailure(answer: {
     }
   }
   return { message: "Could not save your answer.", retryable: true };
+}
+
+/** What the card says of a question back the reader stopped, or that Dispatch refused: a stopped
+ *  one may have been sent, and the card's Retry makes that very press again (`retryLast`). The
+ *  Inbox's short row says the same words of it (`AskShortRow`). */
+export function clarificationFailure(clarification: {
+  readonly error: unknown;
+  readonly method: WriteMethod | undefined;
+}): string {
+  return (
+    stoppedNote(
+      clarification,
+      ASK_FORM_WORDS.stopped.clarification,
+      ASK_FORM_WORDS.stopped.clarification_done
+    ) ?? ASK_FORM_WORDS.clarification_failed
+  );
 }
 
 export function useAskAnswerForm({
@@ -364,13 +387,13 @@ export function useAskAnswerForm({
   const question = useQuestionLabel(ask);
   // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
   // the shell's indicator shows the answer only while it is out. The row's removal from the
-  // Inbox, its restore on a refusal and the hold that keeps the question where the reader
-  // pressed it are the decline's too, and are written once beside the hold itself. Each press
+  // Inbox and its restore on a refusal are the decline's too, and are written once, beside the
+  // Inbox's own hold on the row while the write is out (`outstanding-answers.ts`). Each press
   // carries the ask it answers: `retry()` runs the newest render's `write` and callbacks with the
   // press's own values (`useKeyedWrite`), and a host may draw this card for one ask after
   // another, so a Retry sends the stopped answer to its own ask under its key, and its landing
   // reads that ask again.
-  const mutation = useOutstandingAnswerWrite({
+  const mutation = useOutstandingAnswerWrite(AskAnswerWritesContext, ask.id, {
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
@@ -452,9 +475,10 @@ export function useAskAnswerForm({
       void invalidateOwnerReads(queryClient, press.ask);
     },
   });
-  // A question back carries its ask as an answer does, for the same reason.
-  const clarification = useKeyedWrite({
-    inline: true,
+  // A question back carries its ask as an answer does, for the same reason, and inside an Inbox
+  // the Inbox holds it by ask as it holds the answer, so its refusal outlives this card. It
+  // leaves the ask's row in the Inbox's read: the turn it hands the asker is read afresh.
+  const clarification = useOutstandingAnswerWrite(AskClarificationWritesContext, ask.id, {
     // The same line of the Writes indicator: `write-label` again (see above).
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
     method: "POST",
@@ -462,6 +486,7 @@ export function useAskAnswerForm({
     // delivered it; the words are frozen with the attempt.
     write: (press: ClarificationPress, bounds) =>
       postAskComment(press.ask, press.text, bounds, createReply),
+    removesRow: () => false,
     onSettled: () => {
       submitGuard.release();
     },
@@ -705,7 +730,9 @@ export function useAskAnswerForm({
   // error: a host may draw the card for another request while the answer is out, and that
   // request was not refused. Every other failure is the press's, with its Retry.
   const pressFailure =
-    mutation.error !== null && !isSpecFormRefusal(mutation.error) ? answerFailure(mutation) : null;
+    mutation.error === null || isSpecFormRefusal(mutation.error)
+      ? null
+      : answerFailure({ error: mutation.error, method: mutation.method });
 
   return {
     answerFailure:

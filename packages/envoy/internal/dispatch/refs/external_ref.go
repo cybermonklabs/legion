@@ -56,10 +56,6 @@ func ParseGitHubRepo(raw string) (owner, name string, err error) {
 	return SplitGitHubRepo(repo)
 }
 
-// ParseExternalRef reads ref, an `owner/name#number` reference with any space around it, into the
-// repository it names (ParseExternalRepo) and its number, and false where ref has not that shape.
-// It is the one reading of such a reference: the API reads an issue's reference through it (api's
-// externalRef).
 func ParseExternalRef(ref string) (repo, number string, ok bool) {
 	match := externalRefPattern.FindStringSubmatch(strings.TrimSpace(ref))
 	if match == nil {
@@ -71,9 +67,6 @@ func ParseExternalRef(ref string) (repo, number string, ok bool) {
 	return repo, match[2], true
 }
 
-// ExternalRepo is the repository owner/repo in the form Dispatch stores one it reads from a
-// reference or a path: each half trimmed of surrounding space and lower-cased, and one trailing
-// `.git` trimmed off the name.
 func ExternalRepo(owner, repo string) string {
 	owner = strings.ToLower(strings.TrimSpace(owner))
 	repo = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(repo)), ".git")

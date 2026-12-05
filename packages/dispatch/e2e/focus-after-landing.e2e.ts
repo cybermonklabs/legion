@@ -12,6 +12,7 @@ import {
   snoozeAsk,
   withOpenedAsk,
 } from "./api";
+import { listOf, listTrigger } from "./filters";
 import {
   afterPress,
   captureControl,
@@ -112,7 +113,7 @@ test("Un-snooze hands the focus on once its write lands", async ({ page }) => {
     new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
   );
 
-  await expect(head.getByRole("combobox", { name: /^Snooze / })).toBeVisible();
+  await expect(listTrigger(head, /^Snooze /)).toBeVisible();
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
   const copy = `Copy reference dispatch://${issue.key}/ask/${ask.id}`;
   await expectHandoff(head.getByRole("button", { exact: true, name: copy }), copy);
@@ -165,12 +166,20 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
   const card = await askCard(page, askId);
   if (write === "snooze") {
     const head = await headControls(page);
+    const trigger = listTrigger(head, /^Snooze /);
+    // ArrowDown opens the list on its text box, and the typed word leaves Tomorrow, which Enter
+    // picks. The pick puts the focus back on the trigger, held while the write is out.
+    await trigger.focus();
+    await page.keyboard.press("ArrowDown");
+    const search = listOf(trigger).getByRole("combobox");
+    await expect(search).toBeFocused();
+    await search.pressSequentially("Tomorrow");
     return {
-      control: head.getByRole("combobox", { name: /^Snooze / }),
-      key: "ArrowDown",
+      control: search,
+      key: "Enter",
       method: "PUT",
       path: new RegExp(`/api/v1/me/asks/${askId}/snooze$`),
-      whileHeld: head.getByRole("button", { name: /^Snoozing…/ }),
+      whileHeld: trigger,
     };
   }
   if (write === "decline") {
@@ -320,13 +329,20 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       const { ask } = await seedAsk("Lease handover", "Ship the lease handover?");
       await page.goto("/");
       const card = await askCard(page, ask.id);
-      const handTo = card.getByRole("combobox", { exact: true, name: "Hand this question to" });
-      // The reset seeds Alice and Bob. Focusing the select loads Bob, the option after Alice.
+      const handTo = listTrigger(card, "Hand this question to");
+      // The reset seeds Alice and Bob. ArrowDown opens the list on its text box and reads the
+      // people; the typed word leaves Bob, and Enter in the text box picks him. The pick puts
+      // the focus back on the list's trigger, which is held while the write is out.
       await handTo.focus();
-      await expect(handTo).toHaveValue("alice");
-      await expect(handTo.locator('option[value="bob"]')).toHaveCount(1);
-      await pressAndRelease(handTo, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`), {
-        key: "ArrowDown",
+      await page.keyboard.press("ArrowDown");
+      const search = listOf(handTo).getByRole("combobox");
+      await expect(search).toBeFocused();
+      await search.pressSequentially("bob");
+      await expect(
+        listOf(handTo).getByRole("option", { name: /^bob(?: \(the issue's assignee\))?$/ })
+      ).toHaveCount(1);
+      await pressAndRelease(search, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`), {
+        whileHeld: handTo,
       });
 
       await expectInboxLanding(page, ask.id, next?.ask.id, width);

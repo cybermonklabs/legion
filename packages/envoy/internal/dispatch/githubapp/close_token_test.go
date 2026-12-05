@@ -158,39 +158,47 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
 		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
-		"CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
+		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"Ref": true, "RequestDeadline": true, "SecondaryUntil": true, "TokenScope": true,
+		"Ref": true, "RequestDeadline": true, "SecondaryUntil": true, "TokenScope": true, "UpdateCheckRunOutput": true,
 	}
 	minting := []struct {
-		name   string
-		scoped bool
-		call   func(context.Context, *Client) error
+		name               string
+		permission, access string
+		call               func(context.Context, *Client) error
 	}{
-		{"Token", false, func(ctx context.Context, c *Client) error {
+		{"Token", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.Token(ctx, closeTestInstallationID)
 			return err
 		}},
-		{"RepositoryToken", false, func(ctx context.Context, c *Client) error {
+		{"RepositoryToken", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.RepositoryToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryTokenWithStatuses", false, func(ctx context.Context, c *Client) error {
+		{"RepositoryTokenWithStatuses", "", "", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryTokenWithStatuses(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryPullRequestsToken", true, func(ctx context.Context, c *Client) error {
+		{"RepositoryPullRequestsToken", "pull_requests", "write", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryPullRequestsToken(ctx, "acme", "web")
 			return err
 		}},
-		{"CheckSource", false, func(ctx context.Context, c *Client) error {
+		{"RepositoryChecksToken", "checks", "write", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
+			return err
+		}},
+		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
+			return err
+		}},
+		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.CheckSource(ctx, "acme", "web")
 			return err
 		}},
-		{"ListInstallationRepositoriesByID", false, func(ctx context.Context, c *Client) error {
+		{"ListInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.ListInstallationRepositoriesByID(ctx, closeTestInstallationID)
 			return err
 		}},
@@ -208,7 +216,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 
 	// This installation lacks several readPermissions entries and grants writes Dispatch must
 	// either narrow to read or leave out, even to callers that mint by installation ID.
-	grant := map[string]string{"administration": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"}
+	grant := map[string]string{"administration": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"}
 	read := closeMintBody{Permissions: make(map[string]string)}
 	for name := range readPermissions {
 		if grant[name] == "read" || grant[name] == "write" {
@@ -217,13 +225,17 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	}
 	for _, row := range minting {
 		t.Run(row.name, func(t *testing.T) {
-			client, mints := closeMintClient(t, grant, closeMintAnswer())
+			answer := closeMintAnswer()
+			if row.permission != "" {
+				answer["permissions"] = map[string]string{row.permission: row.access, "metadata": "read"}
+			}
+			client, mints := closeMintClient(t, grant, answer)
 			if err := row.call(t.Context(), client); err != nil {
 				t.Fatal(err)
 			}
 			want := []closeMintBody{read}
-			if row.scoped {
-				want = append(want, closeMintBody{RepositoryIDs: []int64{closeTestRepository}, Permissions: map[string]string{"pull_requests": "write"}})
+			if row.permission != "" {
+				want = append(want, closeMintBody{RepositoryIDs: []int64{closeTestRepository}, Permissions: map[string]string{row.permission: row.access}})
 			}
 			if got := mints(); !reflect.DeepEqual(got, want) {
 				t.Errorf("mint bodies = %+v, want %+v", got, want)

@@ -473,6 +473,8 @@ export function ReferencedBy({
     const card = row?.closest("[data-reference-card]");
     return card?.querySelector(marked) === row ? card : row;
   };
+  // Retry's press. Where the host notes it (`retried`), the press is noted, and forgotten again
+  // where the read it sent ends failed.
   const retry = () => {
     if (retried !== undefined) retried.current = true;
     void query.refetch({ cancelRefetch: false }).then((answer) => {
@@ -496,6 +498,8 @@ export function ReferencedBy({
       {failed ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
+          {/* Held while a read of the list is out (`heldPress`), never disabled: it keeps the
+              focus and its Tab stop, and a press of it sends nothing then. */}
           <button
             className={`font-medium underline ${tokens.link}`}
             {...heldPress(query.isFetching, retry)}

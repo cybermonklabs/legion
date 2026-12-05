@@ -8,9 +8,8 @@
  * `StepButton`, `PanelTrigger`, `QueryError`'s Retry and the pages' own pressed controls use it,
  * and `RefusableButton`'s `busy` holds by the same rule. A control arms the shared focus hand-off
  * at its own press (`armHeldControl`), even outside a component that hands on its own focus.
- * The hold through a write's answer keeps that press live (`holdHandOff`). A control held
- * with nothing to do - since before its press, or still once what answers its press has ended -
- * keeps no press live (`armHandOff`).
+ * The hold through a write's answer keeps that press live (`holdHandOff`).
+ * A control held with nothing to do keeps no press live (`armHandOff`).
  */
 import { type ChangeEvent, type KeyboardEvent, type MouseEvent, useEffect, useState } from "react";
 

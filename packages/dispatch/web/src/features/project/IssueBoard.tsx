@@ -23,13 +23,10 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
-import { filterChips } from "../../components/filter-chips";
-import { useFocusLossOwner } from "../../components/focus-place";
+import { causedByReader, useFocusLossOwner } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
 import { Pill, StatusPill } from "../../components/Pill";
-import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
@@ -50,7 +47,7 @@ import {
 } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
+import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
@@ -603,8 +600,12 @@ export function IssueBoard({
     status: IssueStatus;
     laneId: string | null;
     from: Element | null;
-    priorityPicker?: boolean;
   } | null>(null);
+  /** The card's Priority trigger that took the focus last, with its card's key. A pick from its
+   *  list that moves the card to another lane draws another copy of the trigger there, and the
+   *  reader's pick (`causedByReader`, armed at the pick by `MultiSelect`) hands the focus to that
+   *  copy (`readPriorityLoss`). */
+  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
   /** The element the rule's question took the focus from as it opened, while the question is
    *  open, else `null` (`QuestionOpening`). */
   const questionTookFocusFrom = useRef<Element | null>(null);
@@ -639,16 +640,28 @@ export function IssueBoard({
       return;
     focusAfterMove.current = { from, key: restored.key, laneId, status };
   }
+  const readPriorityLoss = (): boolean => {
+    const lost = focusedPriority.current;
+    if (lost === null || lost.element.isConnected || !focusOnDocument()) return false;
+    if (!causedByReader(lost.element)) return false;
+    focusedPriority.current = null;
+    const trigger = boardNode(`[data-board-card="${lost.key}"]`)?.querySelector<HTMLElement>(
+      PRIORITY_TRIGGER_SELECTOR
+    );
+    if (trigger == null) return false;
+    trigger.focus();
+    return document.activeElement === trigger;
+  };
   const readMoveFocusLoss = (): boolean => {
     const pending = focusAfterMove.current;
-    if (pending === null) return false;
+    if (pending === null) return readPriorityLoss();
     focusAfterMove.current = null;
     const { from } = pending;
     const stands = document.activeElement === from || (!from?.isConnected && focusOnDocument());
     if (!stands) return false;
-    const card = boardNode(`[data-board-card="${pending.key}"]`);
-    const picker = pending.priorityPicker ? card?.querySelector("select") : null;
-    const target = picker ?? card ?? boardNode(laneColumnSelector(pending.status, pending.laneId));
+    const target =
+      boardNode(`[data-board-card="${pending.key}"]`) ??
+      boardNode(laneColumnSelector(pending.status, pending.laneId));
     if (target == null) return false;
     target.focus();
     return document.activeElement === target;
@@ -873,7 +886,10 @@ export function IssueBoard({
       id: "priority",
       keys: "p",
       label: "Focus the card's priority",
-      run: () => cardAround(document.activeElement)?.querySelector("select")?.focus(),
+      run: () =>
+        cardAround(document.activeElement)
+          ?.querySelector<HTMLElement>(PRIORITY_TRIGGER_SELECTOR)
+          ?.focus(),
       when: focusedCard,
     },
     {
@@ -913,56 +929,52 @@ export function IssueBoard({
         columnAround(document.activeElement) === document.activeElement,
     },
   ]);
-  // One row holds the Board's search and filtering, above whatever the board itself is showing
-  // - its cards, the skeleton or a refusal - so a reader who has narrowed the list keeps the
-  // controls that did it. Nothing they can press here makes the header taller:
-  // the filter panel is portalled over the page (`AnchoredPanel`), and the chips are the one
-  // part of the row that may take a second line.
+  // One bar holds the Board's search and filtering (`ControlRow`), above whatever the board
+  // itself is showing - its cards, the skeleton or a refusal - so a reader who has narrowed the
+  // list keeps the controls that did it: the search box, **Filters** over the labels and the
+  // three flags, and the chips, which the trigger's panel lists at its top too. Nothing they can
+  // press here makes the header taller: the bar is one line that never wraps, the chips stand in
+  // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox & Done and
+  // Show lanes stay in the project's header.
   const controls = (
     <>
       <ControlRow
-        chips={filterChips(activeFilters)}
+        chips={activeFilters}
         className="mb-4"
-        search={
-          <SearchBox
-            className="w-full"
-            label="Search issues"
-            onChange={filters.setSearch}
-            placeholder="Issue key or title"
-            value={filters.search}
-          />
-        }
-        trigger={
-          <PanelTrigger
-            count={activeFilterCount}
-            focusOnOpen={pressedOpen}
-            label="Filters"
-            onOpenChange={openFilterPanel}
-            open={filtersExpanded}
-            stacked
-          >
-            {() => (
-              <>
-                <MultiSelect
-                  {...filterPanel("labels")}
-                  emptyMessage="No labels yet."
-                  label="Labels"
-                  onChange={setLabels}
-                  options={availableLabels}
-                  searchLabel="Search labels"
-                  selected={labels}
-                />
-                <IssueFlagChips />
-                <Chip
-                  onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                  selected={filters.unclaimed}
-                >
-                  Unclaimed
-                </Chip>
-              </>
-            )}
-          </PanelTrigger>
-        }
+        search={{
+          label: "Search issues",
+          onChange: filters.setSearch,
+          placeholder: "Issue key or title",
+          value: filters.search,
+        }}
+        trigger={{
+          children: () => (
+            <>
+              <MultiSelect
+                {...filterPanel("labels")}
+                emptyMessage="No labels yet."
+                label="Labels"
+                onChange={setLabels}
+                options={availableLabels}
+                searchLabel="Search labels"
+                selected={labels}
+              />
+              <IssueFlagChips />
+              <Chip
+                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
+                selected={filters.unclaimed}
+              >
+                Unclaimed
+              </Chip>
+            </>
+          ),
+          count: activeFilterCount,
+          focusOnOpen: pressedOpen,
+          label: "Filters",
+          onOpenChange: openFilterPanel,
+          open: filtersExpanded,
+          stacked: true,
+        }}
       />
       <UnclaimedUnchecked reason={filters.unclaimedUnchecked} />
     </>
@@ -986,24 +998,12 @@ export function IssueBoard({
     <section
       aria-label="Project board"
       className="min-w-0"
-      onChangeCapture={(event) => {
-        const from = event.target;
-        if (!lanes || !(from instanceof HTMLSelectElement) || from !== document.activeElement)
-          return;
-        const card = cardAround(from);
-        const key = card?.dataset.boardCard;
-        const column = columnAround(card);
-        if (key === undefined || column === null || from.value === "") return;
-        const laneId = laneKey(Number(from.value) as PriorityLane);
-        if (laneId === column.dataset.boardLane) return;
-        // A priority pick draws another card in the new lane, including a new copy of its select.
-        focusAfterMove.current = {
-          from,
-          key,
-          laneId,
-          priorityPicker: true,
-          status: column.dataset.boardColumn as IssueStatus,
-        };
+      onFocusCapture={(event) => {
+        const { target } = event;
+        const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
+          ? cardAround(target)?.dataset.boardCard
+          : undefined;
+        focusedPriority.current = key === undefined ? null : { element: target, key };
       }}
       ref={boardRef}
     >

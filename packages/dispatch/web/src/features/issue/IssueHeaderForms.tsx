@@ -36,12 +36,14 @@ const fieldBox = `w-full rounded px-2 py-1 text-sm outline-none md:w-64 ${inputC
 
 interface HeaderFormProps {
   drafts: IssueDrafts;
-  formRef: Ref<HTMLFormElement>;
   isClosed: boolean;
   /** Gives the edit up and closes the editor: its Cancel and its Escape. */
   onCancel: () => void;
   /** Closes the editor after a save that was sent or queued. */
   onSaved: () => void;
+  /** The form, for the hand-off of the editor's opener once the reader closes it
+   *  (`useEditorHandOff`). */
+  ref?: Ref<HTMLFormElement>;
   /** Whether the header's issue write is out, which holds Save. */
   saving: boolean;
 }
@@ -59,16 +61,52 @@ function useFocusOnOpen() {
 }
 
 /**
+ * The focus of an editor of Details that the reader closes. Save route or Save parent, Enter in
+ * the editor's field, its Cancel, or Escape in its field takes the form away with the focus
+ * inside it, and the close draws the control that opened the editor again in its place: that
+ * control takes the focus (`useFocusHandOff`), so a keyboard reader goes on from the row they
+ * saved or left rather than from the page's body. Only the reader's own close hands it on: the
+ * editor notes it (`pressed`) as its save or its cancel closes it, and Details closing the editor
+ * with it hands nothing on. Answers the ref of the form, the ref of the control that opens the
+ * editor, and the editor's `onCancel` and `onSaved`.
+ */
+function useEditorHandOff(
+  onEditingChange: (editing: boolean) => void,
+  onCancel: () => void
+): {
+  formRef: Ref<HTMLFormElement>;
+  onCancel: () => void;
+  onSaved: () => void;
+  opener: Ref<HTMLButtonElement>;
+} {
+  const opener = useRef<HTMLButtonElement>(null);
+  const pressed = useRef(false);
+  const formRef = useFocusHandOff(() => opener.current, pressed);
+  return {
+    formRef,
+    onCancel: () => {
+      pressed.current = true;
+      onCancel();
+    },
+    onSaved: () => {
+      pressed.current = true;
+      onEditingChange(false);
+    },
+    opener,
+  };
+}
+
+/**
  * The editor of the issue's message route. Its groups, in this order, wrapping whole: the route's
  * field, then Save route and Cancel, then the line that says why a route is refused, drawn only
  * while the draft is no route.
  */
 export function IssueRouteForm({
   drafts,
-  formRef,
   isClosed,
   onCancel,
   onSaved,
+  ref,
   saving,
 }: HeaderFormProps): ReactNode {
   const input = useFocusOnOpen();
@@ -77,7 +115,7 @@ export function IssueRouteForm({
     if (drafts.requestRouteSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={formRef}>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
       <input
         aria-label="Message route"
         aria-describedby={`${routeHintId} issue-route-help`}
@@ -125,11 +163,11 @@ export function IssueRouteForm({
  */
 export function IssueParentForm({
   drafts,
-  formRef,
   isClosed,
   onCancel,
   onSaved,
   project,
+  ref,
   saving,
 }: HeaderFormProps & { project: string }): ReactNode {
   const input = useFocusOnOpen();
@@ -138,7 +176,7 @@ export function IssueParentForm({
     if (drafts.requestParentSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={formRef}>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
       <label className="sr-only" htmlFor="issue-parent">
         Parent
       </label>
@@ -173,7 +211,7 @@ export function IssueParentForm({
 }
 
 /** Whether an editor of Details is open, held by the header, which closes it with Details. */
-interface DetailsEditorProps extends Omit<HeaderFormProps, "formRef" | "onSaved"> {
+interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved" | "ref"> {
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
 }
@@ -191,9 +229,7 @@ export function IssueRouteDetails({
 }: DetailsEditorProps): ReactNode {
   const { drafts, isClosed } = form;
   const agentText = useAgentText();
-  const opener = useRef<HTMLButtonElement>(null);
-  const pressed = useRef(false);
-  const formRef = useFocusHandOff(() => opener.current, pressed);
+  const handOff = useEditorHandOff(onEditingChange, form.onCancel);
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.
   const routeSession = sessionOfAddress(drafts.route);
@@ -211,7 +247,7 @@ export function IssueRouteDetails({
       className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
-      ref={opener}
+      ref={handOff.opener}
       title={drafts.route === "" ? undefined : drafts.route}
       type="button"
     >
@@ -223,15 +259,9 @@ export function IssueRouteDetails({
       {editing ? (
         <IssueRouteForm
           {...form}
-          formRef={formRef}
-          onCancel={() => {
-            pressed.current = true;
-            form.onCancel();
-          }}
-          onSaved={() => {
-            pressed.current = true;
-            onEditingChange(false);
-          }}
+          onCancel={handOff.onCancel}
+          onSaved={handOff.onSaved}
+          ref={handOff.formRef}
         />
       ) : routeSession === undefined ? (
         routeButton(drafts.route === "" ? "No route" : drafts.route)
@@ -263,23 +293,15 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
-  const opener = useRef<HTMLButtonElement>(null);
-  const pressed = useRef(false);
-  const formRef = useFocusHandOff(() => opener.current, pressed);
+  const handOff = useEditorHandOff(onEditingChange, form.onCancel);
   if (editing) {
     return (
       <IssueParentForm
         {...form}
-        formRef={formRef}
-        onCancel={() => {
-          pressed.current = true;
-          form.onCancel();
-        }}
-        onSaved={() => {
-          pressed.current = true;
-          onEditingChange(false);
-        }}
+        onCancel={handOff.onCancel}
+        onSaved={handOff.onSaved}
         project={project}
+        ref={handOff.formRef}
       />
     );
   }
@@ -301,7 +323,7 @@ export function IssueParentDetails({
         className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
-        ref={opener}
+        ref={handOff.opener}
         type="button"
       >
         {parent === null ? "None" : "Edit"}

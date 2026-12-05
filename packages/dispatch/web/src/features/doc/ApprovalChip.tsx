@@ -291,8 +291,12 @@ function RequestChangesDialog({
           >
             Request changes
           </h2>
-          {/* Hold the reason read-only on both surfaces so submitting with modified Enter
-              keeps focus in the dialog. The submit uses RefusableButton's busy hold. */}
+          {/* While the write is out the submit is held on both surfaces (`RefusableButton`'s
+              `busy`): `aria-disabled`, a press of it doing nothing, so it keeps the focus that
+              `disabled` would drop to the body, and Tab stays in the dialog. The text box is held
+              then too (`heldField`): read-only, never `disabled`, on both surfaces. It grows with
+              its text up to half the window (`growingField`), so the reason that Dispatch wrote
+              after a form refusal shows whole, not in two lines. */}
           <MentionField
             className={`text-sm ${growingField}`}
             body={reason}
@@ -343,10 +347,10 @@ function RequestChangesDialog({
               // Inside `NoTooltips`, while the write is out, this button reads Close and closes the
               // dialog as Escape and the backdrop do: `onClose` leaves the write going, and the
               // dialog gives the focus back to the button that opened it. Once the write has ended
-              // it is Cancel again.
+              // it is Cancel again. Outside it is held while the write is out (`heldPress`), a
+              // press of it doing nothing, as Escape and the backdrop still close the dialog.
               className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`}
-              disabled={page === null && saving}
-              onClick={onClose}
+              {...heldPress(page === null && saving, onClose)}
               type="button"
             >
               {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
@@ -418,6 +422,15 @@ export interface ApprovalChipProps {
   /** Called beside the chip's own refreshes once the server has recorded the reader's review, so
    *  a host that selected the approval request learns it was reviewed here. */
   onReviewed?(): void;
+  /** Called at the reader's press that sends a review - Approve, or the change request dialog's
+   *  submit - as its write goes out, so a host learns of the review before Dispatch decides it:
+   *  the Inbox names the approval request's row as leaving from this press (`ReadingPaneHead`).
+   *  A press the chip holds (`heldPress`, `useSubmitGuard`) sends nothing and calls nothing. */
+  onReviewSent?(): void;
+  /** Called once a review the reader sent ends without landing: Dispatch refused it, or the
+   *  reader stopped it. The write's own callback, so it is called after the chip has gone too, as
+   *  `onReviewed` is. */
+  onReviewFailed?(): void;
 }
 
 /** A review the chip makes: the document it is of, what it says of that document, and, for an
@@ -444,6 +457,8 @@ export function ApprovalChip({
   artifact,
   keepActionsTogether = false,
   layout = "inline",
+  onReviewFailed,
+  onReviewSent,
   onReviewed,
   size = "default",
   variant = "list",
@@ -490,6 +505,7 @@ export function ApprovalChip({
           press: at,
         });
       }
+      onReviewFailed?.();
     },
     onSuccess: (_result, { artifact: reviewed, refusalKey }) => {
       setFormRefusal(refusalKey, undefined);
@@ -567,10 +583,10 @@ export function ApprovalChip({
     setSentReview(null);
   }, [sentButton, review.isPending, review.isSuccess, requestChangesOpen, readSentReviewLoss]);
 
-  // The press a refusal answers keeps the focus on Approve while it is out (`aria-disabled`
-  // below), and a header that its host drew again while the press was out takes the focus it
-  // owes, unless the reader has put the focus elsewhere. Another header of the same document
-  // shows the refusal and takes no focus.
+  // The press a refusal answers keeps the focus on Approve while it is out (`heldPress` below),
+  // and a header that its host drew again while the press was out takes the focus it owes,
+  // unless the reader has put the focus elsewhere. Another header of the same document shows the
+  // refusal and takes no focus.
   useEffect(() => {
     if (formRefusal === undefined) return;
     if (!takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current, { kind: "chip" }))
@@ -601,6 +617,11 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
+  const requestChangesPress = heldPress(review.isPending, () => {
+    settledAction.current = null;
+    if (page === null) clearChangeRequestRefusal();
+    setRequestChangesOpen(true);
+  });
 
   return (
     <div
@@ -613,7 +634,13 @@ export function ApprovalChip({
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
-        onClick={() => setReviewsOpen(true)}
+        onClick={(event) => {
+          // The dialog gives the focus back to what held it as it opened, and Safari focuses no
+          // button a pointer presses: so the chip takes the focus first, as `contents-frame.tsx`'s
+          // Outline does.
+          event.currentTarget.focus();
+          setReviewsOpen(true);
+        }}
         ref={chipButton}
         title={
           tooltips && approval.state === "stale"
@@ -631,26 +658,32 @@ export function ApprovalChip({
             // two outline buttons made a reader choose before reading either. At the new issue
             // page header's size it is filled with that page's ink, not the application's blue.
             <button
-              {...heldPress(review.isPending, () => {
-                submitGuard.guard(() => {
-                  // Each press is answered on its own: the refusal of the last one goes with it.
-                  settledAction.current = null;
-                  setFormRefusal(formRefusalKey, undefined);
-                  if (page !== null) setSentReview("approved");
-                  review.mutate({
-                    artifact,
-                    at: pressOn(refusalSurface, formRefusalVersions),
-                    input: { state: "approved" },
-                    refusalKey: formRefusalKey,
-                  });
-                });
-              })}
+              // While the write is out Approve is held (`heldPress`): `aria-disabled`, a press of
+              // it doing nothing, so it keeps the focus, where a `disabled` button drops it to the
+              // body in a browser, and the reader would meet a refusal of the form with the focus
+              // on the page. Inside `NoTooltips` that is until the read after the write is drawn as
+              // well.
               aria-label={actionNames?.approve}
               className={
                 size === "compact"
                   ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
                   : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
               }
+              {...heldPress(review.isPending, () =>
+                submitGuard.guard(() => {
+                  // Each press is answered on its own: the refusal of the last one goes with it.
+                  settledAction.current = null;
+                  setFormRefusal(formRefusalKey, undefined);
+                  if (page !== null) setSentReview("approved");
+                  onReviewSent?.();
+                  review.mutate({
+                    artifact,
+                    at: pressOn(refusalSurface, formRefusalVersions),
+                    input: { state: "approved" },
+                    refusalKey: formRefusalKey,
+                  });
+                })
+              )}
               ref={approveButton}
               type="button"
             >
@@ -658,18 +691,25 @@ export function ApprovalChip({
             </button>
           )}
           <button
-            // Hold the opener so a closing dialog can return focus to it while the write runs.
-            {...heldPress(review.isPending, () => {
-              settledAction.current = null;
-              if (page === null) clearChangeRequestRefusal();
-              setRequestChangesOpen(true);
-            })}
+            // Held while the write is out (`heldPress`), a press of it doing nothing: the dialog
+            // it opens gives the focus back to it once a change request lands and its new
+            // approval is read, and a `disabled` button takes no focus, which then falls to the
+            // body. Outside `NoTooltips` it draws in the header's second action's look
+            // (`secondaryButton`).
             aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
             className={
               size === "compact"
                 ? pageHeaderControl
                 : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
+            aria-disabled={requestChangesPress["aria-disabled"]}
+            onClick={(event) => {
+              // The dialog gives the focus back to what held it as it opened. A pointer's press
+              // (`detail` counts its clicks) puts it here first, since Safari's focuses no button;
+              // Shift+R on the chip presses with a click of no count and leaves it on the chip.
+              if (event.detail > 0 && !review.isPending) event.currentTarget.focus();
+              requestChangesPress.onClick(event);
+            }}
             ref={requestChangesButton}
             type="button"
           >
@@ -711,6 +751,7 @@ export function ApprovalChip({
           onSubmit={(reason) =>
             submitGuard.guard(() => {
               setSentReview("changes_requested");
+              onReviewSent?.();
               review.mutate({
                 artifact,
                 input: { reason, state: "changes_requested" },

@@ -31,6 +31,7 @@ import {
   setPendingCredentialRequests,
 } from "./fake-broker-helpers";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { listOf, listTrigger, pickFromList } from "./filters";
 import {
   afterPress,
   captureControl,
@@ -89,6 +90,45 @@ async function checkPress(
   try {
     await pressHeld(page, control, held, { label, busy, ...options });
     await options.inspect?.();
+  } finally {
+    await held.release();
+  }
+}
+
+/** `checkPress` for a pick from a list of the shared kind (`MultiSelect`): ArrowDown opens the
+ *  list on its text box, the typed word leaves one option, and Enter in the text box picks it and
+ *  puts the focus back on the trigger, which must keep it, held, while the write is out. A second
+ *  ArrowDown on the held trigger opens no list and sends nothing. */
+async function checkListPick(
+  trigger: Locator,
+  word: string,
+  label: string,
+  busy: RegExp,
+  method: string,
+  url: RegExp,
+  { busyIn }: Pick<PressOptions, "busyIn"> = {}
+) {
+  const page = trigger.page();
+  const held = await holdRequests(page, method, url);
+  try {
+    const control = await captureControl(trigger, label);
+    await control.focus();
+    await page.keyboard.press("ArrowDown");
+    const search = listOf(trigger).getByRole("combobox");
+    await expect(search, `${label}: ArrowDown opens the list on its text box`).toBeFocused();
+    await search.pressSequentially(word);
+    await page.keyboard.press("Enter");
+    await expect.poll(held.count, { message: `${label}: the pick must send one request` }).toBe(1);
+    await afterPress(page);
+    await expectRetainedFocus(control, `${label} while its request runs`);
+    await expectHeld(control, label, busy, busyIn);
+    await page.keyboard.press("ArrowDown");
+    await afterPress(page);
+    await expect(page.getByRole("listbox"), `${label}: the held trigger opens no list`).toHaveCount(
+      0
+    );
+    expect.soft(held.count(), `${label}: second press must not send another request`).toBe(1);
+    await expectRetainedFocus(control, `${label} after its second press`);
   } finally {
     await held.release();
   }
@@ -357,13 +397,14 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
     }
     await page.goto(`/issues/${issue.key}`);
     if (label === "Status select") {
-      await checkPress(
-        page.getByRole("combobox", { exact: true, name: "Status" }),
+      await checkListPick(
+        listTrigger(page.getByTestId("issue-state"), "Status"),
+        "In progress",
         label,
         /Saving/,
         "PATCH",
         issueURL(issue.key),
-        { busyIn: page.getByRole("status").filter({ hasText: "Saving…" }), key: "ArrowDown" }
+        { busyIn: page.getByRole("status").filter({ hasText: "Saving…" }) }
       );
     } else if (label === "Release") {
       await checkPress(
@@ -461,7 +502,7 @@ for (const label of [
     const moving = moveUp ? child : parent;
     await page.goto(`/issues/${moving.key}`);
     if (moveUp) {
-      await page.getByRole("combobox", { exact: true, name: "Status" }).selectOption("in_progress");
+      await pickFromList(listTrigger(page.getByTestId("issue-state"), "Status"), "In progress");
     } else {
       await button(page, "Close issue").press("Enter");
     }

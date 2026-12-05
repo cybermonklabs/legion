@@ -38,13 +38,12 @@ import type { OwnedAsk } from "../inbox/ask-name";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
-import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
+import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
@@ -282,8 +281,12 @@ export function AskBody({
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
-  // Take focus once when the question-shaped choice opens, not on every render.
-  // If this button still has focus when the choice closes, hand it off within the card.
+  // Ask back instead takes the focus as it is drawn, once: its callback is stable across renders,
+  // as the form's callback ref (`useAnswerFormFocus`) is, so a re-render cannot take the focus
+  // back from Answer with it anyway while its answer is out, or from another card of the same ask
+  // whose box edits the shared draft. The choice leaves the page, and the button with it, once the
+  // form stops refusing after the clarification lands; a focus the button still holds then goes
+  // where the form's own hand-off puts it, not to the body.
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
@@ -334,6 +337,12 @@ export function AskBody({
     refusedPress,
   }: AskAnswerActions<AnswerRefusalName>): ReactNode =>
     choiceShown ? (
+      // The pair a question-shaped answer offers is two more sends of this body. Answer with it
+      // anyway is held as its siblings are: while its own send is out it says "Answering…"
+      // (`busy`), and a write of another send of the form, or a picture the draft is still
+      // taking, keeps its label standing and takes the press away. Ask back instead is the body's
+      // own button, which a picture still uploading disables; a write of the form holds it with
+      // the focus kept (`aria-disabled`), on every page.
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
           {...heldPress(refusing, sendClarification)}
@@ -405,10 +414,11 @@ export function AskBody({
    *  under an answered ask mounts too): the draft and the field's paste, drop and keys are the
    *  area's, and the box and these submits are the body's, because Answer, Save answer and Ask
    *  back all post through `useAskAnswerForm` rather than as a comment of the box's own, and the
-   *  box is the ask's one row of the writing list. On both surfaces a hold keeps focus in the
-   *  read-only box and blocks paste, drop and Ctrl+Enter. The Inbox's Enter finds the box by
-   *  `data-ask-answer` and its number keys find options by `data-ask-option`. The box grows
-   *  with its text up to half the window
+   *  box is the ask's one row of the writing list. While the body refuses, the box is held:
+   *  `readOnly` in place of `disabled`, so it keeps the focus, and it takes no paste, drop or
+   *  Ctrl+Enter. The Inbox's Enter puts the caret in the box by its `data-ask-answer`
+   *  (`askAnswer`), as its 1 to 9 find an option by `data-ask-option` (`Inbox.tsx`). The box
+   *  grows with its text up to half the window
    *  (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and Answer
    *  stays on the screen. Below `xl` with a coarse pointer, under the touch floor, it is two of
    *  its lines tall at least, the area's `rows` as the reply box draws them, which `growingField`
@@ -625,7 +635,8 @@ export function AskBody({
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
         className="mt-3 space-y-3"
-        // Answer and Enter in an option can still submit while held. Neither sends a write.
+        // While the body refuses a submit sends nothing: a press of Answer, or Enter in an
+        // option, still reaches it then (`refusing`).
         onSubmit={(event) => {
           if (refusing) event.preventDefault();
           else submit(event);
@@ -681,21 +692,13 @@ export function AskBody({
             retrying={mutation.isPending}
           />
         )}
-        {clarification.isError ? (
+        {clarification.error === null ? null : (
           <QueryError
-            message={
-              // A question back the reader stopped may have been sent, and Retry makes that very
-              // press again (`retryLast`).
-              stoppedNote(
-                clarification,
-                ASK_FORM_WORDS.stopped.clarification,
-                ASK_FORM_WORDS.stopped.clarification_done
-              ) ?? ASK_FORM_WORDS.clarification_failed
-            }
+            message={clarificationFailure(clarification)}
             onRetry={() => submitGuard.retryLast(clarification)}
             retrying={clarification.isPending}
           />
-        ) : null}
+        )}
       </form>
       {/* The person's way out of a question they will not answer, under the form that answers
           it. An approval request draws none: it is answered with Approve or Request changes. */}

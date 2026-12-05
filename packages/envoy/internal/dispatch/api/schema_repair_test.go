@@ -11,10 +11,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -46,12 +45,12 @@ func appendStringEmbed(ctx context.Context, database *store.Store, artifactID st
 	})
 }
 
-// appendDeepChain persists, as the document's first block, the chain docstest.WriteDeepChain
+// appendDeepChain persists, as the document's first block, the chain crafted.WriteDeepChain
 // writes with its text textLevel levels below the document.
 func appendDeepChain(textLevel int) func(context.Context, *store.Store, string) error {
 	return func(ctx context.Context, database *store.Store, artifactID string) error {
 		return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-			docstest.WriteDeepChain(transaction, fragment, textLevel, "deep")
+			crafted.WriteDeepChain(transaction, fragment, textLevel, "deep")
 			return nil
 		})
 	}
@@ -74,8 +73,8 @@ func storedBlockID(t *testing.T, database *store.Store, artifactID string) strin
 
 // outsideSchemaCorruptions are the stored trees docs.OutsideSchemaCorruptionsForTest lists and the
 // two past the depth bound pmdoc's own tests refuse: a tree one level past the bound, and a tree at
-// the bound whose text carries a mark past its nesting bound. Their chain is docstest's, which the
-// server's test hooks cannot link.
+// the bound whose text carries a mark past its nesting bound. Their chain is the one
+// crafted.WriteDeepChain writes.
 var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTest, []docs.OutsideSchemaCorruptionForTest{
 	{Name: "a tree one level past the depth bound", Corrupt: appendDeepChain(pmdoc.MaxTreeDepth + 1),
 		Refusal: "a node 1001 levels deep; a document nests at most 1000 levels"},

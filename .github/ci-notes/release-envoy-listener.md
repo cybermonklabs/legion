@@ -190,6 +190,7 @@ The credential check permits the runner's Skopeo but does not allow `./.github/a
 Skopeo refuses an archive whose manifest does not match the destination digest.
 The job tries the copy at most three times, waiting one second after the first failure and two seconds after the second.
 The shell retries the whole copy because Skopeo 1.13.3 can replace a manifest-list upload error with a format-conversion error that its copy retry does not recognize.
+Skopeo can report `manifest unknown` immediately after a successful copy, so the shell retries the read separately without copying again.
 The job then reads the manifest back with up to two retries and refuses bytes whose hash differs from the expected digest.
 On a digest mismatch, the log says `the registry holds sha256:<actual hash> at <image>@sha256:<expected hash>`.
 Both operations remain within the ten-minute job limit.

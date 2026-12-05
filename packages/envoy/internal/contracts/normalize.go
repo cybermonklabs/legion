@@ -40,8 +40,27 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	}
 }
 
+// The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
+// (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
+// their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
+// of a branch, whose one job calls main's copy of it. GithubEnvelopes relays a run of either
+// whatever pull requests it names, and Dispatch's reader of such a run (package delivery's
+// CIResults) holds a run to these two paths.
+const (
+	CIResultsPath     = ".github/workflows/ci-results.yaml"
+	CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
+)
+
+// GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
+// publishes them, and none for a delivery it publishes nowhere.
+//
+// A workflow_run that names a pull request is published nowhere, since the pull request's checks
+// settlement carries it, unless it is a run of CIResultsPath or CIResultsPushPath: Dispatch hears of
+// a CI-results run from its workflow_run event, and a push run of a branch that an open pull
+// request of the repository's own has as its head names that pull request.
 func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
-	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 {
+	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
+		!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
 		return nil
 	}
 	if _, _, ok := githubActionsJob(input.Event, input.Body); ok {
@@ -136,6 +155,13 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 	return item, true
 }
 
+// IsCIResultsPath reports whether path, a workflow run's path as GitHub names it, is CIResultsPath or
+// CIResultsPushPath, compared exactly as GitHub names a path. GithubEnvelopes relays a run of such a
+// path whatever pull requests it names, so a reader of CI-results runs gets each one.
+func IsCIResultsPath(path string) bool {
+	return path == CIResultsPath || path == CIResultsPushPath
+}
+
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
 // built from (cistore.Key). It is here rather than in cistore so that a writer of the CI store
 // (Dispatch's CI reconcile) can speak to it through an interface without importing the store.
@@ -211,6 +237,12 @@ type CIObservation struct {
 //
 // A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
 // and the listener logs a line for each one left out, a requested suite's too.
+//
+// A check suite whose App cannot hold a head (GithubSuiteCanHold) maps to nothing too, whatever
+// the verdict App setting, and the listener logs a line for each one it leaves out. The App
+// is the body's check_suite.app.id, which the delivery's signature covers; the delivery's target
+// headers, which it does not, choose nothing here. Each check run maps whatever its App, the merge
+// window's `merge-window` run included.
 func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
@@ -240,6 +272,11 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		case "requested", "rerequested":
 			return nil
 		}
+		if !GithubSuiteCanHold(obs.AppID) {
+			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+			return nil
+		}
 	}
 	out := make([]CIObservation, 0, len(numbers))
 	for _, number := range numbers {
@@ -255,6 +292,23 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 // verdict App id nothing is the App's own.
 func VerdictAppsOwnSuite(observation CIObservation, verdictAppID string) bool {
 	return verdictAppID != "" && observation.CheckName == "" && observation.AppID == verdictAppID
+}
+
+// GithubActionsAppID is the id of the GitHub App GitHub Actions runs as (15368), the same on every
+// repository. An Actions suite that is not completed holds its head, run or none (cistore's
+// suiteHolds).
+const GithubActionsAppID = "15368"
+
+// GithubSuiteCanHold reports whether a check suite of the App appID can hold a head: GitHub
+// Actions' (GithubActionsAppID), or a suite that names no App, which may be Actions'. Both writers
+// of the CI record, the listener's webhook route (GithubCIObservations) and Dispatch's CI
+// reconcile, record only such suites, and cistore's suiteHolds holds a head only on one of them
+// that is not completed. Another App's suite is no CI result of the head: GitHub creates one for
+// each App that may write checks, on every push, and the merge window's App completes its own
+// when it posts its run. Recorded, that suite would change a settled record, re-arm it, and
+// publish the head a second time. Every check run is recorded whatever its App.
+func GithubSuiteCanHold(appID string) bool {
+	return appID == "" || appID == GithubActionsAppID
 }
 
 // IsGithubAppID reports whether id is a GitHub App's id as GitHub's JSON gives it and an

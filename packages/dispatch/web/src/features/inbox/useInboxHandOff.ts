@@ -8,6 +8,7 @@ import {
   useRef,
 } from "react";
 
+import { CONTROL, controlIn } from "../../components/control-names";
 import {
   ARM_ON_PRESS,
   armHandOff,
@@ -131,11 +132,13 @@ export function useInboxHandOff({
       const row = remaining[at];
       if (row !== undefined && inSightNow(row, clips)) return row;
     }
+    // The bar's display menu, or **More** where the bar holds it below 640 px of its width.
+    const inbox = inboxRef.current;
     const view =
-      place.kind === "row" && place.ask
-        ? inboxRef.current?.querySelector<HTMLElement>("[data-inbox-view]")
+      place.kind === "row" && place.ask && inbox !== null
+        ? (controlIn(inbox, CONTROL.displayMenu) ?? controlIn(inbox, CONTROL.moreMenu))
         : null;
-    return view ?? listScroller.current ?? inboxRef.current;
+    return view ?? listScroller.current ?? inbox;
   };
 
   const readItemLoss = (): boolean => {
