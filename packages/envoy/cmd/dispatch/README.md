@@ -681,12 +681,14 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   Redelivery requests go a second apart, as GitHub asks of a large number of POSTs.
 
 - A delivery GitHub has recorded an `OK` attempt for is never asked for again, even when a request for it was recorded as refused (an accepted request whose answer was lost).
+  The running sweep closes it in the sweep whose listing first returns that `OK` attempt, whether or not its next request is due:
+  a redelivery GitHub makes is an attempt newer than the cursor, so the sweep after the request lists it, and that sweep reads the record of each delivery whose `OK` redelivery it lists with no failed attempt beside it.
   When the sweep had made at least one request for it, it logs `level=INFO msg="webhook delivery recovered"` once, with `requests`, the number of requests the delivery took.
 
 - A process killed between claiming a delivery and recording GitHub's answer (a SIGKILL, an OOM kill, a lost node) leaves a claim that stands for one minute, three GitHub request timeouts.
   Until then a sweep that reads the delivery counts it `claimed_elsewhere` (`claimed-elsewhere` in the command's table, `--dry-run` included):
   the running sweep while the listing still carries its failed attempt, since the index holds an open delivery back until its claim can be void, and the operator command whether the delivery is listed or not.
-  After the claim ends the delivery is asked for again (`--dry-run` reports `would-redeliver`), even once its failed attempt is older than the sweep's look-back.
+  After the claim ends the delivery is asked for again (`--dry-run` reports `would-redeliver`), even once its failed attempt is older than the sweep's listing.
   If GitHub had already taken the dead process's request, its log shows the redelivery by then:
   an `OK` attempt closes the delivery with no second request, and a failed one is redelivered like any other.
   A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery
@@ -694,9 +696,9 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
 
 - Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
   `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
-  the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included), `index_entries` (the entries the index read returned, none in the operator command, which reads no index), and one count per outcome, which add up to `deliveries`.
+  the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included, plus the open deliveries whose `OK` redelivery the listing returned), `index_entries` (the entries the index read returned, none in the operator command, which reads no index), `listing_requests` (the listing requests the sweep sent: one for each page of 100 attempts back to where it lists from, and one for the page that reaches past them), `listed_attempts` (every attempt the listing returned, `OK` or failed), and one count per outcome, which add up to `deliveries`.
   `closed` is a delivery an earlier sweep settled (GitHub recorded it `OK`, or it expired):
-  its failed attempt stays listed until it is older than the sweep's look-back, so after a burst of failures is redelivered, the sweeps of the next hour and six minutes count the burst as `closed`.
+  its failed attempt stays in the running sweep's listing until it is older than two minutes before the last sweep's start, so the running sweep counts as `closed` only a delivery that a sweep of the last few minutes settled.
   `waiting` is a delivery whose next request is not due yet:
   in the running sweep one the listing returned, one whose index entry is keyed to the sweep's own minute with its request later in that minute, since the index is keyed by the minute and brings back only the deliveries due by it, or one whose entry the sweep adopts because a build without the sweep's index rewrote its record, which the sweep indexes again before it waits, whatever minute that entry is keyed to;
   and in the operator command every open delivery it reads that is not due and not claimed, listed or not.
@@ -726,17 +728,19 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   A next page link longer than 2048 bytes is refused rather than followed, and shown as `githubapp.ShownBody` shows it.
   The refusal of a shorter link that cannot be parsed, or that leaves GitHub's API origin, shows the link the same way, and so does an error that names a next page GitHub answered with a status other than 200.
 
-- The running sweep lists the last hour and six minutes (`redeliver.Lookback`, the longest backoff plus three sweep intervals), long enough that a delivery coming due still sees GitHub's answer to its last request in the listing.
+- The running sweep lists GitHub's deliveries newest first back to two minutes before its last sweep's start (`cursorOverlap`), and no further: one listing request for each 100 attempts since then, and one for the page that reaches past them.
+  So each attempt is listed by the sweep after it and, inside those two minutes, by the one after that, where a window of an hour and six minutes listed each attempt about 33 times.
+  A record is decided when the listing names it, not only when its index entry falls due: a redelivery GitHub makes is a new attempt, newer than that start, so the sweep after a request lists GitHub's answer to it, and an `OK` attempt closes the delivery then, while a failed one leaves it asked for again on its backoff.
   To that it adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.
   It reads the index from two minutes before its last sweep's start up to now, and over the last three days when it has no cursor yet.
   The operator command reads every record in the bucket instead, so it decides every delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.
-  After a gap in sweeping (Dispatch down), the running sweep resumes its listing from its cursor, back to GitHub's three days.
+  After a gap in sweeping (Dispatch down), the running sweep resumes its listing from its cursor, back to GitHub's three days, and logs `level=WARN msg="webhook redelivery sweep resuming after a gap"` where that cursor is older than an hour and six minutes (`redeliver.Lookback`, the longest backoff plus three sweep intervals).
   The first sweep ever made, with no cursor, looks back 72 hours.
 
 The cursor, one record per delivery acted on, one index entry per open delivery, keyed `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` by the minute that delivery next needs a sweep, and the marker that says when a back-fill last gave every open record an entry live in the JetStream KV bucket `envoy_webhook_redelivery`.
 Its 72-hour TTL matches GitHub's horizon, and an index entry a sweeper died before deleting expires with the records.
 A sweep that meets open records an older build wrote without entries gives each one an entry and then writes the marker, which holds the moment that sweep started, at or before the scan it read the records with.
-Once that moment is further behind than the sweep's look-back, the next sweep reads every record again, so the whole-bucket read costs one sweep an hour at most for as long as those back-fills land:
+Once that moment is further behind than an hour and six minutes (`redeliver.Lookback`), the next sweep reads every record again, so the whole-bucket read costs one sweep an hour at most for as long as those back-fills land:
 a back-fill that leaves a record unindexed writes no marker, so the sweep after it reads every record again;
 a sweep that reads a cursor an older build wrote — one carrying no mark of this build's — back-fills at once rather than waiting out that hour.
 The server opens the bucket on the first sweep that finds NATS connected, not at boot, so a NATS that is down at boot skips the sweeps until it answers, each logged as failed.
@@ -1106,7 +1110,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A record that a listener of the release before writes again loses the suite's `no_pull_request` and the record's `webhook` mark, and Dispatch's next read writes the suite's back; that write moves neither the settlement nor the quiet period (`recordSuite`), so it voids no claim of that listener and starts no read loop.
   A record that lost the mark is read by the pass as a head the pass reads again (above), which costs reads and loses no CI.
 
-- A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), read unconditionally, one request after another with `cireconcile.RequestPace` (500ms) between two of them.
+- A read of one head is every page of its check runs (`filter=all`) and its check suites, and of its commit statuses where the App's token holds Commit statuses (below), one request after another with `cireconcile.RequestPace` (500ms) between two of them.
+  Each read is still made, but the client makes each page's request conditional on the `ETag` of that page's last answer (Background loops, the GitHub rate reading, below), so a head GitHub has not changed since is answered `304`, which GitHub charges nothing for, and the read answers the page as GitHub last gave it.
 
 - Each run and each completed suite is recorded through the mapping a webhook's own body goes through, so a read over a run the listener already recorded changes no record and publishes no settlement.
   A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
@@ -1137,7 +1142,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The read requests are listed by a watch of the `read.*.*.*.*` keys of its own, made for the listing and ended once it has delivered them (`cistore.Writer.ReadRequests`), which walks the stream from the oldest read message as a new watch of the verify keys does; so the loop lists them at most once a minute (`cireconcile.ReadRequestInterval`), one walk a minute in each process, where a listing every 5 seconds would cost twelve.
   A read request waits 10 minutes before the listener writes it and is no answer a listener holds a settlement on, so the minute costs nothing a person sees.
 
-- A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole: every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
+- A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole: every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, each page conditional on its last answer's `ETag` as the pass's are.
   It writes what it read by the pass's own rules, the runs in one compare-and-swap, and then writes the request's revision and the stream identity as the record's `verified_rev` and `verified_stream` (`cistore.Writer.MarkVerified`): the revision it read before the GitHub read, kept through every retry of that write and never read again after the GitHub read.
   `MarkVerified` refuses an answer read in a stream the bucket is no longer held in, since a bucket deleted and created again numbers its revisions from 1 again.
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
@@ -2421,6 +2426,8 @@ A process that finds it held tries again
   It runs whether or not the deployment has delivery settings and outside the deploy repository's permission check (`Reconcile.runOnce`), since every deployment compares a recorded result with those heads;
   the optional [close step](#closing-stale-pull-requests) runs next under the same lease, also outside the settings and deploy repository's permission check.
   Every other step of the pass needs delivery settings and that check, so without the settings only the head refresh and the close step, if enabled, run.
+  The two workflow steps read the jobs of each completed run they list, except a run whose jobs a write stored after the run ended (`jobs_complete`) or whose jobs GitHub answered gone (`jobs_unfetchable_at`), the rule of `delivery.ListRunIDsSkippingJobs`, read in one query for each window of runs: so a completed run's jobs are read once, and not again on each pass of the hour each step looks back over, while a run whose stored jobs were read while it ran is read again.
+  After them the pass logs one INFO `msg="dispatch delivery: reconcile workflow run jobs"` line with `jobs_read` (the completed runs whose jobs it read from GitHub) and `jobs_skipped` (the completed runs it read none of).
 
 - The CI reconcile pass (`cireconcile.Interval`, lease `ci-reconcile`) runs every 5 minutes through `duty.RunLeased`, its first pass one interval after the start, and takes up the open pull request heads an event moved since a pass last looked (`pull_request_heads.ci_read_sha`), and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head, stamped or not: it stamps a head whose CI record the listener's webhooks made, and reads from GitHub a head with no record, recording every check run, finished or not, every completed check suite, and the head's commit statuses where the App's token holds Commit statuses (CI reconcile, above).
   It lists no repository's open pull requests, so beside a listener that marks records a pass with no unread head reads nothing of GitHub.
@@ -2458,6 +2465,14 @@ A process that finds it held tries again
     The used counts are REST requests or GraphQL points, while the own counts are answered calls: a GraphQL query can cost several points, and a refused REST call can cost nothing, so subtracting the own counts does not measure every other holder's use.
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
+
+  - Every other GET the process's GitHub clients send is conditional where an earlier answer can be: the three clients (the API's, the CI reconcile's and the webhook redelivery sweep's) share one cache in the process, bounded at 64 MiB (`githubapp.ConditionalReads`), of each answer GitHub gave `200` with an `ETag` and a body of at most 1 MiB, keyed by the URL, the `Accept` header and the call's scope (the App, or the installation), and the next GET of the same key sends `If-None-Match`.
+    GitHub answers an unchanged one `304 Not Modified`, which it charges nothing for and which is in no count above, and the client hands its caller the kept answer as the `200` it was, with its headers updated by those the `304` carries (RFC 9111); so the CI reconcile's and the verify loop's head reads, the architecture import's branch read and the results read's check-run read still read each time, and a head, branch or check-run list that has not changed costs nothing.
+    A `200` replaces the kept answer, a `200` with no `ETag` or past 1 MiB drops it, and at the bound the answer used least recently goes.
+    GitHub's `304` carries no `Link` header, so a page whose body has not changed can have gained a successor the kept answer's `Link` does not name: a read that pages by `Link` is never conditional (the webhook deliveries listing, an issue's events and comments), and neither is a read through `githubapp.Client.ReadConditionalWithin`, whose caller keeps validators of its own (the merge window's reads of a branch's rules, the GitHub proxy), whatever validator it sends.
+    The rate reading's own reads (`githubapp.Client.ReadPastHold`) are never kept either, since it reads GitHub's counter off each answer.
+    After a restart the first read of each key is a full read.
+    The process logs INFO `msg="github conditional reads"` with `not_modified` (the `304` answers it has turned into kept answers since it started) and `kept_bytes` (what the cache holds), at most once a minute and only when either has changed since its last line.
 
 - The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends and clears the answer runs the going routes leave behind (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.

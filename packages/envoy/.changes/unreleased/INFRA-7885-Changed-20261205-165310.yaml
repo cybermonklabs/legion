@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch's GitHub loops read only what changed. The webhook redelivery sweep lists GitHub's
+  deliveries back to two minutes before its last sweep's start, not the last hour and six
+  minutes, so it lists each delivery about twice rather than about 33 times, and it closes a
+  delivery in the sweep that lists GitHub's `OK` redelivery of it. Its pass line gains
+  `listing_requests` and `listed_attempts`. The delivery reconcile reads no jobs of a completed
+  run whose jobs it stored after the run ended, and logs `msg="dispatch delivery: reconcile
+  workflow run jobs"` with `jobs_read` and `jobs_skipped`. Every GET of the GitHub App client
+  that GitHub answered `200` with an `ETag` is kept in one cache in the process, bounded at 64
+  MiB, and the next GET of the same URL, `Accept` header and scope sends `If-None-Match`, so an
+  unchanged head, branch or check-run list is a `304`, which GitHub charges no rate-limit point
+  for; a read that pages by GitHub's `Link` header stays unconditional, since a `304` carries no
+  `Link`. The process logs `msg="github conditional reads"` with `not_modified` and `kept_bytes`.
+time: 2026-12-05T16:53:10Z
+custom:
+    Issue: INFRA-7885
