@@ -24,7 +24,7 @@ const heldParentNeverReleased = "LEGION-211"
 // retroHeldStarts is the sentence every retro-held notice, every refusal of a release of the hold
 // and every reason beside a todo set back on a held root says what starts the retro with
 // (intake.HeldParentRetroStarts), written out so the words are held here.
-const retroHeldStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+const retroHeldStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
 // reviewingWithoutAcceptance walks key, a root at admitted with its open pull request, through the
@@ -32,8 +32,8 @@ const retroHeldStarts = "Legion starts the retro by itself once nothing holds it
 func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-	move(t, pool, engine, key, TriggerGateOpened, "", record.PhaseRow{})
-	move(t, pool, engine, key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 }
 
@@ -56,7 +56,7 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, TriggerReviewApproved, "", row, pr, "")
+		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
 	})
 }
 
