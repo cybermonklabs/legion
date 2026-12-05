@@ -18,10 +18,9 @@
  * stdout: a call carries all the program reads (the held document's text and block ids), so the
  * program holds nothing between calls, a call that fails fails its write alone, and no child
  * outlives a run. The program starts in about 30 ms: a write that leaves a text pays it once for
- * that text, an edit once more for its body (`ops`), a captured document once more for its first
- * read by a write over it or a read of its blocks (replay-writes.ts `#capturedParsed`), and the
- * pointer check once for each captured document it is the first to read (replay-writes.ts
- * `#capturedText`).
+ * that text, an edit once more for its body (`ops`), and a captured document once more, at its
+ * first read by a write over it, by a read of its blocks or by the pointer check (replay-writes.ts
+ * `#capturedParsed`).
  */
 
 import { createHash } from "node:crypto";
@@ -30,6 +29,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { withGoOverlay } from "./go-overlay";
+import { parsedJson } from "./json-text";
 import { commitId, type ParserGlue, parserGlue } from "./scored-runs-contracts";
 
 /** This repository's envoy module, the one the tests build the program in. */
@@ -52,10 +52,11 @@ const GLUE_PLACED = "internal/dispatch/api/skill_scenarios_glue.go";
 
 /** Each form of the glue (scored-runs-contracts.ts PARSER_GLUE_FORMS), the program's call of
  *  Dispatch's own mapping of an error to its answer, `writeHandlerError`, as a commit's api
- *  package declares it: its source, which holds that call alone (api.SkillScenariosRefusal), and
- *  the declaration it calls. A build takes the form whose declaration the module holds
- *  (glueForm); a commit that declares the method in another way takes a form of its own here, the
- *  call as that commit declares it, and never a copy of Dispatch's code. */
+ *  package declares it: its source, which holds that call alone (skillScenariosWriteHandlerError,
+ *  which dispatch-blocks-api.go's SkillScenariosRefusal calls), and the declaration it calls. A
+ *  build takes the form whose declaration the module holds (glueForm); a commit that declares the
+ *  method in another way takes a form of its own here, the call as that commit declares it, and
+ *  never a copy of Dispatch's code. */
 const GLUE_SOURCES: Readonly<Record<ParserGlue, { source: string; declaration: RegExp }>> = {
   "writeHandlerError(w, r, err)": {
     source: "dispatch-blocks-api-with-request.go",
@@ -88,9 +89,32 @@ const KEPT_BUILD_POLL_MS = 250;
  *  name, its value unescaped and unquoted, and the kind the block schema declares it. */
 const BlockAttribute = z.strictObject({ name: z.string(), value: z.string(), kind: z.string() });
 
-/** One block of a text, at any depth, as GET /api/v1/artifacts/{id}/blocks lists it (its id, its
- *  type, its range of the text's UTF-8 bytes, a typed block's attributes) and the markdown in that
- *  range. */
+/** A table block's rows as Dispatch's blocks read lists them under the table (model.BlockTable):
+ *  each row's id, its index and its cells, each cell's id, row, column, the opening words of the
+ *  header cell above it and its own. */
+const BlockTable = z.strictObject({
+  rows: z.array(
+    z.strictObject({
+      id: z.string(),
+      index: z.number().int(),
+      cells: z.array(
+        z.strictObject({
+          id: z.string(),
+          row: z.number().int(),
+          column: z.number().int(),
+          header: z.string(),
+          text: z.string(),
+        })
+      ),
+    })
+  ),
+});
+
+/** One block of a text, at any depth, as GET /api/v1/artifacts/{id}/blocks lists it before it
+ *  writes onto it what the document's rows say of it (its id, its type, its range of the text's
+ *  UTF-8 bytes, a typed block's attributes, a table's rows), the markdown in that range, and the
+ *  ids of the blocks a table holds (`descendants`), whose anchored comments and asks that read
+ *  counts as the table's (dispatch-blocks.go block, docs.SkillScenariosBlocks). */
 const ParsedBlock = z.strictObject({
   id: z.string(),
   type: z.string(),
@@ -98,6 +122,8 @@ const ParsedBlock = z.strictObject({
   to: z.number().int(),
   markdown: z.string(),
   attributes: z.array(BlockAttribute).optional(),
+  table: BlockTable.optional(),
+  descendants: z.array(z.string()).optional(),
 });
 export type ParsedBlock = z.infer<typeof ParsedBlock>;
 
@@ -183,7 +209,7 @@ export class ParserFailed extends Error {}
  */
 export function glueForm(module: string, commit: string): ParserGlue {
   const api = path.join(module, "internal", "dispatch", "api");
-  const declared = (existsSync(api) ? readdirSync(api) : [])
+  const declared = entriesOf(api)
     .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
     .flatMap((file) => readFileSync(path.join(api, file), "utf8").match(HANDLER_ERROR) ?? []);
   const forms = parserGlue.options.filter((form) =>
@@ -196,6 +222,17 @@ export function glueForm(module: string, commit: string): ParserGlue {
     );
   }
   return form;
+}
+
+/** The names `directory` holds: none where it is absent or no directory. */
+function entriesOf(directory: string): string[] {
+  try {
+    return readdirSync(directory);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw error;
+  }
 }
 
 /**
@@ -265,25 +302,20 @@ export function openDispatchBlocks(binary: string): DispatchParser {
     stderr: "pipe",
   });
   const printed = result.stdout.toString().trim();
-  let built: z.infer<typeof Built> | undefined;
-  try {
-    built = Built.parse(JSON.parse(printed));
-  } catch {
-    built = undefined;
-  }
-  if (result.exitCode !== 0 || built === undefined) {
+  const built = Built.safeParse(parsedJson(printed));
+  if (result.exitCode !== 0 || !built.success) {
     throw new Error(
       `${binary} names no commit it was built from and no form of its glue: ${result.stderr.toString().trim() || printed}`
     );
   }
-  return new DispatchParser(binary, built.commit, built.glue);
+  return new DispatchParser(binary, built.data.commit, built.data.glue);
 }
 
 let sourcesDigest: string | undefined;
 
 /** Where the parser of `commit` is kept in `directory` (keptDispatchBlocks):
  *  `<commit>-<digest>/dispatch-blocks`, the digest that of the program's sources (SOURCE_FILES). */
-export function keptBuild(directory: string, commit: string): string {
+function keptBuild(directory: string, commit: string): string {
   sourcesDigest ??= createHash("sha256")
     .update(SOURCE_FILES.map((source) => readFileSync(source)).join("\0"))
     .digest("hex")

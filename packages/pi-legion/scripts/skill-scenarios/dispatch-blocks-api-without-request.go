@@ -3,20 +3,18 @@
 // whose api package declares writeHandlerError(w http.ResponseWriter, err error), as it does before
 // 91be99d7c. dispatch-blocks.ts reads that declaration in the checkout it builds the program in
 // and adds the form that calls it to the api package (`go build -overlay`), beside
-// dispatch-blocks-api.go; dispatch-blocks-api-with-request.go is the other form. It holds the call
-// of Dispatch's own mapping alone, and the form's name, which the program reports.
+// dispatch-blocks-api.go, whose SkillScenariosRefusal calls it; dispatch-blocks-api-with-request.go
+// is the other form. It holds the call of Dispatch's own mapping alone, and the form's name, which
+// the program reports.
 
 package api
 
-import "net/http/httptest"
+import "net/http"
 
 // SkillScenariosGlue names this form of the glue (`dispatch-blocks built`).
 const SkillScenariosGlue = "writeHandlerError(w, err)"
 
-// SkillScenariosRefusal is the status and the body every /api/v1 route answers err with
-// (writeHandlerError).
-func SkillScenariosRefusal(err error) (int, []byte) {
-	answer := httptest.NewRecorder()
-	(&server{}).writeHandlerError(answer, err)
-	return answer.Code, answer.Body.Bytes()
+// skillScenariosWriteHandlerError writes to w what every /api/v1 route answers err with.
+func skillScenariosWriteHandlerError(w http.ResponseWriter, err error) {
+	(&server{}).writeHandlerError(w, err)
 }

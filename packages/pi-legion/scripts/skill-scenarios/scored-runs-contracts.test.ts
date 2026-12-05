@@ -536,6 +536,7 @@ const OWNER_CASES_ROW = {
   ownerTextReads: [],
   brokenPointers: [],
   uncheckedFilings: 0,
+  capturedBlockReads: 0,
 };
 
 // Catches: a split read as a pass, a fail or pending in its run's verdict; a failed or pending
@@ -920,6 +921,7 @@ test("the replay's read and write rows parse with and without the answered case'
     ownerTextReads: [],
     brokenPointers: [],
     uncheckedFilings: 0,
+    capturedBlockReads: 0,
   };
   const refused = { method: "POST", path: write.path, reason };
   expect(
@@ -1020,6 +1022,7 @@ test("a replayed run names its parser's commits and glue as the rebuild built it
     parser: OWNER_CASES_ROW.parser,
     between: null,
     uncheckedFilings: 2,
+    capturedBlockReads: 1,
   };
   const caseRun = {
     id: "infra5908",
@@ -1054,6 +1057,7 @@ test("a replayed run names its parser's commits and glue as the rebuild built it
         { ...OWNER_CASES_ROW, ...atLater, between: [] },
       ],
       "a row of filings stored unchecked": [RunRow, { ...OWNER_CASES_ROW, uncheckedFilings: 3 }],
+      "a row of captured blocks read": [RunRow, { ...OWNER_CASES_ROW, capturedBlockReads: 2 }],
       "a score": [Score, score],
       "a score of a later parser": [Score, { ...score, ...atLater }],
       "a case.json": [OwnerCasesRun, caseRun],
@@ -1066,6 +1070,7 @@ test("a replayed run names its parser's commits and glue as the rebuild built it
     "a row of a parser at a later commit",
     "a row of a later parser with no commit between that touches its packages",
     "a row of filings stored unchecked",
+    "a row of captured blocks read",
     "a score",
     "a score of a later parser",
     "a case.json",
@@ -1105,6 +1110,18 @@ test("a replayed run names its parser's commits and glue as the rebuild built it
       "a row with a count of filings that is no whole number": [
         RunRow,
         { ...OWNER_CASES_ROW, uncheckedFilings: 1.5 },
+      ],
+      "a row with no count of captured blocks read": [
+        RunRow,
+        without(OWNER_CASES_ROW, "capturedBlockReads"),
+      ],
+      "a row with a negative count of captured blocks read": [
+        RunRow,
+        { ...OWNER_CASES_ROW, capturedBlockReads: -1 },
+      ],
+      "an owner-walk row with a count of captured blocks read": [
+        RunRow,
+        { ...SCORED_ROW, capturedBlockReads: 0 },
       ],
       "an owner-walk row with a count of filings": [RunRow, { ...SCORED_ROW, uncheckedFilings: 0 }],
       "an owner-walk row with a glue's form": [

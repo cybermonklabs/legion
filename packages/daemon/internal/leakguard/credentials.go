@@ -70,8 +70,10 @@ keywords = ["dsp_"]
 //     holds wherever it read a document. The rule matches it after the word token ("token
 //     sha256:<64 digits>"), reading `sha256` as the end of the key's name and the colon as its
 //     assignment, so the secret it finds is the 64 digits alone. The match must end in `sha256:`,
-//     exactly 64 lowercase hexadecimal digits and at most the one character the rule ends a secret
-//     on, which leaves the secret those 64 digits after `sha256:` and nothing else.
+//     exactly 64 lowercase hexadecimal digits, at most one period and at most the one character
+//     the rule ends a secret on, which leaves the secret those 64 digits after `sha256:` and
+//     nothing else, or those digits and the period of a sentence they end, which the rule reads
+//     as part of the secret.
 //   - A personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`
 //     (model.ActorAct's TokenID, packages/envoy/internal/dispatch/model/model.go): the id of the
 //     token an actor acted under, not the token. The match must be the member's name, its colon
@@ -79,10 +81,10 @@ keywords = ["dsp_"]
 //     other name (a share link's `?token=<uuid>`, `my_token_id`) is matched as before.
 //   - An SSH key's fingerprint after the word key, `key SHA256:` and the 43 base64 characters of
 //     a public key's hash, as `ssh-keygen -l` and GitHub write one. The match must be the word key,
-//     white space, `SHA256:` and exactly 43 base64 characters, from its start, and at most the one
-//     character the rule ends a secret on.
+//     white space, `SHA256:` and exactly 43 base64 characters, from its start, at most one period
+//     (a sentence it ends) and at most the one character the rule ends a secret on.
 func credentialAllowlists() []*config.Allowlist {
-	const end = `(?:[\x60'"\s;]|\\[nr])?$`
+	const end = `\.?(?:[\x60'"\s;]|\\[nr])?$`
 	return []*config.Allowlist{
 		{
 			Description: "a Dispatch document token: sha256: and 64 lowercase hexadecimal digits",

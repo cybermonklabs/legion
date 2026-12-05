@@ -16,9 +16,10 @@
 // build embeds. A document the stand-in holds is `{markdown, ids}`: its text as Dispatch stores it
 // and the id of each of its blocks, in document order (heldTree). A command answers `{text}`, the
 // document it leaves (heldText): its markdown, its ids, its blocks, each block as GET
-// /api/v1/artifacts/{id}/blocks lists it, at any depth, with its markdown, and the block pointers
-// pmdoc.CheckBlockPointers checks (pointersOf); or `{refusal}`, the status and the body Dispatch's
-// route answers (api.SkillScenariosRefusal, the glue's form).
+// /api/v1/artifacts/{id}/blocks lists it before it writes onto it what the document's rows say of
+// it (docs.SkillScenariosBlocks), at any depth, with its markdown and, for a table, the blocks it
+// holds, and the block pointers pmdoc.CheckBlockPointers checks (pointersOf); or `{refusal}`, the
+// status and the body Dispatch's route answers (api.SkillScenariosRefusal).
 //
 //	blocks   {schema, markdown, ids, listed}: the blocks of markdown, a stored text, read as
 //	         Dispatch reads a stored version (pmdoc.ParseRendering), each block named by ids where
@@ -92,16 +93,19 @@ type listedBlock struct {
 	To   int    `json:"to"`
 }
 
-// block is one block of a text: what GET /api/v1/artifacts/{id}/blocks lists of it (its id, its
-// type, its range of the text's bytes and a typed block's attributes) and the markdown in that
-// range.
+// block is one block of a text: what GET /api/v1/artifacts/{id}/blocks lists of it before it
+// writes onto it what the document's rows say of it (its id, its type, its range of the text's
+// bytes, a typed block's attributes and a table's rows), the markdown in that range, and the ids
+// of the blocks a table holds, whose anchored comments and asks the route counts as the table's.
 type block struct {
-	ID         string                      `json:"id"`
-	Type       string                      `json:"type"`
-	From       int                         `json:"from"`
-	To         int                         `json:"to"`
-	Markdown   string                      `json:"markdown"`
-	Attributes []model.BlockAttributeValue `json:"attributes,omitempty"`
+	ID          string                      `json:"id"`
+	Type        string                      `json:"type"`
+	From        int                         `json:"from"`
+	To          int                         `json:"to"`
+	Markdown    string                      `json:"markdown"`
+	Attributes  []model.BlockAttributeValue `json:"attributes,omitempty"`
+	Table       *model.BlockTable           `json:"table,omitempty"`
+	Descendants []string                    `json:"descendants,omitempty"`
 }
 
 type text struct {
@@ -153,15 +157,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, "dispatch-blocks built: the program was built with no commit")
 			os.Exit(1)
 		}
-		out, err := json.Marshal(struct {
+		if err := json.NewEncoder(os.Stdout).Encode(struct {
 			Commit string `json:"commit"`
 			Glue   string `json:"glue"`
-		}{builtFrom, api.SkillScenariosGlue})
-		if err != nil {
+		}{builtFrom, api.SkillScenariosGlue}); err != nil {
 			fmt.Fprintf(os.Stderr, "dispatch-blocks built: %v\n", err)
 			os.Exit(1)
 		}
-		os.Stdout.Write(append(out, '\n'))
 		return
 	}
 	if len(args) == 1 && args[0] == "schema" {
@@ -236,10 +238,11 @@ func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 }
 
 // heldText is the text tree leaves: its rendering, the markdown Dispatch stores, its block ids in
-// document order, its blocks as its rendering places them (pmdoc.RenderWithBlockOffsets, which
-// GET /api/v1/artifacts/{id}/blocks lists), and its block pointers (pointersOf).
+// document order, its blocks as GET /api/v1/artifacts/{id}/blocks lists them, placed in that
+// rendering, before it writes onto each what the document's rows say of it
+// (docs.SkillScenariosBlocks), and its block pointers (pointersOf).
 func heldText(tree *pmdoc.Node) (*text, error) {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	markdown, listed, err := docs.SkillScenariosBlocks(tree)
 	if err != nil {
 		return nil, fmt.Errorf("render the document: %w", err)
 	}
@@ -248,14 +251,15 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 	for index, node := range nodes {
 		ids[index], _ = node.Attrs[pmdoc.BlockIDAttr].(string)
 	}
-	listed := make([]block, len(offsets))
-	for index, offset := range offsets {
-		listed[index] = block{
-			ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To,
-			Markdown: markdown[offset.From:offset.To], Attributes: offset.Attributes,
+	blocks := make([]block, len(listed))
+	for index, entry := range listed {
+		blocks[index] = block{
+			ID: entry.ID, Type: entry.Type, From: entry.From, To: entry.To,
+			Markdown: markdown[entry.From:entry.To], Attributes: entry.Attributes,
+			Table: entry.Table, Descendants: entry.DescendantIDs,
 		}
 	}
-	return &text{Markdown: markdown, IDs: ids, Blocks: listed, Pointers: pointersOf(tree)}, nil
+	return &text{Markdown: markdown, IDs: ids, Blocks: blocks, Pointers: pointersOf(tree)}, nil
 }
 
 // pointersOf is each block pointer of tree that pmdoc.CheckBlockPointers checks, in document

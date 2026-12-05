@@ -225,7 +225,7 @@ test("rebuild stages the case's block schema: its own read of the schema route, 
             const response = await fetch(`${agent.DISPATCH_URL}${BLOCK_SCHEMA_ROUTE}`);
             served = { status: response.status, body: await response.text() };
           },
-          checkout
+          { checkout }
         );
       },
     }
@@ -370,7 +370,7 @@ test("rebuild reads Dispatch as of the case's time", async () => {
           expect(overridden.status).toBe(200);
           overriddenComments = await overridden.text();
         },
-        checkout
+        { checkout }
       );
     },
   });
@@ -461,7 +461,7 @@ test("rebuild keeps each write of the agent in the run's record", async () => {
           );
           expect(proc.exitCode, proc.stderr).toBe(0);
         },
-        checkoutWithCommit
+        { checkout: checkoutWithCommit }
       );
     },
   });
@@ -605,7 +605,7 @@ test("rebuild deletes each staged case when its runs end", async () => {
               finished.push(id);
               if (id === 2) throw runError;
             },
-            checkout
+            { checkout }
           );
         }
       },
@@ -743,7 +743,7 @@ test("rebuild gives a staged patch one deterministic head", async () => {
               expect(JSON.parse(gh.stdout.toString())).toEqual({ headRefOid: head });
               heads.push(head);
             },
-            checkout
+            { checkout }
           );
         }
       },
@@ -1388,7 +1388,7 @@ test("rebuild keeps binary Dispatch bytes intact and scans their text", async ()
             await (await fetch(`${agent.DISPATCH_URL}${binaryPath}`)).arrayBuffer()
           );
         },
-        checkout
+        { checkout }
       );
     },
   });
@@ -1526,15 +1526,11 @@ test("rebuild writes rebuilt-from.json before checkout", async () => {
       {
         ...deps,
         async runJobs(object) {
-          await runStagedCase(
-            stagedObject(objects, object),
-            run,
-            {},
-            async () => {},
-            async () => {
+          await runStagedCase(stagedObject(objects, object), run, {}, async () => {}, {
+            checkout: async () => {
               throw checkoutError;
-            }
-          );
+            },
+          });
         },
       }
     )
@@ -1921,7 +1917,7 @@ test("rebuild hands the stored task text to the launcher of a case that asks for
                     }
               );
             },
-            checkout
+            { checkout }
           );
         },
       }
@@ -2137,7 +2133,7 @@ test("rebuild records each Dispatch read of the agent in dispatch-reads.jsonl", 
               });
             }
           },
-          checkout
+          { checkout }
         );
       },
     }
@@ -2247,9 +2243,7 @@ async function stagePlanningRun(
         run,
         { PATH: process.env.PATH, ...runEnv },
         (cwd, agent) => launch(cwd, agent, production.requests),
-        caseCheckout,
-        builtAtTheCase ? undefined : parse,
-        parserAt
+        { checkout: caseCheckout, parse: builtAtTheCase ? undefined : parse, parserAt }
       );
     },
   });
@@ -2392,7 +2386,7 @@ test("rebuild reads Dispatch at the case's time through the query's as_of in the
             await fetch(`${agent.DISPATCH_URL}/api/v1/issues/DEMO-21/comments`)
           ).json();
         },
-        checkout
+        { checkout }
       );
     },
   });
@@ -2703,8 +2697,8 @@ test("a run builds its Dispatch parser at the later commit its case names where 
 /** infra5908's commit (worlds/owner-cases/cases.json), which lacks names of Dispatch's docs package
  * that the parser's program calls; the later commit its entry names for its parser, the earliest
  * the program builds at, which declares writeHandlerError without the request; and the commits
- * between the two that touch the parser's packages, newest first, as the architect of INFRA-4115
- * read them. */
+ * between the two that touch the parser's packages, newest first, as `git log --format=%H
+ * <commit>..<parser> -- <the parser's packages>` lists them (rebuild.ts PARSER_PACKAGES). */
 const INFRA5908_COMMIT = "7083559792a0aeafd67ac5556ac64ca3a52344be";
 const INFRA5908_PARSER = "d25252d5baf1959c9e7d2f8214bfde99247db8a3";
 const INFRA5908_BETWEEN = [INFRA5908_PARSER, "bd47088d2d6a5083aeb5ff1a312510e81b21fd61"];
@@ -2737,10 +2731,10 @@ const INFRA5908_PARSER_BUILD: Wait = {
 // Catches: the rig's own build of a real case's parser at the later commit its entry names failing,
 // as one that takes the glue's form with the request does at a commit before 91be99d7c; a record
 // that names another glue's form than the one that commit declares; or one whose commits between
-// differ from git's own read of the span, as the architect read it. The owner's checkout is an
-// empty repository, since the run builds the parser in a checkout of its own; this repository is
-// the origin, read with the file protocol. Where it does not hold the span, the row is skipped,
-// naming why, and never passes.
+// differ from git's own read of the span, as `git log --format=%H <commit>..<parser> -- <the
+// parser's packages>` lists them. The owner's checkout is an empty repository, since the run
+// builds the parser in a checkout of its own; this repository is the origin, read with the file
+// protocol. Where it does not hold the span, the row is skipped, naming why, and never passes.
 test.skipIf(!holdsInfra5908)(
   INFRA5908_BUILD,
   async () => {
@@ -2787,8 +2781,7 @@ test("a run of a bundle that holds no block schema serves the one its parser's b
       const response = await fetch(`${agent.DISPATCH_URL}${BLOCK_SCHEMA_ROUTE}`);
       served = { status: response.status, body: await response.text() };
     },
-    checkout,
-    () => repositoryParser()
+    { checkout, parse: () => repositoryParser() }
   );
   expect(served).toEqual({ status: 200, body: repositoryParser().embeddedSchema() });
 });
@@ -3417,7 +3410,7 @@ async function stageDocuments(
       const bundle = stagedObject(staging.objects, object);
       staged = StagedCase.parse(JSON.parse(bundle));
       if (run !== undefined) {
-        await runStagedCase(bundle, path.join(staging.dir, "run"), {}, run, checkout);
+        await runStagedCase(bundle, path.join(staging.dir, "run"), {}, run, { checkout });
       }
     },
   }).catch((error: unknown) => error);
@@ -3766,13 +3759,13 @@ const wroteReads = [
 ];
 
 // Catches: an issue a planning case's turn wrote to left out of the stage's capture, as INFRA-6791
-// of infra6806 was in the parser proof, so the owner's upload to it meets REBUILD_NOT_CAPTURED on
-// the documents list the CLI reads first and sends no write; a read the stage makes of a planned
-// issue left out for it (the issue, its documents list, a document's text, its comments, its
-// events, an ancestor's issue, comments and events), or made on another token than the cut's; such
-// a read kept out of the rule bet-992's withholding; a case that names none capturing other reads
-// than before; or world.wrote taken with a key of world.filed, with a key twice, or at a moment
-// other than planning.
+// of infra6806 was, so the owner's upload to it meets REBUILD_NOT_CAPTURED on the documents list
+// the CLI reads first and sends no write; a read the stage makes of a planned issue left out for
+// it (the issue, its documents list, a document's text, its comments, its events, an ancestor's
+// issue, comments and events), or made on another token than the cut's; such a read kept out of
+// the rule bet-992's withholding; a case that names none capturing other reads than before; or
+// world.wrote taken with a key of world.filed, with a key twice, or at a moment other than
+// planning.
 test("rebuild captures each issue a planning case's turn wrote to as it captures a planned issue, and withholds such a read under bet-992", async () => {
   const plan = "# Plan of DEMO-24\n\nOne task: an implementer, then a reviewer.\n";
   const commands = [
@@ -3925,7 +3918,7 @@ test("rebuild starts no run whose checkout is under a .omp", async () => {
         async (cwd) => {
           launched.push(cwd);
         },
-        checkout
+        { checkout }
       ).catch((error: unknown) => error);
     } finally {
       if (saved === undefined) delete process.env.TMPDIR;

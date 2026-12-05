@@ -32,6 +32,7 @@
  */
 import { issueProject } from "@legion/contracts";
 import { z } from "zod";
+import { parsedJson } from "./json-text";
 import {
   type AnsweredWriteLine,
   type CapturedRead,
@@ -388,18 +389,23 @@ export function brokenPointers(writes: readonly AnsweredWriteLine[]): BrokenPoin
   }
   return [...broken.values()];
 }
+/** A filing's body that sends `force: true`, as `dispatch issue --force` does. */
+const ForcedFiling = z.looseObject({ force: z.literal(true) });
 /** How many filings of `writes` the replay stand-in stored without Dispatch's near-copy check
- * (replay-writes.ts): each `POST /api/v1/issues` it answered with a 2xx, a child's among them.
- * Dispatch answers a filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project,
- * which no capture can answer, so the stand-in makes no such refusal. */
+ * (replay-writes.ts): each unforced `POST /api/v1/issues` it answered with a 2xx, a child's among
+ * them. Dispatch answers an unforced filing 409 POSSIBLE_DUPLICATE after a search of every issue
+ * of the project, which no capture can answer, so the stand-in makes no such refusal; a filing
+ * whose body sends `force: true` Dispatch stores past that search (api/issue_create.go
+ * runNearCopyGate), as the stand-in does. */
 export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
   return writes.filter(
     (write) =>
       write.answered &&
       write.method === "POST" &&
-      write.path.split("?")[0] === "/api/v1/issues" &&
+      routeOf(write.path) === "/api/v1/issues" &&
       write.status >= 200 &&
-      write.status < 300
+      write.status < 300 &&
+      !ForcedFiling.safeParse(parsedJson(write.body)).success
   ).length;
 }
 /** The plan of each planned issue: its newest plan write, in the order of the case's plans. */

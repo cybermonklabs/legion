@@ -1,12 +1,13 @@
 // This file is the skill-scenario rig's, not Dispatch's: dispatch-blocks.ts adds it to the docs
 // package of the checkout it builds dispatch-blocks.go in (`go build -overlay`), so that program
-// reaches the steps an upload over a document and an edit take of the document's text alone,
-// which docs keeps unexported behind the store. Each function here runs those steps of the build
-// it is compiled into, in their order, and leaves out each step that reads or writes the
-// database or the live room: the block pointers' targets and a check's recorded result
-// (refuseBlockPointers, refuseCICheckBlocks), the asks rows an edit's dropped ask block is read
-// against (refuseBatchDroppedAskBlocks), the open anchors an upload marks again, the margin and
-// the live state's decode bound. The rig's stand-in refuses none of those either.
+// reaches the steps a read of a document's blocks, an upload over a document and an edit take of
+// the document's text alone, which docs keeps unexported behind the store. Each function here runs
+// those steps of the build it is compiled into, in their order, and leaves out each step that
+// reads or writes the database or the live room: what a blocks read writes onto each block from the
+// document's rows (the api package's describeBlocks), the block pointers' targets and a check's
+// recorded result (refuseBlockPointers, refuseCICheckBlocks), the asks rows an edit's dropped ask
+// block is read against (refuseBatchDroppedAskBlocks), the open anchors an upload marks again, the
+// margin and the live state's decode bound. The rig's stand-in refuses none of those either.
 
 package docs
 
@@ -16,6 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+// SkillScenariosBlocks is tree's rendering and its blocks as GET /api/v1/artifacts/{id}/blocks
+// lists them before describeBlocks writes onto each what the document's rows say of it
+// (documentBlocks): each block at any depth, placed in the rendering, with its token, a typed
+// block's attributes, and a table's rows and the blocks it holds.
+func SkillScenariosBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
+	return documentBlocks(tree)
+}
 
 // SkillScenariosReplace is what an upload of markdown over live, the document it replaces,
 // stores, or its refusal: ReplaceText's steps of the text (its parse over live, which carries the

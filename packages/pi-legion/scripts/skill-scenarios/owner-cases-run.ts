@@ -38,7 +38,8 @@
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { OwnerCase, OwnerCasesRun } from "./owner-cases-contracts";
-import type { Environment, ParserBuilt, StagedCase } from "./rebuild";
+import type { Environment, StagedCase } from "./rebuild";
+import type { ParserBuilt } from "./scored-runs-contracts";
 import { modelFailure, session } from "./transcript";
 
 /** A refusal of this tool's own, printed with the rig's prefix (the header). */
@@ -60,9 +61,9 @@ const REPLAY_VARIABLES = {
 
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
  * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, what the
- * rebuild names of the replay's Dispatch parser (rebuild.ts ParserBuilt: the commit it was built
- * from, the form of its glue and the commits between), and the one fact the rebuilt case changed,
- * null for a case that changed none. */
+ * rebuild names of the replay's Dispatch parser (scored-runs-contracts.ts ParserBuilt: the commit
+ * it was built from, the form of its glue and the commits between), and the one fact the rebuilt
+ * case changed, null for a case that changed none. */
 function caseRecord(
   kase: OwnerCase,
   bundle: StagedCase,
@@ -194,25 +195,29 @@ async function runCase(
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
   const built = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
   const parsers = process.env.SKILL_SCENARIOS_PARSERS;
-  const parser = await runStagedCase(
+  const parserRecord = await runStagedCase(
     text,
     path.join(runDir, "case"),
     process.env,
     (cwd, replay) => ownerSession(command, cwd, replay),
-    origin === undefined || origin === ""
-      ? undefined
-      : checkoutFrom({ origin, env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" } }),
-    built !== undefined && built !== ""
-      ? () => openDispatchBlocks(built)
-      : parsers !== undefined && parsers !== ""
-        ? keptParsers(parsers)
-        : undefined,
-    kase.parser ?? undefined
+    {
+      checkout:
+        origin === undefined || origin === ""
+          ? undefined
+          : checkoutFrom({ origin, env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" } }),
+      parse:
+        built !== undefined && built !== ""
+          ? () => openDispatchBlocks(built)
+          : parsers !== undefined && parsers !== ""
+            ? keptParsers(parsers)
+            : undefined,
+      parserAt: kase.parser ?? undefined,
+    }
   );
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;
   await writeFile(
     path.join(runDir, "case.json"),
-    json(caseRecord(kase, bundle, arm, family, parser))
+    json(caseRecord(kase, bundle, arm, family, parserRecord))
   );
   await writeFile(path.join(runDir, "captured-reads.json"), json(capturedReads(bundle)));
 }

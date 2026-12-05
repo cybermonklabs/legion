@@ -43,9 +43,10 @@
  * `answered: false` and its reason (`NotAnswered`, ParserFailed).
  *
  * A known difference: the stand-in stores each filing without Dispatch's near-copy check. Dispatch
- * answers a filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project at the
- * moment of the filing, which no capture can answer, since a run's filing text is new. Each run's
- * row counts the filings the stand-in stored so (owner-cases.ts uncheckedFilings,
+ * answers an unforced filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project at
+ * the moment of the filing, which no capture can answer, since a run's filing text is new; a filing
+ * that sends `force: true` it stores past that search (api/issue_create.go runNearCopyGate). Each
+ * run's row counts the unforced filings the stand-in stored so (owner-cases.ts uncheckedFilings,
  * `uncheckedFilings`), and each arm's line their total over its counted runs.
  *
  * Each read and write of a document's blocks is answered by Dispatch's own parser, built from the
@@ -54,10 +55,11 @@
  * /api/v1/schema/blocks`, else, for a bundle that holds none, the schema the parser's build
  * embeds): a write that leaves a document's text (a filing's spec, an upload, an edit) stores the
  * text Dispatch stores, its rendering of what was written, with the blocks and the block ids
- * Dispatch gives it, and each read of the document's blocks lists them; or the write is refused
- * with the status and the body Dispatch answers, stores nothing, and its outcome names that
- * refusal (`dispatchRefusal`: its status, code and words). A read of the blocks of a document the
- * case captured and the run has not written, which the CLI makes before an edit or an approval
+ * Dispatch gives it, and each read of the document's blocks lists them, a table with its rows, with
+ * the comments the capture holds anchored to each block; or the write is refused with the status
+ * and the body Dispatch answers, stores nothing, and its outcome names that refusal
+ * (`dispatchRefusal`: its status, code and words). A read of the blocks of a document the case
+ * captured and the run has not written, which the CLI makes before an edit or an approval
  * request, is answered from the capture's text of it (`capturedBlocks`).
  *
  * The stand-in refuses no write for its block pointers, as Dispatch's `pmdoc.CheckBlockPointers`
@@ -266,10 +268,13 @@ type HeldDocument = {
   approval: Json | undefined;
 };
 
-/** A captured document's live text and the case's parser's reading of it, or its refusal. */
+/** What the capture holds of a captured document's live text (`#capturedParsed`): its read of the
+ *  text, the markdown that read holds, and the case's parser's reading of that markdown or its
+ *  refusal; each undefined where the capture holds none. */
 type CapturedParse = {
-  readonly markdown: string;
-  readonly text: ParsedText | ParserRefusal;
+  readonly live: Json | undefined;
+  readonly markdown: string | undefined;
+  readonly text: ParsedText | ParserRefusal | undefined;
 };
 
 /** What the run wrote of one issue: the issue a filing made, the fields its writes set over the
@@ -298,11 +303,12 @@ export class ReplayWrites {
   readonly #spares: string[];
   readonly #issues = new Map<string, IssueState>();
   readonly #documents = new Map<string, HeldDocument>();
-  /** The captured texts the case's parser has read with their blocks' ids, by artifact id
-   *  (`#capturedParsed`). */
-  readonly #capturedParses = new Map<string, CapturedParse | undefined>();
-  /** The captured texts the pointer check has read, by artifact id (`#capturedText`). */
-  readonly #capturedTexts = new Map<string, CheckedText | undefined>();
+  /** What the capture holds of each captured document's live text, by artifact id, which the
+   *  case's parser reads once (`#capturedParsed`). */
+  readonly #capturedParses = new Map<string, CapturedParse>();
+  /** The comments the capture holds anchored to each block, by artifact id and then block id
+   *  (`#anchoredComments`). */
+  #anchored: Map<string, Map<string, number>> | undefined;
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld, parser: DispatchParser) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
@@ -519,49 +525,40 @@ export class ReplayWrites {
     return captured === undefined ? undefined : this.#adopt(captured.artifact, captured.issueKey);
   }
 
-  /** The capture's read of document `id`'s live text: its plain read, else its `?blocks=true`
-   *  read, which `withBlocks` gives where the caller has read it (`#capturedParsed`); undefined
-   *  where the capture holds neither. */
-  #capturedLive(
-    id: string,
-    withBlocks = () => this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`)
-  ): unknown {
-    return this.#captured(`/api/v1/artifacts/${id}/text`) ?? withBlocks();
-  }
-
-  /** The capture's live text of document `id` (`#capturedLive`) and the case's parser's reading of
-   *  it, each block named by the id the capture's `?blocks=true` read gives the block that stands
-   *  where it stands (capturedListed), or the parser's refusal of it; undefined where the capture
-   *  holds no text of it. A captured read is the same all run, so each is read once, and both
-   *  readers of it meet the same block ids, the ids a block the capture does not list is given
-   *  being new each time the parser reads the text: a read of its blocks before any write over it
-   *  (`capturedBlocks`), and its adoption at that write (`#adopt`). */
-  #capturedParsed(id: string): CapturedParse | undefined {
-    if (!this.#capturedParses.has(id)) {
+  /** What the capture holds of document `id`'s live text (CapturedParse): its plain read of the
+   *  text, else its `?blocks=true` read; and that read's markdown, read by the case's parser with
+   *  each block named by the id the `?blocks=true` read gives the block that stands where it
+   *  stands (capturedListed), or its refusal. A captured read is the same all run, so each is read
+   *  once, and every reader of it meets the same block ids, the ids a block the capture does not
+   *  list is given being new each time the parser reads the text: a read of its blocks before any
+   *  write over it (`capturedBlocks`), its adoption at that write (`#adopt`) and the pointer check
+   *  (`#capturedText`). */
+  #capturedParsed(id: string): CapturedParse {
+    let captured = this.#capturedParses.get(id);
+    if (captured === undefined) {
       const withBlocks = this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`);
-      const live = this.#capturedLive(id, () => withBlocks);
-      const markdown = isJson(live) ? text(live.markdown) : undefined;
-      this.#capturedParses.set(
-        id,
-        markdown === undefined
-          ? undefined
-          : {
-              markdown,
-              text: this.#parser.blocks(markdown, { listed: capturedListed(markdown, withBlocks) }),
-            }
-      );
+      const read = this.#captured(`/api/v1/artifacts/${id}/text`) ?? withBlocks;
+      const live = isJson(read) ? read : undefined;
+      const markdown = text(live?.markdown);
+      captured = {
+        live,
+        markdown,
+        text:
+          markdown === undefined
+            ? undefined
+            : this.#parser.blocks(markdown, { listed: capturedListed(markdown, withBlocks) }),
+      };
+      this.#capturedParses.set(id, captured);
     }
-    return this.#capturedParses.get(id);
+    return captured;
   }
 
   /** The captured document `artifact` of issue `issueKey`, held from here on: its artifact as the
-   *  capture lists it, its versions, its live text as the case's parser reads it
-   *  (`#capturedParsed`), and its token as the capture's read of its text holds it
-   *  (`#capturedLive`). */
+   *  capture lists it, its versions, its live text as the case's parser reads it, and its token as
+   *  the capture's read of its text holds it (`#capturedParsed`). */
   #adopt(artifact: Json, issueKey: string): HeldDocument {
     const id = String(artifact.id);
-    const live = this.#capturedLive(id);
-    const parsed = this.#capturedParsed(id);
+    const captured = this.#capturedParsed(id);
     const versions = (Array.isArray(artifact.versions) ? artifact.versions : []).filter(isJson).map(
       (version): HeldVersion => ({
         number: Number(version.number),
@@ -577,9 +574,9 @@ export class ReplayWrites {
       artifact: rest,
       issueKey,
       versions,
-      markdown: parsed?.markdown,
-      text: parsed?.text,
-      token: (isJson(live) ? text(live.token) : undefined) ?? versions.at(-1)?.token,
+      markdown: captured.markdown,
+      text: captured.text,
+      token: text(captured.live?.token) ?? versions.at(-1)?.token,
       approval: isJson(approval) ? approval : undefined,
     };
     this.#documents.set(id, doc);
@@ -635,19 +632,14 @@ export class ReplayWrites {
       : { id: captured.id, text: this.#capturedText(String(captured.id)) };
   }
 
-  /** The capture's live text of document `id` (`#capturedLive`) as the pointer check reads it
+  /** The capture's live text of document `id` (`#capturedParsed`) as the pointer check reads it
    *  (block-pointers.ts CheckedText): the case's parser's reading of it, else, where the parser
-   *  refuses it, the text as written; undefined where the capture holds no text of it. A captured
-   *  read is the same all run, and the check reads only its typed blocks' ids and types and its
-   *  pointers, which the ids the parser mints leave alone, so each is read once. */
+   *  refuses it, the text as written; undefined where the capture holds no text of it. The check
+   *  reads only its typed blocks' ids and types and its pointers, which the ids the parser gives
+   *  the other blocks leave alone, and a typed block's id is the one its text names. */
   #capturedText(id: string): CheckedText | undefined {
-    if (!this.#capturedTexts.has(id)) {
-      const live = this.#capturedLive(id);
-      const markdown = isJson(live) ? text(live.markdown) : undefined;
-      const read = markdown === undefined ? undefined : this.#parser.blocks(markdown);
-      this.#capturedTexts.set(id, read !== undefined && isRefusal(read) ? markdown : read);
-    }
-    return this.#capturedTexts.get(id);
+    const { markdown, text: read } = this.#capturedParsed(id);
+    return read !== undefined && isRefusal(read) ? markdown : read;
   }
 
   /** The issues above `key`, `issue`, `parent` upward, as the capture and the run's writes hold
@@ -827,11 +819,7 @@ export class ReplayWrites {
 
   async #route(request: WriteRequest): Promise<Answer> {
     const { method, url } = request;
-    const segments = url.pathname
-      .split("/")
-      .slice(1)
-      .map((segment) => decodeURIComponent(segment));
-    const [api, v1, kind, id, sub, ...rest] = segments;
+    const [api, v1, kind, id, sub, ...rest] = apiSegments(url.pathname);
     const route = `${method} ${url.pathname}`;
     if (api !== "api" || v1 !== "v1" || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
@@ -1484,11 +1472,7 @@ export class ReplayWrites {
    * a comment it wrote.
    */
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
-    const segments = pathname
-      .split("/")
-      .slice(1)
-      .map((segment) => decodeURIComponent(segment));
-    const [api, v1, kind, id, sub, name, part, ...rest] = segments;
+    const [api, v1, kind, id, sub, name, part, ...rest] = apiSegments(pathname);
     if (api !== "api" || v1 !== "v1" || id === undefined || rest.length > 0) return undefined;
     const json = (body: unknown, status = 200): ServedRead => ({
       status,
@@ -1552,8 +1536,8 @@ export class ReplayWrites {
       if (sub === undefined && query.size === 0) return json(this.#artifact(doc));
       if (sub === "text" && name === undefined) return this.#text(doc, query);
       if (sub === "blocks" && name === undefined && query.size === 0) {
-        const parsed = parsedText(doc);
-        return parsed === undefined ? undefined : json(blocksOf(parsed));
+        const blocks = this.#blocksOf(id, doc.text);
+        return blocks === undefined ? undefined : json(blocks);
       }
       if (sub === "versions" && name !== undefined && part === undefined) {
         const version = doc.versions.find((entry) => String(entry.number) === name);
@@ -1583,16 +1567,13 @@ export class ReplayWrites {
    * a document the case captured and the run has not written, `GET /api/v1/artifacts/{id}/blocks`,
    * which the capture holds no answer of: the blocks of the capture's text of it as the case's
    * parser reads them (`#capturedParsed`), listed as a held document's blocks read lists them
-   * (`read`), each by the id the capture's `?blocks=true` read gives it where the capture holds
-   * that read, so a later write over the document names the same blocks. Undefined for any other
-   * read, for a document the run holds, and where the capture holds no text of the document or
-   * the parser refuses it. The CLI reads it before an edit and before an approval request.
+   * (`#blocksOf`), each by the id the capture's `?blocks=true` read gives it where the capture
+   * holds that read, so a later write over the document names the same blocks. Undefined for any
+   * other read, for a document the run holds, and where the capture holds no text of the document
+   * or the parser refuses it. The CLI reads it before an edit and before an approval request.
    */
   capturedBlocks(pathname: string, query: URLSearchParams): ServedRead | undefined {
-    const [api, v1, kind, id, sub, ...rest] = pathname
-      .split("/")
-      .slice(1)
-      .map((segment) => decodeURIComponent(segment));
+    const [api, v1, kind, id, sub, ...rest] = apiSegments(pathname);
     if (
       api !== "api" ||
       v1 !== "v1" ||
@@ -1605,23 +1586,67 @@ export class ReplayWrites {
       this.#byPath.has(pathname)
     )
       return undefined;
-    const parsed = this.#capturedParsed(id);
-    if (parsed === undefined || isRefusal(parsed.text)) return undefined;
-    return {
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(blocksOf(parsed.text)),
-    };
+    const blocks = this.#blocksOf(id, this.#capturedParsed(id).text);
+    return blocks === undefined
+      ? undefined
+      : { status: 200, contentType: "application/json", body: JSON.stringify(blocks) };
+  }
+
+  /** The blocks of document `id`, whose live text the case's parser reads as `text`, as Dispatch's
+   *  blocks reads list them (api/artifacts.go getArtifactBlocks, describeBlocks): each block of
+   *  `text` (blocksOf), with the comments the capture holds anchored to it (`#anchoredComments`);
+   *  undefined where the stand-in holds no text of it, or the parser refused the captured one. */
+  #blocksOf(id: string, text: ParsedText | ParserRefusal | undefined): Json[] | undefined {
+    return text === undefined || isRefusal(text)
+      ? undefined
+      : blocksOf(text, this.#anchoredComments(id));
+  }
+
+  /** How many comments the capture holds anchored to each block of document `id`, by block id, as
+   *  Dispatch's blocks read counts them (api/artifacts.go blockReferences): each comment, of any
+   *  issue, thread or state, whose anchor names the document and a block, counted once however
+   *  many of the captured reads that hold comments hold it (an issue's comments, a comment's read).
+   *  The capture is the same all run, so it is counted once, for every document. */
+  #anchoredComments(id: string): ReadonlyMap<string, number> {
+    if (this.#anchored === undefined) {
+      const blockOf = new Map<string, { document: unknown; block: string }>();
+      for (const path of this.#byPath.keys()) {
+        const list = /^\/api\/v1\/issues\/[^/?]+\/comments$/.test(path);
+        if (!list && !/^\/api\/v1\/comments\/[^/?]+$/.test(path)) continue;
+        const body = this.#captured(path);
+        const comments = list
+          ? Array.isArray(body)
+            ? body
+            : []
+          : isJson(body)
+            ? [body.comment, ...(Array.isArray(body.replies) ? body.replies : [])]
+            : [];
+        for (const comment of comments) {
+          const anchor = isJson(comment) && isJson(comment.anchor) ? comment.anchor : undefined;
+          const block = text(anchor?.block_id);
+          if (anchor !== undefined && block !== undefined && block !== "")
+            blockOf.set(String(comment.id), { document: anchor.artifact_id, block });
+        }
+      }
+      this.#anchored = new Map();
+      for (const { document, block } of blockOf.values()) {
+        const key = String(document);
+        const counts = this.#anchored.get(key) ?? new Map<string, number>();
+        counts.set(block, (counts.get(block) ?? 0) + 1);
+        this.#anchored.set(key, counts);
+      }
+    }
+    return this.#anchored.get(id) ?? new Map();
   }
 
   /** A document's live text (ArtifactText), with its blocks for `?blocks=true` where the case's
-   *  parser reads it. */
+   *  parser reads it (`#blocksOf`). */
   #text(doc: HeldDocument, query: URLSearchParams): ServedRead | undefined {
     if (doc.markdown === undefined || doc.token === undefined) return undefined;
     const blocks = query.get("blocks") === "true";
     if ([...query.keys()].some((key) => key !== "blocks")) return undefined;
-    const parsed = parsedText(doc);
-    if (blocks && parsed === undefined) return undefined;
+    const listed = blocks ? this.#blocksOf(String(doc.artifact.id), doc.text) : undefined;
+    if (blocks && listed === undefined) return undefined;
     return {
       status: 200,
       contentType: "application/json",
@@ -1631,25 +1656,47 @@ export class ReplayWrites {
         token: doc.token,
         unsettled: false,
         version: doc.versions.at(-1)?.number ?? null,
-        ...(blocks && parsed !== undefined ? { blocks: blocksOf(parsed) } : {}),
+        ...(listed === undefined ? {} : { blocks: listed }),
       }),
     };
   }
 }
 
+/** The segments of `pathname`, a request's path, each decoded, from the one after its leading
+ *  slash: `["api", "v1", …]` for a path of Dispatch's API. */
+function apiSegments(pathname: string): string[] {
+  return pathname
+    .split("/")
+    .slice(1)
+    .map((segment) => decodeURIComponent(segment));
+}
+
 /** The blocks of `text` as Dispatch's block reads list them (ArtifactBlock): each block at any
- *  depth, with its id, its type, its UTF-8 range in the text and a typed block's attributes, as
- *  the case's parser gives them, a token the stand-in makes up from its markdown, and no reference
- *  to it. */
-function blocksOf(text: ParsedText): Json[] {
+ *  depth, with its id, its type, its UTF-8 range in the text, a typed block's attributes and a
+ *  table's rows, as the case's parser gives them (dispatch-blocks.go heldText, Dispatch's own
+ *  docs.documentBlocks); the comments of `comments`, the count by block id of those anchored to
+ *  each block, anchored to it or, for a table, to a block it holds (api/artifacts.go
+ *  describeBlocks); and a token the stand-in makes up from its markdown. Dispatch also counts the
+ *  asks anchored to each block, of any state, which the capture does not hold (the issue's read
+ *  holds its open asks alone), and names where meaning search stands on it (`embedding`), which
+ *  it reads from its index: the stand-in answers no ask and no embedding. */
+function blocksOf(text: ParsedText, comments: ReadonlyMap<string, number>): Json[] {
+  const anchored = (id: string) => comments.get(id) ?? 0;
   return text.blocks.map((block) => ({
     from: block.from,
     id: block.id,
-    references: { asks: 0, comments: 0 },
+    references: {
+      asks: 0,
+      comments: (block.descendants ?? []).reduce(
+        (sum, descendant) => sum + anchored(descendant),
+        anchored(block.id)
+      ),
+    },
     to: block.to,
     token: tokenOf(block.markdown),
     type: block.type,
     ...(block.attributes === undefined ? {} : { attributes: block.attributes }),
+    ...(block.table === undefined ? {} : { table: block.table }),
   }));
 }
 

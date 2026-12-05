@@ -231,10 +231,7 @@ export type DispatchCodeRefusedWrite = z.infer<typeof DispatchCodeRefusedWrite>;
  * Dispatch's routes answer it (dispatch-blocks.ts GLUE_SOURCES): each the call of Dispatch's own
  * mapping, `writeHandlerError`, as the api package of the commit the parser is built at declares
  * it, with the request from 91be99d7c and without it before. */
-export const PARSER_GLUE_FORMS = [
-  "writeHandlerError(w, r, err)",
-  "writeHandlerError(w, err)",
-] as const;
+const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w, err)"] as const;
 export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
 /** Where a case's parser was built at a later commit than the case's, the one its entry of the
@@ -242,7 +239,16 @@ export type ParserGlue = z.infer<typeof parserGlue>;
  * `git log --format=%H <commit>..<parser> -- packages/envoy/internal/dispatch/pmdoc
  * packages/envoy/internal/dispatch/docs` lists them (rebuild.ts runStagedCase); null for a parser
  * built at the case's own commit. */
-export const parserBetween = z.array(commitId).nullable();
+const parserBetween = z.array(commitId).nullable();
+/** What a run's record names of its case's Dispatch parser: the commit it was built from
+ * (dispatch-blocks.ts), the form of its glue (parserGlue), and the commits between the case's
+ * commit and it (parserBetween). */
+export const ParserBuilt = z.strictObject({
+  parser: commitId,
+  glue: parserGlue,
+  between: parserBetween,
+});
+export type ParserBuilt = z.infer<typeof ParserBuilt>;
 /** The rule of a record of a case's parser: commits between its case's commit and its parser's
  * are named only where the two differ, each once. */
 export function parserRules(
@@ -282,10 +288,14 @@ export function parserRules(
  * directory above them (owner-cases-score.ts ownerTextReads); `brokenPointers`, each block pointer
  * the answered rows of `case/dispatch-writes.jsonl` name in their `brokenPointers`
  * (BrokenPointer), in log order, each once with the path of the write that first names it;
- * `uncheckedFilings`, how many filings the stand-in stored, each `POST /api/v1/issues` it answered
- * with a 2xx, a child's among them, without Dispatch's near-copy check, which answers a filing 409
- * POSSIBLE_DUPLICATE after a search of every issue of the project that no capture can answer
- * (replay-writes.ts). */
+ * `uncheckedFilings`, how many filings the stand-in stored, each unforced `POST /api/v1/issues` it
+ * answered with a 2xx, a child's among them, without Dispatch's near-copy check, which answers an
+ * unforced filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project that no
+ * capture can answer (replay-writes.ts, owner-cases.ts uncheckedFilings); `capturedBlockReads`,
+ * how many reads of a captured document's blocks (`GET /api/v1/artifacts/{id}/blocks`) the case's
+ * parser answered from the captured text, each with a token the stand-in makes up, no ask and no
+ * embedding, where Dispatch's answer carries its own token, the asks anchored to each block and
+ * its embedding state (the `from: "parser"` lines of `case/dispatch-reads.jsonl`). */
 const ReplayRecords = z.strictObject({
   planned: count,
   uncaptured: z.array(nonEmpty),
@@ -294,12 +304,11 @@ const ReplayRecords = z.strictObject({
   refusedWrites: z.array(RefusedWrite),
   dispatchRefusals: z.array(DispatchCodeRefusedWrite),
   commit: commitId,
-  parser: commitId,
-  glue: parserGlue,
-  between: parserBetween,
+  ...ParserBuilt.shape,
   ownerTextReads: z.array(nonEmpty),
   brokenPointers: z.array(BrokenPointer),
   uncheckedFilings: count,
+  capturedBlockReads: count,
 });
 
 /** `score.json`: the run's clauses, what is reported beside them, and its reach; for a run of a

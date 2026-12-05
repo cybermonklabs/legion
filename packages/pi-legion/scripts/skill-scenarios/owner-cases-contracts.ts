@@ -16,8 +16,7 @@ import {
   issueKey,
   nonEmpty,
   OWNER_WALK_KINDS,
-  parserBetween,
-  parserGlue,
+  ParserBuilt,
   parserRules,
 } from "./scored-runs-contracts";
 
@@ -89,9 +88,7 @@ export const OwnerCasesRun = z
     family,
     at: instant,
     commit: commitId,
-    parser: commitId,
-    glue: parserGlue,
-    between: parserBetween,
+    ...ParserBuilt.shape,
     fact: nonEmpty.nullable(),
   })
   .superRefine(parserRules);

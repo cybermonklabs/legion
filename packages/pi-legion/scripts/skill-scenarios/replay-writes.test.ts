@@ -571,8 +571,9 @@ test("the pointer check reads a typed block that follows a text line with no bla
   expect([sent.status, sent.brokenPointers]).toEqual([201, [missing]]);
 });
 
-/** The tests' parser, but for its read of a text it is given alone, the pointer check's read of a
- *  captured document the run does not hold, which fails as a call of the program fails. */
+/** The tests' parser, but for its read of a captured text, which the pointer check, a read of the
+ *  document's blocks and its adoption share (replay-writes.ts `#capturedParsed`), and which fails
+ *  as a call of the program fails. */
 class FailingCapturedReads extends DispatchParser {
   override withSchema(): DispatchParser {
     return this;
@@ -582,7 +583,7 @@ class FailingCapturedReads extends DispatchParser {
     markdown: string,
     held: { readonly ids?: readonly string[]; readonly listed?: readonly ListedBlock[] } = {}
   ): ParsedText | ParserRefusal {
-    if (held.ids === undefined && held.listed === undefined)
+    if (held.ids === undefined)
       throw new ParserFailed("dispatch-blocks blocks exited 1: the planted failure");
     return super.blocks(markdown, held);
   }
@@ -828,6 +829,163 @@ test("the stand-in answers a read of a captured document's blocks through the pa
   expect(lines.map(({ path, status, captured, from }) => [path, status, captured, from])).toEqual([
     ["/api/v1/artifacts/art-21/blocks", 200, true, "parser"],
     ["/api/v1/artifacts/art-uncaptured/blocks", 404, false, undefined],
+  ]);
+});
+
+/** The capture with DEMO-21's spec holding `markdown` as its live text, and `reads` beside it. */
+function captureOf(markdown: string, ...reads: CapturedRead[]): CapturedRead[] {
+  return [
+    ...capture.filter((read) => read.path !== "/api/v1/artifacts/art-21/text"),
+    capturedAnswer("/api/v1/artifacts/art-21/text", liveText(markdown)),
+    ...reads,
+  ];
+}
+
+/** The blocks a read of a captured document's blocks lists (capturedBlocks), as JSON. */
+function capturedList(writes: ReplayWrites, path: string): z.infer<typeof ListedBlocks> {
+  const url = new URL(path, "http://127.0.0.1");
+  const answer = writes.capturedBlocks(url.pathname, url.searchParams);
+  if (answer === undefined) throw new Error(`the parser answers no ${path}`);
+  return ListedBlocks.parse(JSON.parse(String(answer.body)));
+}
+
+const ListedBlocks = z.array(
+  z.looseObject({
+    id: z.string(),
+    type: z.string(),
+    token: z.string(),
+    references: z.strictObject({ asks: z.number(), comments: z.number() }),
+  })
+);
+
+// Catches: a read of a captured document's blocks that lists a table block without its rows, as
+// the stand-in's own listing did, or a block other than a table with a `table`. Dispatch's answer:
+// docs/mutation.go renderedBlocks puts `table` (blockTable, its rows and cells as pmdoc.TableRows
+// places them) on every table block and on no other, which the stand-in takes from that same code
+// (docs.documentBlocks, dispatch-blocks-docs.go SkillScenariosBlocks); read at 7083559.
+test("a read of a captured document's blocks gives a table block its rows as Dispatch's own code lists them", () => {
+  const tabled = "# Spec of DEMO-21\n\n| Step | Owner |\n| --- | --- |\n| Build | Ana |\n";
+  const blocks = capturedList(replay(captureOf(tabled), { at }), "/api/v1/artifacts/art-21/blocks");
+  const table = blocks.find((block) => block.type === "table");
+  expect(table?.table).toEqual({
+    rows: [
+      {
+        id: expect.any(String),
+        index: 0,
+        cells: [
+          { id: expect.any(String), row: 0, column: 0, header: "Step", text: "Step" },
+          { id: expect.any(String), row: 0, column: 1, header: "Owner", text: "Owner" },
+        ],
+      },
+      {
+        id: expect.any(String),
+        index: 1,
+        cells: [
+          { id: expect.any(String), row: 1, column: 0, header: "Step", text: "Build" },
+          { id: expect.any(String), row: 1, column: 1, header: "Owner", text: "Ana" },
+        ],
+      },
+    ],
+  });
+  expect(blocks.filter((block) => block.type !== "table" && "table" in block)).toEqual([]);
+});
+
+// Catches: a read of a captured document's blocks that counts no comment anchored to a block, as
+// the stand-in's listing did, or that counts one whose anchor names no block, names another
+// document, or is held twice in the capture (an issue's comments and a comment's read) twice.
+// Dispatch's answer: api/artifacts.go describeBlocks writes onto each block blockReferences' count
+// of the rows of `comments` whose anchor's artifact_id is the document and whose block_id is
+// neither null nor empty, whatever their issue, thread or state (and, for a table, its
+// descendants'), and 0 asks where no ask is anchored; read at 7083559.
+test("a read of a captured document's blocks counts the captured comments anchored to each block", () => {
+  const anchored = (id: string, artifact: string, block: string | null) => ({
+    id,
+    issue_key: "DEMO-21",
+    body: "On this.",
+    anchor: { artifact_id: artifact, block_id: block, mark_id: id, orphaned: false, quote: "x" },
+  });
+  const onRule = anchored("cmt-rule", "art-21", "r-held");
+  const writes = replay(
+    captureOf(
+      held21,
+      capturedAnswer("/api/v1/comments/cmt-rule", { comment: onRule, replies: [] })
+    ),
+    { at }
+  );
+  const comments = (list: object[]) =>
+    replay(
+      captureOf(
+        held21,
+        capturedAnswer("/api/v1/issues/DEMO-21/comments", list),
+        capturedAnswer("/api/v1/comments/cmt-rule", { comment: onRule, replies: [] })
+      ),
+      { at }
+    );
+  const counts = (from: ReplayWrites) =>
+    capturedList(from, "/api/v1/artifacts/art-21/blocks").map(({ type, references }) => [
+      type,
+      references,
+    ]);
+  expect(counts(writes)).toEqual([
+    ["heading", { asks: 0, comments: 0 }],
+    ["requirement", { asks: 0, comments: 1 }],
+    ["paragraph", { asks: 0, comments: 0 }],
+  ]);
+  expect(
+    counts(
+      comments([
+        onRule,
+        anchored("cmt-none", "art-21", null),
+        anchored("cmt-empty", "art-21", ""),
+        anchored("cmt-other", "art-22", "r-held"),
+      ])
+    )
+  ).toEqual([
+    ["heading", { asks: 0, comments: 0 }],
+    ["requirement", { asks: 0, comments: 1 }],
+    ["paragraph", { asks: 0, comments: 0 }],
+  ]);
+});
+
+// Catches: a read of a captured document's blocks answered where the case's parser refuses the
+// captured text, with blocks the stand-in made up, rather than left 404 REBUILD_NOT_CAPTURED as a
+// read the capture holds no answer of (dispatch-replay.ts). The parser reads the text as Dispatch
+// reads a stored version (pmdoc.ParseRendering), which refuses a malformed `:::` line.
+test("a read of a captured document's blocks whose text the case's parser refuses is not answered", () => {
+  const url = "/api/v1/artifacts/art-21/blocks";
+  const refused = replay(captureOf("# Plan\n\n::: note\nA Pandoc div.\n:::\n"), { at });
+  expect(refused.capturedBlocks(url, new URLSearchParams())).toBeUndefined();
+  expect(capturedList(replay(capture, { at }), url).length).toBeGreaterThan(0);
+});
+
+// Catches: a token a read of a captured document's blocks gives a block that the stand-in's own
+// edit does not take as that block's precondition, so an owner that read the blocks first and
+// guards its edit with what it read is refused; or a precondition naming another token taken.
+// The token is the stand-in's own (a known difference from Dispatch's, README); the check is
+// Dispatch's own, docs/edits.go checkEditPrecondition through dispatch-blocks-docs.go
+// skillScenariosPrecondition, which refuses a block token that is not the block's
+// (ErrPreconditionFailed, 409 PRECONDITION_FAILED by api/handler_errors.go).
+test("a token a read of a captured document's blocks gives is the one its edit takes as that block's precondition", async () => {
+  const blocksPath = "/api/v1/artifacts/art-21/blocks";
+  const guarded = async (change: (token: string) => string) => {
+    const writes = replay(capture, { at });
+    const rule = capturedList(writes, blocksPath).find((block) => block.type === "paragraph");
+    if (rule === undefined) throw new Error("the read lists no paragraph of DEMO-21's spec");
+    return send(writes, "POST", specEdits, {
+      ops: [reword],
+      precondition: { blocks: [{ id: rule.id, token: change(rule.token) }] },
+      actor,
+    });
+  };
+  const read = await guarded((token) => token);
+  expect([read.status, read.body]).toEqual([
+    200,
+    expect.objectContaining({ applied: 1, changed: true }),
+  ]);
+  const other = await guarded((token) => `${token.slice(0, -1)}${token.endsWith("0") ? "1" : "0"}`);
+  expect([other.status, other.body]).toEqual([
+    409,
+    expect.objectContaining({ code: "PRECONDITION_FAILED" }),
   ]);
 });
 

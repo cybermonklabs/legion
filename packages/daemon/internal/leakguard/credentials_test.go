@@ -455,17 +455,49 @@ func TestTheCredentialRulesRefuseACredentialBesideADocumentToken(t *testing.T) {
 	}
 }
 
+// A document token that ends a sentence, as a person or a session writes one in a comment ("The
+// token of v4 is sha256:<64 digits>."), is cleared too: gitleaks' rule generic-api-key reads the
+// period into the secret it found, so the allowlist lets the match end with one period
+// (credentialAllowlists).
+func TestTheCredentialRulesAllowADocumentTokenThatEndsASentence(t *testing.T) {
+	defaults, rules := defaultRulesAlone(t), credentialRules(t)
+	for _, tc := range []struct{ name, line string }{
+		{"at the line's end", "The token of v4 is sha256:" + plantedDocumentDigits + ".\n"},
+		{"before another sentence", "The token of v4 is sha256:" + plantedDocumentDigits + ". Review that version.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alone, err := defaults.Credentials(bound(t), tc.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []CredentialFinding{{Rule: "generic-api-key", Line: 1}}; !slices.Equal(alone, want) {
+				t.Fatalf("gitleaks' default rules alone found %v, want %v: the row plants no value they refuse", alone, want)
+			}
+			found, err := rules.Credentials(bound(t), tc.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(found) != 0 {
+				t.Errorf("the credentials form found %v in a document token that ends a sentence, want it allowed", found)
+			}
+		})
+	}
+}
+
 // The allowlist allows the document token's one shape and no other: each row is a value after the
 // word token that gitleaks' default rules refuse on their own (generic-api-key), and the
-// credentials form still refuses it, with the same findings: 63 digits, uppercase digits, another
-// hash's prefix, and the digits with no prefix after the colon.
+// credentials form still refuses it, with the same findings: 63 digits, 63 digits that end a
+// sentence, uppercase digits, another hash's prefix, the digits with no prefix after the colon, and
+// the digits followed by two periods.
 func TestTheDocumentTokenAllowlistAllowsNoOtherShape(t *testing.T) {
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, value string }{
 		{"63 digits", " sha256:" + plantedDocumentDigits[:63]},
+		{"63 digits that end a sentence", " sha256:" + plantedDocumentDigits[:63] + "."},
 		{"uppercase digits", " sha256:" + strings.ToUpper(plantedDocumentDigits)},
 		{"another prefix", " sha512:" + plantedDocumentDigits},
 		{"no prefix", ": " + plantedDocumentDigits},
+		{"two periods", " sha256:" + plantedDocumentDigits + ".."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := "the spec's token" + tc.value + " as the owner read it\n"
@@ -502,6 +534,14 @@ var plantedFingerprint = func() string {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }()
 
+// plainFingerprint is a fingerprint of the same shape whose 43 characters hold no `+` and no `/`,
+// which gitleaks' rule generic-api-key reads, with a period after them, as one secret of 44
+// characters: the hash is of no key, and its seed was chosen for that.
+var plainFingerprint = func() string {
+	sum := sha256.Sum256([]byte("a public key the test plants, 9"))
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+}()
+
 // allowedShapes are lines that each hold one of the shapes the credentials form allows beside the
 // document token: a personal token's id in a Dispatch act, and an SSH key's fingerprint after the
 // word key (credentialAllowlists).
@@ -510,6 +550,7 @@ var allowedShapes = []struct{ name, line string }{
 	{"a token id with white space", `"token_id": "` + plantedTokenID + `"`},
 	{"a key fingerprint in prose", "the deploy key " + plantedFingerprint + " was added"},
 	{"a key fingerprint at the line's end", "Key " + plantedFingerprint},
+	{"a key fingerprint that ends a sentence", "the deploy key " + plainFingerprint + "."},
 }
 
 // Each shape the credentials form allows beside the document token is one gitleaks' default rules
@@ -556,7 +597,7 @@ func TestTheCredentialRulesRefuseACredentialBesideAnAllowedShape(t *testing.T) {
 // The two allowlists allow their one shape and no other: each row is a value gitleaks' default
 // rules refuse on their own (generic-api-key), and the credentials form refuses it with the same
 // findings: the UUID as the value of another name, a share link's query among them, or in upper
-// case, and the fingerprint after another word, or of 42 characters.
+// case, and the fingerprint after another word, of 42 characters, or followed by two periods.
 func TestTheTokenIdAndFingerprintAllowlistsAllowNoOtherShape(t *testing.T) {
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, line string }{
@@ -566,6 +607,7 @@ func TestTheTokenIdAndFingerprintAllowlistsAllowNoOtherShape(t *testing.T) {
 		{"a fingerprint after the word token", "token " + plantedFingerprint},
 		{"a fingerprint under another name", "deploy_key " + plantedFingerprint},
 		{"a fingerprint of 42 characters", "key " + plantedFingerprint[:len(plantedFingerprint)-1]},
+		{"a fingerprint and two periods", "key " + plainFingerprint + ".."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			alone, err := defaults.Credentials(bound(t), tc.line+"\n")

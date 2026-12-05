@@ -1,10 +1,11 @@
 // This file is the skill-scenario rig's, not Dispatch's: dispatch-blocks.ts adds it to the api
 // package of the checkout it builds dispatch-blocks.go in (`go build -overlay`), so that program
 // reads a write's body as its route reads it, through this package's own functions, which it
-// keeps unexported. A refusal is answered with the status and the body Dispatch's routes answer it
-// with through SkillScenariosRefusal, which the form of the glue that calls writeHandlerError as
-// the checkout declares it defines (dispatch-blocks-api-with-request.go,
-// dispatch-blocks-api-without-request.go), added beside this file.
+// keeps unexported, and answers a refusal with the status and the body Dispatch's routes answer it
+// with (SkillScenariosRefusal), through skillScenariosWriteHandlerError, which the form of the
+// glue that calls writeHandlerError as the checkout declares it defines
+// (dispatch-blocks-api-with-request.go, dispatch-blocks-api-without-request.go), added beside
+// this file.
 
 package api
 
@@ -16,6 +17,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// SkillScenariosRefusal is the status and the body every /api/v1 route answers err with
+// (writeHandlerError, called by the glue's form).
+func SkillScenariosRefusal(err error) (int, []byte) {
+	answer := httptest.NewRecorder()
+	skillScenariosWriteHandlerError(answer, err)
+	return answer.Code, answer.Body.Bytes()
+}
 
 // SkillScenariosEditInput is the ops and the precondition body holds, as POST
 // /api/v1/artifacts/{id}/edits reads its body before it reads the document (editArtifact's

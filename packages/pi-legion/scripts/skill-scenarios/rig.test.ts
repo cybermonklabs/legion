@@ -4512,6 +4512,7 @@ function plantOwnerCasesRun(work: string, label: string, kase: string): string {
     ownerTextReads: [],
     brokenPointers: [],
     uncheckedFilings: 0,
+    capturedBlockReads: 0,
   });
   writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
   writeFileSync(

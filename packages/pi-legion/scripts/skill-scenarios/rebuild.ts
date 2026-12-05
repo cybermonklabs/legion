@@ -54,7 +54,7 @@ import {
   resolveDispatch,
 } from "./production-dispatch";
 import { ReplayWrites } from "./replay-writes";
-import { commitId, GhRoute, issueKey, nonEmpty, type ParserGlue } from "./scored-runs-contracts";
+import { commitId, GhRoute, issueKey, nonEmpty, type ParserBuilt } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
@@ -86,6 +86,14 @@ export const CASE_MOMENTS = [
   "planning",
 ] as const;
 
+/** Issue keys, at least one, each named once, else refused with `message`. */
+function eachOnce(message: string) {
+  return z
+    .array(issueKey)
+    .nonempty()
+    .refine((keys) => new Set(keys).size === keys.length, { message });
+}
+
 const CaseWorldFields = z.strictObject({
   role: z.enum(CASE_ROLES),
   moment: z.enum(CASE_MOMENTS),
@@ -109,13 +117,7 @@ const CaseWorldFields = z.strictObject({
   /** The issue whose architect the owner is, where that is not `issue.key`. */
   owner: issueKey.optional(),
   /** The issues whose first plan the real turn wrote; `[issue.key]` when absent. */
-  plans: z
-    .array(issueKey)
-    .nonempty()
-    .refine((keys) => new Set(keys).size === keys.length, {
-      message: "world.plans must name each issue once",
-    })
-    .optional(),
+  plans: eachOnce("world.plans must name each issue once").optional(),
   /** `answered` has the Dispatch stand-in answer the agent's writes as Dispatch does, keep each in
    * the run's record and send none (replay-writes.ts); absent answers each 403. */
   writes: z.literal("answered").optional(),
@@ -127,24 +129,12 @@ const CaseWorldFields = z.strictObject({
     })
     .optional(),
   /** Keys no issue holds, which the stand-in gives each filing past `filed`. */
-  spareKeys: z
-    .array(issueKey)
-    .nonempty()
-    .refine((keys) => new Set(keys).size === keys.length, {
-      message: "world.spareKeys must name each key once",
-    })
-    .optional(),
+  spareKeys: eachOnce("world.spareKeys must name each key once").optional(),
   /** The issues the real turn sent a write to, each once: an upload or an edit of a document, a
    * comment, a filing under it, an approval request, a change of its status or of a field. An
    * issue the turn filed is one of `filed`, never of these. The planning capture reads each at the
    * cut as it reads an issue of `plans` (planning-capture.ts planningReads). */
-  wrote: z
-    .array(issueKey)
-    .nonempty()
-    .refine((keys) => new Set(keys).size === keys.length, {
-      message: "world.wrote must name each issue once",
-    })
-    .optional(),
+  wrote: eachOnce("world.wrote must name each issue once").optional(),
   /** `credentials` has the stage scan a planning case for credentials and private keys alone,
    * by gitleaks' default rules and the rule of Dispatch's agent token (`scanForCredentials`);
    * absent runs the public leak check, as for every other case. Every case is held to the rule
@@ -197,7 +187,7 @@ export const CaseWorld = CaseWorldFields.refine(
     context.addIssue({
       code: "custom",
       path: ["wrote"],
-      message: "world.wrote must hold no key of world.filed: an issue the turn filed is filed",
+      message: "world.wrote must hold no key of world.filed",
     });
   }
   if (wrote !== undefined && moment !== "planning") {
@@ -1153,12 +1143,6 @@ const PARSER_PACKAGES = [
   "packages/envoy/internal/dispatch/docs",
 ] as const;
 
-/** What a run's record names of its Dispatch parser: the commit it was built from, the form of its
- * glue, and, for a parser built at a later commit than the case's, the commits between the two
- * that touch the parser's packages, newest first (scored-runs-contracts.ts parserBetween), else
- * null. */
-export type ParserBuilt = { parser: string; glue: ParserGlue; between: string[] | null };
-
 /** Whether `commit` descends from `base`, or is it, in the repository `directory`. */
 async function descends(directory: string, base: string, commit: string): Promise<boolean> {
   const proc = Bun.spawn(
@@ -1246,9 +1230,11 @@ export async function runStagedCase(
   directory: string,
   env: Environment,
   launch: (cwd: string, env: Environment) => Promise<void>,
-  checkout: Checkout = checkoutPublic,
-  parse: CaseParser = keptParsers(KEPT_PARSERS),
-  parserAt?: string
+  {
+    checkout = checkoutPublic,
+    parse = keptParsers(KEPT_PARSERS),
+    parserAt,
+  }: { checkout?: Checkout; parse?: CaseParser; parserAt?: string } = {}
 ): Promise<ParserBuilt | undefined> {
   const staged = StagedCase.parse(JSON.parse(bundle));
   checkRepository(staged.issue.repository);
@@ -1273,16 +1259,16 @@ export async function runStagedCase(
     const cwd = path.join(scratch, "checkout");
     await checkout(staged.commit, cwd);
     const { writes, filed, spareKeys } = staged.world;
-    const answered =
+    const caseParse =
       writes === "answered"
         ? await caseParser(staged.commit, parserAt, { cwd, scratch }, checkout, parse)
         : undefined;
-    const parser = answered?.parser;
+    const parser = caseParse?.parser;
     const head =
       staged.patch === undefined
         ? staged.commit
         : await applyRebuildPatch(staged.commit, staged.patch, cwd);
-    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head, ...answered?.built }), {
+    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head, ...caseParse?.built }), {
       mode: 0o600,
     });
     const omp = await ompAncestor(cwd);
@@ -1360,7 +1346,7 @@ export async function runStagedCase(
       SKILL_REBUILD_SESSION_ID: session,
       ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
     });
-    return answered?.built;
+    return caseParse?.built;
   } finally {
     for (const server of servers) server.stop(true);
     await rm(scratch, { recursive: true, force: true });
