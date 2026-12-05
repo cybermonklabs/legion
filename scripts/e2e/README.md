@@ -202,10 +202,24 @@ Each item below names a script, then what it proves.
   Before its teardown it reads its own Claude Code step's record with `step-models-check.sh`, which judges that second step and whose `--lower-one` control must fail it.
   Devbox, from the operator's own session, or Legion issue pod
 
+- `answer-loop.sh`
+
+  stopped Oh My Pi agents answer on their own sessions under file and PostgreSQL stores.
+
 - `burstable-kind.sh`
 
   on a throwaway kind cluster with Agent Sandbox v1.0.3 and gVisor, an issue pod Legion's own loader, `sandboxOptions` and Sandbox runtime build from a `legion.yaml` giving the issue pod `issue: {memory: 32Gi, memory_request: 8Gi}` is admitted, scheduled and recorded `Burstable`, its `roles` container carrying exactly that request and limit, while one from a file with no `resources` block stays `Guaranteed`;
   `legion config check` names the Burstable issue pod and refuses a request past its limit or that is no quantity, naming the key
+
+- `answer-runner-kind.sh`
+
+  four stopped Oh My Pi sessions answer in a native sidecar under 4Gi on a throwaway kind cluster.
+  An out-of-memory kill restarts that sidecar alone, and the daemon faults each interrupted answer once and answers a new question.
+
+- `answer-scope-host.sh`
+
+  on a GitHub-hosted Linux VM, the daemon's answer starter creates a 2 GiB systemd user scope with no swap.
+  It preserves stdin and exit status, and an out-of-memory kill leaves the driver able to start another answer.
 
 - `controller-sweep-kind.sh`
 
@@ -1106,6 +1120,56 @@ Everything else stays, `HOME`, `PATH`, `TMPDIR` and the broker's own `AGENT_SECR
 With `LEGION_ROLE` unset, as in an operator's own session, it drops nothing.
 The `EXIT` trap stops every process and container, `legion-testpg`'s cluster with `legion-testpg stop` and the `go run` of nats-server with its tree before the sweep of the run's processes, copies every Oh My Pi session and Claude Code transcript into the evidence directory's `transcripts/`, closes any pull request of the run's project, and deletes the issue's branch on the smoke repository.
 
+## answer-loop.sh
+
+This proof runs the daemon, Envoy, Dispatch and real Oh My Pi panes under tmux.
+The daemon answers for stopped agents on their own sessions, under file and PostgreSQL stores.
+The PostgreSQL pass includes a session written by a pane that the base daemon launched.
+The rig asks the questions in [`answer-loop/questions.json`](answer-loop/questions.json).
+
+Run the deployment repository's answer-loop proof workflow for the full proof.
+Use a branch head in `cybermonklabs/legion` and the `files postgres` store selection.
+The workflow supplies both Legion App key commands, a second repository owner and the gateway credential.
+The gateway URL must be the LiteLLM root, not its Anthropic pass-through.
+
+| Model sent to the gateway | Route |
+| --- | --- |
+| `claude-sonnet-5-5` | `POST /v1/messages` for ordinary panes, signed thinking, compaction and the daemon's web search |
+| `gpt-6.1-sol` (gateway group `openai/gpt-6.1-sol`) | `POST /v1/responses` for reasoning, cache and the GPT web-search leg |
+| `kimi-k3.1-pro` | `POST /v1/chat/completions` |
+| `gemini-4-neon` | `POST /v1/chat/completions` |
+
+The workflow runs `bash scripts/e2e/answer-loop.sh` and keeps the `answer-loop-evidence` artifact.
+Read `summary.txt` for each store's verdicts, and `model-calls.jsonl` for provider requests and responses.
+The files `model-calls.jsonl.<label>.started` list the ordinals the proxy assigned before it recorded the exchanges.
+The proxy redacts credential headers.
+Treat the conversation and request evidence as run data.
+Every workflow row must pass.
+A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
+A8 waits through the listener's default retry window plus one acknowledgement timeout before checking that the daemon sent the reply just once and did not treat it as another question.
+A10 reports each of its five legs in one row.
+A route refusal fails that leg.
+The rig asks the pre-change reviewer to reason through the release gates before it replies.
+The rig checks up to three sessions for an assistant thinking block with a non-empty signature.
+Before each retry, it suspends the claim and clears its recorded session.
+The rig then resumes the same claim and sends the task to the new session.
+A10 uses the first session with signed thinking.
+If none of the three sessions has signed thinking, bring-up fails with all three session IDs.
+On the GPT-6.1 leg, the rig checks that the requests carry each stored or earlier-returned reasoning item's encrypted content byte for byte.
+The requests must include the stored id only for reasoning linked to a later `computer_call` with an id in the same response.
+A26 checks each request's tool names and checks that an extra tool prevents a model request and answer.
+Before reading calls for a reply, the rig waits up to 30 seconds for the proxy to finish recording that label.
+If the wait expires, the row still reads the records and reports that the proxy had not finished recording.
+The control rows repeat the answering rows' reads after the rig removes the `answers` block.
+A13 runs the [documented answering rollback command](../../docs/rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent) for each base probe's project so the listener does not use an earlier daemon's `answering: true`.
+It keeps the command output under `a13/base/<store>/project-answering.log`.
+After both base probes, the rig restores the unmodified NATS snapshot and probes both stores on the branch before any control runs.
+It logs each probe's age since the architect last registered and fails A13 if the ages are missing or differ by more than 10 minutes for either store.
+
+For debugging, `LEGION_E2E_ANSWER_LOOP_ONLY` selects criteria and `LEGION_E2E_ANSWER_LOOP_STORES` selects stores.
+A narrowed run or a key-file route serving only Anthropic does not prove the full matrix.
+Set `LEGION_E2E_ANSWER_LOOP_EVIDENCE_DIR` to retain the transcript, logs, session snapshots and table.
+
 ## dispatch-live-stop.sh
 
 This proof stops a running turn from Dispatch's live view.
@@ -1603,6 +1667,111 @@ a baseline that is missing, foreign, stale or shared;
 two observations in one run whose raw evidence would overwrite each other;
 a SIGTERM or a group SIGINT mid-fetch; a cache fetch slower than a minute; and an operator's spelling of X that differs in case from Dispatch's.
 The live acceptance on the deployment's own repositories is the operator's; this suite does not run it.
+
+## answer-runner-kind.sh
+
+```sh
+gh workflow run e2e.yaml --ref <branch> -f script=answer-runner-kind.sh
+bash scripts/e2e/answer-runner-kind.sh
+ANSWER_RUNNER_KIND_CONTROL=1 bash scripts/e2e/answer-runner-kind.sh
+ANSWER_RUNNER_KIND_CONTROL=2 bash scripts/e2e/answer-runner-kind.sh
+ANSWER_RUNNER_KIND_CONTROL=3 bash scripts/e2e/answer-runner-kind.sh
+```
+
+Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq, sha256sum and `timeout`.
+The branch's worker image must exist at its `sha-<12 hex of HEAD>` tag before the proof runs.
+The script reads that tag's digest and installs the pinned kind binary, unless `LEGION_E2E_KIND` names one.
+
+The daemon runs inside the worker image with the production `run` function in a tagged Go test binary.
+A ClusterIP Service on port 13370 selects the daemon pod and does not set `publishNotReadyAddresses`.
+The daemon driver substitutes GitHub's API and App tokens.
+The rig builds Envoy and Dispatch from the checkout and uses PostgreSQL with pgvector.
+The daemon starts four Oh My Pi panes under tmux, runs one turn per pane, and suspends each claim.
+An Anthropic Messages fixture holds four requests open until the script releases them or their processes exit.
+For the watch leg, a test-only extension grows the marked answer's Oh My Pi process while the fixture holds all four replies.
+
+| Check | Evidence |
+| :--- | :--- |
+| `daemon-pod` | The native sidecar and daemon share a disk-backed `answer-runner` volume capped at 2Gi, and the script prints both container memory limits. |
+| `stopped-sessions` | The daemon suspends four real Oh My Pi tmux panes, and the script reads each completed turn from PostgreSQL. |
+| `four-concurrent-answers` | With four requests held, the daemon runs no Oh My Pi process and the runner's cgroup peak stays below 4Gi. |
+| `watch-stops-one-answer` | The runner stops the marked Oh My Pi group without restarting, the daemon stays ready, and only that answer fails. |
+| `oom-preconditions` | Four model requests are in flight, the daemon is ready, and neither container has restarted. |
+| `daemon-readiness-through-oom` | Once per second the script reads pod `Ready`, daemon readiness and both restart counts while the runner restarts after a kernel OOM kill. |
+| `service-recovery-after-oom` | The daemon endpoint is ready and the Service answers `GET /healthz` with HTTP 200 within 30 seconds of the replacement runner's ready transition in pod status (`state.running.startedAt`, not the first ready sample). |
+| `faults-and-controller` | Envoy relays one daemon fault reply per interrupted question, and `legion state --json` lists all four questions in `questionsForController`. |
+| `answer-after-restart` | The replacement runner answers a new question without a second model call or reply for any interrupted answer. |
+| `disk-peaks` | The script prints the highest sampled disk use across the answer legs for the engine and the runner's writable layer. |
+| `negative-control` | The control's final verdict names `daemon-readiness-through-oom` and reports that the daemon lost readiness or restarted after memory allocation began. |
+| `negative-control-watch-off` | The watch leg fails at the runner restart check with `OOMKilled` after the marked answer starts to grow. |
+| `negative-control-runner-unready` | The replacement runner starts but never becomes ready, and the Service check fails after 30 seconds with the endpoint still unready and no HTTP 200, while the daemon container stays ready. |
+
+In the watch leg, the three held peers answer after release, and the daemon passes only the marked question to the controller as `omp_failed`.
+In the kernel OOM leg, the daemon must stay ready and must not restart.
+Before triggering the kill, `daemon-readiness-through-oom` waits up to 15 seconds for the EndpointSlice watch to show a ready daemon endpoint.
+`service-recovery-after-oom` requires a watch event with no ready daemon endpoint during the overrun.
+It also requires a sampled `GET /healthz` through the Service with a non-200 status during the overrun.
+The script reads the daemon pod's endpoint in the Service's EndpointSlices and sends `GET /healthz` to the ClusterIP from a separate pod that runs the worker image's `curl`.
+The script records the sampled endpoint state and HTTP status beside the runner's readiness in `service-readiness.log`.
+It prints the sampled time when either the endpoint was not ready or the request did not answer 200.
+It records watch events in `endpoint-watch.jsonl` and watch errors in `endpoint-watch-errors.log`.
+The script counts the watch as ended early only if kubectl has already exited when the script stops the watch.
+`kubectl get --watch` can exit 1 or 0 when the script sends `SIGTERM`, so its exit status does not distinguish an early exit.
+The script reports the approximate time the pod's `Ready` condition reads `False` without requiring a particular value or duration.
+
+A default run uses four fresh clusters in sequence, all with the same worker image.
+The isolation arm must pass, and all three controls must fail at their expected checks.
+Control `1` removes `runner_socket` and the sidecar.
+It puts Oh My Pi and the same kernel OOM load in the daemon's 4Gi container.
+Control `2` keeps the sidecar and runs only the watch leg with `--memory-watch=false`.
+Control `3` skips the four-answer success and memory-watch legs and gives the runner a readiness probe that always fails.
+It checks that the client can reach the daemon directly, triggers the same runner OOM, and observes the Service for 30 seconds from the first sample where the replacement runner has started.
+All three controls fail by design when run alone.
+
+Disk readings prefer kubelet `stats/summary`: `usedBytes` for the `answer-runner` volume and `rootfs.usedBytes` for the runner.
+If a kubelet reading is missing, `du` measures the engine directory or the runner's overlay upper directory, which holds only writable files.
+The script labels each peak by its source.
+The no-sidecar control has neither runner disk path.
+
+`ANSWER_RUNNER_EVIDENCE_DIR` holds the transcript, manifests, pod status, logs, replies and readiness samples, plus `disk-samples.tsv` in the isolation and watch-off arms.
+The isolation arm also keeps `endpoint-watch.jsonl` and `endpoint-watch-errors.log`.
+If unset, the script creates and prints a new evidence directory under `${TMPDIR:-/tmp}`.
+The default run keeps the control evidence under `negative-control/`, `negative-control-watch-off/` and `negative-control-runner-unready/`.
+The script deletes the last cluster and its service containers on exit.
+
+## answer-scope-host.sh
+
+```sh
+gh workflow run e2e.yaml --ref <branch> -f script=answer-scope-host.sh
+bash scripts/e2e/answer-scope-host.sh
+ANSWER_SCOPE_HOST_CONTROL=1 bash scripts/e2e/answer-scope-host.sh
+ANSWER_SCOPE_HOST_CONTROL=2 bash scripts/e2e/answer-scope-host.sh
+```
+
+Run on a disposable amd64 Linux host, not in an issue pod.
+The proof needs Go, `gh`, `jq`, passwordless `sudo`, systemd and a unified cgroup v2 hierarchy with the memory controller delegated to the user manager.
+The hosted job has a 20-minute budget.
+The script builds `legion` and a tagged driver from the checkout.
+It enables linger for the runner account so systemd starts a user manager even without a login session, then disables linger on exit.
+The config uses `runtime: tmux` with local session files, a model route with an unused provider key command, and a loopback database URL that config validation does not dial.
+It uses the runner's `gh`, an executable leak-check stand-in that validation only resolves, and an Oh My Pi stand-in that only prints its version.
+
+| Check | Evidence |
+| :--- | :--- |
+| `user-manager` | The user bus answers, and `user-controllers.txt` lists `memory` for the user manager's cgroup. |
+| `config-check-scope-line` | `config-check.log` contains the exact line `answers: each answer's Oh My Pi runs in a 2 GiB systemd user scope`. |
+| `scope-leg2` | The driver's stand-in reads its own `memory.max=2147483648` and `memory.swap.max=0`, echoes stdin and exits 7. |
+| `scope-leg3` | The driver logs each completed 256 MiB allocation, sees signal 9 before the child prints `touched 2048 MiB`, and stays alive to start another child that exits 0. |
+| `negative-control-no-user-manager` | With linger disabled and the user bus absent, leg 1 reports shared memory and the actual `systemd-run` probe failure. |
+| `negative-control-no-memory-max` | With only `MemoryMax` removed by the Go overlay, legs 1 and 2 report `memory.max is "max", want 2147483648`. |
+
+The default run requires all three legs to pass and both controls to fail for their stated reasons.
+Running a control alone exits nonzero by design.
+Control 1 stops the user manager if disabling linger leaves its bus active.
+Run that control outside the user manager's cgroup so it cannot stop the proof itself.
+
+`ANSWER_SCOPE_EVIDENCE_DIR` keeps the transcript and individual leg logs, and the control subdirectories keep their own logs and the overlay diff.
+If unset, the script prints and keeps a fresh evidence directory under `${TMPDIR:-/tmp}`.
 
 ## burstable-kind.sh
 
@@ -5191,7 +5360,8 @@ Measured on the devbox with OMP 18.2.2: build, pack, install and verify took 2 s
 
 ## lib/model-gateway-url.sh
 
-Prints `LEGION_E2E_MODEL_GATEWAY_URL`, the model gateway's Anthropic endpoint, once it is one a stage proof can use.
+Prints `LEGION_E2E_MODEL_GATEWAY_URL`, the base URL that serves Anthropic's `/v1/messages` with the gateway's own credential.
+Use the LiteLLM root, not the `/anthropic` pass-through.
 [`lib/install-model-gateway.sh`](#libinstall-model-gatewaysh) reads the variable through it.
 The repository carries no default: the operator sets it to the `baseUrl` of the `anthropic` provider in their own gateway route (`~/.omp/agent/models.yml`).
 
@@ -5205,17 +5375,17 @@ the scripts that use it print that the route comes from the variable, not the UR
 
 ## lib/install-model-gateway.sh
 
-Routes a named OMP profile's model turns to the Hawk model gateway (middleman) on the operator's own hawk login, the route a devbox's agent sessions use when it is configured for the gateway (`~/.omp/agent/models.yml`:
-`X-Api-Key: !hawk-token`), so the tmux stage proofs' panes reach Anthropic with no provider key.
+Routes a named Oh My Pi profile's Anthropic requests through the model gateway without a provider key.
+Use the Hawk login route for a devbox or a token command for a gateway that mints its bearer externally.
 
 ```sh
-export LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic
+export LEGION_E2E_MODEL_GATEWAY_URL=https://gateway.example.com
 key_command=$(bash scripts/e2e/lib/install-model-gateway.sh --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/model-gateway" --cache-dir "$work/model-gateway-cache")
 # → $work/model-gateway/hawk-token
 ```
 
-`LEGION_E2E_MODEL_GATEWAY_URL` is required:
-the gateway's Anthropic endpoint, the one `hawk-token`'s default `HAWK_API_URL` mints keys for, read through [`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh).
+Set `LEGION_E2E_MODEL_GATEWAY_URL` to the gateway root that serves `/v1/messages`.
+[`lib/model-gateway-url.sh`](#libmodel-gateway-urlsh) checks the value.
 
 Each item below names a flag, then what it means.
 
@@ -5241,10 +5411,26 @@ Each item below names a flag, then what it means.
   Refused when it exists and is not an empty directory, so a key left there is never served.
   A private directory of the run, never its evidence: the key is a live gateway credential.
 
-It writes `<dir>/hawk-token`, the key command:
-`hawk-token` (resolved on `PATH`) run under the caller's `HOME`, `DBUS_SESSION_BUS_ADDRESS` and XDG base directories (a variable the caller has unset is unset for it), for that one command.
-It appends one line per invocation, one per mint, one per call that got no key and why, and `hawk-token`'s own stderr to `<dir>/hawk-token.log`, and one line per call and its outcome to `<dir>/hawk-token.calls` ([`lib/model-gateway-unserved.sh`](#libmodel-gateway-unservedsh) reads it); stdout carries the key alone.
-The profile's `agent/models.yml` points the `anthropic` provider at `LEGION_E2E_MODEL_GATEWAY_URL` with `apiKey` and `X-Api-Key` both `!exec <dir>/hawk-token` (Oh My Pi runs a `!command` through `/bin/sh -c`, and `exec` makes the key command the process it started, so the call's clock starts when Oh My Pi started it), and its `agent/config.yml` pins every model role, the roles Legion's task agents name included, to `anthropic/claude-opus-4-8`, sets `enabledModels: [anthropic/*]`, disables `amazon-bedrock`, `bedrock-mantle`, `google`, `ollama`, `llama.cpp` and `lm-studio`, and sets `startup.setupWizard: false`, so Oh My Pi opens no setup wizard in the fresh profile, whatever setup version its build counts to.
+- `--token-command <path>`
+
+  An executable that prints a fresh gateway token.
+  Use it instead of `--cache-dir` for a gateway that mints its bearer externally.
+  The helper does not cache the token.
+  `answer-loop.sh` takes the command from `LEGION_E2E_MODEL_GATEWAY_TOKEN_COMMAND`.
+  The provider sends the token in `x-api-key`.
+  For a gateway that reads `Authorization: Bearer`, `answer-loop.sh` uses the recording proxy's `--api-key-as-bearer` to translate the header.
+
+On the Hawk route, the helper writes `<dir>/hawk-token`, which uses the caller's `HOME`, `DBUS_SESSION_BUS_ADDRESS` and XDG base directories.
+The Hawk command unsets any of those variables that the caller left unset.
+It records calls in `hawk-token.log` and `hawk-token.calls` ([`lib/model-gateway-unserved.sh`](#libmodel-gateway-unservedsh) reads the latter).
+`hawk-token.log` records each invocation, each mint, and failures with their reasons, and includes Hawk's standard error.
+The command prints only the key on standard output.
+With `--token-command`, the helper writes `<dir>/gateway-token` and records calls under that name instead.
+The profile's `agent/models.yml` uses the generated command for both `apiKey` and `X-Api-Key`.
+Its `agent/config.yml` pins every model role to `anthropic/claude-opus-4-8` and sets `enabledModels: [anthropic/*]`.
+This includes the model roles that Legion's task agents name.
+It disables `amazon-bedrock`, `bedrock-mantle`, `google`, `ollama`, `llama.cpp` and `lm-studio`.
+It sets `startup.setupWizard: false` so a fresh profile does not open the setup wizard.
 Stdout is the key command's path.
 
 A pane cannot run `hawk-token` itself, which is why the command, and only it, gets the operator's environment.
@@ -5443,7 +5629,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `hook-prompt-two-builds.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `answer-runner-kind.sh`, `dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `dispatch-live-stop.sh`, `dispatch-served-addresses.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `answer-scope-host.sh`, `tar-pin.sh` and `hook-prompt-two-builds.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -5468,9 +5654,9 @@ A run a signal ends never reaches that statement, so the mark alone keeps it fro
 The lib sets no signal trap, and a script needs none for this rule.
 bash runs a trapped signal's handler only once the foreground command returns, and a proof runs its driver in the foreground for up to an hour, so a trap would make a killed proof wait for its driver:
 measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a 6 s `sleep`, against 1217 ms with no trap.
-`dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
-`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other six trap each to their teardown with it.
-A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
+`dispatch-claimant-delivery.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-served-addresses.sh`, `dispatch-session-settings.sh`, `dispatch-live-stop.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
+`dispatch-session-settings.sh` and `dispatch-live-stop.sh` trap each to an `exit` with that status, which their `EXIT` traps read, and the other seven trap each to their teardown with it.
+`dispatch-live-stop.sh` also traps `HUP`, to `exit 129`, and a `HUP` reaches the others' `EXIT` traps as status 0 and reads FAIL by the mark.
 
 Each item below names a function, then what it does.
 
@@ -6078,8 +6264,9 @@ for the implementer, its commit is authored and committed by its own App, read w
 ## lib/github-apps.sh
 
 Legion's two role Apps as a live proof takes them, sourced by `lib/workflow.sh` (so by every stage proof that sources it).
-Each App is an id and one credential, which operator inputs give:
-the implement App's credential is the name of a secrets broker profile of that App's github-app secret, and the review App's is a command that prints that App's private key.
+Each App needs an ID and a credential.
+The review App takes a private key command.
+The implement App takes a private key command or the name of a secrets broker profile.
 
 Each item below names an input, then what it names.
 
@@ -6089,8 +6276,16 @@ Each item below names an input, then what it names.
 
 - `LEGION_E2E_IMPLEMENT_APP_SECRET`
 
-  the profile of the implement App's github-app secret that `agent-secrets` releases that App's installation tokens from, as `{"installations":{"<login>":{"installation_id":…,"token":"ghs_…","expires_at":…}}}`;
-  the broker's profiles file declares it and its read profile, the same name with `_READ` after it, each with `"value": "installations"` (`docs/deployment.md` gives the two)
+  The secrets broker profile releases installation tokens for the implement App.
+  It returns `{"installations":{"<login>":{"installation_id":…,"token":"ghs_…","expires_at":…}}}`.
+  Declare this profile and its `_READ` counterpart with `"value": "installations"` (`docs/deployment.md`).
+  Do not set this input with `LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND`.
+
+- `LEGION_E2E_IMPLEMENT_APP_KEY_COMMAND`
+
+  Shell text that prints the implement App's PEM private key on stdout.
+  The driver runs it once and writes the key to an owner-only file.
+  The daemon and the driver mint installation tokens from that key without the broker.
 
 - `LEGION_E2E_REVIEW_APP_KEY_COMMAND`
 
@@ -6118,9 +6313,9 @@ Each item below names an input, then what it names.
 The three other inputs default to this deployment's own Apps, `legion-implementer` (App ID 5341240, secret `LEGION_IMPLEMENT_APP`, agent tier: no person's grant) and `legion-reviewer` (App ID 5341243), which the lib holds in one place (`default_implement_app_id`, `default_implement_app_secret`, `default_review_app_id`), so a run here sets the key command alone.
 The review App has no default credential, since the only credential it takes is a key.
 The input that named a broker secret for that App is retired, and a run that still exports it is refused by name when the review role is read, with the key command to set in its place.
-A deployment with its own Apps gives the two ids, stores the implement App's credential as a broker github-app secret, declares its two profiles and names the first, and writes a key command for the review App.
-A deployment whose broker serves no profile under the default's name for the implement App must set `LEGION_E2E_IMPLEMENT_APP_SECRET`:
-the broker otherwise serves nothing under the name the default gave, and the check fails naming that role and the input to set.
+A deployment with its own Apps gives the two ids and a key command for the review App.
+For the implement App it gives a key command or stores the credential as a broker github-app secret and declares its two profiles.
+If the implement App uses the broker and the profile has a different name from the default, set `LEGION_E2E_IMPLEMENT_APP_SECRET` to that name.
 
 Two key commands an operator might give, as examples and not as values any script here holds:
 
@@ -6148,12 +6343,16 @@ The broker reuses a live grant only for the same profile and target, so a human-
 It depends on nothing but `NAME`.
 `write_github_apps [--key-dir DIR | --proxy OWNER/REPO] ROLE...` writes `$work/github-apps.yaml`, the `github_apps` block a run's `legion.yaml` includes as it is:
 each role gets an `app_id` and exactly one credential field, which is what the daemon admits (`packages/daemon/internal/config/stage3.go`, `readGitHubApp`).
-Without `--proxy`, the implement App uses `app_token_command` and the review App uses a `private_key_command` that reads the run's own key file, `cat -- 'DIR/review/key.pem'`, in any POSIX `sh` (busybox's included).
+Without `--proxy`, each role given `LEGION_E2E_<ROLE>_APP_KEY_COMMAND` gets a `private_key_command`, including the implement role.
+An implement App on a broker profile gets `app_token_command`'s `token_command`.
 The daemon never runs the operator's own key command.
-A call that writes the review role must take the proxy route, which has no key file, or give its key directory with `--key-dir`.
+Without `--proxy`, a role with a key command requires `--key-dir`.
 A call naming both routes is refused before it writes anything.
-`--key-dir DIR` resolves the key here:
-this call runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, on the driver, in the caller's own environment, into `DIR/review/key.pem` (0600, in a directory of mode 0700, through `app_token_mint_key`), before a line of the block is written, so a key command that fails leaves no block behind either, and the implement App's `token_command` still runs `agent-secrets`.
+For each such role, `write_github_apps --key-dir DIR` calls `app_token_mint_key ROLE DIR`.
+The helper runs the role's key command once on the driver in the caller's own environment.
+It writes `DIR/<role>/key.pem` with mode 0600 in a directory of mode 0700 before `write_github_apps` writes the block.
+If a key command fails, `write_github_apps` writes no block.
+The role's `private_key_command` is `cat -- 'DIR/<role>/key.pem'`, which runs in any POSIX `sh` (busybox's included).
 `DIR` must be a path the caller's cleanup removes unconditionally, on every exit, since the App's private key is in it:
 not the evidence directory, and not a workspace a failing run keeps for debugging — the rule [`lib/install-key-file-model-route.sh`](#libinstall-key-file-model-routesh)'s own `--key-dir` states for the model key, and the reason is the same.
 `--proxy OWNER/REPO` is the proxy route, for a run whose secrets broker serves no review App, as a Legion issue pod's serves none, which [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) takes where no review App key command is given:
@@ -6166,11 +6365,14 @@ A placeholder works only through the airlock proxy of a run that holds it, its o
 `OWNER` must be a GitHub login and `REPO` a repository's name, since the command carries both in its shell text, and the call sets `github_apps_proxy` to `OWNER/REPO`.
 It refuses, writing nothing, a role the last `require_app_inputs` did not read, and the block it writes names commands, never a token and never a key.
 
-On the key route, [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) writes `$work/app-key/review/key.pem` with mode 0600 in a directory of mode 0700, and `$work` is a `mktemp -d` under `$TMPDIR` when set, or `/tmp` otherwise.
+On the key route, [`claude-backend-tmux.sh`](#claude-backend-tmuxsh) writes `$work/app-key/<role>/key.pem` for each role with a key command.
+The key has mode 0600 and its directory mode 0700.
+The script creates `$work` with `mktemp -d` under `$TMPDIR` when set, or `/tmp` otherwise.
 Owner-only there is the operator's own uid, so every process of that uid can read the key, the proof's agent panes included:
 a pane runs as the operator, and an agent's own bash can `cat` that file.
-The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang, and `app_key_left`, which the trap calls at its end, is what holds it to that:
-the lib's own check that the directory the removal was to take is gone, failing the run when it is still there — `FAIL cleanup: the review App's private key remains in <dir>` on stderr.
+The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang.
+At the end of teardown, `app_key_left` checks that the directory is gone.
+If it remains, the lib fails the run with `FAIL cleanup: a role App's private key remains in <dir>` on stderr.
 A private key never expires, so a run that leaves one behind leaves a usable credential on the driver whatever else its teardown did, and fails itself for it.
 A run killed outright — `SIGKILL`, a crashed host — runs no trap at all, so the key stays where it was written until a person removes it:
 nothing later in that run removes it, that check never runs, and no run after it removes it either, since [`lib/leftovers.sh`](#libleftoverssh) refuses an earlier driver's leftovers by naming what is still running and removes no directory.
@@ -6274,7 +6476,7 @@ The file sets `stall_reminder_needle`, a sentence of `owedReminder` in `packages
 ## lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
+`answer-runner-kind.sh`, `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -6288,7 +6490,7 @@ Each item below names a function, then what it does.
 - `kind_sandbox_install_kind WORK`
 
   downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
-  `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
+  `answer-runner-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
 
 - `kind_sandbox_create NAME WORK [VOLUMES]`
 

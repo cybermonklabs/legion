@@ -1,12 +1,14 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables named below are the caller's to set or read
 # claude-backend-tmux.sh sources lib/rig.sh and then this file. Its lib/claude-transcript.sh
 # uses the helpers here to read the daemon's phases and handoff records.
+# answer-loop.sh also sources it for Dispatch calls and the App logins.
 #
 # Sourced, never run. The caller sets
 #   work           the run's scratch directory, holding legion, legion.yaml, operator-token for
 #                  claims_list, and dispatch-auth-header
-#                  for Dispatch reads and dispatch-human-header for proof-human writes. The caller
-#                  writes both headers. Headers go by file, so no bearer is in a process's argv.
+#                  for Dispatch reads and agent writes (dispatch_agent), and dispatch-human-header
+#                  for proof-human writes. The caller writes both headers. Headers go by file, so
+#                  no bearer is in a process's argv.
 #   project        the Dispatch project the run's issue lives in
 #   repo           the smoke repository, owner/name
 #   dispatch_base  the Dispatch server's base URL (a scratch server's http://127.0.0.1:<port>, or
@@ -25,6 +27,19 @@
 dispatch_url() { printf '%s' "$dispatch_base"; }
 dispatch_get() {
   curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v1/$1"
+}
+# dispatch_events ISSUE prints the issue's whole event log, paging past Dispatch's 200-event limit,
+# or prints nothing and fails when a page cannot be read. The pages travel through a variable and a
+# pipe: one page of an issue carrying documents can pass the 128 KiB a single argv string may hold.
+dispatch_events() {
+  local issue=$1 after=0 page pages
+  pages=$(while :; do
+    page=$(dispatch_get "issues/$issue/events?after=$after&limit=200") || exit 1
+    printf '%s\n' "$page"
+    [ "$(jq length <<<"$page")" -eq 200 ] || break
+    after=$(jq '.[-1].seq' <<<"$page")
+  done) || return 1
+  jq -s -c 'add' <<<"$pages"
 }
 # session_actor_body SESSION BODY prints the JSON object BODY with SESSION as its actor: the shape a
 # bearer caller must name, or Dispatch refuses the write (ACTOR_KIND).
@@ -48,6 +63,15 @@ dispatch_human() {
   else
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/v1/$path"
   fi
+}
+# dispatch_agent METHOD PATH BODY writes over the agents' bearer as the session the caller
+# sets in dispatch_agent_session. It names that session as the actor in BODY. It does not
+# read dispatch_actor, which names the proof human's session.
+dispatch_agent() {
+  local method=$1 path=$2 body
+  body=$(session_actor_body "$dispatch_agent_session" "$3")
+  curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-auth-header" -H 'content-type: application/json' \
+    --data "$body" "$(dispatch_url)/api/v1/$path"
 }
 # new_issue TITLE [PARENT] [SPEC] creates an issue in the run's project and prints its key. A root
 # carries the `legion` label, which hands it to the Go daemon (it admits no unlabeled root), and SPEC

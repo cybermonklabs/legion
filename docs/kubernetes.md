@@ -1942,6 +1942,317 @@ The daemon's boot run of the command, in its probe Sandbox, does not make the ch
 The daemon's image probe passes only an OK line that carries its daemon API contract, and it reads neither state of the session-storage mark.
 The daemon never probes a host Oh My Pi for this: pods run the image's build, not the host's.
 
+## The answer loop
+
+With `answers` enabled in `legion.yaml`, the daemon can answer a question for a stopped Oh My Pi agent under either runtime.
+For each answer it starts the deployment's pinned Oh My Pi in RPC mode and resumes the agent's own session.
+Oh My Pi reads the conversation and saves the turn in its own format.
+The daemon posts the reply where the question was asked, in the agent's name.
+It does not answer for a Claude Code or Codex phase worker.
+
+The code is in `packages/daemon/internal/answer` (`Engine.Answer` and `process`), `internal/omprpc` (the RPC client) and `internal/answerloop` (`Loop.Receive` and `generate`).
+The engine disables Oh My Pi's built-in tools and checks the resulting tool list before it sends the question.
+It supplies its own `reply` tool and the available tools described below (`hostTools` and `checkTools`).
+
+### The answer loop's configuration
+
+This example selects one route named `anthropic` in the agents' `models.yml`.
+Replace the endpoint, model ID and prices with the values for your deployment.
+The `conversation_store` in this example is for Kubernetes with `session_store: postgres`.
+The `runner_socket` names the runner's Unix socket.
+
+```yaml
+answers:
+  runner_socket: /run/legion-answers/runner.sock
+  routes_file: ./models.yml
+  providers:
+    anthropic:
+      base_url: https://gateway.example/anthropic
+      api_key_file: ./anthropic-key
+  prices:
+    anthropic/example-model:
+      input: 5
+      output: 25
+      cache_write: 6.25
+      cache_read: 0.5
+  conversation_store:
+    dsn_file: ./sessions-dsn
+  bounds:
+    answer_seconds: 180
+    model_calls: 8
+    output_tokens: 4000
+    gh_seconds: 30
+    gh_output_chars: 60000
+    gh_calls: 20
+    concurrent: 4
+    daily_usd: 50
+  web_search:
+    model: anthropic/example-model
+    price_per_search: 0.01
+```
+
+- `routes_file` names the agents' Oh My Pi model routes.
+  It is required with `providers`.
+  Relative paths resolve against the directory of `legion.yaml`.
+  The loader checks that each configured provider exists in that file (`resolveAnswers`).
+  The engine writes its own `models.yml` and `config.yml` (`Engine.writeConfiguration`).
+
+- `providers` lists the routes the engine may use, by name from `routes_file`, not by API type.
+  Each route needs an HTTP or HTTPS `base_url` and exactly one of `api_key_file` and `api_key_command`.
+  The engine uses those endpoints and keys in place of the ones in the agents' file (`Engine.routes`).
+  Oh My Pi reads a model key when it first needs it and again after a `401`.
+  A key command runs in the answering process's environment, not in the daemon's full environment (`keyCommand`).
+  If you use the runner, make the command and the files it needs available there.
+
+- `prices` uses the full `<provider>/<model>` ID.
+  Give all four prices in USD per million tokens.
+  Values must be non-negative.
+  The engine does not call a model with no price (`checkModel`).
+
+- `conversation_store` gives the daemon its own connection to the Kubernetes session store.
+  Omit this block under tmux.
+  See [The conversation stores](#the-conversation-stores) for the connection for each runtime.
+
+- `runner_socket` takes an absolute path and is required for answers in a Kubernetes daemon pod.
+  See [The answer runner](#the-answer-runner) for the Kubernetes sidecar contract.
+
+- `bounds` defaults to the values in the example (`defaultAnswerBounds`).
+  The limits are seconds per answer, model calls per answer, and output tokens per model call.
+  `gh_seconds` and `gh_output_chars` limit each `gh` or `dispatch` call's time and the output the model sees.
+  The output limit also applies to web search results.
+  `gh_calls` limits `gh` and `dispatch` separately.
+  `concurrent` limits the number of conversations the project answers at once.
+  `daily_usd` limits when new answers can start.
+
+- `web_search` is optional.
+  If set, it requires an `anthropic/<model>` ID and a non-negative `price_per_search` in USD.
+  The tool is available only if `providers` names `anthropic`.
+  When that provider is configured, `prices` must price the search model as well.
+
+The loop stays off if `answers` is absent, if the block has no providers, or if the Kubernetes store has no connection setting.
+It also stays off with `dispatch_token_broker: true`.
+That credential cannot post as a stopped agent.
+In a Kubernetes pod, the loop also stays off if `runner_socket` is absent.
+For a block that leaves the loop off, the loader reports why.
+`legion config check` prints the same warning.
+The loader still refuses malformed settings.
+
+The configured loop needs the real `gh` executable (`answersGH`).
+Set `LEGION_GH_PATH` to its absolute path or put it on `PATH`.
+If `LEGION_GH_PATH` is unset and the first `gh` on `PATH` is a script, boot refuses it.
+In the worker image, the real `gh` is `/usr/local/bin/gh`.
+The daemon also needs the shared leak check (`answersLeakCheck`).
+For Kubernetes it uses the deployment's `leak_check` setting and the host's `LEGION_LEAK_CHECK_TAG`.
+For tmux it checks `PUBLIC_LEAK_CHECK`, `public-leak-check.sh` on `PATH`, then the pointer file under the configuration home.
+
+### The conversation stores
+
+Oh My Pi resumes the session by ID (`answer.process`).
+For a database session it receives a DSN file through `OMP_SESSION_SQL_DSN_FILE`.
+For a file session it receives the session file's directory through `--session-dir`.
+
+| Runtime and `session_store` | Connection used for answers |
+| --- | --- |
+| Kubernetes, `postgres` | PostgreSQL URL in the file that `answers.conversation_store.dsn_file` names |
+| Kubernetes, `cloudsql-iam` | Daemon's Cloud SQL proxy, with `answers.conversation_store.user` as its IAM database login |
+| tmux, `postgres` | `runtime.tmux.session_dsn_file` names the file the panes and the answer engine use. |
+| tmux, `files` (default) | The directory of the session file recorded for the stopped agent. |
+
+Under `postgres`, the daemon reads the DSN file at boot for backfill, and the answer loop reads it again at each session lookup.
+Under `cloudsql-iam`, the daemon writes a private `conv-*/session-dsn` beside its own proxy socket for Oh My Pi.
+The loop's session lookup and the backfill connect to that proxy using its client URL.
+The proxy directory is under `<state_dir>` without a runner.
+With a runner, it is under the directory that contains the runner socket, so both containers can reach the proxy (`answerConversationStore`).
+The Kubernetes loader refuses `user` for `postgres` and `dsn_file` for `cloudsql-iam`.
+For tmux with `postgres`, the pane launcher sets `OMP_SESSION_STORAGE=sql` and `OMP_SESSION_SQL_DSN_FILE` (`runtime/tmux`'s `panePairs`).
+
+### The answer runner
+
+For Kubernetes, run `answer-runner` as a native sidecar in the **daemon pod**, not in an issue pod.
+Use an `initContainers` entry with `restartPolicy: Always`.
+Use the same image, pinned to the same digest, and the same user as the daemon container.
+The command is `legion answer-runner --socket /run/legion-answers/runner.sock`.
+Set `answers.runner_socket: /run/legion-answers/runner.sock` in `legion.yaml`.
+The runner restricts the socket to its user (mode `0600`, `answerrunner.listen`).
+
+- Mount a disk-backed `emptyDir` named `answer-runner` at `/run/legion-answers` in both containers.
+  Set `sizeLimit: 2Gi`.
+  Do not set `medium: Memory`, because tmpfs pages count against a container's memory limit.
+
+- Set the runner's memory request and limit to `4Gi` each.
+  Keep the daemon's separate `8Gi` memory limit in this layout.
+  These are deployment settings, not limits that the `legion` command sets.
+
+- Mount the sessions DSN file and each provider's `api_key_file` in the runner at the same paths as in the daemon.
+  For `cloudsql-iam`, the shared volume already contains the proxy socket and its DSN file.
+  Keep the agents' `models.yml` in the daemon container only.
+  The daemon reads the routes there and writes the engine's files on the shared volume.
+
+The engine places its configuration, home, key directory and work directories under `/run/legion-answers/engine` (`answerEngineDir`).
+The engine creates the working directory for each answer.
+The runner uses that directory without creating one.
+The runner creates a private `tmp` directory there and sets `TMPDIR` to its path.
+After the command and its process group end, the runner removes the answer's working directory and its temporary files.
+It removes only direct `answer-*` directories under `engine/work` on the shared volume.
+A relay transfers input, output and exit status through the socket.
+When the daemon closes the relay connection, the runner stops the answering process group (`answerrunner.serveCommand`).
+
+The runner checks its own cgroup memory every 500 ms and excludes inactive file cache from the amount it uses.
+At 90% of its own memory limit, the runner stops the answer process group with the most resident memory.
+The relay reports the signal as the command's exit status.
+Other answers continue, and the runner waits 2 seconds before it can stop another answer.
+
+The watch turns off and logs the reason if it cannot read the cgroup counters or if `memory.max` reads `max`.
+Use `--memory-watch=false` only for A27's second negative control.
+The kernel still enforces the runner's memory limit.
+
+At boot the daemon waits up to 60 seconds for the runner to answer.
+If it does not answer, the daemon logs `answers: off` with the reason and does not start the loop.
+A runner restart fails any answer whose process it interrupts.
+The daemon handles that exit as `omp_failed` rather than starting that answer again (`run.exited`).
+For a stopped agent that was not released, the loop posts a fault reply and sends the question to the controller.
+For a released agent, the normal wake rule applies.
+
+A daemon in a Kubernetes pod needs `runner_socket` to offer the answer loop.
+Without it, the daemon starts no Oh My Pi for answers and reports `answers: off` with the reason.
+The daemon detects a pod by `KUBERNETES_SERVICE_HOST`, not by the agents' `runtime` setting.
+
+A daemon on a host can answer without a runner.
+It probes a `systemd-run --user --scope` with `MemoryMax=2G` and `MemorySwapMax=0` (`probeAnswerMemory`).
+It uses that scope for each process only if the probe reads `2147483648` from `memory.max`.
+Otherwise it starts Oh My Pi directly and reports `answers: each answer's Oh My Pi shares the daemon's memory`, with the probe's reason.
+
+### Check the release and tools
+
+At boot the daemon reads the answering Oh My Pi release (`answer.ReadHostOMP`).
+With a runner, it checks Oh My Pi in that container.
+For the Kubernetes runtime it compares that release with the worker image's release (`compareAnswerRelease`).
+Under tmux it checks the host invocation that the panes use (`answer.ReadHostOMP`).
+If the release check fails or the releases differ under Kubernetes, boot logs `answers: off` with the reason.
+On success `answers: Oh My Pi` reports `release`, `invocation` and `dir`, plus `agents` under Kubernetes.
+
+Run `legion config check` before boot.
+Without a runner, a daemon on a host reports the release and invocation or why it cannot read them.
+It also reports the confirmed memory scope or why answers share the daemon's memory.
+With a runner it reports `answers: boot checks Oh My Pi in the answer runner at <socket>`.
+Config check leaves socket readiness and the worker-image comparison to boot.
+
+The boot log includes every answer line that config check prints.
+Structured records keep the same text in `line` when `msg` holds a short name such as `answers: off` or `answers: tools`.
+The tools line reports the configured tools and the reason for each omitted tool, even when the answer loop cannot start.
+
+### How a question reaches it
+
+The daemon records its agents' conversations and mirrors them into the Envoy listener's registry (`agenthistory`).
+When the daemon can contact the registry, it reports whether the project answers at boot and then every minute (`Mirror.Run`).
+The listener uses the last reported value.
+If the registry names a stopped session and its project answers, the listener publishes the message on `notifications.legion.<project>.agents.<session>`.
+For a role with no live holder, the listener uses the role's newest registered session, even after its issue leaves the workflow.
+An edge listener does not hand off messages.
+
+The daemon reads these messages with `legion-go-<project>-answers`, a durable consumer that filters `notifications.legion.<project>.agents.>` (`intake.OpenHandoffs`).
+In these names, `<project>` is the project token: use lower case and remove characters other than letters and digits.
+For example, the project `WIDGETS` uses `legion-go-widgets-answers`.
+The loop drops a hand-off for a conversation it does not know.
+It identifies questions by their delivery identity and role, so repeated hand-offs do not create new questions (`QuestionID`).
+
+### What it answers, and what it refuses
+
+`answerloop.Classify` checks a hand-off before a model runs.
+Eligible messages include Dispatch messages, mentions, replies on an ask the agent opened, and other agents' Envoy messages.
+A person's comment reply without a mention can also qualify.
+The loop selects the agent whose comment that reply follows, or the agent that wrote the thread's root if the preceding author is not an agent.
+The loop does not answer ordinary issue events, its own notices or posts marked as its own answers.
+
+The engine uses the session's model and thinking level (`Engine.process`).
+It checks the model against the configured routes and prices.
+It accepts the reply through the `reply` tool (`parseReply`).
+`answered` is a reply to post.
+`not_answered` and `needs_work` say why the stopped agent cannot answer or do the work.
+For messages that can ask nothing, the engine can accept `none`.
+
+When the same conversation is running or starting, the loop does not write an answer into it.
+It forwards the question and any recorded tool results to the running role (`Loop.forward`).
+Before each agent start, `answerGate.CheckLaunch` blocks new answer writes for that claim.
+If an answer is in progress, it calls `Engine.End` and waits for the writer to leave the gate before it permits the start.
+`Engine.End` stops and reaps Oh My Pi before it returns.
+The interrupted question can then be forwarded to the agent or processed on a later pass.
+
+When the loop's own Envoy answer reaches a stopped asker, the loop does not answer it again (`keepForAsker`).
+It asks the listener to deliver it to that session without a second hand-off.
+If the asker was released, the loop uses the wake and delivery path instead.
+
+An answer for a released agent does not by itself wake the agent.
+For a message that needs the agent instead, the loop writes an `agent_message` outbox row.
+That row wakes the role and delivers the message once the new process holds the role.
+For example, a fault that ordinarily goes to the controller instead wakes a released agent (`Loop.woken`).
+While a project is paused, wake rows wait for resume and the answer tools refuse writes.
+If a provider fails during the pause, the question waits for resume (`keepForResume`).
+
+When OpenAI refuses a conversation under its cyber policy, the daemon records the refused session on the claim before posting the hold reply.
+The question goes to the controller as `held_for_cyber_policy`, even for a released agent.
+Later questions for the held session make no model call.
+Retrying the claim in a new session does not clear the hold on the refused session (`passHeld` and `answerGate.HeldForCyberPolicy`).
+
+For other faults, the loop usually posts the reason and sends the question to the controller (`decideFault` and `settle`).
+If Oh My Pi offers an unexpected tool, the daemon sends no prompt and passes the question on without posting a reply.
+For questions to an agent that resumes during the answer, the daemon can forward the question instead.
+After a daemon restart, the engine first checks the session for a reply already given for the same question (`restartRead`).
+The loop can settle a recorded reply without making a new model call.
+
+### Cost and logs
+
+`Engine.Answer` logs `answers: answered` with the question, issue, role, session, model, reply kind, fault and call count.
+The line includes input, output, cache write, cache read and reasoning token counts.
+It also includes `webSearches`, `webSearchUSD` and the total `costUSD`.
+`generate` records the cost against the project for the UTC day.
+At `bounds.daily_usd` the loop refuses to start new answers, but ones already running can finish and add to the total.
+
+Use the question ID to match `answers: question` state transitions to the answer and tool logs.
+The `answers: gh`, `answers: dispatch` and `answers: web_search` lines record tool calls.
+For `gh` and `dispatch`, inspect `write` with the exit status.
+A call that ran a write command did not necessarily succeed.
+
+### The `gh` tool
+
+The daemon runs `gh` on its own host in an empty directory, with a separate environment and a temporary bundle for the stopped agent's role App (`ghtool.Open`).
+The call must name its repository because there is no checkout.
+`ghtool` routes permitted commands through `ghroute` and runs the shared leak guard before it starts `gh`.
+It rejects commands outside its allow list, options that read host files, and writes to owners the role App cannot write to.
+
+The tool adds the agent's Legion footer to comments and reviews.
+For review submissions it checks the pull request head against the head recorded for the agent's round.
+It refuses a review that would decide a different head.
+An answer's bundle is removed when the tool closes.
+
+### The `dispatch` tool
+
+The daemon offers `dispatch` if it finds the command and Bun and has the Dispatch URL and token file (`answersDispatch`).
+Set `LEGION_DISPATCH_PATH` and `LEGION_BUN_PATH` for absolute overrides.
+Otherwise it uses `PATH`, with `/opt/legion/pi-envoy/bin/dispatch` as an additional fallback for `dispatch`.
+
+The tool runs with the stopped agent's session identity and the deployment's Dispatch credential (`dispatchtool.Answer.Run`).
+It permits reads and four write commands: `comment`, `message`, `send-to-agent` and `resolve-comment`.
+It rejects options that read files on the host and writes that would duplicate the daemon's reply at the original destination.
+The tool marks the posts it makes so the loop does not answer them.
+
+### The `web_search` tool
+
+`web_search` runs one Anthropic Messages request with the provider's search tool (`websearch.Answer.Run`).
+It uses the configured search model and returns text and source URLs.
+It accepts up to three calls per answer, including calls from an earlier run of that question.
+The cost includes tokens at the search model's prices and the fee per successful search.
+It counts toward `bounds.daily_usd`.
+
+### Questions for the controller
+
+The daemon sends an `agent-question` notice when it passes a question to the controller (`controllerPassOn`).
+`legion state` also lists up to 100 questions passed on in the last seven days, newest first.
+Use `legion state --json` to read `questionsForController`, including the reason and any recorded `gh` writes.
+The state lists no answer text or tool outputs (`questionsForController`).
+The daemon API entry is `20261201073238` (`questions-for-controller`).
+Use `legion version --contracts` to see that entry's number in the installed release.
+
 ## Kubernetes runtime: the Go daemon on Agent Sandbox
 
 Under the Go coordinator, `runtime: kubernetes` runs every issue as one Agent Sandbox:
@@ -3091,6 +3402,9 @@ So a rollback runs the way back while no daemon of the database runs, then start
    - On a store that recorded `20261203110224_claim_session_agent`, next run the way back of [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session) in the same session, or, where step 2 has run nothing yet, in one such session.
      It takes the key `agent` off each queued `supervise` row, drops the function `claim_agent_from_steps` and `claims.session_agent`, and deletes that migration's version row.
 
+   - On a store that recorded `20261203093000_outbox_kind_agent_message`, next run the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind) in the same session, or, where step 2 has run nothing yet, in one such session.
+     It deletes each queued `agent_message` row, then the kind's row of `outbox_kinds`, and that migration's version row, so the roll forward inserts the kind again.
+
    - On a store that recorded `20261203085337_phase_step_key`, next run the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step) in the same session, or, where step 2 has run nothing yet, in one such session.
      It folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs: its one write of a phases row upserts on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
 
@@ -3108,7 +3422,7 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
    - On a store that the merged-new-work release or the done-by-checks release migrated, next run the way back of [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) and then the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass), which delete each queued `merge_read`, `close_read` and `close_wait_publish` row, which the check that step 3 writes would refuse too, and write the check again as `20261201022639_project_controller_publish` wrote it.
 
-   - On a store that `20261201022639_project_controller_publish` or a later release migrated, next follow **Rolling back or recovering controller publication** below and delete every pending `project_controller_publish` row (`delete from outbox where kind = 'project_controller_publish';`), since step 3 restores an older `outbox_kind_check` that excludes `project_controller_publish`; step 3 then writes the check again with `merge_holds_changed`.
+   - On a store that recorded `20261201022639_project_controller_publish`, next run the transaction under **Rolling back or recovering controller publication** below, since step 3 restores an older `outbox_kind_check` that excludes `project_controller_publish`: it deletes each pending `project_controller_publish` row, drops their partial unique index and deletes `20261201022639`'s version row; step 3 then writes the check again with `merge_holds_changed`.
 
    - On a store that none of those releases migrated, go on to step 3.
 
@@ -3133,9 +3447,10 @@ So a rollback runs the way back while no daemon of the database runs, then start
 4. Start the release before, for every project of the database.
 
 The check is the one `20261126164240_run_retros` wrote, so it admits every kind the release before writes.
-This release's way back, the block of step 3, deletes no row: the release before decodes every kind this release queues.
+Step 3's block deletes no outbox row: the release before decodes every kind this release queues.
 The delete of the version row leaves the version the store reports (its highest recorded row, `schemaVersion` in `internal/store/store.go`) at the release before's: `20261129140936_pull_request_conflict_notice`, which landed before this release and stands above this migration's version, stays recorded.
 At the roll-forward, the store finds no row of this version and runs the migration again, which deletes the rows the release before queued in the meantime and writes this release's list again.
+On roll-forward, `20261201022639` restores the `project_controller_publish` kind and its index, the two close-wait migrations restore their kinds, `20261202072600` restores `task_branch`, and `20261203030347_outbox_kinds` and each later migration that inserts a kind fill `outbox_kinds` again.
 
 The rollback loses each telling the migration deleted: after it, no architect and no merger is told of a change of the merge holds document made before the rollback, and each reads the document again only at its next sign-off or merge.
 The release before's Dispatch consumer hears the document's events again only from the place it stands at its boot, so a change made while this release ran is told to nobody.
@@ -3655,7 +3970,7 @@ The kind check keeps the name after the rollback, and the rollback needs no stat
 The tables `step_starts` and `step_starts_rollback` and the function `step_run_witness` (`20261117004117_step_starts`) stay in place: an earlier release names none of them in a statement, so that release boots with them and their rows there.
 `step_starts` holds the count of the starts of each step of each issue, which carries a record's id from the step's start to its end (`StepID` in `internal/workflow/steps.go`), and the mark that gives each run one end.
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
-Where the rollback also goes past the release that clears stacked merge snapshots, the release that reads the tree's run, the release that records the agent of a claim's session and the release that keys a phases row by its step, run their ways back before this block, in that order, and the ways back of the four migrations that stand between the tree run's and the claim session agent's, where the store recorded them, between those two ([Rolling back the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots), then [Rolling back the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run), then the way back in the header of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), then the one in the header of `20261204000201_waited_starts.up.sql` ([`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md)), then the one in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)), then the one in the header of `20261204000100_task_held.up.sql` ([`docs/rollbacks/20261204000100_task_held.md`](rollbacks/20261204000100_task_held.md)), then [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session), then [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)): the natural order of a rollback, which undoes the newest migration first.
+Where the rollback also goes past the release that clears stacked merge snapshots, the release that reads the tree's run, the release that records the agent of a claim's session and the release that keys a phases row by its step, run their ways back before this block, in that order, and the ways back of the four migrations that stand between the tree run's and the claim session agent's, where the store recorded them, between those two, and the way back of the release that adds the agent-message outbox kind between the claim session agent's and the phase step key's where the store recorded `20261203093000_outbox_kind_agent_message` ([Rolling back the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots), then [Rolling back the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run), then the way back in the header of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), then the one in the header of `20261204000201_waited_starts.up.sql` ([`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md)), then the one in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)), then the one in the header of `20261204000100_task_held.up.sql` ([`docs/rollbacks/20261204000100_task_held.md`](rollbacks/20261204000100_task_held.md)), then [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session), then [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), then [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)): the natural order of a rollback, which undoes the newest migration first.
 The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
 So on almost every database that ran that release the `insert` below fails with `more than one row returned by a subquery used as an expression` (SQLSTATE 21000) and keeps no witness.
 A wrong order fails loudly and keeps nothing; run that way back, then this block again.
@@ -3868,7 +4183,7 @@ This release also writes two new reasons of a hold on `issues.hold_reason`: `tas
 An earlier release serves `holdReason` as the record holds it, and its plugin reads the key with the one value `escalated` (`LegionStateResponse` in that release's `packages/contracts/src/legion-api.ts`) and refuses the whole state body for another, so every agent's `read_record` and each completion's read of the state on that project would fail while any issue stands held for either reason.
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
-A rollback undoes the newest migration first, so run the one in the header of `20261204000500_stacked_merge_snapshots.up.sql` ([Rolling back the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots)) first of all, then the one in the header of `20261204000400_tree_run.up.sql` ([Rolling back the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run)), then the ways back in the headers of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), then `20261204000201_waited_starts.up.sql`, then `20261204000200_step_wait.up.sql` and then `20261204000100_task_held.up.sql`, then the one in the header of `20261203110224_claim_session_agent.up.sql` ([Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session)), then the one in the header of `20261203085337_phase_step_key.up.sql` ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), and this release's block last.
+A rollback undoes the newest migration first, so run the one in the header of `20261204000500_stacked_merge_snapshots.up.sql` ([Rolling back the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots)) first of all, then the one in the header of `20261204000400_tree_run.up.sql` ([Rolling back the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run)), then the ways back in the headers of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), then `20261204000201_waited_starts.up.sql`, then `20261204000200_step_wait.up.sql` and then `20261204000100_task_held.up.sql`, then the one in the header of `20261203110224_claim_session_agent.up.sql` ([Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session)), then the one of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind) where the store recorded `20261203093000_outbox_kind_agent_message`, then the one in the header of `20261203085337_phase_step_key.up.sql` ([Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), and this release's block last.
 On a store that recorded `20261204000500_stacked_merge_snapshots`, run its way back in that session first, before every other way back below.
 It deletes that migration's version row so the roll-forward's `Migrate` runs it again.
 Each of its statements runs again with no error, so it runs in each project's session as the block below does.
@@ -3893,6 +4208,8 @@ It touches no column of `issues`, so the issue's one wait (`issues.children_wait
 Left out, that version row stays, the roll-forward creates `plan_tasks` without the columns, and every read of the plan tasks fails (`column plan_tasks.hold_reason does not exist`).
 Each of its statements runs again with no error too, where the columns or the table are gone, so it runs in each project's session as well.
 On a store that recorded `20261203110224_claim_session_agent`, next run its way back once, in the first project's session, before the phase step key's: it takes the key `agent` off each queued `supervise` row of every project, drops the function `claim_agent_from_steps` and `claims.session_agent`, and deletes that migration's version row.
+On a store that recorded `20261203093000_outbox_kind_agent_message`, next run the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind) once, in the first project's session, before the phase step key's: it deletes each queued `agent_message` row of every project, then the kind's row of `outbox_kinds`, and that migration's version row.
+Each statement of the agent-message way back runs again with no error, so it can run in each project's session.
 On a store that recorded `20261203085337_phase_step_key`, next run the phase step key's way back once, in the first project's session, before the block below: it folds each role's phases rows to the one with the highest entry, writes the key `(issue, role)` again and deletes that migration's version row.
 Its delete reads `phases.step_task` and `phases.step_place`, which the block below drops with the key of `phases`, so run in a later project's session, after that block, it fails on the missing column, and `ON_ERROR_STOP` stops `psql` before that project's queued rows and hold reasons are cleared; each later session finds the key already `(issue, role)` and the columns gone.
 The ways back named between the phase step key's and the block run before the block, each where its store records its migration, and may run in any order among themselves, since each drops a table or column the others leave alone, but for the outbox kinds' way back and the pull-requests-by-task's way back, which run before the task copies' way back, as the paragraphs below say.
@@ -3911,10 +4228,10 @@ The task copies' way back deletes each queued `task_branch` row, writes the outb
 Left out, that version row stays, the roll-forward creates `plan_tasks` without the two columns, and every read of the plan tasks fails (`column plan_tasks.branch does not exist`).
 Each of its statements runs again with no error too, so it runs in each project's session as well.
 The way back of `20261202072700_pull_requests_by_task` does not run again with no error, since it drops keys and a column without `if exists`, but it deletes that migration's version row, so it runs in the first project's session alone: a later project's session finds the store no longer records `20261202072700_pull_requests_by_task` and skips it.
-On a store that the release that names each step's agent or a later one migrated, run the way back in the header of `20261128145833_plan_step_agent.up.sql`: it drops `plan_steps.agent` and deletes that migration's version row.
+Next, on a store that the release that names each step's agent or a later one migrated, run the way back in the header of `20261128145833_plan_step_agent.up.sql`: it drops `plan_steps.agent` and deletes that migration's version row.
 It names `plan_steps`, which the block below drops, so run it once, in the first project's session, before that block; each later session finds the column and the row already gone.
 Left out, its row stands, the roll-forward creates `plan_steps` with no `agent` column, and the daemon's first read of an issue fails with `column s.agent does not exist`.
-On a store that cybermonklabs/legion#5310's release or a later one migrated, run the way back in the header of `20261124033010_plan_earlier_givers.up.sql`: it drops `issue_plans.earlier_givers` where the table still stands and deletes that migration's version row.
+On a store that cybermonklabs/legion#5310's release or a later one migrated, next run the way back in the header of `20261124033010_plan_earlier_givers.up.sql`: it drops `issue_plans.earlier_givers` where the table still stands and deletes that migration's version row.
 Each of its statements runs again with no error, so it runs in each project's session as the block below does.
 An earlier release refuses a `legion.yaml` that names `projects.<KEY>.default_steps`, with `Unknown key "projects.<KEY>.default_steps"` (`readProject` in `config/stage3.go`), so remove that key from `legion.yaml` before you pin the earlier image, where the file sets it.
 The block below drops the three tables and the two columns and deletes the migration's version row, so the roll-forward's `Migrate` runs the migration again (`versionRecorded` in `internal/store/store.go` decides each migration on its own row).
@@ -4037,19 +4354,30 @@ A `merge-unread` notice tells of a merge read that ended unread or stopped, so a
 The column says that a person confirmed that the issue's work never merged.
 An earlier release knows none of the three, and it decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`).
 
-On a database that recorded `20261204000500_stacked_merge_snapshots`, run the way back of [Rolling back the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots) first, since it stands above this one and every other way back below, the ways back of a rollback running newest first: it deletes that migration's version row.
-On a database that recorded `20261204000400_tree_run`, next run the way back of [Rolling back the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run), since it stands above this one and above `20261204000300_delivery_branch`: it puts back the functions that read each row's generation before `20261201223437_done_by_checks`'s block B drops `issues.tree_generation`, gives each queued pod row its root's generation and deletes that migration's version row.
-On a database that recorded `20261204000300_delivery_branch`, next run the way back in the header of `20261204000300_delivery_branch.up.sql` ([`docs/rollbacks/20261204000300_delivery_branch.md`](rollbacks/20261204000300_delivery_branch.md)), the last paragraph of that header, since it stands above this one and above `20261204000201_waited_starts`: it takes `branch` off each queued supervise start, drops `pending_task_deliveries.branch` and deletes that migration's version row, and the earlier release adopts the issue's working copy for each delivery.
+Stop every project's daemon on the database before running any way back or pinning the earlier image.
+Run the recorded migrations' ways back newest first.
+On a database that recorded `20261204000500_stacked_merge_snapshots`, first run the [stacked merge snapshots rollback](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
+It deletes that migration's version row.
+On a database that recorded `20261204000400_tree_run`, next run the [tree run rollback](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
+It restores the functions that read each row's generation before `20261201223437_done_by_checks`'s block B drops `issues.tree_generation`.
+It gives each queued pod row its root's generation and deletes that migration's version row.
+On a database that recorded `20261204000300_delivery_branch`, next run the [delivery branch rollback](rollbacks/20261204000300_delivery_branch.md) in that migration's header.
+Use the header's last paragraph.
+It removes `branch` from each queued supervise start.
+It drops `pending_task_deliveries.branch` and deletes that migration's version row.
+The earlier release adopts the issue's working copy for each delivery.
 On a database that recorded `20261204000201_waited_starts`, next run the way back in the header of `20261204000201_waited_starts.up.sql` ([`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md)), the last paragraph of that header, since it stands above this one and above `20261204000200_step_wait`: it drops `plan_tasks.step_wait_from`, `plan_tasks.start_report`, `plan_tasks.start_task` and `plan_tasks.start_moved_back` and deletes that migration's version row.
 On a database that recorded `20261204000200_step_wait`, next run the way back in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)), the last paragraph of that header, since it stands above this one and above `20261204000100_task_held`: it drops `plan_tasks.step_wait`, `plan_tasks.step_wait_since` and `plan_tasks.start_reason` with their checks and deletes that migration's version row.
 On a database that recorded `20261204000100_task_held`, next run the way back in the header of `20261204000100_task_held.up.sql` ([`docs/rollbacks/20261204000100_task_held.md`](rollbacks/20261204000100_task_held.md)), the last paragraph of that header, since it stands above this one and above `20261203110224_claim_session_agent`: it takes `planTask` off each queued supervise start, drops `pending_task_deliveries.plan_task`, `plan_tasks.children_wait_start`, `plan_tasks.children_wait_task`, `plan_tasks.children_wait_reason` and `plan_tasks.hold_reason`, writes each held task running again, writes `plan_tasks`'s state check again without `held` and deletes that migration's version row.
-On a database that recorded `20261203110224_claim_session_agent`, next run the way back of [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session), since it stands above this one and above `20261203085337_phase_step_key`: it takes the key `agent` off each queued `supervise` row, which the release before decodes strictly, and drops `claims.session_agent`.
+On a database that recorded `20261203110224_claim_session_agent`, next run the way back of [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session), since it stands above this one and above `20261203093000_outbox_kind_agent_message`: it takes the key `agent` off each queued `supervise` row, which the release before decodes strictly, and drops `claims.session_agent`.
+On a database that recorded `20261203093000_outbox_kind_agent_message`, next run the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), since it stands above this one and above `20261203085337_phase_step_key`: it deletes each queued `agent_message` row, then the kind's row of `outbox_kinds`, and that migration's version row.
 On a database that recorded `20261203085337_phase_step_key`, next run the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step), since it stands above `20261203030347_outbox_kinds` and above this one: it folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs, its one write of a phases row upserting on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
 On a database that recorded `20261203030347_outbox_kinds`, next run the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table), since it stands above this one and above the task copies': it drops the outbox's foreign key to `outbox_kinds` and writes the outbox's kind check again from that table's rows, so that the ways back after it write the check over a check rather than beside the foreign key.
 On a database that recorded `20261203030000_merged_into_issue_base`, next run the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges), since it stands above this one too: it drops `pull_requests.merged_into_issue_base` and deletes that migration's version row.
 On a database that recorded `20261202160500_branch_refusals`, next run the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), since it stands above this one too: it deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops the table `branch_refusals` and deletes that migration's version row.
 On a database the task copies' release of dispatch://INFRA-4113 migrated — one that recorded `20261202072600_task_copies` — next run the way back in the header of `20261202072700_pull_requests_by_task.up.sql` where it recorded `20261202072700_pull_requests_by_task`, since that way back reads `plan_tasks.branch`, and then the way back in the header of `20261202072600_task_copies.up.sql`, which drops that column, the last paragraph of each header, since both stand above this one: the task copies' way back deletes each queued `task_branch` row, which the list the block below puts back would refuse, and writes the outbox's kind check again as this migration wrote it.
-At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below; a rollback past the done-by-checks release too runs it before the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass).
+Run the way back below next.
+A rollback past the done-by-checks release too runs it before the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass).
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is one transaction.
 It first prints three lists that a person keeps, as three `NOTICE`s: each open request with its issue, id, asker and text, each issue whose merge read was pending with its asker and request, and each issue whose confirmation no `todo` took.
@@ -4105,13 +4433,18 @@ It adds the merge snapshot and the close wait's columns to `issues` (`merge_numb
 A release before `20261201223437` knows no phase `verifying`.
 Every earlier release decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
 
+Stop every project's daemon on the database before running any way back or pinning the earlier image.
+
 Which blocks run depends on the release the rollback goes to, and so does which ways back run before them.
-`git ls-tree --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` the tag of that release, lists the migrations it holds; compare them with the versions the store recorded, `select version from schema_version order by version desc`.
+`git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations`, with `<tag>` the tag of that release, lists the migrations it holds; compare them with the versions the store recorded, `select version from schema_version order by version desc`.
 With every project's daemon on that database stopped, first run the way back of each migration above `20261201223437_done_by_checks` that the store recorded and the release the rollback goes to does not hold, newest first, as that migration's own rollback section gives it, such as the way back of [the release that clears stacked merge snapshots](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots) or of [the release that reads the tree's run](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
 Where `20261201223438_merged_new_work` is one of them, its way back, [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column), runs last of them, since it stands just above this one.
 Then run block A for each project, and block B only where the release the rollback goes to does not hold `20261201223437` either.
 A release that holds `20261201223437` reads every column and value that block B drops, so a rollback to it runs block A alone.
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
+
+Run the way back of each newer migration that the store recorded and the release the rollback goes to does not hold, even where the store never recorded `20261201223438_merged_new_work`.
+
 It is two transactions.
 Block A, from its `-- Block A` line to its `commit;`, runs once for each project, with `<PROJECT>` the project's key, in any order.
 Block B, from its `-- Block B` line to the end, runs once, after block A ran for every project, and only in a rollback to a release before `20261201223437`.
@@ -4545,14 +4878,19 @@ Upgrade, and roll back, every daemon of one database in the same change.
 
 The release that runs a closed issue's retro after its close is the one whose `packages/daemon/internal/api` carries the contract entry `20261126014218` (`retro-after-close`).
 When an issue that Legion started closes and its last run had no retro, that release gives the retro to the agent that does the issue's retro, in its kept session, after the close, and the retro ends with its report or at 24 hours ([The retro after a close](https://cybermonklabs.github.io/legion/legion/concepts/#the-retro-after-a-close)).
-Its migration `20261126164240_run_retros` adds the table `run_retros`, one row for each issue and run: when the run started, when its retro started, and the retro after the issue's close, with when it opened, its bound, its agent, its end and its outcome.
+Its migration `20261126164240_run_retros` adds the table `run_retros`, one row for each issue and run:
+when the run started, when its retro started, and the retro after the issue's close, with when it opened, its bound, its agent, its end and its outcome.
 It adds the columns `claims.serving_retro_run` and `pending_task_deliveries.retro_run`, the run of the retro after a close that a claim serves and that a pending task is of.
 It writes the outbox's kind check (`outbox_kind_check`) again, as the list of `20261126163320_state_events` with `retro_bound` added, so the three state kinds, `merge_holds_changed` and every other kind of that list, of each of which a database the release before migrated can hold a pending row, stay in it.
 Its version stands above that list's, and so above the lists of `20261126110259_merge_holds_changed`, `20261122154643_outbox_kinds_with_the_basis_seeds`, `20261119203047_design_news`, `20261119003157_conflict_reads_and_merge_forward`, `20261117023932_outbox_kinds_with_the_plan_record` and `20261117000528_outbox_kinds_with_the_step_record`, none of which names `retro_bound`, so no list without it runs after it; the five lists above it, `20261129041016_drop_merge_holds` ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)), the controller publication's `20261201022639_project_controller_publish`, and then the done-by-checks release's `20261201223437_done_by_checks` and then the merged-new-work release's `20261201223438_merged_new_work` and then the task copies' `20261202072600_task_copies`, keep `retro_bound`, and the last of them writes the check last.
+`20261203030347_outbox_kinds` moves those kinds to a table, and `20261203093000_outbox_kind_agent_message` adds `agent_message` to it.
+Before running the block below, run the newer ways back where recorded, newest first, as steps 2 and 3 of [Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds) describe.
+Then, if the store recorded `20261129041016_drop_merge_holds`, run that release's own way back before the block below.
 A `retro_bound` row ends a retro after a close that nobody reported at its bound, a `supervise` start that carries `retroRun` hands the retro's task to its agent, and one that carries `retroWake` wakes the architect of a closed tree's root for a message to its role topic while a retro of that tree is open or within the hour after the last one ended.
 A `linger_close` row that carries `retrosEnded` comes due once the hour after the last retro after a close of a tree ended has passed.
 In a tree whose linger still runs, it suspends the root architect that a finding woke, and it deletes the root's pod.
-In a tree past its linger, it is the close that the tree owes: the claims and the workspace of each issue whose retro its linger's end left open, and of the root architect that a finding woke.
+In a tree past its linger, it is the close that the tree owes:
+the claims and the workspace of each issue whose retro its linger's end left open, and of the root architect that a finding woke.
 
 **Those queued rows must go before the earlier image is pinned.**
 The release before decodes an outbox payload strictly (`record.DecodeOutboxPayload`, `DisallowUnknownFields` in `record/outbox.go`) and knows neither the kind `retro_bound`, nor a `supervise` row's `retroRun` or `retroWake`, nor a `linger_close` row's `retrosEnded`.
@@ -5508,11 +5846,13 @@ A rollback of a store that #5285's release migrated runs the way back of the lin
 A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them.
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 A rollback of a store that the release that removes the project merge holds migrated runs the way back in the header of `20261129041016_drop_merge_holds.up.sql` too, with every daemon of the database stopped, before or after the line above's, since the two touch no row in common: it writes the outbox's kind check again with `merge_holds_changed` and deletes that version's row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
-A rollback of a store that the task copies' release of dispatch://INFRA-4113 migrated runs the way back in the header of `20261202072600_task_copies.up.sql` before the line above's, after the way back in the header of `20261202072700_pull_requests_by_task.up.sql` where the store recorded `20261202072700_pull_requests_by_task`, since that way back reads `plan_tasks.branch`, which the task copies' way back drops (and, where the merged-new-work release or the done-by-checks release migrated the store, runs the way back of [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) and then the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) after it, and, where `20261201022639_project_controller_publish` migrated the store, deletes pending `project_controller_publish` rows per **Rolling back or recovering controller publication** below before the line above restores an older check), with every daemon of the database stopped, since it is the newest of the five and all five write the outbox's kind check: it deletes each queued `task_branch` row, writes the check again as `20261201223438_merged_new_work` wrote it, drops `plan_tasks.branch`, `plan_tasks.join_conflicts` and `plan_branches` and deletes that version's row ([Rolling back the release whose owner's plan picks the steps](#rolling-back-the-release-whose-owners-plan-picks-the-steps)).
+Run the merge holds' way back only after the newer ways back below, where recorded, with every daemon of the database stopped.
+A rollback of a store that the task copies' release of dispatch://INFRA-4113 migrated runs the way back in the header of `20261202072600_task_copies.up.sql` before the merge holds' way back, after the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql` where the store recorded `20261202072700_pull_requests_by_task`, since that way back reads `plan_tasks.branch`, which the task copies' way back drops (and, where the merged-new-work release or the done-by-checks release migrated the store, runs the way back of [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) and then the two blocks of [Rolling back the release that closes an issue when its checks pass](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) after it, and, where `20261201022639_project_controller_publish` migrated the store, runs the transaction under **Rolling back or recovering controller publication** below to delete pending `project_controller_publish` rows before the merge holds' way back restores an older check), with every daemon of the database stopped, since it is the newest of the five and all five write the outbox's kind check: it deletes each queued `task_branch` row, writes the check again as `20261201223438_merged_new_work` wrote it, drops `plan_tasks.branch`, `plan_tasks.join_conflicts` and `plan_branches` and deletes that version's row ([Rolling back the release whose owner's plan picks the steps](#rolling-back-the-release-whose-owners-plan-picks-the-steps)).
 A rollback of a store that the release that ends a branch row GitHub refuses for good migrated, one that recorded `20261202160500_branch_refusals`, runs the way back of [Rolling back the release that ends a branch row GitHub refuses for good](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) before the line above's, with every daemon of the database stopped, since it stands above the task copies' and above `20261202072700_pull_requests_by_task`: it deletes each unsent `branch-refused` notice, which an earlier release does not decode, drops the table `branch_refusals` and deletes that version's row.
 A rollback of a store that the release that records stacked merges migrated, one that recorded `20261203030000_merged_into_issue_base`, runs the way back of [Rolling back the release that records stacked merges](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) before the line above's, with every daemon of the database stopped, since it stands above the branch refusals': it drops `pull_requests.merged_into_issue_base` and deletes that version's row.
 A rollback of a store that the outbox kinds' release migrated, one that recorded `20261203030347_outbox_kinds`, runs the way back of [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) before the line above's, with every daemon of the database stopped, since it stands above the migrations of the two lines above and above the task copies', whose way back writes the outbox's kind check again: it drops the outbox's foreign key to `outbox_kinds`, writes the check again from that table's rows, drops the table and deletes that version's row.
 A rollback of a store that the release that keys a phases row by its step migrated, one that recorded `20261203085337_phase_step_key`, runs the way back of [Rolling back the release that keys a phases row by its step](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step) before the line above's, with every daemon of the database stopped, since it stands above the outbox kinds': it folds each role's phases rows to the one with the highest entry and writes the key `(issue, role)` again, which the release before needs, its one write of a phases row upserting on `(issue, role)`, which the key by step refuses (SQLSTATE 42P10).
+A rollback of a store that recorded `20261203093000_outbox_kind_agent_message` runs the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind) before the phase step key's and the other outbox ways back, with every daemon of the database stopped.
 A rollback of a store that the release that records the agent of a claim's session migrated, one that recorded `20261203110224_claim_session_agent`, runs the way back of [Rolling back the release that records the agent of a claim's session](rollbacks/20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session) before the line above's, with every daemon of the database stopped, since it stands above the phase step key's and every migration below: it takes the key `agent` off each queued `supervise` row, which the release before decodes strictly, drops the function `claim_agent_from_steps` and `claims.session_agent`, and deletes that version's row.
 A rollback of a store that the held task's release of dispatch://INFRA-4113 migrated, one that recorded `20261204000100_task_held`, runs the way back in the header of `20261204000100_task_held.up.sql` ([`docs/rollbacks/20261204000100_task_held.md`](rollbacks/20261204000100_task_held.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above `20261203110224_claim_session_agent` and every migration below: it takes `planTask` off each queued supervise start, drops `pending_task_deliveries.plan_task`, `plan_tasks.children_wait_start`, `plan_tasks.children_wait_task`, `plan_tasks.children_wait_reason` and `plan_tasks.hold_reason`, writes each held task running again, writes `plan_tasks`'s state check again without `held` and deletes that version's row.
 A rollback of a store that the step wait's release of dispatch://INFRA-4113 migrated, one that recorded `20261204000200_step_wait`, runs the way back in the header of `20261204000200_step_wait.up.sql` ([`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md)), the last paragraph of that header, before the line above's, with every daemon of the database stopped, since it stands above `20261204000100_task_held`: it drops `plan_tasks.step_wait`, `plan_tasks.step_wait_since` and `plan_tasks.start_reason` with their checks and deletes that version's row.
@@ -5525,7 +5865,10 @@ A rollback of a store that the release with `20261129151407_pod_replacement_paus
 `20261120210000_issue_release_committed.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its column in place and the release before writes none of it (the migration's header).
 `20261126001514_pod_release_give_ups.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its table in place and the release before names it in no statement (the migration's header).
 #4194's release still adds one statement to such a rollback, which changes no schema version: it strips the `wakeDetail` key from each queued start, which the earlier release refuses, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
-A rollback of a store that the release that runs a closed issue's retro after its close migrated runs the way back of the line above for the release that clears stacked merge snapshots first, where that release migrated the store, then the way back of the line above for the tree run's release, where that release migrated the store, then the way back of the line above for the delivery branch's release of dispatch://INFRA-4113, where that release migrated the store, then the way back of the line above for the waited starts' release, where that release migrated the store, then the way back of the line above for the step wait's release, where that release migrated the store, then the way back of the line above for the held task's release of dispatch://INFRA-4113, where that release migrated the store, then the way back of the line above for the release that records the agent of a claim's session, where that release migrated the store, then the way back of the line above for the phase step key's release, where that release migrated the store, then the way back of the line above for the outbox kinds' release, where that release migrated the store, then the way back of the line above for the release that records stacked merges and then the way back of the line above for the release that ends a branch row GitHub refuses for good, each where that release migrated the store, then the ways back of the line above for the task copies' release, in that line's order, where that release migrated the store, then deletes any pending `project_controller_publish` rows per **Rolling back or recovering controller publication** below where `20261201022639_project_controller_publish` migrated the store, then runs the way back of the line above for the release that removes the project merge holds, then the way back of the line above for the release that counts each step's models, then the way back of its own section, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), with every daemon of the database stopped, which deletes the queued rows the release before cannot decode, drops `run_retros`, `claims.serving_retro_run` and `pending_task_deliveries.retro_run` and deletes that version's row, then the way back of the line above for the release that releases a left session's claim, then #4194's statement of the line above and then the steps of #5285's line above, since that release carries the release that removes the project merge holds, the release that counts each step's models, the release that releases a left session's claim, #4194's release and #5285's; that store then reports the highest version it still records after the blocks, `20261126163320_state_events`'s 20261126163320, which stands above `20261126110259_merge_holds_changed`, `20261126001514_pod_release_give_ups` and `20261125223008_claim_held_for` and whose rollback deletes no version row, as the merge holds' deletes none.
+A rollback of a store that the release that runs a closed issue's retro after its close migrated runs the way back of the line above for the release that clears stacked merge snapshots first, where that release migrated the store, then the way back of the line above for the tree run's release, where that release migrated the store, then the way back of the line above for the delivery branch's release of dispatch://INFRA-4113, where that release migrated the store, then the way back of the line above for the waited starts' release, where that release migrated the store, then the way back of the line above for the step wait's release, where that release migrated the store, then the way back of the line above for the held task's release of dispatch://INFRA-4113, where that release migrated the store, then the way back of the line above for the release that records the agent of a claim's session, where that release migrated the store, then the way back of [Rolling back the release that adds the agent-message outbox kind](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), where the store recorded `20261203093000_outbox_kind_agent_message`, then the way back of the line above for the phase step key's release, where that release migrated the store, then the way back of the line above for the outbox kinds' release, where that release migrated the store, then the way back of the line above for the release that records stacked merges and then the way back of the line above for the release that ends a branch row GitHub refuses for good, each where that release migrated the store, then the ways back of the line above for the task copies' release, in that line's order, where that release migrated the store, then runs the transaction under **Rolling back or recovering controller publication** below where `20261201022639_project_controller_publish` migrated the store, which deletes each pending `project_controller_publish` row, drops their partial unique index and deletes `20261201022639`'s version row, then runs the way back of the line above for the release that removes the project merge holds, then the way back of the line above for the release that counts each step's models, then the way back of its own section, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), with every daemon of the database stopped, which deletes the queued rows the release before cannot decode, drops `run_retros`, `claims.serving_retro_run` and `pending_task_deliveries.retro_run` and deletes that version's row, then the way back of the line above for the release that releases a left session's claim, then #4194's statement of the line above and then the steps of #5285's line above, since that release carries the release that removes the project merge holds, the release that counts each step's models, the release that releases a left session's claim, #4194's release and #5285's; that store then reports the highest version it still records after the blocks, `20261126163320_state_events`'s 20261126163320, which stands above `20261126110259_merge_holds_changed`, `20261126001514_pod_release_give_ups` and `20261125223008_claim_held_for` and whose rollback deletes no version row, as the merge holds' deletes none.
+On a store that recorded the answer records' migrations `20261202073000` through `20261202073007`, which carry no way back, the store reports `20261202073007` instead, its highest recorded version.
+Where a newer version row remains, the store reports the newest such version, not `20261202073007`.
+See step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent) for the answer loop's database rollback.
 
 To roll a release at contract 94 back to contract 87, stop the daemon and run the eleven statements below.
 On a store that a release at contract 146 migrated, run the contract 146 block above first; on one that cybermonklabs/legion#3995 migrated, its four statements before that block; on one that cybermonklabs/legion#4115 migrated, the three statements of [Rolling back the project pause](#rolling-back-the-project-pause) after those four statements and before that block, once that section's first two steps are done; and on one that cybermonklabs/legion#4464 migrated, its own block after those four statements and before that block.
@@ -5663,7 +6006,14 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261127204213_design_gate_verdict, of dispatch://INFRA-6065, adds ten columns of `design_gates`, each null on every row it finds but `carried`, which it sets true on each copy of a gate a hand-over carried at its root's current generation and false on every other row, the check `design_gates_verdict_check` and the table `design_gate_verdict_boots`, empty, and touches none of the six, so the block holds over it and leaves the columns and the table standing, which the earlier release names in no statement; its way back, which runs for the project that rolls back, with that project's daemon stopped, before the earlier image starts, first ends each basis below the latest version on a row of that project that owes its digest, then puts that project's rows in version mode with the columns cleared, and drops nothing and deletes no version row, so the daemons of this release that serve other projects from the same database go on ([Rolling back the release whose design gate follows Dispatch's approval verdict](#rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict)).
 20261128145833_plan_step_agent adds `plan_steps.agent`, the name of each step's agent, which every plan write of the release that names each step's agent fills, names the agent of every step it finds, each step with no key for its role and the owner's step with none, and touches none of the six, so the block holds over it; a rollback past it runs the way back in its own header first, with every daemon of the database stopped, which drops the column and deletes its version row, so that the roll-forward adds the column again and names every step again: the release before writes no name, so a step it stores over the column would be left with none.
 20261128211638_step_owner_told adds `step_starts.owner_told_launch`, `step_starts.owner_told_session` and `step_starts.owner_notice_ended_at`, 0, the empty string and null on every row it finds, and touches none of the six, so the block holds over it; a rollback to a release before it runs the statement of its own section for each project that rolls back, which deletes the queued `owner-step` notices the release before refuses as a kind it does not know, and then the way back in its own header with every daemon of the database stopped, which drops the three columns and deletes its version row ([Rolling back below the release whose owner does a step](#rolling-back-below-the-release-whose-owner-does-a-step)).
-20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes the queued `merge_holds_changed` rows and the queued `notice` rows of the kind `merge-holds-changed`, writes the outbox's kind check again after 20261126164240_run_retros does, with `merge_holds_changed` taken out of that migration's list, and touches none of the six, so the block holds over it; a rollback to a release before it runs the way back in its own header first (after the way back of 20261204000500_stacked_merge_snapshots on a database that recorded it, the way back of 20261204000400_tree_run on one that recorded it, the way back of 20261204000300_delivery_branch on one that recorded it, the way back of 20261204000201_waited_starts on one that recorded it, the way back of 20261204000200_step_wait on one that recorded it, the way back of 20261204000100_task_held on one that recorded it, the way back of 20261203110224_claim_session_agent on one that recorded it, the way back of 20261203085337_phase_step_key on one that recorded it, the way back of 20261203030347_outbox_kinds on one that recorded it, the way back of 20261203030000_merged_into_issue_base on one that recorded it, the way back of 20261202160500_branch_refusals on one that recorded it, the way back of 20261202072700_pull_requests_by_task on one that recorded it, the way back of 20261202072600_task_copies on one the task copies' release migrated, the way-back block of 20261201223438_merged_new_work on one the merged-new-work release migrated, and the blocks of 20261201223437_done_by_checks on one the done-by-checks release migrated), with every daemon of the database stopped, which writes the check again with `merge_holds_changed` and deletes its version row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
+20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes the queued `merge_holds_changed` rows and the queued `notice` rows of the kind `merge-holds-changed`, writes the outbox's kind check again after `20261126164240_run_retros` does, with `merge_holds_changed` taken out of that migration's list, and touches none of the six, so the block holds over it.
+A rollback past it follows [Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds), with every daemon of the database stopped.
+If the store recorded `20261204000500_stacked_merge_snapshots`, first run the [stacked merge snapshots rollback](rollbacks/20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
+If the store recorded `20261204000400_tree_run`, next run the [tree run rollback](rollbacks/20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
+Where recorded, next run the ways back of `20261204000300_delivery_branch`, `20261204000201_waited_starts`, `20261204000200_step_wait`, `20261204000100_task_held` and `20261203110224_claim_session_agent`, in that order.
+Then run the ways back of [`20261203093000_outbox_kind_agent_message`](rollbacks/20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), [`20261203085337_phase_step_key`](rollbacks/20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step), [`20261203030347_outbox_kinds`](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table), [`20261203030000_merged_into_issue_base`](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges), [`20261202160500_branch_refusals`](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good), `20261202072700_pull_requests_by_task`, `20261202072600_task_copies`, `20261201223438_merged_new_work` and `20261201223437_done_by_checks` in that order, each where recorded.
+If the store recorded `20261201022639_project_controller_publish`, run the controller publication cleanup next.
+Then run the way back in the merge holds migration's header, which writes the check again with `merge_holds_changed` and deletes its version row.
 20261129140936_pull_request_conflict_notice adds `pull_requests.conflict_notice`, null on existing rows.
 The phase entry block does not touch the column.
 To return to a release before the notice, run this migration's way back first with every daemon stopped.
@@ -5713,7 +6063,7 @@ Running `Migrate` again then applied that one migration a second time, reporting
 
 20261201022639_project_controller_publish extends `outbox_kind_check` to accept `project_controller_publish` and adds a partial unique index that allows one pending publication per project.
 It touches none of the phase-entry block's six columns.
-Keep the additive schema on rollback.
+Keep the additive schema unless the rollback restores or reruns an older kind check.
 Before starting a daemon that predates publication or switching to `dispatch_token_file`, stop all publishers for the affected project.
 Before clearing the binding, confirm that Dispatch finished processing every publication already sent by those publishers.
 A publication still in flight can restore a binding after a clear.
@@ -5723,7 +6073,20 @@ A bearer that does not prove a session must also send its session actor in the b
 Confirm that `GET` on the same route returns `session: null` before starting the earlier daemon.
 That daemon cannot maintain the binding and ignores the new outbox kind.
 To discard a pending publication for one project, delete only its `project_controller_publish` row, whose `outbox.issue` is the bare project key.
-Before restoring an older `outbox_kind_check` that excludes this kind, delete all pending rows of this kind with publishers stopped.
+If the store recorded `20261201022639` and the rollback restores or reruns an older `outbox_kind_check`, stop all daemons and publishers that use the database.
+Run the ways back of `20261203030347_outbox_kinds`, `20261202072600`, `20261201223438` and `20261201223437` first, newest first, for any of those versions the store recorded, each after the way back of every migration above it, as [Rolling back the release that keeps the outbox's kinds in a table](rollbacks/20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table) says.
+Then run this transaction before the older rollback steps:
+
+```sql
+begin;
+delete from outbox where kind = 'project_controller_publish';
+drop index if exists outbox_project_controller_publish_project_unique;
+delete from schema_version where version = 20261201022639;
+commit;
+```
+
+`20261201022639` has no way back of its own.
+Deleting its version row makes roll-forward reapply its kind check, and dropping the index lets that migration recreate it.
 A broker-enabled daemon that supports publication queues the current controller at boot, even if no row was pending.
 
 20261201022640_controller_publication_revision adds `controllers.publication_revision`, a non-null `bigint` that starts at 1 on existing rows.

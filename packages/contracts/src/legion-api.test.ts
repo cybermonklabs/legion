@@ -3869,6 +3869,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     .filter((contract) => contract < repositoriesLiveContract);
   expect(served.contract).toEqual({ caller: Math.max(...recordedBelow) });
   expect("intakeGiveUps" in served).toBeFalse();
+  expect("questionsForController" in served).toBeFalse();
   const {
     repositories: _narrowedBlock,
     contract: _narrowedMark,
@@ -3881,6 +3882,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     lowestPluginContract: _lowest,
     dispatchCredential: _credential,
     intakeGiveUps: _giveUps,
+    questionsForController: _questions,
     ...rest
   } = servedBelowSlotsReadingContract(fixtureBody("state.json"));
   const daemon = rest.daemon as Record<string, unknown>;

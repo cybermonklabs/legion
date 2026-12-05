@@ -48,6 +48,8 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 			newConfigReferenceCommand(stdout, own),
 		),
 		newStartCommand(own),
+		newAnswerRunnerCommand(own),
+		newAnswerRelayCommand(stdout, stderr),
 		newStopCommand(stdout, own),
 		newStateCommand(stdout, own),
 		newLegionsCommand(stdout, own),

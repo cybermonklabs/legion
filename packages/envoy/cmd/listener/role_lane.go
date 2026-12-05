@@ -37,6 +37,7 @@ type roleForward struct {
 	item       contracts.Envelope
 	sessionID  string
 	resolvedAt time.Time
+	optedOut   bool
 }
 
 // roleForwarder runs the role lane's forwards off its NATS handler, so a forward the stream is slow
@@ -147,7 +148,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout)
+		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, forward.optedOut)
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -189,7 +190,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.optedOut)
 }
 
 // release frees the slot of a forward that ends with no publish and no outcome of its own to
@@ -219,8 +220,10 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 	return f.pending.wait(ctx)
 }
 
+type storedRoleForward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, optedOut bool) (func() (bus.StoredAck, error), error)
+
 // startRoleForward is forwardRole over client: every forward is stored-only
-// (bus.Client.StartRequestStoredTo), so it counts as delivered once the stream acknowledges
+// (bus.Client.StartRequestStoredToWithHeader), so it counts as delivered once the stream acknowledges
 // storing it. No session holds a core subscription any more, so no holder answers a receipt: the
 // stream's copy on the holder's agent subject is how the forward reaches it, from its session
 // consumer, with acknowledgement and redelivery (roleForwardCopyDelivery). msgID is the forward's
@@ -234,10 +237,11 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // one way, as one forward, and none counts it a forward that failed. The pause between those sends
 // is waited on the real clock (clock.Real), whatever clk is, so a forward whose window a test
 // holds on a fake clock is still sent again between the stream's refusals until the test ends it.
-func startRoleForward(client *bus.Client, clk clock.Clock) func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+func startRoleForward(client *bus.Client, clk clock.Clock) storedRoleForward {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, optedOut bool) (func() (bus.StoredAck, error), error) {
 		deadline := clk.Now().Add(timeout)
-		forward, err := client.StartRequestStoredTo(subject, item, msgID, timeout)
+		header := handoffHeaders(optedOut)
+		forward, err := client.StartRequestStoredToWithHeader(subject, item, msgID, deadline.Sub(clk.Now()), header)
 		if err != nil {
 			return nil, err
 		}
@@ -249,7 +253,7 @@ func startRoleForward(client *bus.Client, clk clock.Clock) func(subject string, 
 			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
-					if forward, err = client.StartRequestStoredTo(subject, item, msgID, deadline.Sub(clk.Now())); err != nil {
+					if forward, err = client.StartRequestStoredToWithHeader(subject, item, msgID, deadline.Sub(clk.Now()), header); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}

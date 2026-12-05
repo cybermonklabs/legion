@@ -95,10 +95,15 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		t.Fatalf("queueing a task_branch row before the migration = %v, want the kind constraint to refuse it (23514): it is the row the migration exists for", err)
 	}
 	// Every kind the check admits before the migration, asked of the schema by queueing each kind
-	// the lanes run and each kind of the close wait, which no lane runs.
+	// the lanes run and each kind of the close wait, which no lane runs. agent_message is a lane
+	// kind that only the later 20261203093000 admits, so it is left out.
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
+		for _, kind := range record.LaneKinds(lane) {
+			if kind != record.OutboxKindAgentMessage {
+				kinds = append(kinds, kind)
+			}
+		}
 	}
 	kinds = append(kinds, verifyingOutboxKinds...)
 	var before []string
@@ -177,12 +182,13 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 // database at this version that holds a queued task_branch row and an issue_branch row, a task
 // with its branch and the needs whose join conflicted, and the names its generation gave, the way
 // back deletes the task_branch row and keeps the other, writes the kind check again so that it
-// refuses task_branch and admits every other kind the lanes run and the three of the close wait
-// that no lane runs (verifyingOutboxKinds), drops plan_tasks.branch, plan_tasks.join_conflicts and
-// plan_branches and keeps the task, and deletes the version row. The roll forward's Migrate then
-// applies the file again over the rows queued meanwhile: the task reads no branch and no
-// conflicted join, the generation that holds it has given the issue's branch alone, as to the one
-// task of a plan of one, and the outbox queues a task_branch row again.
+// refuses task_branch and admits every other lane kind but the later agent_message and the three
+// of the close wait that no lane runs (verifyingOutboxKinds), drops plan_tasks.branch,
+// plan_tasks.join_conflicts and plan_branches and keeps the task, and deletes the version row. The
+// roll forward's Migrate then applies the file again over the rows queued meanwhile: the task
+// reads no branch and no conflicted join, the generation that holds it has given the issue's
+// branch alone, as to the one task of a plan of one, and the outbox queues a task_branch row
+// again.
 //
 // The control: a way back that writes the kind check again with task_branch still in it, where a
 // task_branch row is queued after the way back.
@@ -251,14 +257,14 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row after the way back = %v, want the kind constraint to refuse it (23514), as the release before's does", err)
 	}
-	// Every kind of 20261201223438's list: each kind the lanes run but task_branch, and the three
-	// of the close wait.
+	// Every kind of 20261201223438's list: each kind the lanes run but task_branch and the later
+	// agent_message, and the three of the close wait.
 	kinds := slices.Clone(verifyingOutboxKinds)
 	for _, lane := range record.OutboxLanes() {
 		kinds = append(kinds, record.LaneKinds(lane)...)
 	}
 	for _, kind := range kinds {
-		if kind == record.OutboxKindTaskBranch {
+		if kind == record.OutboxKindTaskBranch || kind == record.OutboxKindAgentMessage {
 			continue
 		}
 		if err := queue(string(kind)); err != nil {

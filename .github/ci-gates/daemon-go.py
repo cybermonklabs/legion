@@ -1,7 +1,7 @@
 # The Go daemon's own suite, in a file of its own (.github/workflows/ci-job-daemon-go.yaml):
-# the plain step over every package of the module but the five concurrent ones and the text
+# the plain step over every package of the module but the race packages and the text
 # checks, and the Stage 1 proof, which builds ./cmd/legion and boots it, in the legs of its job
-# daemon-go-legs, and the race step over those five in the legs of its job daemon-go-race-legs,
+# daemon-go-legs, and the race step over those packages in the legs of its job daemon-go-race-legs,
 # every leg at the same time (.github/go-legs.yaml lists each leg's packages). ci-ok reads the legs
 # through the result of ci.yaml's daemon-go, which calls the file, so one gate holds all of it, and
 # names ci.yaml as the file that holds the job of that id (`workflow=CI`). The filter is
@@ -51,7 +51,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     # skipped tests' included: -skip leaves a test out of the run, never out of the build, so the
     # closure here is the step's whole closure and only those tests' own reads (the plugin-pack
     # gate, plugin-pack.py beside this file) leave this gate. The plain Run names the packages
-    # the legs run rather than the superset ./...: the race Run claims the five packages the
+    # the legs run rather than the superset ./...: the race Run claims the race packages the
     # plain legs leave out, which are this gate's own, while the text checks are the text-check
     # job's, and a Run saying ./... would keep what only their tests read - docs/kubernetes.md -
     # on this job's filter. Only they read it: the way back checks in internal/daemon, which a

@@ -302,11 +302,11 @@ no handoff succeeds, and the request names neither a `source_session` nor a `dis
 The error says why the listener kept nothing: no session could receive a dead letter.
 For these publishes the listener reads the holder from the leaders of the role and session buckets.
 A lagging copy of either bucket cannot cause a refusal of a message that a live holder can take.
-`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` lets the listener keep such a publish from an older
-daemon and answer `202`.
+`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` lets the listener keep such a publish from an older daemon and answer `202`.
 For such a publish, an omitted `handoff` field does not request a handoff.
 If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.
+That delivery is Dispatch's delivery of a comment's mention or a targeted message to a role's first holder.
 Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
 Other callers receive `403`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
@@ -367,11 +367,12 @@ the listener sends nothing and answers the `503` with `Retry-After: 1` that says
 not sent and may be sent again later, and the refused hand-off costs the sender nothing. Nothing
 is stored, so nothing is handed off later by itself: the same message sent again is handed off
 once the stream captures the subject again and the listener has read that, at its next read of
-the stream's subjects, which it makes every minute. No Legion daemon writes an answering
-record yet, so until one does the listener hands nothing off. A role is handed off to its newest
-session whether its issue has left the workflow or not. A message handed off raises no wake
-report, and costs its sender
-what its publish stored, as a send's own publish does. For a role the registry holds no entry
+the stream's subjects, which it makes every minute.
+The daemon writes whether it answers for its project through `registrywrite`.
+The listener uses a role's newest registered session, even after its issue leaves the workflow.
+A hand-off raises no wake report.
+It costs its sender what the stream stores, as a direct send does.
+For a role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy
 that Dispatch answers for, a copy Dispatch's outbox kept or a copy of a publish that names a
 Dispatch post, can end with no session taking it: its hour ends, or the role's live holder does
@@ -390,6 +391,26 @@ A role send the API refuses `404` also raises one exception on
 holder is no longer live and nothing was kept. A publish the listener hands off is not refused, so
 it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
 Legion daemon's own outbox notice, whose row retries by itself.
+
+When the listener holds no record of the session a comment's mention or a targeted message
+goes to, or calls that session gone, or names no holder of its role or a gone one, Dispatch reads
+the same registry before it records the listener's answer; for a role it reads the role token's
+newest entry. A session the registry names while the answering record of its project last said it
+answers, one whose idle issue pod its daemon released among them, is the attempt's session,
+whatever the delivery mode: Dispatch sends to it through the listener, which hands the message
+off, the attempt reads `sent`, and the reply the daemon posts as that session answers the
+attempt. A role the registry holds no entry for while its project answers is kept for its first
+holder: Dispatch publishes the message on the role's topic, on its own identity and naming the
+post it delivers (`dispatch_post`), and the attempt reads `queued` while the listener keeps the
+copy. When the listener's expiry notice of that copy reaches Dispatch, Dispatch records each
+attempt the copy carried that no session answered as `failed`, with no envelope, so a person can
+retry it. When the notice says `forward_unconfirmed`, the attempt's error says the holder may
+already have the message, and the targeted message's card warns beside its Retry that sending it
+in a different mode delivers it again. A notice that reaches Dispatch before it has recorded the
+attempt settles it all the same: Dispatch records the end of the copy
+(`kept_delivery_expiries`), and records the attempt `failed` when its send reports. Any other
+target, and a send the listener then refuses or only stores for the stopped session, keeps the
+answer the listener gave, as it did before Dispatch read the registry.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
@@ -420,10 +441,11 @@ it, not kept. Past the live window the holder reads `unresponsive`, and a messag
 kept as `holder_lapsed`. The record reads `gone` at the gone horizon, or at its 5-minute age in a
 session bucket an older listener created, about when the live window ends. The role claim reaper
 releases the claim at its first pass after that, and a message to the role is kept as
-`unclaimed` from then. Each kept message wakes the role. While the answering record of the role's
-project says it answers, the listener can hand a message to a role whose newest Legion session is
-gone to that session's daemon (above). A message it hands off is not kept or refused `404`, and it
-raises no wake report. When the role comes
+`unclaimed` from then. Each kept message wakes the role.
+If the project's answering record is true and the role has no live holder, the listener can hand the message to the daemon instead.
+The hand-off itself does not wake the role.
+The daemon's answer loop (`answerloop.Loop.Receive`) decides whether to answer for the released agent or arrange a wake and delivery.
+When the role comes
 back, its session registers again or claims the role, and either one hands it each message kept
 for the role whose hour has not ended, as an Envoy card that carries `kept_at`, the time Envoy
 kept it. The card can arrive before the task the daemon gives the woken role. `envoy_inbox` lists
@@ -671,7 +693,12 @@ The listener reports three kinds of wake there: `role_message` for a role with n
 topic a gone session follows, naming the session and the subject. A shared listener reports a
 followed-topic wake at most once for a session and a subject in each five minutes, and an edge
 listener or a listener of an earlier release reports none. The listener also publishes
-`listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
+`listener_ready` to say that it is reporting.
+With the answer loop on, the daemon opens a fourth durable consumer, `legion-go-<project>-answers` (`intake.OpenHandoffs`).
+It filters `notifications.legion.<project>.agents.>` and reads the messages the listener hands off for stopped agents.
+In the answers consumer and its hand-off subject, `<project>` is the project token: use lower case and remove characters other than letters and digits.
+For example, the project `WIDGETS` uses `legion-go-widgets-answers`.
+The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
 So the NATS user the daemon connects as needs these permissions:
@@ -723,7 +750,7 @@ A release that renames one of the daemon's consumers adds the old name to those 
 delete goes into the grant before that release reaches the daemon.
 
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
+not just the daemon's own: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
 consumers included. It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,

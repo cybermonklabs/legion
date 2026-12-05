@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -208,12 +210,12 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 		}
 		var got published
 		cfg := listenerDeliveryHandlerConfig{
-			keepPublish: func(_ context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+			keepPublish: func(_ context.Context, subject string, item contracts.Envelope, msgID string, _ nats.Header) (bus.StoredAck, error) {
 				got = published{item: item, msgID: msgID}
 				return bus.StoredAck{Sequence: seq + 100}, nil
 			},
 		}
-		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, seq); err != nil {
+		if err := handOverDirectFrame(t.Context(), cfg, previous, successor, frame, seq, false); err != nil {
 			t.Fatalf("hand %s's frame %d over to %s: %v", previous, seq, successor, err)
 		}
 		return got

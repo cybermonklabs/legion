@@ -1331,7 +1331,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && flag != bootprobe.SessionIDFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, flag), logTail)
 	}
-	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail)}
+	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail), OmpVersion: version}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", r.image, "sandbox", name, "model-fallback", report.ModelFallback,
 		"omp-version", version, "omp-session-id", flag, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}

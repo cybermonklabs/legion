@@ -187,6 +187,21 @@ export function release(installations: Record<string, string>, expires = expiry)
   });
 }
 
+/** Starts a listener that closes each connection without sending a response. */
+export function closingGitHub() {
+  const listener = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) {
+        socket.end();
+      },
+      data() {},
+    },
+  });
+  return { url: `http://127.0.0.1:${listener.port}`, stop: () => listener.stop(true) };
+}
+
 export interface StandInGitHub {
   /** The API URL the helpers under test are handed. */
   url: string;
@@ -231,8 +246,15 @@ export function standInGitHub(prefix: string): StandInGitHub {
         const signer = signerOf(authorization);
         if (typeof signer === "string") return Response.json({ message: signer }, { status: 401 });
         verified.push(signer.claims);
+        // The installation's own permissions ride with it, as GitHub's do: a mint that narrows
+        // a token to a read asks for what this names and leaves the rest out
+        // (lib/app-installation.ts, readPermissions).
         return Response.json([
-          { id: installationOf(signer.app.id), account: { login: accountLogin } },
+          {
+            id: installationOf(signer.app.id),
+            account: { login: accountLogin },
+            permissions: signer.app.permissions,
+          },
         ]);
       }
       const minting = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);

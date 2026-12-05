@@ -7,6 +7,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -125,6 +127,11 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 	return c.PublishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic))
 }
 
+// PublishAckWithHeader is PublishAckWithin with caller-supplied NATS headers.
+func (c *Client) PublishAckWithHeader(ctx context.Context, item contracts.Envelope, header nats.Header) (StoredAck, error) {
+	return c.PublishAckOnWithHeader(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), header)
+}
+
 // PublishAckOn publishes item on its own topic as PublishAckWithin does, bounded as it is, on
 // the transport its caller decided rather than one it judges itself: JetStream when jetStream,
 // answering the stream's whole acknowledgement, and core NATS otherwise (PublishCoreContext),
@@ -141,11 +148,16 @@ func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) 
 // (undeployedOnFreshRead): the subjects the client holds can be a minute old, and a refusal on
 // them alone would reject, during a roll, a message the newer build's stream stores.
 func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
+	return c.PublishAckOnWithHeader(ctx, item, jetStream, nil)
+}
+
+// PublishAckOnWithHeader is PublishAckOn with caller-supplied NATS headers on either transport.
+func (c *Client) PublishAckOnWithHeader(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
-		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
+		return StoredAck{}, c.publishCoreContext(ctx, item.Topic, item, header)
 	}
-	return c.publishJetStream(ctx, item)
+	return c.publishJetStream(ctx, item, header)
 }

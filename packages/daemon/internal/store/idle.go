@@ -23,12 +23,14 @@ import (
 // admission pass stopped that its phase ended (record.PhaseEnded), the words a hook fired on a move
 // back puts in front of a role (record.HookPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
-// (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
+// (record.MergeQueueRemoval), each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage). Two reads of GitHub reach no session themselves, but their answers
-// are what write a message, so each holds the pod as its message does: the read that comes before
-// a merge-queue removal's message (record.MergeQueueRead), and the second read of a head a first
-// read found conflicting, whose confirmation writes a merge forward's messages
+// (record.MergeForwardMessage), and a message that came for an agent while its claim was
+// released (record.AgentMessage). Two reads of GitHub reach no session themselves, but their
+// answers are what write a message, so each holds the pod as its message
+// does: the read that comes before a merge-queue removal's message (record.MergeQueueRead), and
+// the second read of a head a first read found conflicting, whose confirmation writes a merge
+// forward's messages
 // (record.ConflictConfirm). The issue's board writes — its Dispatch status, its messages on the
 // Dispatch issue — reach no session and hold no pod. The same set is what the release's boundary
 // is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its release
@@ -41,7 +43,7 @@ import (
 // that wait only while its claim is one this pod answers (idleWaitingRow). A start that waits for
 // its pod is excepted from the supervise rows (pods.StartWaitsForPodSQL, in idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "merge_forward"}
+	"merge_queue_removal", "conflict_confirm", "merge_forward", "agent_message"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
 // waits for a role of the pod, and so holds the pod and cancels its release at the boundary

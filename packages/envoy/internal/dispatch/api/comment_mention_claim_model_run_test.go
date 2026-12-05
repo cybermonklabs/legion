@@ -297,7 +297,7 @@ func (r *cmRun) runTry(try *cmTry) {
 	try.ran = true
 	item := try.item
 	c := cmIndex(item.comment.ID)
-	if _, waits := r.holder(c); item.heldFor != "" && waits {
+	if _, waits := r.holder(c); item.heldFor != (mentionCopyRecipient{}) && waits {
 		try.answer = cmAnswer{item: item, waits: true}
 		r.log("%s's try reads the rule alone: an earlier event still owes s1, so it writes nothing", cmComments[c])
 		return
