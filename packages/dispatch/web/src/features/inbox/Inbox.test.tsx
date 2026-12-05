@@ -7222,7 +7222,7 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?");
   let served = [first, second];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const listOpenAsks = mockInboxReads(() => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
   const queryClient = new QueryClient({
@@ -7271,7 +7271,7 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
     // The Inbox's read without the row lands: the row goes.
     served = [second];
     await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await refetchInboxReads(queryClient);
     });
     expect(rowIds()).toEqual(["ask-b"]);
     expect(selectedIds()).toEqual(["ask-b"]);
@@ -7279,7 +7279,7 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
     view.unmount();
     narrow();
     getAsk.mockRestore();
-    getInbox.mockRestore();
+    listOpenAsks.mockRestore();
     getIssue.mockRestore();
   }
 });

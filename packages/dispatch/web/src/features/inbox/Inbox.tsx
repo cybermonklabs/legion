@@ -19,7 +19,13 @@ import {
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
-import { askThreadQuery, meInboxQuery, openAsksQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  meInboxQuery,
+  openAsksQuery,
+  usersQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { AskRead, MyReplyRow, OpenAskRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
