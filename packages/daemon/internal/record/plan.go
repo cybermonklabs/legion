@@ -180,7 +180,9 @@ func (p TaskPlace) Started() bool {
 }
 
 // Rank orders the places of one task's line: no act first, then each step by its place, then the
-// retro, then the merge.
+// retro, then the merge. A move back goes to a place of a lower rank, and a step that ran stands
+// at a lower rank than the place the task stands at, whatever phase each runs as: every step of a
+// role the deployment defines runs as step, so only the place tells two of them apart.
 func (p TaskPlace) Rank() int {
 	switch p.Kind {
 	case PlaceStep:
@@ -496,7 +498,7 @@ func (t PlanTask) unstarted() bool {
 }
 
 // BuiltinDeployment is the deployment of Legion's own roles of a step alone (plan.BuiltinRoles),
-// read once: the one Deployment the type of a stored step is read from (the workflow's planSteps).
+// read once, for a reader that judges or types steps with no deployment of its own to read.
 var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
 
 // NamedSteps is steps as a plan names them (plan.Step), each its role and the key of the agent it
