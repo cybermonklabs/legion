@@ -2521,8 +2521,8 @@ func PlanRefused(reasons []plan.Refusal) *Refusal {
 // the key of another agent of the plan that holds the name, or the key whose rows held it in an
 // earlier version, "" for an agent with no key (record.NameAgents, record.UnnamedAgents). A name a
 // key held is that key's alone, and this release gives an agent with no key the role's name with a
-// number only where the agent that holds the role's name has no key, where an agent of a key takes
-// the role's next free numbered name (record.NameAgents' pass 4), so such a version is refused as a
+// number only where no key held that name in an earlier version, and an agent of a key the role's
+// next free numbered name (record.NameAgents' pass 4), so such a version is refused as a
 // plan before anything is written, never as an error of the write: the workflow refuses it where
 // the agent has a step in a task the version writes anew, and a task the version keeps keeps its
 // steps and their names. The key and
@@ -2535,7 +2535,7 @@ func AgentUnnamed(task string, place int, name, holder string) plan.Refusal {
 	}
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("step %d of task %s needs an agent of its own, and %s holds the name %s, which this step's agent would take; "+
 		"a name a key held is that key's alone, and this release gives an agent with no key the role's name with a number, such as implementer-2, "+
-		"only where the agent that holds the role's name has no key. This release of Legion does not carry it out yet.", place, task, held, plan.Quoted(name))}
+		"only where no key held that name in an earlier version. This release of Legion does not carry it out yet.", place, task, held, plan.Quoted(name))}
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the

@@ -1,6 +1,8 @@
 package record
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -356,9 +358,9 @@ var threeImplementers = []PlanStep{
 // keys m and n of one role each, m is implementer and n implementer-2. The fault: pass 4 gives the
 // role's name once, and the agents of b and c have none.
 //
-// Its control for an agent of a key: pass 4's `case agent.Key != "" || noKey[name]:` read as
-// `case agent.Key == "" && noKey[name]:`, under which key m of the first row and key n have no name
-// and UnnamedAgents answers each.
+// Its control for an agent of a key: pass 4's `case agent.Key != "" || noKey[name] || !heldByAnother(name, ""):`
+// read as `case agent.Key == "" && noKey[name]:`, under which key m of the first row and key n have
+// no name and UnnamedAgents answers each.
 func TestEachSecondAgentOfARoleTakesANumberedName(t *testing.T) {
 	t.Parallel()
 	named := NameAgents(nil, threeImplementers, nil)
@@ -415,9 +417,9 @@ var exampleSteps = []PlanStep{
 // and b's steps keep theirs (pass 3), though a's names implementer and reviewer are free now.
 //
 // The fault it catches is an agent of a key given no name where another agent holds its role's name
-// (its control: pass 4's `case agent.Key != "" || noKey[name]:` read as
-// `case agent.Key == "" && noKey[name]:`, the rule before this test, under which keys cd and r have
-// no name and UnnamedAgents answers both, so register_plan refuses the example plan with
+// (its control: pass 4's `case agent.Key != "" || noKey[name] || !heldByAnother(name, ""):` read
+// as `case agent.Key == "" && noKey[name]:`, the rule before this test, under which keys cd and r
+// have no name and UnnamedAgents answers both, so register_plan refuses the example plan with
 // AGENT_UNNAMED).
 func TestTheExamplePlanNamesEachKeyTheNextFreeNameOfItsRole(t *testing.T) {
 	t.Parallel()
@@ -435,6 +437,44 @@ func TestTheExamplePlanNamesEachKeyTheNextFreeNameOfItsRole(t *testing.T) {
 	}
 	if unnamed := UnnamedAgents(ofGeneration(1, named), withoutA, nil); len(unnamed) != 0 {
 		t.Fatalf("UnnamedAgents of a later version that removes task a = %+v, want none", unnamed)
+	}
+}
+
+// The example plan listed with c first (c, a, b, d, e) names an agent for each of its steps as
+// well, so its names do not depend on the order the plan lists its tasks in: key cd, whose step
+// comes first, takes implementer and key r reviewer, a's agents with no key implementer-2 and
+// reviewer-2, b's implementer-3 and reviewer-3, and e's tester tester. No name is empty, no two
+// agents share one, and UnnamedAgents answers none, so register_plan takes that order.
+//
+// The fault it catches is an agent with no key given no name where a key of the same version took
+// its role's name (its control: pass 4's `case agent.Key != "" || noKey[name] || !heldByAnother(name, ""):`
+// read as `case agent.Key != "" || noKey[name]:`, under which a's and b's agents have no name and
+// UnnamedAgents answers them, so register_plan refuses that order with AGENT_UNNAMED).
+func TestTheExamplePlanListedCFirstNamesEachAgent(t *testing.T) {
+	t.Parallel()
+	cFirst := slices.Concat(exampleSteps[4:6], exampleSteps[0:4], exampleSteps[6:])
+	named := NameAgents(nil, cFirst, nil)
+	got := map[string]claim.Agent{}
+	for _, step := range named {
+		got[fmt.Sprintf("%s %d", step.Task, step.Position)] = step.Agent
+	}
+	want := map[string]claim.Agent{"c 1": "implementer", "c 2": "reviewer", "a 1": "implementer-2", "a 2": "reviewer-2",
+		"b 1": "implementer-3", "b 2": "reviewer-3", "d 1": "implementer", "d 2": "reviewer", "e 1": "tester"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("the names of the example plan listed c first, by task and place = %v, want %v", got, want)
+	}
+	holders := map[claim.Agent]PlanStep{}
+	for _, step := range named {
+		if step.Agent == "" {
+			t.Fatalf("step %d of task %s has no name", step.Position, step.Task)
+		}
+		if other, ok := holders[step.Agent]; ok && other.PlanAgent() != step.PlanAgent() {
+			t.Fatalf("the agents of step %d of task %s and step %d of task %s share the name %s", other.Position, other.Task, step.Position, step.Task, step.Agent)
+		}
+		holders[step.Agent] = step
+	}
+	if unnamed := UnnamedAgents(nil, named, nil); len(unnamed) != 0 {
+		t.Fatalf("UnnamedAgents of the example plan listed c first = %+v, want none", unnamed)
 	}
 }
 

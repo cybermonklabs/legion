@@ -67,8 +67,8 @@ func TestALaterVersionThatWouldGiveAKeysNameToAnotherAgentIsRefusedAsAPlan(t *te
 // numbered name, since the dropped key's name is that key's alone: version 1 names key k tester,
 // and version 2, whose tester step has key m in k's place, is taken with m named tester-2, so m's
 // agent never runs in k's claim. The control: pass 4 of record.NameAgents giving an agent of a key
-// no numbered name (`case agent.Key == "" && noKey[name]:`), under which version 2 is refused
-// AGENT_UNNAMED, naming key k and the name tester.
+// no numbered name (its case read as `case agent.Key == "" && noKey[name]:`), under which version
+// 2 is refused AGENT_UNNAMED, naming key k and the name tester.
 func TestANewKeyAtADroppedKeysRoleTakesANumberedName(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
