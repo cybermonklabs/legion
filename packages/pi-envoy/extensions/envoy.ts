@@ -4413,10 +4413,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...reply,
       expiresAt: performance.now() + AGENT_STREAM_INTERRUPT_ANSWER_MS,
     });
-    timeAgentStreamInterrupts(turn, stop);
-    if (abortCalled) return;
+    if (abortCalled) {
+      timeAgentStreamInterrupts(turn, stop);
+      return;
+    }
     const withdrawal = withdrawForStop(context, turn);
     stop.withdrawn.push(...withdrawal.keys());
+    // Armed once the answer's withdrawals are known, so the timer reads the cutoff it expires at.
+    timeAgentStreamInterrupts(turn, stop);
     try {
       const pending = abort.call(context);
       finishStopWithdrawal(turn, withdrawal, true);
@@ -6790,7 +6794,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         withdrawals: () => answersBranch?.(),
         legacyOmitted: () =>
           logger.warn(
-            "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list or failure line.",
+            "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list, the omission notice or the failure line.",
             { sessionID: id }
           ),
         // The answers message this request appends goes into the session file as it is sent, so

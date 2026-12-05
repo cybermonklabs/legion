@@ -839,7 +839,8 @@ export interface SessionAnswersRequest {
    *  answers route, is told once, shown or not. The extension logs it. */
   readonly readFailed: (reason: string, shown: boolean) => void;
   /** Told once per session when an unsafe legacy list has no structured source and is omitted
-   *  from this request. The current list or failure line still goes through the normal rule. */
+   *  from this request. The current list, the omission notice or the failure line still goes
+   *  through the normal rule. */
   readonly legacyOmitted?: () => void;
 }
 

@@ -319,7 +319,7 @@ If abort throws synchronously, the frames are released for redelivery without ei
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
 the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
-warning names each withdrawn message id, since those messages neither run nor show as Not run.
+warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
 Replies without withdrawals expire at the initial deadline. Neither path waits on the promise
 returned by abort.
 Automatic reference context also excludes those message ids, including fresh reads, cached lists
@@ -443,7 +443,7 @@ A list Dispatch explicitly left out at a cut records an empty snapshot and keeps
 The shared envoy-client helpers own window filtering and comparison-word decoding.
 An affected legacy list without structured items uses the current fresh or cached structured source.
 An explicit omission at a cut is no such source.
-If neither source exists, the request omits only that unsafe list and still carries the current list or failure line.
+If neither source exists, the request omits only that unsafe list and still carries the current list, the omission notice or the failure line.
 The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
 
 A request adds an answers message after its last message when its read gives a list or the
