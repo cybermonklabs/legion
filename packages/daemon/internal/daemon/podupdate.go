@@ -2100,7 +2100,11 @@ var (
 // which the caller takes before it reads the claims the read is decided on, so a turn that starts
 // after that reading, or while the read runs, is a turn after it (the Legion reviewer's point 1).
 // A runtime that cannot make the read, a claim that names no role, and a launcher's read of
-// another pod than the round's are each a read that failed. The read is bounded by
+// another pod than the round's are each a read that failed. The read is sent the merged heads the
+// issue's record names, read from the store right before it (store.Store.MergedHeads), and leaves
+// each and its ancestors out of the work it counts; a store that cannot answer them is a read
+// that failed too, and none is made, since a read without them could count a merged pull
+// request's final head as work. The read is bounded by
 // slow_command_timeout_seconds, the budget the runtime gives the role's shim or the pod's launcher
 // (the adoption's, which snapshots the same working copy), and one sweep interval more for the
 // request and its answer; a read its bound ends is a read that failed. A read holds its caller for
@@ -2123,7 +2127,10 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 			read.err = fmt.Errorf("the claim %s names no role to read the workspace through", process.Claim)
 		default:
 			read.role = role
-			read.work, read.err = reader.WorkspaceWork(limited, issue, role)
+			var heads []string
+			if heads, read.err = s.mergedHeads(limited, issue); read.err == nil {
+				read.work, read.err = reader.WorkspaceWork(limited, issue, role, heads)
+			}
 		}
 		return read
 	}
@@ -2132,16 +2139,35 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 		read.err = errNoLauncherReader
 		return read
 	}
-	read.work, read.err = reader.PodWorkspaceWork(limited, issue, allHeads)
+	heads, err := s.mergedHeads(limited, issue)
+	if err != nil {
+		read.err = err
+		return read
+	}
+	read.work, read.err = reader.PodWorkspaceWork(limited, issue, allHeads, heads)
 	if pod := strings.TrimPrefix(round, supervise.PodRoundPrefix); read.err == nil && read.work.PodUID != "" && read.work.PodUID != pod {
 		read.err = fmt.Errorf("the pod's launcher read pod %s, not the round's pod %s", read.work.PodUID, pod)
 	}
 	return read
 }
 
-// attrs is the read as the replacement's line names it (replacePodForRound): who made it, the role
-// or the pod's launcher, and what it found — the working-copy commit, whether it held a change,
-// the first work commits and how many there are in all — or the error it failed with.
+// mergedHeads is the merged heads issue's record names (store.Store.MergedHeads), read through the
+// supervisor's store for the read of its pod's workspace (readPodWorkspace), with an error that
+// says those heads could not be read.
+func (s *supervision) mergedHeads(ctx context.Context, issue string) ([]string, error) {
+	heads, err := s.supervisor.store.MergedHeads(ctx, s.plan.project, issue)
+	if err != nil {
+		return nil, fmt.Errorf("the merged heads the record of %s names could not be read, so no read of its workspace was made: %w", issue, err)
+	}
+	return heads, nil
+}
+
+// attrs is the read as the replacement's line names it (replacePodForRound) and as the line of a
+// round that keeps its pod names it (keepPodForRound): who made it, the role or the pod's
+// launcher, and what it found — the working-copy commit, whether it held a change, the first work
+// commits and how many there are in all — and the merged heads its frame carried, which it left
+// out with their ancestors, so a reader can tell which commits kept the pod and against which
+// heads; or the error it failed with.
 func (r workspaceRead) attrs() []any {
 	by := "launcher"
 	if r.role != "" {
@@ -2155,7 +2181,8 @@ func (r workspaceRead) attrs() []any {
 		found = "found work"
 	}
 	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceHead", r.work.Head,
-		"workspaceChanged", r.work.Changed, "workspaceCommits", r.work.Commits, "workspaceCommitCount", r.work.Count}
+		"workspaceChanged", r.work.Changed, "workspaceCommits", r.work.Commits, "workspaceCommitCount", r.work.Count,
+		"workspaceMergedHeads", r.work.MergedHeads}
 }
 
 // boundPastReason opens every reason the late-round notice gives (tellLateRound,
