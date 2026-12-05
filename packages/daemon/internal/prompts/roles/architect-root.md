@@ -301,8 +301,8 @@ name that gap in your acceptance comment and decide there how each delivered ite
 this head; none may stay unmet. Checks you write close the `criteria` step where it is gated.
 A tester completion that rejects the implementer's results goes back to the implementer, or to
 the earlier step its completion names; a worker that reports no surface reaches the changed path gets the surface built
-in its own small pull request from the default branch, under the issue, and in a child only when the surface
-needs another repository, and waits, with its
+in its own small pull request from the default branch, under the issue: where the surface needs another
+repository, a second pull request of the issue there, linked on it by its URL, or a child, and waits, with its
 phase and its task kept, until you tell it to continue (`envoy_publish` to its role topic, which
 wakes it when its idle pod was released): once the surface's pull request
 merges.

@@ -185,15 +185,14 @@ type RenameCollision struct {
 // nothing.
 //
 // A pull request row of it is deleted instead where the new name would make it a second row of one
-// repository and branch: pull_requests_repo_branch (0004) is unique on (repo, branch), and the
-// reads that key the table on its repository compare the name without case (PullRequestByBranch),
-// so another issue's row on the new name in any spelling and on the same branch already holds that
-// key. The issue keeps a row for each branch of its tasks (pull_requests is keyed by the issue and
-// the branch), so only the row of each branch that collides is deleted, and every other row of the
-// issue is written the new name. The row under the new name stays, and each deletion is returned
-// for the pass to log, naming both issues.
+// pull request: pull_requests is keyed by its repository and number, with a unique index on
+// (lower(repo), number) (20261204192929_pull_requests_by_repository_and_number), so another
+// issue's row of the same number on the new name, in any spelling, already holds that pull
+// request. Only the row of each number that collides is deleted, and every other row of the issue
+// is written the new name. The row under the new name stays, and each deletion is returned for the
+// pass to log, naming both issues.
 //
-// Each deletion is the one clear writer's, of the issue's row on the old name and that branch
+// Each deletion is the one clear writer's, of the issue's row on the old name and that number
 // alone, in whatever state the row is (clearPullRequests): a merged row's merge is saved as the
 // issue's snapshot, and the row's clock is kept, so the evidence of the issue's merge outlives the
 // row (MergeHistoryOf). The writes below then move both to the new name.

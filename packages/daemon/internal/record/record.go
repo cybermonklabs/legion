@@ -2601,6 +2601,7 @@ func (r LinkRefusal) HoldsClose() bool {
 	return r == LinkRefusedUnserved || r == LinkRefusedUnreadable
 }
 
+// ProductionCheck is an issue's production check: the work after the close in which the role the
 // project's `production_check` named at the open, which Role records, drives the merged change in
 // production and reports what it saw. There is one record
 // per issue, opened at the merge; a later merge of the same issue — a rerun's, after a re-entry or
