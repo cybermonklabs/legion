@@ -3532,8 +3532,8 @@ func TestOneRecomputeAtATime(t *testing.T) {
 // while the first is still held.
 // No view is computed twice at once, each evals view is recomputed once, and every view is sent its
 // one delta. A hub that recomputes one view at a time begins no second evals view while the first
-// is held, so the wait for the held reads has a bound of its own rather than the test binary's
-// deadline.
+// is held, so the wait for the second held read fails it by name before the test binary's deadline
+// (testwait.Receive).
 func TestTheHubRecomputesUpToEvalsRecomputesEvalsViewsAtOnce(t *testing.T) {
 	t.Parallel()
 	var (
@@ -3646,16 +3646,9 @@ func TestTheHubRecomputesUpToEvalsRecomputesEvalsViewsAtOnce(t *testing.T) {
 		t.Fatalf("write ACME's day row of deploy-frequency: %v", err)
 	}
 	rig.hub.catchUpNow()
-	bound := testwait.Bounded(t, 30*time.Second, time.Second)
-	timeout := time.After(bound)
-	var reading []string
+	reading := make([]string, 0, evalsRecomputes)
 	for range evalsRecomputes {
-		select {
-		case key := <-held:
-			reading = append(reading, key)
-		case <-timeout:
-			t.Fatalf("%d evals views' reads were held %s after the day row marked %d, want %d at once (evalsRecomputes)", len(reading), bound, len(frames), evalsRecomputes)
-		}
+		reading = append(reading, testwait.Receive(t, fmt.Sprintf("an evals view's read held at its position, with %d of the %d views the day row marked held so far and %d to be held at once (evalsRecomputes)", len(reading), len(frames), evalsRecomputes), held))
 	}
 	first, waiting := reading[0], ""
 	for _, key := range keys {

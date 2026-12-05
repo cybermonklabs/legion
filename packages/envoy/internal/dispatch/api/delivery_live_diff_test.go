@@ -290,19 +290,30 @@ func livePipelineOf(computedAt time.Time, n int) deliveryPipelineResponse {
 // moment of it is written from.
 var liveLegionAt = liveFrom.Add(48 * time.Hour)
 
-// liveLegionBoard is the Legion board of ACME answered at at, every column legion.Columns draws:
-// a root in awaiting_children (ACME-1) blocked on its child at work (ACME-2), whose open values
-// grow from the moment of the read at the rates its entry carries, a root in the queue (ACME-3)
-// and a closed child of the first tree (ACME-4), the oldest row the board serves. Once started,
-// ACME-3 has taken a slot: its card moved from the queue to design and its stored row was
-// written again, its values now growing, and ACME-4's row went, so the oldest row the board
-// serves, and the header with it, moved. Each card's issue sets its own priority, so its
-// ResolvedPriority is that priority and its PriorityFrom is nil, the one pair an issue read
-// answers for such an issue (refs.IssuePriorityColumns).
+// liveLegionBoard is the Legion board of ACME answered at at, every column legion.Columns draws,
+// its issues ranked in key order: a root in awaiting_children (ACME-1), which keeps no slot,
+// blocked on its child at work (ACME-2), which holds slot 0 of its own and whose open values grow
+// from the moment of the read at the rates its entry carries; a root in the queue (ACME-3), ready
+// with one of the cap's three slots free; a closed child of the first tree (ACME-4), the oldest row
+// the board serves; and a re-admitted root at admitted, its architect at work on its design and
+// holding slot 2 (ACME-5), with its child mid-phase in retro (ACME-6), which keeps no slot, so that
+// child holds none of its own and its card carries its root's slot as its tree's. Each card that
+// holds a slot carries when Dispatch first recorded that slot. Once started, ACME-3 has taken the
+// last slot, 1: its card moved from the queue to design and its stored row was written again, its
+// values now growing, and ACME-4's row went, so the oldest row the board serves, and the header
+// with it, moved. Each card's issue sets its own priority, so its ResolvedPriority is that
+// priority and its PriorityFrom is nil, the one pair an issue read answers for such an issue
+// (refs.IssuePriorityColumns).
 func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 	grown := at.Sub(liveLegionAt).Hours()
-	growing := func(column string) *legionBoardGrowth {
-		return &legionBoardGrowth{HoursByPhase: map[string]float64{column: 1}, WorkHours: 1, SlotHours: 1, WorkLastAt: 1}
+	// growing is the growth of an open issue at work in column; one that holds no slot of its own
+	// adds no slot hours.
+	growing := func(column string, ownSlot bool) *legionBoardGrowth {
+		growth := &legionBoardGrowth{HoursByPhase: map[string]float64{column: 1}, WorkHours: 1, WorkLastAt: 1}
+		if ownSlot {
+			growth.SlotHours = 1
+		}
+		return growth
 	}
 	issues := map[string]legionBoardFacts{
 		"ACME-1": {
@@ -314,7 +325,7 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 			OpenedAt: liveLegionAt.Add(-6 * time.Hour), HoursByPhase: map[string]float64{"design": 1.5, "implementing": 3 + grown},
 			WorkHours: 4.5 + grown, RootKey: "ACME-1", TreeDepth: 1, SlotHours: 3 + grown,
 			WorkFirstAt: new(liveLegionAt.Add(-5 * time.Hour)), WorkLastAt: new(at),
-			UpdatedAt: liveLegionAt.Add(-10 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnImplementing),
+			UpdatedAt: liveLegionAt.Add(-10 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnImplementing, true),
 		},
 		"ACME-3": {
 			OpenedAt: liveLegionAt.Add(-3 * time.Hour), HoursByPhase: map[string]float64{}, RootKey: "ACME-3",
@@ -326,12 +337,40 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 			RootKey: "ACME-1", TreeDepth: 1, SlotHours: 5, WorkFirstAt: new(liveLegionAt.Add(-29 * time.Hour)),
 			WorkLastAt: new(liveLegionAt.Add(-6 * time.Hour)), UpdatedAt: liveLegionAt.Add(-6 * time.Hour),
 		},
+		// ACME-5's slot hours are the hours it held a slot in design and planning, and the hour since
+		// it took slot 2 at admitted.
+		"ACME-5": {
+			OpenedAt: liveLegionAt.Add(-30 * time.Hour), HoursByPhase: map[string]float64{"design": 3 + grown, "planning": 1},
+			WorkHours: 4 + grown, RootKey: "ACME-5", SlotHours: 4 + grown,
+			WorkFirstAt: new(liveLegionAt.Add(-29 * time.Hour)), WorkLastAt: new(at),
+			UpdatedAt: liveLegionAt.Add(-12 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnDesign, true),
+		},
+		// ACME-6's slot hours are its implementing, testing and reviewing, the phases that kept its
+		// own slot, and stand while it is in retro.
+		"ACME-6": {
+			OpenedAt: liveLegionAt.Add(-27 * time.Hour), WorkFirstAt: new(liveLegionAt.Add(-26 * time.Hour)), WorkLastAt: new(at),
+			HoursByPhase: map[string]float64{"implementing": 6, "testing": 2, "reviewing": 1.5, "retro": 2 + grown}, WorkHours: 11.5 + grown,
+			ReviewRounds: 1, RootKey: "ACME-5", TreeDepth: 1, SlotHours: 9.5,
+			UpdatedAt: liveLegionAt.Add(-5 * time.Minute), AsOf: new(at), Growth: growing(legion.ColumnRetro, false),
+		},
 	}
 	cards := map[string][]legionBoardCard{
+		legion.ColumnDesign: {{
+			Key: "ACME-5", Title: "The re-admitted root", Priority: new(2), ResolvedPriority: new(2),
+			Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-time.Hour)), Slot: new(2),
+			SlotSince: new(liveLegionAt.Add(-time.Hour)), Roles: []string{"architect"}, BlockedBy: []string{},
+			SlotUse: new(legion.SlotUseWorking), Tree: "ACME-5",
+		}},
 		legion.ColumnImplementing: {{
 			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseImplementing, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Slot: new(0),
-			Roles: []string{"implementer"}, BlockedBy: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
+			SlotSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{"implementer"}, BlockedBy: []string{},
+			SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
+		}},
+		legion.ColumnRetro: {{
+			Key: "ACME-6", Title: "The child in retro under its root's slot", Priority: new(2), ResolvedPriority: new(2),
+			Phase: legion.PhaseRetro, PhaseSince: new(liveLegionAt.Add(-2 * time.Hour)), TreeSlot: new(2),
+			Roles: []string{"implementer"}, BlockedBy: []string{}, Tree: "ACME-5",
 		}},
 		legion.ColumnAwaitingChildren: {{
 			Key: "ACME-1", Title: "The parent waiting on its child", Priority: new(1), ResolvedPriority: new(1),
@@ -346,17 +385,18 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
 		BlockedBy: []string{}, Tree: "ACME-3",
 	}
-	slots, cursorAge := 1, 12
+	slots, cursorAge := 2, 12
 	if started {
 		issues["ACME-3"] = legionBoardFacts{
 			OpenedAt: liveLegionAt.Add(-3 * time.Hour), HoursByPhase: map[string]float64{"design": 0.25}, WorkHours: 0.25,
 			RootKey: "ACME-3", SlotHours: 0.25, WorkFirstAt: new(at.Add(-15 * time.Minute)), WorkLastAt: new(at),
-			UpdatedAt: at.Add(-time.Minute), AsOf: new(at), Growth: growing(legion.ColumnDesign),
+			UpdatedAt: at.Add(-time.Minute), AsOf: new(at), Growth: growing(legion.ColumnDesign, true),
 		}
 		delete(issues, "ACME-4")
-		queued.Slot, queued.Roles, queued.SlotUse = new(1), []string{"architect"}, new(legion.SlotUseWorking)
-		cards[legion.ColumnDesign] = []legionBoardCard{queued}
-		slots, cursorAge = 2, 7
+		queued.Slot, queued.SlotSince = new(1), new(at.Add(-15*time.Minute))
+		queued.Roles, queued.SlotUse = []string{"architect"}, new(legion.SlotUseWorking)
+		cards[legion.ColumnDesign] = append([]legionBoardCard{queued}, cards[legion.ColumnDesign]...)
+		slots, cursorAge = 3, 7
 	} else {
 		queued.WaitingPlace = new(1)
 		queued.Waiting = &legionBoardWaiting{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}}
@@ -371,7 +411,7 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 		columns = append(columns, legionBoardColumn{ID: column.ID, Label: legionBoardColumnLabels[column.ID], Cards: held})
 	}
 	header := legionBoardHeader{
-		SlotsInUse: slots, SlotCap: new(3), Trees: 2, QueueLength: len(cards[legion.ColumnQueue]),
+		SlotsInUse: slots, SlotCap: new(3), Trees: 3, QueueLength: len(cards[legion.ColumnQueue]),
 		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true, FactsCursorAgeSeconds: new(cursorAge),
 	}
 	for _, entry := range issues {
@@ -1233,7 +1273,8 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	// Ninety minutes on, ACME-3 took a slot and ACME-4's row went (liveLegionBoard).
 	legionHeld := mustEncodeLive(t, legionBoardView, liveLegionBoard(liveLegionAt, false))
 	legionNextAt := liveLegionAt.Add(90 * time.Minute)
-	// ACME-2's grown values differ between bodies, but the subscriber grows its held entry.
+	// ACME-2's, ACME-5's and ACME-6's grown values differ between bodies, but the subscriber grows
+	// its held entries.
 	// Compare the sent sections directly rather than using liveDiff's exact body comparison.
 	legionDelta, ok := diffDeliveryBody(mustEncodeLive(t, legionBoardView, liveLegionBoard(legionNextAt, true)), legionHeld.revs)
 	if !ok {
@@ -1241,7 +1282,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	}
 	if sent, set := slices.Sorted(maps.Keys(legionDelta.Maps["issues"])), slices.Sorted(maps.Keys(legionDelta.Set)); !slices.Equal(sent, []string{"ACME-3", "ACME-4"}) ||
 		string(legionDelta.Maps["issues"]["ACME-4"]) != "null" || !slices.Equal(set, []string{"columns", "header"}) {
-		t.Fatalf("the Legion board's delta sends the issues entries %v and the fields %v, want ACME-3's, ACME-4's null, and the columns and the header: ACME-2's values only grew", sent, set)
+		t.Fatalf("the Legion board's delta sends the issues entries %v and the fields %v, want ACME-3's, ACME-4's null, and the columns and the header: ACME-2's, ACME-5's and ACME-6's values only grew", sent, set)
 	}
 	legionSnapshotAt, legionChangedAt := liveLegionAt.Add(-time.Minute), legionNextAt.Add(-time.Minute)
 	legionDelta.Sub, legionDelta.Seq, legionDelta.ChangedAt = "legion-1", "42", &legionChangedAt

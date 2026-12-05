@@ -495,8 +495,9 @@ function sendLegionFrames(socket: ServerWebSocket<undefined>, sub: string) {
   socket.send(forSub(legionDelta, sub));
 }
 
-/** The GET reads an hour after the last recompute. ACME-2 grows for 2.5 hours from the
- *  snapshot, ACME-3 for one hour from the delta, and ACME-4 is gone. */
+/** The GET reads an hour after the last recompute. ACME-2, ACME-5 and ACME-6 grow for 2.5 hours
+ *  from the snapshot, ACME-6's slot hours standing, since it holds no slot of its own; ACME-3
+ *  grows for one hour from the delta, and ACME-4 is gone. */
 function legionRead(childWorkHours = 7) {
   const readAt = "2026-10-03T02:30:00Z";
   return {
@@ -522,6 +523,21 @@ function legionRead(childWorkHours = 7) {
         work_hours: 1.25,
         work_last_at: readAt,
       },
+      "ACME-5": {
+        ...legionSnapshot.body.issues["ACME-5"],
+        as_of: readAt,
+        hours_by_phase: { design: 5.5, planning: 1 },
+        slot_hours: 6.5,
+        work_hours: 6.5,
+        work_last_at: readAt,
+      },
+      "ACME-6": {
+        ...legionSnapshot.body.issues["ACME-6"],
+        as_of: readAt,
+        hours_by_phase: { implementing: 6, testing: 2, reviewing: 1.5, retro: 4.5 },
+        work_hours: 14,
+        work_last_at: readAt,
+      },
     },
   };
 }
@@ -543,7 +559,7 @@ test(
       (line): line is ProbeFrameLine => line.type === "snapshot" || line.type === "delta"
     );
     expect(frames.map((line) => [line.type, line.maps])).toEqual([
-      ["snapshot", { issues: 4 }],
+      ["snapshot", { issues: 6 }],
       ["delta", { issues: ["ACME-3", "ACME-4"] }],
     ]);
     expect(dispatch.reads.map((url) => url.pathname)).toEqual([legionTarget]);

@@ -6,10 +6,10 @@
   "body": {
     "project": "ACME",
     "header": {
-      "slots_in_use": 1,
+      "slots_in_use": 2,
       "slot_cap": 3,
       "p0_holders": null,
-      "trees": 2,
+      "trees": 3,
       "queue_length": 1,
       "read_at": "2026-10-02T23:59:30Z",
       "read_ok": true,
@@ -51,7 +51,30 @@
       {
         "id": "design",
         "label": "Design",
-        "cards": []
+        "cards": [
+          {
+            "key": "ACME-5",
+            "title": "The re-admitted root",
+            "priority": 2,
+            "resolved_priority": 2,
+            "priority_from": null,
+            "phase": "admitted",
+            "phase_since": "2026-10-02T23:00:00Z",
+            "slot": 2,
+            "tree_slot": null,
+            "slot_since": "2026-10-02T23:00:00Z",
+            "waiting_place": null,
+            "roles": [
+              "architect"
+            ],
+            "blocked_by": [],
+            "waiting_on": null,
+            "slot_use": "working",
+            "waiting": null,
+            "tree": "ACME-5",
+            "children": 0
+          }
+        ]
       },
       {
         "id": "planning",
@@ -72,7 +95,7 @@
             "phase_since": "2026-10-02T21:00:00Z",
             "slot": 0,
             "tree_slot": null,
-            "slot_since": null,
+            "slot_since": "2026-10-02T21:00:00Z",
             "waiting_place": null,
             "roles": [
               "implementer"
@@ -109,7 +132,30 @@
       {
         "id": "retro",
         "label": "Retro",
-        "cards": []
+        "cards": [
+          {
+            "key": "ACME-6",
+            "title": "The child in retro under its root's slot",
+            "priority": 2,
+            "resolved_priority": 2,
+            "priority_from": null,
+            "phase": "retro",
+            "phase_since": "2026-10-02T22:00:00Z",
+            "slot": null,
+            "tree_slot": 2,
+            "slot_since": null,
+            "waiting_place": null,
+            "roles": [
+              "implementer"
+            ],
+            "blocked_by": [],
+            "waiting_on": null,
+            "slot_use": null,
+            "waiting": null,
+            "tree": "ACME-5",
+            "children": 0
+          }
+        ]
       },
       {
         "id": "merging",
@@ -245,6 +291,60 @@
         "updated_at": "2026-10-02T18:00:00Z",
         "as_of": null,
         "growth": null
+      },
+      "ACME-5": {
+        "opened_at": "2026-10-01T18:00:00Z",
+        "closed_at": null,
+        "hours_by_phase": {
+          "design": 3,
+          "planning": 1
+        },
+        "work_hours": 4,
+        "review_rounds": 0,
+        "root_key": "ACME-5",
+        "tree_depth": 0,
+        "slot_hours": 4,
+        "waiting_reason": "",
+        "work_first_at": "2026-10-01T19:00:00Z",
+        "work_last_at": "2026-10-03T00:00:00Z",
+        "updated_at": "2026-10-02T23:48:00Z",
+        "as_of": "2026-10-03T00:00:00Z",
+        "growth": {
+          "hours_by_phase": {
+            "design": 1
+          },
+          "work_hours": 1,
+          "slot_hours": 1,
+          "work_last_at": 1
+        }
+      },
+      "ACME-6": {
+        "opened_at": "2026-10-01T21:00:00Z",
+        "closed_at": null,
+        "hours_by_phase": {
+          "implementing": 6,
+          "retro": 2,
+          "reviewing": 1.5,
+          "testing": 2
+        },
+        "work_hours": 11.5,
+        "review_rounds": 1,
+        "root_key": "ACME-5",
+        "tree_depth": 1,
+        "slot_hours": 9.5,
+        "waiting_reason": "",
+        "work_first_at": "2026-10-01T22:00:00Z",
+        "work_last_at": "2026-10-03T00:00:00Z",
+        "updated_at": "2026-10-02T23:55:00Z",
+        "as_of": "2026-10-03T00:00:00Z",
+        "growth": {
+          "hours_by_phase": {
+            "retro": 1
+          },
+          "work_hours": 1,
+          "slot_hours": 0,
+          "work_last_at": 1
+        }
       }
     },
     "settings": {
@@ -259,13 +359,15 @@
         "ACME-1": "cef7eb85b6a72ad9",
         "ACME-2": "23ce2bf19a9d8e48",
         "ACME-3": "976ecb9974907ebb",
-        "ACME-4": "e38136cd197accf5"
+        "ACME-4": "e38136cd197accf5",
+        "ACME-5": "0facbe96f939ca3c",
+        "ACME-6": "ed378b535a888a52"
       }
     },
     "counts": {},
     "fields": {
-      "columns": "9158846e1c9b25ac",
-      "header": "ea0562893a0b2073",
+      "columns": "d0a7242d469f4fa4",
+      "header": "30b28f305d4b7ec5",
       "project": "5d73b467ffbc21f7",
       "settings": "3e3a6a1dba64899c"
     }

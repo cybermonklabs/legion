@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // registerReviewTime registers EVL's review-time eval, with one quantile series, through the
@@ -84,7 +85,7 @@ func TestTheEvalReadStatesItsVersionsOfOneSnapshot(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit version 2: %v", err)
 	}
-	response := <-answered
+	response := testwait.Receive(t, "the eval read held behind version 2's commit", answered)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET the eval: status %d, body %s", response.Code, response.Body.String())
 	}
