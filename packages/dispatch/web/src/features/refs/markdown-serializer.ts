@@ -1,9 +1,14 @@
-import { documentFromJSON } from "@legion/proof-editor/document-json";
+import {
+  DISPLAY_HIGHLIGHT_MARK,
+  DOMSerializer,
+  documentFromJSON,
+  type RenderSpecWithAttrs,
+  Schema,
+} from "@legion/proof-editor/display";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
-import { DOMSerializer, Schema } from "prosemirror-model";
 
-import type { MarkdownEngine, RenderSpecWithAttrs } from "./markdown-engine";
-import type { DocumentJSON } from "./markdown-parse.worker";
+import type { MarkdownEngine } from "./markdown-engine";
 import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
 
@@ -67,11 +72,6 @@ function pictureSerializer(schema: Schema): DOMSerializer {
     base.marks
   );
 }
-
-/** The mark Go puts over the words a search matched in a snippet's tree
- *  (`pmdoc.DisplayHighlightMark`). It is a mark of the display tree alone: no document stores
- *  it, no write accepts it, and Proof's own schema therefore has no node for it. */
-const DISPLAY_HIGHLIGHT_MARK = "searchHighlight";
 
 /** Proof's schema with the search highlight beside its own marks, which is what a tree the
  *  server sent is drawn into: a snippet's tree carries that mark over every run the search
