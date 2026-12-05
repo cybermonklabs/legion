@@ -23,9 +23,10 @@ import { expandedState, settledState } from "./settled";
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
  */
 
-/** The list column, which is the whole Inbox where no row is open below the column's width. */
-export function inboxList(page: Page): Locator {
-  return page.getByTestId("inbox-list");
+/** The list column, which is the whole Inbox where no row is open below the column's width,
+ *  inside `within`: the page, or a drawer. */
+export function inboxList(within: Page | Locator): Locator {
+  return within.getByTestId("inbox-list");
 }
 
 /** The open row's surface: the reading column, or below its width the reading view's body.
@@ -75,7 +76,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
-  const open = readingView(page).and(page.locator(`[data-inbox-reading-row="${askId}"]`));
+  const open = readingViewOf(page, askId);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],
     ["another open", readingView(page)],
