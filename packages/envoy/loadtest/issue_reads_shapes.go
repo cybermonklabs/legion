@@ -352,16 +352,16 @@ func readShapesCensus(files []string) (*shapesCensus, *issueCensus, error) {
 				continue
 			}
 			if err := placeholderCensus.add([]byte(text)); err != nil {
-				f.Close()
+				_ = f.Close()
 				return nil, nil, fmt.Errorf("%s line %d: %w", path, n, err)
 			}
 			if err := census.add([]byte(text), fmt.Sprintf("%s line %d", filepath.Base(path), n)); err != nil {
-				f.Close()
+				_ = f.Close()
 				return nil, nil, fmt.Errorf("%s line %d: %w", path, n, err)
 			}
 		}
 		err = sc.Err()
-		f.Close()
+		_ = f.Close()
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", path, err)
 		}

@@ -533,7 +533,7 @@ func (w *issueReadsWriter) reopenClosedIssues(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, `select key, closed_at from public.issues where key = any($1) and closed_at is not null`, keys)
 	if err != nil {
 		return err
@@ -1364,7 +1364,7 @@ func (w *issueReadsWriter) copyLiveState(ctx context.Context, scratch, target st
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var source, stored string
 	if err := tx.QueryRow(ctx, `
 		select a.id::text, v.markdown from public.artifacts a

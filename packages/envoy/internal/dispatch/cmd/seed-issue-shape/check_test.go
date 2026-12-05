@@ -593,7 +593,7 @@ func checkTheWritesPaths(t *testing.T, handler http.Handler, database *store.Sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	for _, statement := range []string{
 		`select pg_advisory_xact_lock(hashtext($1))`,
 		`update artifact_versions set markdown = (select markdown from artifact_versions where artifact_id = $2::uuid order by number desc limit 1)

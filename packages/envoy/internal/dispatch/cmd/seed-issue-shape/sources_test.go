@@ -186,7 +186,7 @@ func itemSteps(shape Shape, host, kind, column string, revised bool, links ItemL
 // other file at the cost of its size.
 func servedBytes(name string, number int, mime string, read VersionRead) []byte {
 	seed := fnv.New64a()
-	fmt.Fprintf(seed, "%s/%d", name, number)
+	_, _ = fmt.Fprintf(seed, "%s/%d", name, number)
 	random := rand.New(rand.NewPCG(seed.Sum64(), uint64(number)))
 	if jsonMime(mime) {
 		return gzipShaped(random, read.Bytes, read.GzipBytes)

@@ -28,9 +28,9 @@ func TestTheReadbackCountsTheAsksTheWritesUploadsMake(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/issues/PRJA-1":
-			fmt.Fprint(w, `{"key":"PRJA-1","comment_count":0,"artifacts":[{}],"children":[],"blocks":[]}`)
+			_, _ = fmt.Fprint(w, `{"key":"PRJA-1","comment_count":0,"artifacts":[{}],"children":[],"blocks":[]}`)
 		case "/api/v1/issues/PRJA-1/asks":
-			fmt.Fprintf(w, "[%s]", strings.TrimSuffix(strings.Repeat(`{"state":"open"},`, answered[r.URL.Query().Get("state")]), ","))
+			_, _ = fmt.Fprintf(w, "[%s]", strings.TrimSuffix(strings.Repeat(`{"state":"open"},`, answered[r.URL.Query().Get("state")]), ","))
 		default:
 			http.NotFound(w, r)
 		}
@@ -299,9 +299,9 @@ func TestTheReadbackKeepsCountAndFileSourceChecksOnAMovedTarget(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/issues/PRJA-1":
 			arts := strings.TrimSuffix(strings.Repeat(`{},`, issueArtifactCount), ",")
-			fmt.Fprintf(w, `{"key":"PRJA-1","comment_count":0,"artifacts":[%s],"children":[],"blocks":[]}`, arts)
+			_, _ = fmt.Fprintf(w, `{"key":"PRJA-1","comment_count":0,"artifacts":[%s],"children":[],"blocks":[]}`, arts)
 		case "/api/v1/issues/PRJA-1/asks":
-			fmt.Fprint(w, `[]`)
+			_, _ = fmt.Fprint(w, `[]`)
 		case "/api/v1/artifacts/" + fileID + "/versions/1":
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Header().Set("Content-Disposition", `attachment; filename="file-2.bin"`)

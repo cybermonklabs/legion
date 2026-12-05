@@ -1016,14 +1016,14 @@ func (b *ratesBuild) addCaptureFile(file, source string) (lines int, err error) 
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var r io.Reader = f
 	if strings.HasSuffix(file, ".gz") {
 		gz, err := gzip.NewReader(f)
 		if err != nil {
 			return 0, fmt.Errorf("%s: %w", file, err)
 		}
-		defer gz.Close()
+		defer func() { _ = gz.Close() }()
 		r = gz
 	}
 	sc := bufio.NewScanner(r)

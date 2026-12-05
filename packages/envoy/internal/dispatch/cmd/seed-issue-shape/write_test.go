@@ -126,7 +126,7 @@ func (s *seeder) inTransaction(ctx context.Context, write func(pgx.Tx) error) er
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := write(tx); err != nil {
 		return err
 	}

@@ -68,7 +68,7 @@ func readV1SameSide(dir string) (*v1SameSide, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	for n := 1; sc.Scan(); n++ {
@@ -345,10 +345,14 @@ func issueReadsV1Same(args []string, out io.Writer) error {
 		return err
 	}
 	for _, d := range res.differences {
-		fmt.Fprintln(out, "DIFFERENT "+d)
+		if _, err := fmt.Fprintln(out, "DIFFERENT "+d); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintf(out, "issue-reads-v1same: the base %s, the head %s: %d identical bodies and %d equal refusals of %d reads, %d differences\n",
-		base.commit, head.commit, res.identical, res.refusals, len(head.order), len(res.differences))
+	if _, err := fmt.Fprintf(out, "issue-reads-v1same: the base %s, the head %s: %d identical bodies and %d equal refusals of %d reads, %d differences\n",
+		base.commit, head.commit, res.identical, res.refusals, len(head.order), len(res.differences)); err != nil {
+		return err
+	}
 	if len(res.differences) > 0 {
 		return fmt.Errorf("%d differences", len(res.differences))
 	}

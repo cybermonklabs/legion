@@ -258,8 +258,8 @@ func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]strin
 				rows.Close()
 				return nil, err
 			}
-			switch {
-			case gotKind == nil:
+			switch gotKind {
+			case nil:
 				lines = append(lines, fmt.Sprintf("artifact %s: not written", ref))
 			default:
 				kept := ""

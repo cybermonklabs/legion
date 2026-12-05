@@ -972,7 +972,7 @@ func TestOutgoingRowsMatchesOutgoingWithoutVersions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	createReferenceProject(t, tx, "CORE")
 	createReferenceIssue(t, tx, "CORE-1", "CORE")

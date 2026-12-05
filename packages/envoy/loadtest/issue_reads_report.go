@@ -269,7 +269,7 @@ func readReportLines(file string, in reportInputs) (lines []reportLine, skipped 
 	if err != nil {
 		return nil, 0, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	for n := 1; sc.Scan(); n++ {
@@ -683,11 +683,17 @@ func issueReadsReport(args []string, out io.Writer) error {
 	verdicts := slices.Clone(rep.Verdicts)
 	slices.SortStableFunc(verdicts, func(a, b reportVerdict) int { return cmp.Compare(boolRank(a.Pass), boolRank(b.Pass)) })
 	for _, v := range verdicts {
-		fmt.Fprintln(out, v)
+		if _, err := fmt.Fprintln(out, v); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintf(out, "issue-reads-report: %d lines of %d variants in the window, %d verdicts, %d missed; %s\n", len(lines), len(in.driver.Variants), len(rep.Verdicts), rep.Missed, fileStoreNote)
+	if _, err := fmt.Fprintf(out, "issue-reads-report: %d lines of %d variants in the window, %d verdicts, %d missed; %s\n", len(lines), len(in.driver.Variants), len(rep.Verdicts), rep.Missed, fileStoreNote); err != nil {
+		return err
+	}
 	if skipped > 0 {
-		fmt.Fprintf(out, "issue-reads-report: %d lines of dispatch.log that name a request are no access line, and were passed over\n", skipped)
+		if _, err := fmt.Fprintf(out, "issue-reads-report: %d lines of dispatch.log that name a request are no access line, and were passed over\n", skipped); err != nil {
+			return err
+		}
 	}
 	if rep.Missed > 0 {
 		return fmt.Errorf("%d limits missed", rep.Missed)

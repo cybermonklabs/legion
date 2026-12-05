@@ -206,7 +206,7 @@ func TestTheWritesRestoreWhatAnUploadCannotSet(t *testing.T) {
 			})
 		}
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{}`)
+		_, _ = fmt.Fprint(w, `{}`)
 	}))
 	defer srv.Close()
 
@@ -414,10 +414,10 @@ func TestTheWritesUploadToAClosedIssueWithItOpen(t *testing.T) {
 				switch {
 				case !open:
 					w.WriteHeader(http.StatusConflict)
-					fmt.Fprint(w, `{"code":"ISSUE_CLOSED","error":"issue is closed"}`)
+					_, _ = fmt.Fprint(w, `{"code":"ISSUE_CLOSED","error":"issue is closed"}`)
 				case row.fail:
 					w.WriteHeader(http.StatusInternalServerError)
-					fmt.Fprint(w, `{"code":"INTERNAL","error":"the upload failed"}`)
+					_, _ = fmt.Fprint(w, `{"code":"INTERNAL","error":"the upload failed"}`)
 				default:
 					if _, err := pool.Exec(r.Context(), `insert into public.artifact_versions (artifact_id, number, markdown)
 						select a.id, (select max(number) from public.artifact_versions where artifact_id = a.id) + 1, $2
@@ -445,7 +445,7 @@ func TestTheWritesUploadToAClosedIssueWithItOpen(t *testing.T) {
 						}
 					})
 					w.WriteHeader(http.StatusCreated)
-					fmt.Fprint(w, `{}`)
+					_, _ = fmt.Fprint(w, `{}`)
 				}
 			}))
 			defer srv.Close()
@@ -590,7 +590,7 @@ func TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks(t *testing.T) {
 			t.Errorf("store the upload of %s: %v", body.Name, err)
 		}
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{}`)
+		_, _ = fmt.Fprint(w, `{}`)
 	}))
 	defer srv.Close()
 
@@ -757,10 +757,10 @@ func TestTheStepsWritesSendTheAnswersAndTheRating(t *testing.T) {
 			mu.Unlock()
 			if refuse && strings.HasSuffix(r.URL.Path, "/rating") {
 				w.WriteHeader(http.StatusBadRequest)
-				fmt.Fprintf(w, `{"code":%q,"error":"rating is the rating a retro gives its plan"}`, contracts.StepInputCode)
+				_, _ = fmt.Fprintf(w, `{"code":%q,"error":"rating is the rating a retro gives its plan"}`, contracts.StepInputCode)
 				return
 			}
-			fmt.Fprint(w, `{}`)
+			_, _ = fmt.Fprint(w, `{}`)
 		}))
 		w := &issueReadsWriter{api: newAPI(srv.URL, "token", 1), writes: writesFile{Steps: []writesSteps{steps}}, counts: map[string]int{}}
 		err := w.writeSteps(context.Background())

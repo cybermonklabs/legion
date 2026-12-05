@@ -96,7 +96,7 @@ func (r *readbackRun) read(ctx context.Context, path string, as who) (readbackAn
 	if err != nil {
 		return readbackAnswer{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	return readbackAnswer{status: resp.StatusCode, header: resp.Header, body: body, uncompressed: resp.Uncompressed}, err
 }

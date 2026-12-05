@@ -240,7 +240,7 @@ func (s *formsSender) read(ctx context.Context, path, query, ua string, person b
 	if err != nil {
 		return 0, "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return 0, "", err
@@ -464,7 +464,9 @@ func runIssueReadsForms(args []string) error {
 	if err := writeJSONOut(*out, result, false); err != nil {
 		return err
 	}
-	printForms(os.Stdout, result)
+	if err := printForms(os.Stdout, result); err != nil {
+		return err
+	}
 	fmt.Printf("issue-reads-forms: %d targets in %s, %d choices, %d recorded-miss targets checked, %d refused\n",
 		len(result.Targets), time.Since(started).Round(time.Second), len(result.Choices), len(misses), len(result.Refused))
 	if len(result.Refused) > 0 {
@@ -502,7 +504,7 @@ func readAccessLinesWithPrefix(file, prefix string) ([]accessLine, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var out []accessLine
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
@@ -520,20 +522,27 @@ func readAccessLinesWithPrefix(file, prefix string) ([]accessLine, error) {
 	return out, sc.Err()
 }
 
-// printForms prints each target's times and its choice.
-func printForms(w io.Writer, f formsFile) {
+// printForms prints each target's times and its choice, and answers the first write that fails.
+func printForms(w io.Writer, f formsFile) error {
 	for _, t := range f.Targets {
-		fmt.Fprintf(w, "%s %s: chosen %q\n", t.Variant, targetText(t.Target), t.Chosen)
+		if _, err := fmt.Fprintf(w, "%s %s: chosen %q\n", t.Variant, targetText(t.Target), t.Chosen); err != nil {
+			return err
+		}
 		for _, m := range t.Forms {
 			times, _ := json.Marshal(m.TimesMs)
 			refused := ""
 			if m.Refused != "" {
 				refused = "  REFUSED " + m.Refused
 			}
-			fmt.Fprintf(w, "  %-40q median %4d ms %s%s\n", m.Query, m.MedianMs, times, refused)
+			if _, err := fmt.Fprintf(w, "  %-40q median %4d ms %s%s\n", m.Query, m.MedianMs, times, refused); err != nil {
+				return err
+			}
 		}
 	}
 	for _, r := range f.Refused {
-		fmt.Fprintln(w, "REFUSED "+r)
+		if _, err := fmt.Fprintln(w, "REFUSED "+r); err != nil {
+			return err
+		}
 	}
+	return nil
 }

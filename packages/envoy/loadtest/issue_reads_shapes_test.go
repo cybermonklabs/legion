@@ -524,7 +524,7 @@ func splitCensus(t *testing.T, path string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var lines []string
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
@@ -1086,7 +1086,7 @@ func TestAnUploadWithNoVersionToHoldReadsNothingBack(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{}`)
+		_, _ = fmt.Fprint(w, `{}`)
 	}))
 	defer srv.Close()
 	// The pool dials nothing until it is used, so only a read back reaches the address.
@@ -1117,10 +1117,10 @@ func TestTheReadbackCountsEveryArtifactTheWritesAdded(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/v1/issues/PRJA-1":
-				fmt.Fprintf(w, `{"key":"PRJA-1","comment_count":0,"artifacts":[%s],"children":[],"blocks":[]}`,
+				_, _ = fmt.Fprintf(w, `{"key":"PRJA-1","comment_count":0,"artifacts":[%s],"children":[],"blocks":[]}`,
 					strings.TrimSuffix(strings.Repeat("{},", row.answered), ","))
 			case "/api/v1/issues/PRJA-1/asks":
-				fmt.Fprint(w, `[]`)
+				_, _ = fmt.Fprint(w, `[]`)
 			default:
 				http.NotFound(w, r)
 			}

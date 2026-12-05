@@ -34,9 +34,9 @@ func TestTheCaptureRecordsTheAskBlocksStatesAndTheRequirementsTextSizes(t *testi
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/artifacts/" + document + "/versions/4", "/api/v1/artifacts/" + refused + "/versions/2":
-			fmt.Fprint(w, `{"markdown":"Some words of production.\n"}`)
+			_, _ = fmt.Fprint(w, `{"markdown":"Some words of production.\n"}`)
 		case "/api/v1/artifacts/" + document + "/text":
-			fmt.Fprint(w, `{"markdown":"Some words of production.\n","unsettled":false,"version":4,"asks":[
+			_, _ = fmt.Fprint(w, `{"markdown":"Some words of production.\n","unsettled":false,"version":4,"asks":[
 				{"block_id":"ship","state":"answered","answered_by":"someone","answered_at":"2026-11-02T10:00:00Z","selected":["Ship","Hold"],"answer":"Ship it on Monday."},
 				{"block_id":"wait","state":"answered","answered_by":"someone","answered_at":"2026-11-02T10:00:00Z","selected":[]},
 				{"block_id":"drop","state":"resolved"},
@@ -45,7 +45,7 @@ func TestTheCaptureRecordsTheAskBlocksStatesAndTheRequirementsTextSizes(t *testi
 		case "/api/v1/artifacts/" + refused + "/text":
 			http.Error(w, `{"code":"INTERNAL"}`, http.StatusInternalServerError)
 		case "/api/v1/issues/ZZTOP-418/coverage":
-			fmt.Fprint(w, `{"has_plan":true,"requirements":[
+			_, _ = fmt.Fprint(w, `{"has_plan":true,"requirements":[
 				{"block_id":"login","text":"The login holds a session.","checks":2,"plan_tasks":1},
 				{"block_id":"empty","text":"","checks":0,"plan_tasks":0},
 				{"block_id":"accents","text":"Café ünïcode","checks":1,"plan_tasks":0}]}`)
@@ -123,7 +123,7 @@ func TestTheCaptureKeepsTheStepsTypesAnswersAndRatings(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, `{"tasks":[{"task":"ship-login","needs":[],"planned":[{"name":"implementation"},{"name":"review:alice-login"}],"steps":[
+		_, _ = fmt.Fprint(w, `{"tasks":[{"task":"ship-login","needs":[],"planned":[{"name":"implementation"},{"name":"review:alice-login"}],"steps":[
 			{"step":1,"kind":"step","role":"implementation","type":"implementation","agent":"agent-secret","model":"claude-secret",
 			 "answers":[{"model":"claude-secret","calls":7},{"model":"gpt-secret","calls":2}],"generation":3,"result":"passed","rating":null,"rating_reason":null},
 			{"step":2,"kind":"step","role":"review:alice-login","type":"Review Of Alice","generation":3,"answers":[]},
@@ -212,12 +212,12 @@ func TestTheCaptureMakesEachListedDocumentATextTarget(t *testing.T) {
 			mu.Lock()
 			lists++
 			mu.Unlock()
-			fmt.Fprintf(w, `{"items":[{"id":%q,"kind":"doc","markdown":"Words."},{"id":%q,"kind":"file"},{"id":%q,"kind":"doc"},{"id":%q,"kind":"doc"},{"id":%q,"kind":"doc"}],"total":5}`,
+			_, _ = fmt.Fprintf(w, `{"items":[{"id":%q,"kind":"doc","markdown":"Words."},{"id":%q,"kind":"file"},{"id":%q,"kind":"doc"},{"id":%q,"kind":"doc"},{"id":%q,"kind":"doc"}],"total":5}`,
 				listed, file, already, unknown, stored)
 		case "/api/v1/artifacts/" + listed + "/versions/3":
-			fmt.Fprint(w, `{"markdown":"Some words of production.\n"}`)
+			_, _ = fmt.Fprint(w, `{"markdown":"Some words of production.\n"}`)
 		case "/api/v1/artifacts/" + listed + "/text":
-			fmt.Fprint(w, `{"markdown":"Other words.\n","unsettled":true,"version":null,"asks":[]}`)
+			_, _ = fmt.Fprint(w, `{"markdown":"Other words.\n","unsettled":true,"version":null,"asks":[]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -333,19 +333,19 @@ func TestTheCaptureReadsEachWorkloadVersionTheCensusNeverRead(t *testing.T) {
 		case version(jsonDoc, 2):
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Content-Disposition", `attachment; filename="production.json"`)
-			fmt.Fprint(w, jsonBody)
+			_, _ = fmt.Fprint(w, jsonBody)
 		case "/api/v1/artifacts/" + jsonDoc:
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"id":"`+jsonDoc+`","versions":[{"number":1,"named":true,"summary":"Production's first","authors":null},
+			_, _ = fmt.Fprint(w, `{"id":"`+jsonDoc+`","versions":[{"number":1,"named":true,"summary":"Production's first","authors":null},
 				{"number":2,"named":false,"summary":null,"authors":[{"kind":"user","id":"someone@production"}],"mime":"application/json"}]}`)
 		case version(image, 1):
 			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Content-Disposition", `attachment; filename="production.png"`)
-			fmt.Fprint(w, pngBody)
+			_, _ = fmt.Fprint(w, pngBody)
 		case "/api/v1/artifacts/" + image:
 			// A v1 read that lists no version 1 (the negative control of a file version's facts).
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"id":"`+image+`","versions":[]}`)
+			_, _ = fmt.Fprint(w, `{"id":"`+image+`","versions":[]}`)
 		case version(gone, 9):
 			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
 		default:
@@ -519,11 +519,11 @@ func TestTheCaptureMarksATextTargetPastTheCensusMoved(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/artifacts/" + moved + "/versions/4", "/api/v1/artifacts/" + same + "/versions/4":
-			fmt.Fprint(w, `{"markdown":"Census version four.\n"}`)
+			_, _ = fmt.Fprint(w, `{"markdown":"Census version four.\n"}`)
 		case "/api/v1/artifacts/" + moved + "/text":
-			fmt.Fprint(w, `{"markdown":"Production version five, written after the census.\n","unsettled":false,"version":5}`)
+			_, _ = fmt.Fprint(w, `{"markdown":"Production version five, written after the census.\n","unsettled":false,"version":5}`)
 		case "/api/v1/artifacts/" + same + "/text":
-			fmt.Fprint(w, `{"markdown":"Census version four.\n","unsettled":false,"version":4}`)
+			_, _ = fmt.Fprint(w, `{"markdown":"Census version four.\n","unsettled":false,"version":4}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -639,11 +639,11 @@ func TestAMadeArtifactsProductionIDResolvesThroughTheMap(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/issues/ZZTOP-418/artifacts":
-			fmt.Fprintf(w, `{"items":[{"id":%q,"kind":"doc","markdown":"Production's words."}],"total":1}`, made)
+			_, _ = fmt.Fprintf(w, `{"items":[{"id":%q,"kind":"doc","markdown":"Production's words."}],"total":1}`, made)
 		case "/api/v1/artifacts/" + made + "/versions/4":
-			fmt.Fprint(w, `{"markdown":"Production's newest words.\n"}`)
+			_, _ = fmt.Fprint(w, `{"markdown":"Production's newest words.\n"}`)
 		case "/api/v1/artifacts/" + made + "/text":
-			fmt.Fprint(w, `{"markdown":"Production's newest words.\n","unsettled":false,"version":4,"asks":[]}`)
+			_, _ = fmt.Fprint(w, `{"markdown":"Production's newest words.\n","unsettled":false,"version":4,"asks":[]}`)
 		default:
 			http.Error(w, `{"code":"INTERNAL"}`, http.StatusInternalServerError)
 		}
@@ -729,12 +729,12 @@ func TestTheCaptureRecordsEachListedVersionsOwnFacts(t *testing.T) {
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/api/v2/artifacts/" + listed + "/versions":
-			fmt.Fprint(w, `{"items":[
+			_, _ = fmt.Fprint(w, `{"items":[
 				{"number":58,"named":true,"summary":"Production's summary","authors":[{"kind":"session","id":"session-of-production","origin":{"host":"production-host"}}]},
 				{"number":59,"named":false,"summary":null,"authors":[{"kind":"session","id":"one"},{"kind":"user","id":"someone@production"}]},
 				{"number":60,"named":true,"summary":"Words","authors":null,"mime":"text/markdown"}],"total":60}`)
 		case "/api/v2/artifacts/" + project + "/versions":
-			fmt.Fprint(w, `{"items":[{"number":1,"named":true,"summary":"Production's","authors":[]}],"total":1}`)
+			_, _ = fmt.Fprint(w, `{"items":[{"number":1,"named":true,"summary":"Production's","authors":[]}],"total":1}`)
 		case "/api/v2/artifacts/" + gone + "/versions":
 			http.Error(w, `{"code":"ARTIFACT_NOT_FOUND"}`, http.StatusNotFound)
 		default:
