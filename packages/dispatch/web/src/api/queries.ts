@@ -331,6 +331,16 @@ export const agentMessagesQuery = (sessionId: string) =>
     queryFn: () => api.listAgentMessages(sessionId),
   });
 
+/** A broadcast with each recipient's message, its delivery attempts and the replies, for where each
+ *  of it got to. Keyed under ["broadcast"], the prefix every issue-less message event refreshes
+ *  (`event-refresh`), so a recipient's delivery receipt or reply lands without a poll. The
+ *  broadcast's page, the Agents page's sent broadcast and the compose dialog read this one key. */
+export const broadcastQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["broadcast", id],
+    queryFn: () => api.getBroadcast(id),
+  });
+
 /** Every native project, shared by the shell, project routes, and settings. */
 export const projectsQuery = () =>
   queryOptions({
