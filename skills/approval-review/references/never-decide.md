@@ -50,9 +50,9 @@ Shapes it takes:
 Not this kind: a report of what a retention job already aged out; a design of how deletion will
 work; a change that deletes code, comments, a dead flag or a test; a deletion already made that
 the document only records; a rewrite of an issue's own unmerged branch that a rule of the
-repository requires, which pushes the old head to a keep branch and then moves the branch with
-`--force-with-lease`, so the old head stays on origin. A force push over `main`, a release
-branch, or a branch that another issue or person builds on stays this kind.
+repository requires, which keeps the same final tree, pushes the old head to a keep branch, and
+then moves the branch with `--force-with-lease`, so the old head stays on origin. A force push
+over `main`, a release branch, or a branch that another issue or person builds on stays this kind.
 
 ### `credential`
 

@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The approval-review skill no longer holds as a `destructive-act` a rewrite of an issue's own unmerged branch that a rule of the repository requires, made by pushing the old head to a keep branch and moving the branch with `--force-with-lease`; a force push over `main`, a release branch or a branch another issue or person builds on stays that kind.
+  The approval-review skill no longer holds as a `destructive-act` a rewrite of an issue's own unmerged branch that a rule of the repository requires, with the same final tree, the old head on a keep branch and a move with `--force-with-lease`. A force push over `main`, a release branch or a branch another issue or person builds on stays that kind.
 time: 2026-12-05T18:31:18Z
 custom:
     Issue: LINUX-2799
