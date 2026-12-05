@@ -2692,8 +2692,9 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)) specs {
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
-		roleOf:   cfg.RoleOf,
-		identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		roleOf:          cfg.RoleOf,
+		rolePromptFiles: cfg.RolePromptFiles,
+		identity:        p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,

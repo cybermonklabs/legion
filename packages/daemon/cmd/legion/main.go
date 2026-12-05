@@ -639,9 +639,8 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // stopLegion is `legion stop`: it stops the daemon registered for configPath's project.
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
-	// The file names the team and nothing else here, so its App key commands do not run. A refusal
-	// is printed as `legion start`'s is (printRefusal), with URL userinfo cut from it.
-	cfg, err := config.LoadForValidation(configPath, nil)
+	// Stop only needs the project. Print refusals as `legion start` does, with URL userinfo cut.
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		printRefusal(stderr, "legion stop", err)
 		return 1
@@ -1737,8 +1736,7 @@ func terminalText(text string) string {
 // the port. --port on its own reads a daemon on this box without a configuration to load, which
 // is how a proof script reads a legion whose file it did not write. A wildcard bind is dialled
 // the same way `legion status` dials it — one rule for both commands that read a configured
-// bind. The file is read by the validating loader: finding an address is no reason to run both
-// GitHub Apps' private_key_command, which config.Load does on every read.
+// bind. Looking up the address does not read prompt files or obtain GitHub App credentials.
 func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" && port != 0 {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
@@ -1746,7 +1744,7 @@ func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" {
 		configPath = defaultConfigPath
 	}
-	cfg, err := config.LoadForValidation(configPath, nil)
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		return "", err
 	}

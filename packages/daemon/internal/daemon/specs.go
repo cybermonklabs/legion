@@ -56,6 +56,8 @@ type specs struct {
 	// (rolePromptPaths) and its model. Boot always sets it; it is nil only in a test whose specs
 	// literal leaves it out, and such a specs knows no role of the deployment.
 	roleOf func(name claim.Role) (config.Role, bool)
+	// rolePromptFiles names the built-in step roles whose launches read a configured prompt copy.
+	rolePromptFiles map[claim.Role]config.RolePromptFile
 	// variants is every arm of a declared experiment the claim's unit was drawn into and that
 	// reaches the claim's role, in the order the project's file declares the experiments, and
 	// the daemon's own copies of the instructions those arms name (launchVariants, over the
@@ -646,13 +648,9 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	}, nil
 }
 
-// rolePromptPaths keeps an explicit operator prompt as a narrow test override. Every ordinary
-// claim uses role prompts below the daemon's state directory: a role the deployment defines
-// (defined) the daemon's copy of its prompt file (config.RolePromptCopy, which boot writes and
-// each launch reads again first: instructionsCopies) between the headless mechanics and Legion's
-// worker part (prompts.Composer.ComposeStep), and every other role the parts boot snapshotted
-// (prompts.New), composed for it (prompts.Composer.Compose), which refuses a role that is none of
-// Legion's.
+// rolePromptPaths keeps an explicit operator prompt as a narrow test override. Deployment roles
+// and configured built-in step roles use the daemon's copy of the prompt file. Other roles use
+// their default composition.
 func (s specs) rolePromptPaths(c supervise.Claim, defined bool) ([]string, error) {
 	override := rolePromptPath(s.stateDir, c.Token)
 	if _, err := os.Stat(override); err == nil {
@@ -665,6 +663,9 @@ func (s specs) rolePromptPaths(c supervise.Claim, defined bool) ([]string, error
 	}
 	if defined {
 		return s.prompts.ComposeStep(config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
+	}
+	if _, configured := s.rolePromptFiles[c.Role]; configured {
+		return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 	}
 	parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 	if err != nil {
