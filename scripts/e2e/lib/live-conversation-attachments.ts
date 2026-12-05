@@ -37,6 +37,7 @@ export type AttachmentReceipt = {
 export type ExpectedClaudeAttachment = {
   body: string[];
   privateValues: string[];
+  guardValues: string[];
   failures: string[];
   receipt: AttachmentReceipt;
 };
@@ -62,13 +63,22 @@ export function recordedAttachmentText(row: TranscriptRow): string | undefined {
 }
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-const BARE_ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)$/i;
+// A leading root: separators, `~`, a drive, or `file:`.
+const ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)/i;
 // With `.`, these are the path-name characters that join a value to a longer name or word.
 const NAME_CHAR = /[A-Za-z0-9_-]/;
 
+/** The names a path has after its root: none for `/` or `~`, one for `/app`. */
+function pathNames(value: string): number {
+  return value
+    .replace(ROOT, "")
+    .split(/[\\/]/)
+    .filter((name) => name !== "").length;
+}
+
 /**
- * No letter, digit, `.`, `_` or `-` touches the value; a sentence's closing `.` may follow it.
- * A value that ends in `/` or `\` already ends where a child name starts.
+ * No ASCII letter, digit, `.`, `_` or `-` touches the value; a sentence's closing `.` may follow
+ * it. A value that ends in `/` or `\` already ends where a child name starts.
  */
 function standsWhole(text: string, at: number, value: string): boolean {
   const before = text.charAt(at - 1);
@@ -83,16 +93,19 @@ function standsWhole(text: string, at: number, value: string): boolean {
   );
 }
 
-/** The first place at or after `from` where the value stands as a whole path, else -1. */
 function nextWhole(text: string, value: string, from: number): number {
   let at = text.indexOf(value, from);
   while (at !== -1 && !standsWhole(text, at, value)) at = text.indexOf(value, at + 1);
   return at;
 }
 
-/** A private path shows only as a whole path, not inside a name like `src/app/main.ts`. */
-export function containsWholePath(text: string, value: string): boolean {
-  return value !== "" && nextWhole(text, value, 0) !== -1;
+/**
+ * A root never shows. A path of two or more names shows wherever it appears, and a one-name path
+ * such as `/app` only as a whole path, not inside a name like `src/app/main.ts`.
+ */
+export function containsPrivatePath(text: string, value: string): boolean {
+  const names = pathNames(value);
+  return names > 1 ? text.includes(value) : names === 1 && nextWhole(text, value, 0) !== -1;
 }
 
 function replaceWholePath(text: string, value: string, replacement: string): string {
@@ -148,7 +161,7 @@ function privateFields(attachment: Record<string, unknown>): unknown[] {
 function canonicalMention(
   row: TranscriptRow,
   expected: NativeMentionExpectation
-): { body: string; failures: string[]; privateValues: string[] } {
+): { body: string; failures: string[]; privateValues: string[]; base64: string } {
   const attachment = fields(row.attachment);
   const name = text(attachment.displayPath);
   const content = fields(attachment.content);
@@ -198,9 +211,10 @@ function canonicalMention(
   return {
     body: `${name}\n${words}`,
     failures,
-    privateValues: [attachment.filename, attachment.path, file.filePath, file.base64].filter(
+    privateValues: [attachment.filename, attachment.path, file.filePath].filter(
       (value): value is string => typeof value === "string" && value !== ""
     ),
+    base64: text(file.base64),
   };
 }
 
@@ -231,16 +245,18 @@ export function expectedClaudeAttachment(
     }
   }
   // A root alone would also match slashes, tildes, and drive or file: prefixes in unrelated words,
-  // so it is never redacted or guarded. Any other value is redacted only as a whole path.
+  // so it is never redacted or guarded.
   const privateValues = [...privateFields(attachment), ...(mention?.privateValues ?? [])]
-    .filter(
-      (value): value is string =>
-        typeof value === "string" && value.length > 0 && !BARE_ROOT.test(value)
-    )
+    .filter((value): value is string => typeof value === "string" && pathNames(value) > 0)
     .sort((a, b) => b.length - a.length);
   const replacement = check.kind.startsWith("hook_") ? "[hook metadata]" : "[local path]";
   if (!mention) {
-    for (const value of privateValues) uncapped = replaceWholePath(uncapped, value, replacement);
+    for (const value of privateValues) {
+      uncapped =
+        pathNames(value) > 1
+          ? uncapped.replaceAll(value, replacement)
+          : replaceWholePath(uncapped, value, replacement);
+    }
   }
   const guarded =
     check.kind === "async_hook_response"
@@ -294,7 +310,7 @@ export function expectedClaudeAttachment(
   if (
     check.withholdsMetadata &&
     !removedHookPrefix &&
-    (recorded === undefined || !privateValues.some((value) => containsWholePath(recorded, value)))
+    (recorded === undefined || !privateValues.some((value) => containsPrivatePath(recorded, value)))
   ) {
     failures.push("native attachment did not exercise metadata withholding");
   }
@@ -302,11 +318,12 @@ export function expectedClaudeAttachment(
   // name when it is also the hook event, so it is not forbidden across the whole row.
   return {
     body: publicText === "" ? [] : [publicText],
-    privateValues: [
-      ...privateValues,
-      ...(hookName !== "" && hookName !== attachment.hookEvent ? [hookName] : []),
-      ...guarded.filter((value): value is string => typeof value === "string" && value !== ""),
-    ],
+    privateValues,
+    guardValues: [
+      hookName !== attachment.hookEvent ? hookName : "",
+      ...guarded,
+      mention?.base64,
+    ].filter((value): value is string => typeof value === "string" && value !== ""),
     failures,
     receipt: {
       kind: check.kind,

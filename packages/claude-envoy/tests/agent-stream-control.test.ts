@@ -827,6 +827,8 @@ test("Claude projects public attachment text once in live and replay order", asy
   const extraDir = `${workDir}/private-extra`
   const oldDir = "/private/previous-workdir"
   const rootExtra = "/private/root-extra"
+  const dataDir = "/data/"
+  const longDir = "/home/agent/proj"
   const hookName = "PostToolUse:Bash"
   const hookCommand = "/private/blocking-hook-command --quiet"
   const local = "[local path]"
@@ -894,7 +896,21 @@ test("Claude projects public attachment text once in live and replay order", asy
           "environment",
           { snapshot: { workingDirectory: "/app" } },
           rendered(
-            'Working directory: /app\nEdit src/app/main.ts, see https://example.test/application, read /app/README.md and "/app", keep /app.old, end at /app. Last: /app',
+            'Working directory: /app\nEdit src/app/main.ts, see https://example.test/application, read /app/README.md and "/app", keep /app.old, run ./app/x, end at /app. Last: /app',
+          ),
+        ),
+        native(
+          "env-sep",
+          "environment",
+          { snapshot: { workingDirectory: dataDir } },
+          rendered(`Working directory: ${dataDir}\nRead ${dataDir}x and /database.`),
+        ),
+        native(
+          "env-long",
+          "environment",
+          { snapshot: { workingDirectory: longDir } },
+          rendered(
+            `Working directory: ${longDir}\nOld copy ${longDir}-old, build with -I${longDir}/include, clone ${longDir}.git.`,
           ),
         ),
         native(
@@ -1068,7 +1084,19 @@ test("Claude projects public attachment text once in live and replay order", asy
         1_000,
         "e:env-short",
         "Claude Code environment context:",
-        `Working directory: ${local}\nEdit src/app/main.ts, see https://example.test/application, read ${local}/README.md and "${local}", keep /app.old, end at ${local}. Last: ${local}`,
+        `Working directory: ${local}\nEdit src/app/main.ts, see https://example.test/application, read ${local}/README.md and "${local}", keep /app.old, run ./app/x, end at ${local}. Last: ${local}`,
+      ],
+      [
+        1_000,
+        "e:env-sep",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nRead ${local}x and /database.`,
+      ],
+      [
+        1_000,
+        "e:env-long",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nOld copy ${local}-old, build with -I${local}/include, clone ${local}.git.`,
       ],
       [
         1_000,
@@ -1146,6 +1174,7 @@ test("Claude projects public attachment text once in live and replay order", asy
       extraDir,
       oldDir,
       rootExtra,
+      longDir,
       ...localMentions,
       hookName,
       hookCommand,

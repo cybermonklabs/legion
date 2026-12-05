@@ -101,7 +101,8 @@ const HOOK_LABELS: Readonly<Record<string, string>> = {
   hook_success: "hook success",
 }
 const HOOK_EVENT_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/
-const BARE_ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)$/i
+// A leading root: separators, `~`, a drive, or `file:`.
+const ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)/i
 // With `.`, these are the path-name characters that join a value to a longer name or word.
 const NAME_CHAR = /[A-Za-z0-9_-]/
 
@@ -217,8 +218,8 @@ function items(value: unknown): readonly unknown[] {
 
 /**
  * Replace a value only where it stands as a whole path, not inside a name like `src/app/main.ts`
- * or `/app.old`: no letter, digit, `.`, `_` or `-` may touch it, but a `.` that ends a sentence
- * may follow. A value that ends in a separator already ends where a child name starts.
+ * or `/app.old`: no ASCII letter, digit, `.`, `_` or `-` may touch it, but a `.` that ends a
+ * sentence may follow. A value that ends in a separator already ends where a child name starts.
  */
 function replaceWholePath(text: string, value: string, replacement: string): string {
   const separated = value.endsWith("/") || value.endsWith("\\")
@@ -242,20 +243,33 @@ function replaceWholePath(text: string, value: string, replacement: string): str
   return sanitized + text.slice(kept)
 }
 
+/** The names a path has after its root: none for `/` or `~`, one for `/app`. */
+function pathNames(value: string): number {
+  return value
+    .replace(ROOT, "")
+    .split(/[\\/]/)
+    .filter((name) => name !== "").length
+}
+
 function redactFields(
   text: string,
   values: readonly unknown[],
   replacement = "[local path]",
 ): string {
-  // A root alone would also match slashes, tildes, and drive or file: prefixes in unrelated words,
-  // so it is never redacted.
+  // A root alone is kept: it would match separators in unrelated words. A path of two or more
+  // names is replaced wherever it appears, longest first. A one-name path such as `/app` is
+  // replaced only as a whole path, so it never damages `src/app/main.ts`.
   const strings = values.filter(
-    (value): value is string => typeof value === "string" && value !== "" && !BARE_ROOT.test(value),
+    (value): value is string => typeof value === "string" && pathNames(value) > 0,
   )
-  // A working directory can also prefix an extra directory. Remove the longer path first.
   strings.sort((left, right) => right.length - left.length)
   let sanitized = text
-  for (const value of strings) sanitized = replaceWholePath(sanitized, value, replacement)
+  for (const value of strings) {
+    sanitized =
+      pathNames(value) > 1
+        ? sanitized.replaceAll(value, replacement)
+        : replaceWholePath(sanitized, value, replacement)
+  }
   return sanitized
 }
 

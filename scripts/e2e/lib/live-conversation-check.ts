@@ -2,7 +2,7 @@ import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/a
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,
-  containsWholePath,
+  containsPrivatePath,
   type ExpectedClaudeAttachment,
   expectedClaudeAttachment,
 } from "./live-conversation-attachments";
@@ -600,11 +600,26 @@ export async function checkPhase({
 
   const privateByUuid = new Map(
     selected.flatMap(({ row, attachment }) =>
-      row && attachment?.privateValues.length
-        ? [[text(row.uuid), attachment.privateValues] as const]
+      row &&
+      attachment &&
+      (attachment.privateValues.length > 0 || attachment.guardValues.length > 0)
+        ? [
+            [
+              text(row.uuid),
+              { paths: attachment.privateValues, guards: attachment.guardValues },
+            ] as const,
+          ]
         : []
     )
   );
+  // A private path shows as `containsPrivatePath` reads it. Any other guarded value shows anywhere.
+  const reveals = (
+    found: { paths: readonly string[]; guards: readonly string[] } | undefined,
+    value: string
+  ) =>
+    found !== undefined &&
+    (found.paths.some((path) => containsPrivatePath(value, path)) ||
+      found.guards.some((guard) => value.includes(guard)));
   // Opt-in fixture guards apply to every captured frame and the whole DOM, not only joined UUIDs.
   const globalGuards =
     globalPrivateValues === undefined
@@ -612,15 +627,15 @@ export async function checkPhase({
       : [
           ...new Set([
             ...globalPrivateValues,
-            ...selected.flatMap(({ attachment }) => attachment?.privateValues ?? []),
+            ...selected.flatMap(({ attachment }) =>
+              attachment ? [...attachment.privateValues, ...attachment.guardValues] : []
+            ),
           ]),
         ].filter((value) => value !== "");
   const wireGuards = globalGuards.map((value) => JSON.stringify(value).slice(1, -1));
   const exposes = (id: string, value: string, event: boolean) =>
     excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
-    privateByUuid
-      .get(id.slice(id.lastIndexOf(":") + 1))
-      ?.some((field) => containsWholePath(value, field)) ||
+    reveals(privateByUuid.get(id.slice(id.lastIndexOf(":") + 1)), value) ||
     excludedMarkers.some((marker) => value.includes(marker)) ||
     (!event &&
       eventOnlyMarkers.some(
@@ -708,11 +723,8 @@ export async function checkPhase({
             const id = text(message.id);
             const raw = JSON.stringify(message);
             if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
-            const privateValues = privateByUuid.get(id.slice(id.lastIndexOf(":") + 1));
-            if (privateValues) {
-              const words = stringLeaves(message);
-              if (privateValues.some((field) => containsWholePath(words, field))) return true;
-            }
+            const found = privateByUuid.get(id.slice(id.lastIndexOf(":") + 1));
+            if (found && reveals(found, stringLeaves(message))) return true;
             return message.role === "user" && exposes(id, raw, id.startsWith("e:"));
           });
           if (
