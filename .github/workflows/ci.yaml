@@ -1,63 +1,17 @@
 name: CI
 
-# why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
-
-# why: .github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others
+# TEMPORARY. This file replaces the router on a disposable branch alone. It runs only when a person
+# dispatches it by hand: it has no other trigger and takes no input, and it is neither a permanent
+# nor a required job. Each leg of its one job takes one of two exact commits, on a native
+# linux/arm64 runner of its own, and lists the Go tests that each `go test` step of that commit
+# runs, with an unchanged copy of a collector
+# (.github/scripts/testdata/native-go-inventory/go_driver.py); the head's leg also lists the head's
+# two leg controls. Each leg uploads what it recorded as an artifact of its own. A leg's conclusion
+# says only whether every step ran, on a native linux/arm64 runner, and its listing exited 0. It is
+# not the comparison of the listings: that is made later, from the artifacts.
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
-    inputs:
-      # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
-      migration-base:
-        description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it;
-          a run on another branch compares with the commit it names (its merge base with main
-          spares the fetch that finds it), or, naming none, with the branch's merge base with main.
-        type: string
-        required: false
-      every-job:
-        description: Run every job on a branch too, as a run on main does.
-        type: boolean
-        default: false
-      # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
-      two-builds-previous:
-        description: >-
-          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
-          the previous build. release-envoy-listener.yaml names the release before each one it tags.
-        type: string
-        required: false
-      # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
-      round-trips:
-        description: >-
-          Envoy Postgres timing. default adds no control or delay and is used on pull requests,
-          merge groups and the daily run. plain adds a control outside the alone job.
-          delay-0.5ms and delay-1ms also add delay. sample-alone adds the same control as plain
-          and enables the sampler in the alone job.
-        type: choice
-        options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
-        default: default
-  workflow_call:
-  # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-  schedule:
-    - cron: "37 16 * * *"
 
-# why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
-# why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
-
-# TEMPORARY. This file replaces the router on a disposable branch alone. Its one job runs only
-# when a person dispatches the workflow by hand, and it is neither a permanent nor a required job.
-# It lists the Go tests that each `go test` step of two exact commits runs, on a native
-# linux/arm64 runner, with an unchanged copy of a collector
-# (.github/scripts/testdata/native-go-inventory/go_driver.py), and uploads what it recorded.
-# The job's conclusion says only whether every step ran, on a native linux/arm64 runner, and both
-# listings exited 0. It is not the comparison of the two listings: that is made later, from the
-# artifact.
 permissions:
   contents: read
 
@@ -71,7 +25,7 @@ env:
   CGO_ENABLED: "1"
   # A listing builds test binaries and runs no test, so no -exec wrapper; one package at a time.
   GOFLAGS: -p=1
-  # Keeps the readers' imports from writing __pycache__ into the two measured trees.
+  # Keeps the readers' imports from writing __pycache__ into the measured tree.
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
@@ -80,52 +34,92 @@ jobs:
   # (.github/scripts/go-test-step-expansion.py's header). The system python3 of ubuntu-24.04-arm
   # carries PyYAML (.github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof).
   native-go-inventory:
-    name: native Go inventory (manual, temporary)
-    if: github.event_name == 'workflow_dispatch'
+    name: native Go inventory of the ${{ matrix.tree }} (manual, temporary)
     runs-on: ubuntu-24.04-arm
-    # A hard bound on the whole job, not an estimate of its length.
+    # A hard bound on each leg, not an estimate of its length.
     timeout-minutes: 330
+    strategy:
+      # One leg's failure leaves the other's listing to finish and upload.
+      fail-fast: false
+      matrix:
+        include:
+          - tree: head
+            sha: 205dee2742e00de8c734aafa299287fd7b2f5691
+          - tree: base
+            sha: 08971c64c94f37d10c6c4053c0f9ea267b6a97be
     env:
-      HEAD_SHA: ed6d36bf4736457e1fbd4b2bee4d2becfbc251eb
-      BASE_SHA: 60db419008bc0c1b48a32e94538e2b0062a7474c
+      TREE: ${{ matrix.tree }}
+      TREE_SHA: ${{ matrix.sha }}
       COLLECTOR: fixture/.github/scripts/testdata/native-go-inventory/go_driver.py
       COLLECTOR_SHA256: 875dfca83ae7d893072d35f311d700d62cb3484cf0efe94b3d83fdfe4d09465f
     steps:
-      # This branch's own tree, for the collector and the Go version alone.
+      # This branch's own tree, for the collector alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: fixture
           persist-credentials: false
+      # The measured commit, in a directory named head or base, the name the collector is given.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.HEAD_SHA }}
-          path: head
+          ref: ${{ matrix.sha }}
+          path: ${{ matrix.tree }}
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.BASE_SHA }}
-          path: base
-          persist-credentials: false
+      # The Go of the measured commit's envoy module, which the envoy families below are keyed on
+      # (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners).
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: fixture/packages/envoy/go.mod
+          go-version-file: ${{ matrix.tree }}/packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
 
-      # go-envoy-test, the family the envoy-go jobs of .github/workflows/ci-job-envoy-go.yaml
-      # restore on arm64, read only: this job saves no cache. Both listings and both controls
-      # share Go's module and build caches at these default paths.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The Go families that the arm64 `go test` steps' own jobs restore, each with the key and
+      # restore-keys of those jobs, read only: this workflow saves no cache. go-envoy-test:
+      # envoy-go's legs and its alone, natslive, race-impossible and skips jobs, dispatch-memory and
+      # dispatch-multiprocess. go-envoy-race: the envoy race lane. go-envoy:
+      # listener-server-change. go-envoy-infra: envoy-infra-build and envoy-infra-go, keyed on the
+      # measured commit's infra module files. A cache changes how long a listing takes, never
+      # what it lists.
+      - id: cache-go-envoy-test
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - id: cache-go-envoy-race
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
+      - id: cache-go-envoy
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      - id: cache-go-envoy-infra
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles(format('{0}/packages/envoy/infra/go.work', matrix.tree), format('{0}/packages/envoy/infra/go.work.sum', matrix.tree), format('{0}/packages/envoy/infra/go.mod', matrix.tree), format('{0}/packages/envoy/infra/go.sum', matrix.tree), format('{0}/packages/envoy/go.mod', matrix.tree), format('{0}/packages/envoy/go.sum', matrix.tree)) }}
+          restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
 
       - name: Record the runner's facts and refuse a runner that is not native linux/arm64
+        env:
+          GO_ENVOY_TEST: ${{ steps.cache-go-envoy-test.outputs.cache-matched-key }}
+          GO_ENVOY_RACE: ${{ steps.cache-go-envoy-race.outputs.cache-matched-key }}
+          GO_ENVOY: ${{ steps.cache-go-envoy.outputs.cache-matched-key }}
+          GO_ENVOY_INFRA: ${{ steps.cache-go-envoy-infra.outputs.cache-matched-key }}
         run: |
           out=$RUNNER_TEMP/native-go-inventory
           mkdir -p "$out/controls"
@@ -138,10 +132,11 @@ jobs:
           gohostos=$(go env GOHOSTOS)
           gohostarch=$(go env GOHOSTARCH)
           cgo=$(go env CGO_ENABLED)
-          head=$(git -C head rev-parse HEAD)
-          base=$(git -C base rev-parse HEAD)
+          sha=$(git -C "$TREE" rev-parse HEAD)
           collector=$(sha256sum "$COLLECTOR" | cut -d ' ' -f 1)
           {
+            echo "tree: $TREE"
+            echo "$TREE: $sha"
             echo "uname -s: $kernel"
             echo "uname -m: $machine"
             echo "go version: $goversion"
@@ -150,9 +145,11 @@ jobs:
             echo "go env GOHOSTOS: $gohostos"
             echo "go env GOHOSTARCH: $gohostarch"
             echo "go env CGO_ENABLED: $cgo"
-            echo "head: $head"
-            echo "base: $base"
             echo "collector sha256: $collector"
+            echo "restored go-envoy-test: ${GO_ENVOY_TEST:-none}"
+            echo "restored go-envoy-race: ${GO_ENVOY_RACE:-none}"
+            echo "restored go-envoy: ${GO_ENVOY:-none}"
+            echo "restored go-envoy-infra: ${GO_ENVOY_INFRA:-none}"
             echo "free disk (df -Pk of the workspace, home and runner temp):"
             df -Pk "$GITHUB_WORKSPACE" "$HOME" "$RUNNER_TEMP"
           } > "$out/facts.txt"
@@ -161,39 +158,34 @@ jobs:
           [ "$kernel/$machine" = Linux/aarch64 ] || problems+=("the host is $kernel/$machine, not Linux/aarch64")
           [ "$gohostos/$gohostarch" = linux/arm64 ] || problems+=("go's host is $gohostos/$gohostarch, not linux/arm64")
           [ "$goos/$goarch" = linux/arm64 ] || problems+=("go's target is $goos/$goarch, not linux/arm64")
-          [ "$head" = "$HEAD_SHA" ] || problems+=("head/ is at $head, not $HEAD_SHA")
-          [ "$base" = "$BASE_SHA" ] || problems+=("base/ is at $base, not $BASE_SHA")
+          [ "$cgo" = 1 ] || problems+=("go env CGO_ENABLED is $cgo, not 1")
+          [ "$sha" = "$TREE_SHA" ] || problems+=("$TREE/ is at $sha, not $TREE_SHA")
           [ "$collector" = "$COLLECTOR_SHA256" ] || problems+=("the collector's SHA-256 is $collector, not $COLLECTOR_SHA256")
           if [ "${#problems[@]}" -gt 0 ]; then
             printf '::error::%s\n' "${problems[@]}"
             exit 1
           fi
 
-      # Each listing keeps its standard output, standard error and exit status apart, every line
-      # the collector writes included, and a nonzero exit fails the job only in the last step,
-      # after the upload.
-      - name: List the head's Go tests
+      # The listing keeps its standard output, standard error and exit status apart, every line the
+      # collector writes included, and a nonzero exit fails the leg only in the last step, after the
+      # upload.
+      - name: List the Go tests of the ${{ matrix.tree }}
         run: |
           status=0
-          python3 "$COLLECTOR" head > "$OUT/head.go" 2> "$OUT/head.go.err" || status=$?
-          echo "$status" > "$OUT/head.go.exit"
-          echo "go_driver.py head exited $status"
-          tail -n 3 "$OUT/head.go.err"
-      - name: List the base's Go tests
-        run: |
-          status=0
-          python3 "$COLLECTOR" base > "$OUT/base.go" 2> "$OUT/base.go.err" || status=$?
-          echo "$status" > "$OUT/base.go.exit"
-          echo "go_driver.py base exited $status"
-          tail -n 3 "$OUT/base.go.err"
+          python3 "$COLLECTOR" "$TREE" > "$OUT/$TREE.go" 2> "$OUT/$TREE.go.err" || status=$?
+          echo "$status" > "$OUT/$TREE.go.exit"
+          echo "go_driver.py $TREE exited $status"
+          tail -n 3 "$OUT/$TREE.go.err"
 
-      # The two leg controls, each the head with one line of .github/go-legs.yaml changed and
-      # read with `go_driver.py head --legs-only`: missing takes internal/cipher/awssdk out of the
-      # one envoy-go leg that lists it; twice puts testprereq in envoy-go leg 6 too, where it stays
-      # in leg 3. go_legs.py refuses the second, so its nonzero exit is expected and fails nothing
-      # here. Each copy is checked to parse as the committed file with exactly its one change, and
-      # the committed file is put back before each case and after the last, whatever ends the step.
+      # The two leg controls, in the head's leg alone, each the head with one line of
+      # .github/go-legs.yaml changed and read with `go_driver.py head --legs-only`: missing takes
+      # internal/cipher/awssdk out of the one envoy-go leg that lists it; twice puts testprereq in
+      # envoy-go leg 6 too, where it stays in leg 3. go_legs.py refuses the second, so its nonzero
+      # exit is expected and fails nothing here. Each copy is checked to parse as the committed file
+      # with exactly its one change, and the committed file is put back before each case and after
+      # the last, whatever ends the step.
       - name: List the two leg controls of the head
+        if: matrix.tree == 'head'
         run: |
           manifest=head/.github/go-legs.yaml
           original=$RUNNER_TEMP/go-legs.committed.yaml
@@ -283,23 +275,19 @@ jobs:
           cmp "$original" "$manifest"
           git -C head diff --exit-code -- .github/go-legs.yaml
 
-      - name: Upload the facts, the listings and the controls' output
+      - name: Upload the facts, the listing and the controls' output
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: native-go-inventory
+          name: native-go-inventory-${{ matrix.tree }}
           path: ${{ runner.temp }}/native-go-inventory
           retention-days: 7
           if-no-files-found: error
 
-      - name: Fail when either listing exited nonzero
+      - name: Fail when the listing exited nonzero
         run: |
-          failed=0
-          for tree in head base; do
-            status=$(cat "$OUT/$tree.go.exit")
-            if [ "$status" != 0 ]; then
-              echo "::error::go_driver.py $tree exited $status; $tree.go.err in the artifact says why"
-              failed=1
-            fi
-          done
-          exit "$failed"
+          status=$(cat "$OUT/$TREE.go.exit")
+          if [ "$status" != 0 ]; then
+            echo "::error::go_driver.py $TREE exited $status; $TREE.go.err in the artifact says why"
+            exit 1
+          fi
