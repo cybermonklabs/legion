@@ -11,7 +11,8 @@
 // runtime relation joins the two. "depends_on: {}", a null depends_on ("depends_on:" or "~") and a
 // note without depends_on have no edge. An edge with no kind or another kind, and the list form,
 // which has no kind, are each a problem that names the note and the edge; a block mapping is
-// refused too, naming the note.
+// refused too, and so is a flow mapping over more than one line (one that does not start and end
+// on the depends_on line), each naming the note.
 //
 // Usage:
 //

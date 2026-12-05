@@ -68,10 +68,11 @@ type frontMatter struct {
 }
 
 // dependsOn is a note's depends_on, one flow mapping of each target's id to the kind of the edge,
-// written on one line: `depends_on: {contracts: build, envoy-listener: runtime}`. A block mapping
-// is refused. An absent depends_on, a null one and `{}` are no edge. edges is every good edge,
-// sorted by id, and problems names each bad one without the note's name, which Parse writes before
-// it.
+// written on one line with its key: `depends_on: {contracts: build, envoy-listener: runtime}`. A
+// block mapping is refused, and so is a flow mapping that is not on one line with its key, which
+// splitFrontMatter refuses, since UnmarshalYAML sees neither the key nor where the mapping ends. An
+// absent depends_on, a null one and `{}` are no edge. edges is every good edge, sorted by id, and
+// problems names each bad one without the note's name, which Parse writes before it.
 type dependsOn struct {
 	edges    []Dependency
 	problems []string
@@ -304,7 +305,12 @@ func containmentCycles(ids []string, components map[string]Component, firstFile 
 // the first line after the opener that is exactly `---` (CR-trimmed) — a
 // `---foo` line or a horizontal rule inside the body is not one. Front-matter
 // keys are checked against the known set, so a typo (`depends-on`,
-// `parents`) is a named problem rather than a silently dropped edge.
+// `parents`) is a named problem rather than a silently dropped edge. A
+// depends_on flow mapping that is not on one line with its key, one that
+// starts or closes on a later line, is the one problem dependsOnForm and no
+// edge: the block up to the end of the key's line holds depends_on as a flow
+// mapping only when the whole mapping is on that line, since a flow mapping
+// that does not close there is not YAML.
 func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	text := string(content)
 	var matter frontMatter
@@ -333,7 +339,51 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	if err := decoder.Decode(&matter); err != nil && !errors.Is(err, io.EOF) {
 		return frontMatter{}, "", fmt.Errorf("front matter: %w", err)
 	}
+	if key := flowDependsOn(block); key != nil && flowDependsOn(block[:lineEnd(block, key.Line)]) == nil {
+		matter.DependsOn = dependsOn{problems: []string{dependsOnForm}}
+	}
 	return matter, body, nil
+}
+
+// flowDependsOn answers the depends_on key at the top level of a front-matter block when its value
+// is a flow mapping, and nil when the value is another node, when the block has no depends_on and
+// when the block is not YAML.
+func flowDependsOn(block string) *yaml.Node {
+	var document yaml.Node
+	if yaml.Unmarshal([]byte(block), &document) != nil || len(document.Content) == 0 {
+		return nil
+	}
+	root := document.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return nil
+	}
+	for pair := 0; pair+1 < len(root.Content); pair += 2 {
+		key, value := root.Content[pair], root.Content[pair+1]
+		if key.Kind != yaml.ScalarNode || key.Value != "depends_on" {
+			continue
+		}
+		if value.Kind != yaml.MappingNode || value.Style&yaml.FlowStyle == 0 {
+			return nil
+		}
+		return key
+	}
+	return nil
+}
+
+// lineEnd answers the offset in block at which its line-th line ends, its lines counted from 1 as
+// yaml.v3 counts a node's Line: "\r\n", "\r", "\n", U+0085, U+2028 and U+2029 each end one.
+func lineEnd(block string, line int) int {
+	for at, char := range block {
+		switch {
+		case char == '\r' && strings.HasPrefix(block[at+1:], "\n"):
+			// "\r\n" is one line break, which its "\n" ends.
+		case char == '\r', char == '\n', char == '\u0085', char == '\u2028', char == '\u2029':
+			if line--; line == 0 {
+				return at
+			}
+		}
+	}
+	return len(block)
 }
 
 func validRepoPath(path string) bool {

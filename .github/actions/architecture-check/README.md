@@ -33,7 +33,7 @@ So a note set that the action accepts is a note set that the server accepts, exc
   `depends_on: {}`, a null `depends_on` (`depends_on:` or `~`), and a note without `depends_on` have no edge.
   The command refuses the set when an edge has no kind or another kind, and when `depends_on` is a list, the form without kinds.
   Each of these problems names the note and the edge.
-  It also refuses a block mapping, naming the note.
+  It also refuses a block mapping, and a flow mapping that does not start and end on the `depends_on` line, naming the note.
 
 ## What it does not check
 
