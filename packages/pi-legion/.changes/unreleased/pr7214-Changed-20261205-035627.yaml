@@ -1,0 +1,5 @@
+kind: Changed
+body: Limit parent review of child document versions to changes in parent requirements or scope. Other versions proceed without a parent message.
+time: 2026-12-05T03:56:27.809108477Z
+custom:
+    Issue: pr7214

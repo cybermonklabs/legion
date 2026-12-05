@@ -1,0 +1,5 @@
+kind: Changed
+body: Review later child spec and Verification versions only when parent requirements or scope change. Notify workers without parent review for other versions.
+time: 2026-12-05T03:56:26.382878382Z
+custom:
+    Issue: pr7214
