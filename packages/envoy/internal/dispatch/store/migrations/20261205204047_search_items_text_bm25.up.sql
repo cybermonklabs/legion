@@ -1,0 +1,38 @@
+-- pgmigrate:non-transactional
+-- owner: search
+-- 20261205204047_search_items_text_bm25.up.sql — the one bm25 index that the control of
+-- dispatch://INFRA-7302's S1 ranks the keyword list by (branch legion/INFRA-7302-ranking, a
+-- measurement branch never merged into the issue's branch): pg_textsearch over every row of
+-- search_items (#6544's RB7 shape), in place of the earlier SQL stand-in, as the architect accepted
+-- (dispatch://INFRA-7302/comment/1d631095-25e5-4209-9b1e-b8f9407f48e5). api/search.go's
+-- searchKeywordBM25 scores each row the list ranks by this index alone.
+--
+-- The index is on search_items itself, which is not partitioned, and has no WHERE, so its corpus
+-- statistics (the count of rows, their mean length and each word's document frequency) count
+-- every row of the table: the rows of every project, the rows of no project, and the rows whose
+-- node is reserved for its author. That is the control: a row a reader may not read moves the
+-- score of every row the reader may read. It indexes the row's whole text (search_items.text),
+-- with the configuration every search column is built with, 'english'; pg_textsearch tokenizes a
+-- long text in chunks and merges their term frequencies (README v1.3.1, "Large Documents and
+-- Chunked Tokenization"), so no text is cut. The worker's writes of search_items keep it as they
+-- keep the table, in the same transaction. A rewrite or a delete of a row leaves its earlier version
+-- in the index's statistics until a vacuum of search_items, the only step at which pg_textsearch
+-- 1.3.1 lowers its document count; nothing here vacuums. 20261205191306's O3 projection and its
+-- partial indexes stay as they are, and this index reads none of them.
+--
+-- pg_textsearch is the extension 20261205191306 creates; this file holds the one statement the
+-- non-transactional mode admits, so it creates none. A census whose pending set holds
+-- 20261205191306 too judges this build by the table size limit, since a migration that creates an
+-- extension takes the concurrent index exception from every later pending one (pgmigrate's
+-- takesLaterExemptions).
+--
+-- What it locks. The build is `concurrently`, as 20261202203343 builds search_items_search, since
+-- the worker writes search_items every second: it takes SHARE UPDATE EXCLUSIVE on search_items,
+-- which no ordinary read or write waits on, at the cost of two passes over the table and a wait
+-- for the transactions already open, each wait bounded and tried again as the runner tries every
+-- lock wait (pgmigrate.IndexBuildLockTimeout, pgmigrate.ExecNonTransactional). pg_textsearch
+-- 1.3.1 supports a concurrent build (its regression test concurrent_build). A failed build leaves
+-- an INVALID index of this name, which no search reads; the runner drops it with DROP INDEX
+-- CONCURRENTLY and builds it again on its next attempt or boot.
+create index concurrently if not exists search_items_text_bm25
+    on search_items using bm25 (text) with (text_config = 'english');

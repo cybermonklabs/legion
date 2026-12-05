@@ -188,4 +188,9 @@ The fill (`Store.FillSearchItems`) walks the five kinds in key order in committe
 The migration records the fill done itself on a database that holds no searchable item.
 Every writer takes one transaction-scoped advisory lock before it reads, so a row written from an older read never lands over one written from a newer read.
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
-Beside its primary key the table holds one index, `search_items_search`, the GIN index of its vector, which `20261202203343_search_items_search` builds once the fill is done, behind the guard `20261202203342_search_items_fill_guard`, which stops the boot while `search_items_fill` reads not done; search's broadening word counts (`searchRarestWords`) read it, and the keyword arms move onto it later.
+The canonical vector index is `search_items_search`, a GIN index built by `20261202203343_search_items_search` after the fill.
+The preceding guard, `20261202203342_search_items_fill_guard`, stops boot while `search_items_fill` is not done.
+Search's broadening word counts (`searchRarestWords`) read the GIN index.
+This measurement branch also holds `search_items_text_bm25`, the control's global native index, and O3's per-project projection indexes.
+The worker maintains all of them, but the control scores only through `search_items_text_bm25`.
+These measurement indexes select no production scorer.
