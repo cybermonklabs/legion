@@ -397,6 +397,16 @@ test, so the entry is this job's alone.
 The same test holds the Codex marketplace entry to the Codex package's name and
 range.
 
+## The Claude Envoy frozen Bun install budget
+
+In the seven days ending 2026-12-03 at 04:30:20 UTC, the [slowest successful Bun install](https://github.com/cybermonklabs/legion/actions/runs/46971203955/job/143792159756) took 86.83 s.
+The [longest measured remainder](https://github.com/cybermonklabs/legion/actions/runs/46735161915/job/142958587361) was 445 s outside the old Zsh and Bun steps.
+In the throttled registry control, Bun kept complete archives but started an incomplete archive again from byte zero.
+In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
+A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
+The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace.
+The remaining 25 s is not a limit on an individual Docker pull.
+
 ## contracts: The Go copies its tests hold the TypeScript to
 
 The Go copies its tests hold the TypeScript to: src/dispatch-href.test.ts's "the Go
@@ -2136,6 +2146,9 @@ when the full lane is selected, on a labelled pull request or in the merge queue
 caller, dispatch-references, runs the `references` lane behind an output and a narrower filter
 of its own, and gates nothing
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
+If an issue names browser checks in its `ci_check` blocks, use only one browser lane.
+For `@pr` rows, use `dispatch-browser-pr / <job>` unless another check of the issue already needs the full lane.
+In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispatch_browser` on.
 
 ## Which lane a job runs in: the pull request or the merge queue
 
@@ -2381,7 +2394,8 @@ step of its own that reads the labels. GitHub compares the label without regard 
 A lane label is read from the pull request the run's own event carries: it
 takes effect at the next push, reopen or ready-for-review, not when it is added, since this
 workflow takes no `labeled` trigger. On a head with no new commit to push, close the pull
-request and reopen it. Take it off once the run it was added for passes.
+request and reopen it. For when to remove the label, see
+[How a slow suite is held back on a pull request](#how-a-slow-suite-is-held-back-on-a-pull-request).
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
 its own output, and every other output stays as an unlabelled pull request has it, but for
@@ -2595,6 +2609,10 @@ envoy-go's build and checks (envoy-go-build: the format and generated-code check
 the migration check and the build and pack of the envoy commands), split out so they come back
 on every push: no lane term, only the every-job one,
 `steps.scope.outputs.every_job && 'true'`.
+So a `ci_check` of the format, generated-code, OpenAPI, pmdoc or migration steps
+names `envoy-go-build / envoy-go-build`, which runs without a lane label when its paths match,
+rather than `envoy-go-checks`, the held-back suite that runs Envoy's script tests and none of those
+steps.
 
 ## The two-build job builds the previous release and runs both halves against
 

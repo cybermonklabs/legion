@@ -21,7 +21,8 @@ It carries:
 
 - the pinned OMP fork build the daemon's default `omp_invocation` names
   — the linux-x64 archive of the release the single pin source `.omp-pin` names, fetched at build time from that release's download address and checked against the Dockerfile's `ARG OMP_SHA256` (a bump of `.omp-pin` moves that digest in the same commit), and laid out as a tmux host's `mise x github:cybermonklabs/oh-my-pi@<version>` lays it out;
-  installed at `/opt/omp/bin/omp` (`LEGION_OMP_PATH`);
+  installed at `/opt/omp/bin/omp` (`LEGION_OMP_PATH`).
+  A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `"$LEGION_OMP_PATH" --version` with the pin, since a pod's binary can be another build.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
@@ -437,7 +438,9 @@ Each item below names an option and its measurement, then the verdict on it.
 
 The forms a role types, the rule that a pin names a coordinate as well as a version, and the line between a sanctioned pinned run and the withheld `operator-setup` capability are a role's own documentation rather than an operator's, and they live in one place:
 `skills/legion-worker/references/tools.md`.
-The worker image ships that skill, so a role reads it where it works, and a tool no runner reaches is the image change that reference spells out, with the grep that finds its sites.
+The worker image ships that skill, so a role reads it where it works.
+A tool no runner reaches is an image change, which carries the new name to every site an existing client's two names appear at (`git grep -n -e redis-cli -e redis-tools`), the smoke step of `packages/daemon/docker/worker.Dockerfile` included.
+The change adds the tool to the `toolchain` row of `packages/daemon/internal/capabilities/image.go` only when every deployment's image must carry it, since the probe refuses an image without it.
 
 ### A test database in the pod
 
@@ -1068,6 +1071,9 @@ on `pull_request`, the `changes` job of `ci.yaml` reads the pull request's file 
 A filter on the pushed commits alone would leave such a head unguarded.
 The `worker-image` job of `ci.yaml` grants the called workflow its `packages`/`contents` permissions, which apply to same-repo pull requests (this repository takes no fork PRs, whose token would be read-only).
 The `attest` job's `id-token` and `attestations` scopes reach a pull request run only if it drops that job's `if:`, and its attestation then names `refs/pull/<n>/merge`, which the verify command above refuses.
+
+The hosted build retries selected downloads without changing their integrity checks.
+If a required download still fails after its retries, the build fails.
 
 **The image is built only by this workflow, on the GitHub-hosted runner.**
 Never build it on a workstation — no `docker build`, `docker buildx`, or `docker compose build`:
@@ -8986,6 +8992,9 @@ A pod still running is replaced only once it serves no stream:
 the daemon asks its `/healthz` first, whose `streams` counts the tars it is sending or holding in its queue, and while that is above 0 it logs `repository cache pod is replaced once it serves no
 stream` and leaves the pod to a later sweep, because the replacement would end every one of those tars, failing each fetch reading one and making its issue pod again.
 A cache of an earlier release answers no `streams`, and one whose `/healthz` cannot be read is replaced at once, as before.
+Before it sets the cache Sandbox `Running`, the daemon waits for the controller to acknowledge the current `Suspended` generation.
+It then confirms that the Sandbox's pod is gone.
+Both checks share the boot timeout.
 A launch whose cache cannot be made fails, naming why.
 The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
 named by a live record again before that, it loses the annotation and stays.
@@ -11437,7 +11446,10 @@ Agent Sandbox then makes a new, empty claim under the live Sandbox.
 **The move of a volume.**
 A `ReadWriteOnce` volume attaches to one node.
 After a drain, an eviction or a scale-down, the kubelet unmounts the volume, and the next pod attaches it in seconds.
-When a node stops answering, its pod stays `Terminating` until something removes the pod's object, and each launch until then fails in `awaitPodGone`, as for every pod.
+When a node stops answering, the pod can stay `Terminating`, and the launch fails if Kubernetes does not remove the Pod object within the boot timeout.
+Before it sets the same Sandbox `Running` again, the daemon waits for Agent Sandbox to report `Suspended=True` for that Sandbox generation.
+The daemon then confirms with a Pod read from the API server that the old pod is absent.
+Both checks use the same boot timeout: an earlier `Running` reconciliation can still create a pod after a Pod read found none.
 Once the old pod is gone from the API, Kubernetes force-detaches the volume from that node after 6 minutes.
 Until the volume detaches, the next pod stands `Pending`, and a launch reads a pod in that state as one that never started once it is older than the boot timeout (`worker_boot_timeout_seconds`, 120 s by default).
 

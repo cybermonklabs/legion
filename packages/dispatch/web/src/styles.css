@@ -738,65 +738,66 @@ html:has([data-issue-page])
   }
 }
 
-/* A wide block in a Markdown body scrolls sideways inside itself, as a table does in a
-   document's reading (`.dispatch-doc .milkdown table` below), so neither its row nor the page is
-   ever wider than the screen. The table part covers every Markdown body - a comment, an ask, a
-   message, a node's words - and the code part a node's words. A table's own box takes no
-   overflow, so the table is drawn as a block; a code block is one already. A picture is never
-   wider than the words: Tailwind's preflight, and for a Dispatch picture the rules on a node's
-   words further down, hold it to their width. The rule stands before the document's table rule,
-   which sets the same three values at a higher specificity. */
-.dispatch-markdown table,
+/* A wide code block scrolls inside a node's words instead of widening its row. */
 [data-node-words] .dispatch-markdown pre {
   display: block;
   max-width: 100%;
   overflow-x: auto;
 }
 
-/* Tailwind preflight collapses table borders and zeroes cell padding, and the editor library
-   ships no table rules of its own, so a Markdown table renders as run-together text without
-   these. */
-.dispatch-doc .milkdown table {
+/* Draw the table as its own scroll box, sized to its columns unless the host is narrower. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) table {
   display: block;
+  width: max-content;
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
 }
 
-.dispatch-doc .milkdown th,
-.dispatch-doc .milkdown td {
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
   border: 1px solid #cad5e2; /* slate-300 */
   padding: 0.375rem 0.75rem;
   text-align: left;
   vertical-align: top;
-  overflow-wrap: anywhere;
 }
 
-.dispatch-doc .milkdown :is(th, td)[data-proof-text-align="center"] {
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="center"] {
   text-align: center;
 }
 
-.dispatch-doc .milkdown :is(th, td)[data-proof-text-align="right"] {
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="right"] {
   text-align: right;
 }
 
-.dispatch-doc .milkdown th {
+:is(.dispatch-doc .milkdown, .dispatch-markdown) th {
   font-weight: 600;
   background-color: #f8fafc; /* slate-50 */
 }
 
-.dispatch-doc .milkdown th > p,
-.dispatch-doc .milkdown td > p {
+/* The paragraph sets the column's minimum width, up to the editor's 24em reference cap.
+   Break long words inside that box, not while the browser is choosing column widths. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
   margin: 0;
+  width: max-content;
+  max-width: 24em;
+  overflow-wrap: anywhere;
+}
+
+/* A short paragraph still follows the column's alignment when another cell makes it wider. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="center"] > p {
+  margin-inline: auto;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="right"] > p {
+  margin-left: auto;
 }
 
 @media (prefers-color-scheme: dark) {
-  .dispatch-doc .milkdown th,
-  .dispatch-doc .milkdown td {
+  :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
     border-color: #45556c; /* slate-600 */
   }
 
-  .dispatch-doc .milkdown th {
+  :is(.dispatch-doc .milkdown, .dispatch-markdown) th {
     background-color: #1d293d; /* slate-800 */
   }
 }
@@ -1496,7 +1497,7 @@ html:has([data-issue-page])
   .proof-typed-block-ask
   [data-dispatch-ask-footer]
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre) {
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
   margin-block: 1.1428571em;
 }
 
