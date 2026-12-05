@@ -4,16 +4,32 @@
  * refuse (`brokenPointers`). It reads the writing document and its text before the write, the
  * case's block schema (block-schema.ts), and of the replay only what the two lookups
  * `ReplayWrites` gives it answer (PointerLookups): a named document's id and text, and the issues
- * above an issue. It refuses nothing and changes no answer.
+ * above an issue. Each text's typed blocks and their attributes are the case's parser's
+ * (dispatch-blocks.ts) where it reads the text, else each line's as @legion/envoy-client's
+ * typedOpenerAt reads it (CheckedText). It refuses nothing and changes no answer.
  */
 import { type DispatchBlockReference, parseBlockPointerReferences } from "@legion/contracts";
-import { type TypedOpener, unescapedValue } from "@legion/envoy-client/typed-block-opener";
+import { typedOpenerAt, unescapedValue } from "@legion/envoy-client/typed-block-opener";
 import type { CaseBlockSchema, PointerAttribute } from "./block-schema";
-import { typedBlocks } from "./markdown-blocks";
+import type { ParsedText } from "./dispatch-blocks";
+import { closesFence, fenceOpener } from "./markdown-blocks";
 
-/** One pointer a typed block holds (`pmdoc.BlockPointer`): the block's id ("" where its opener
- *  names none) and type, the attribute, the canonical reference as written, and the block it names
- *  as @legion/contracts' parseCanonicalBlockReference reads it. */
+/** A text as the check reads it: the case's parser's reading of it (ParsedText), or, where the
+ *  parser read none (a captured text it refused), the text as written. */
+export type CheckedText = ParsedText | string;
+
+/** A typed block of a text: its id ("" where none is known), its type, and the value of each of
+ *  its attributes as Dispatch reads it (`value`, empty for an attribute it does not hold, undefined
+ *  where the reading cannot tell). */
+type TypedBlock = {
+  readonly id: string;
+  readonly type: string;
+  readonly value: (name: string) => string | undefined;
+};
+
+/** One pointer a typed block holds (`pmdoc.BlockPointer`): the block's id and type, the
+ *  attribute, the canonical reference as written, and the block it names as @legion/contracts'
+ *  parseCanonicalBlockReference reads it. */
 type BlockPointer = {
   readonly block: string;
   readonly type: string;
@@ -28,58 +44,80 @@ function pointerKey({ block, type, attribute, pointer }: BlockPointer): string {
   return JSON.stringify([block, type, attribute.name, pointer]);
 }
 
-/** The value of `block`'s attribute `name` as Dispatch reads it (pmdoc's
- *  parseDirectiveAttributes): empty where the opener writes the name alone or not at all, else the
- *  text between its quotes decoded by @legion/envoy-client's unescapedValue, the decoder of an
- *  `id="…"` too; undefined where that decoder cannot tell what Go decodes. */
-function attributeValue(block: TypedOpener, name: string): string | undefined {
-  const written = block.attributes.find((attribute) => attribute.name === name)?.text ?? name;
-  return written === name ? "" : unescapedValue(written.slice(`${name}="`.length, -1));
+/** The typed blocks of `text` whose type `schema` declares, in document order: each block the
+ *  case's parser lists of a parsed text, its id and its attributes as Dispatch reads them
+ *  (pmdoc.TypedBlockAttributes); else each line outside a fenced code block that typedOpenerAt
+ *  reads as a typed block's opening line, its id the one the line names and each attribute's value
+ *  decoded by @legion/envoy-client's unescapedValue, the decoder of an `id="…"` too, undefined
+ *  where that decoder cannot tell what Go decodes. */
+function typedBlocks(text: CheckedText, schema: CaseBlockSchema): TypedBlock[] {
+  if (typeof text !== "string")
+    return text.blocks
+      .filter((block) => schema.pointerAttributes.has(block.type))
+      .map((block) => ({
+        id: block.id,
+        type: block.type,
+        value: (name) =>
+          block.attributes?.find((attribute) => attribute.name === name)?.value ?? "",
+      }));
+  const blocks: TypedBlock[] = [];
+  let fence: string | undefined;
+  for (const line of text.replaceAll("\r\n", "\n").split("\n")) {
+    if (fence !== undefined) {
+      if (closesFence(line, fence)) fence = undefined;
+      continue;
+    }
+    fence = fenceOpener(line);
+    const opener = fence === undefined ? typedOpenerAt(line.replace(/^ {0,3}/, ""), 0) : undefined;
+    if (opener === undefined || !schema.pointerAttributes.has(opener.name)) continue;
+    blocks.push({
+      id: opener.id ?? "",
+      type: opener.name,
+      value: (name) => {
+        const written =
+          opener.attributes.find((attribute) => attribute.name === name)?.text ?? name;
+        return written === name ? "" : unescapedValue(written.slice(`${name}="`.length, -1));
+      },
+    });
+  }
+  return blocks;
 }
 
 /**
  * Each pointer of an attribute that `schema`, the case's block schema, names (its
- * `pointerAttributes`) that `blocks`, a text's typed blocks (markdown-blocks.ts typedBlocks), hold,
- * in document order, as `pmdoc.BlockPointers` lists them: a block of a type the schema does not
- * declare holds none, nor does one that repeats the id of a typed block before it. A value is read
- * as Dispatch reads it (attributeValue), and a value whose decoding that cannot tell holds none.
- * It is then read with @legion/contracts' parseBlockPointerReferences, which takes canonical block
- * references alone and gives each with the block it names, so each reference is parsed once; a
- * value it refuses holds none.
+ * `pointerAttributes`) that `blocks`, a text's typed blocks (typedBlocks), hold, in document order,
+ * as `pmdoc.BlockPointers` lists them: a block that repeats the id of a typed block before it
+ * holds none, nor does a value whose reading cannot tell what Dispatch reads. A value is read with
+ * @legion/contracts' parseBlockPointerReferences, which takes canonical block references alone and
+ * gives each with the block it names, so each reference is parsed once; a value it refuses holds
+ * none.
  */
-function blockPointers(blocks: readonly TypedOpener[], schema: CaseBlockSchema): BlockPointer[] {
+function blockPointers(blocks: readonly TypedBlock[], schema: CaseBlockSchema): BlockPointer[] {
   const pointers: BlockPointer[] = [];
   const held = new Set<string>();
   for (const block of blocks) {
-    const attributes = schema.pointerAttributes.get(block.name);
-    if (attributes === undefined) continue;
-    const id = block.id ?? "";
-    if (id !== "") {
-      if (held.has(id)) continue;
-      held.add(id);
+    const attributes = schema.pointerAttributes.get(block.type) ?? [];
+    if (block.id !== "") {
+      if (held.has(block.id)) continue;
+      held.add(block.id);
     }
     for (const attribute of attributes) {
-      const value = attributeValue(block, attribute.name);
+      const value = block.value(attribute.name);
       if (value === undefined) continue;
       for (const { pointer, reference } of parseBlockPointerReferences(value) ?? []) {
-        pointers.push({ block: id, type: block.name, attribute, pointer, reference });
+        pointers.push({ block: block.id, type: block.type, attribute, pointer, reference });
       }
     }
   }
   return pointers;
 }
 
-/** The type of the first typed block of each id among `blocks` whose type `schema` declares, as
- *  the block index keeps the first holder of an id (`refs.uniqueBlocks`). */
-function typesById(
-  blocks: readonly TypedOpener[],
-  schema: CaseBlockSchema
-): ReadonlyMap<string, string> {
+/** The type of the first typed block of each id among `blocks`, as the block index keeps the
+ *  first holder of an id (`refs.uniqueBlocks`). */
+function typesById(blocks: readonly TypedBlock[]): ReadonlyMap<string, string> {
   const types = new Map<string, string>();
-  for (const { id, name } of blocks) {
-    if (id !== undefined && id !== "" && schema.pointerAttributes.has(name) && !types.has(id)) {
-      types.set(id, name);
-    }
+  for (const { id, type } of blocks) {
+    if (id !== "" && !types.has(id)) types.set(id, type);
   }
   return types;
 }
@@ -90,8 +128,8 @@ function typesById(
 export type WritingDocument = {
   readonly issueKey: string;
   readonly id: unknown;
-  readonly markdown: string | undefined;
-  readonly prior: string | undefined;
+  readonly text: CheckedText | undefined;
+  readonly prior: CheckedText | undefined;
 };
 
 /** What the check reads of the replay (replay-writes.ts gives its own): `pointedDocument`, the
@@ -103,7 +141,7 @@ export type PointerLookups = {
   readonly pointedDocument: (
     key: string,
     document: string
-  ) => { readonly id: unknown; readonly markdown: string | undefined } | undefined;
+  ) => { readonly id: unknown; readonly text: CheckedText | undefined } | undefined;
   readonly above: (key: string) => string[] | undefined;
 };
 
@@ -130,17 +168,19 @@ export function brokenPointers(
   lookups: PointerLookups,
   schema: CaseBlockSchema
 ): string[] {
-  if (doc.markdown === undefined) return [];
-  const blocks = typedBlocks(doc.markdown);
+  if (doc.text === undefined) return [];
+  const blocks = typedBlocks(doc.text, schema);
   const pointers = blockPointers(blocks, schema);
   if (pointers.length === 0) return [];
   const held = new Set(
-    doc.prior === undefined ? [] : blockPointers(typedBlocks(doc.prior), schema).map(pointerKey)
+    doc.prior === undefined
+      ? []
+      : blockPointers(typedBlocks(doc.prior, schema), schema).map(pointerKey)
   );
   const introduced = pointers.filter((pointer) => !held.has(pointerKey(pointer)));
   if (introduced.length === 0) return [];
   let chain: { readonly above: string[] | undefined } | undefined;
-  const own = typesById(blocks, schema);
+  const own = typesById(blocks);
   const named = new Map<
     string,
     { writing: boolean; types: ReadonlyMap<string, string> | undefined }
@@ -168,9 +208,9 @@ export function brokenPointers(
         writing,
         types: writing
           ? own
-          : pointed?.markdown === undefined
+          : pointed?.text === undefined
             ? undefined
-            : typesById(typedBlocks(pointed.markdown), schema),
+            : typesById(typedBlocks(pointed.text, schema)),
       };
       named.set(where, found);
     }

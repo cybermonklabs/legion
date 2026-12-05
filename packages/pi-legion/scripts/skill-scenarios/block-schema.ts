@@ -7,10 +7,10 @@
  * embeds (pmdoc/schema.go blockSchemaJSON) and seeds the store's typed blocks from. So the replay
  * needs no git at run time: the stand-in answers a run's read of the route from the bundle as any
  * read (dispatch-replay.ts), and its answered writes take the case's schema from the bundle's reads
- * (`stagedBlockSchema`, replay-writes.ts) for both of its readers: the refusal of a typed block of
- * a type the schema does not declare (markdown-blocks.ts textRefusal) and the attributes the
- * pointer check reads (block-pointers.ts). A bundle that holds no read of the route, a test's or a
- * fixture's, takes the repository's own file (REPOSITORY_BLOCK_SCHEMA).
+ * (`stagedBlockSchema`, replay-writes.ts) for both of its readers: the case's parser, which
+ * installs it (dispatch-blocks.ts, pmdoc.Install), and the attributes the pointer check reads
+ * (block-pointers.ts). A bundle that holds no read of the route, a test's or a fixture's, takes the
+ * repository's own file (REPOSITORY_BLOCK_SCHEMA), which its parser embeds.
  */
 import type { BlockAttributeScope } from "@legion/contracts";
 import { z } from "zod";
@@ -31,14 +31,15 @@ export type PointerAttribute = {
   readonly scope?: BlockAttributeScope;
 };
 
-/** What the replay reads of a block schema: the name of each typed block it declares, sorted as
- *  Dispatch lists them in its refusal of another (pmdoc/schema.go typedBlockNames), and each
- *  type's `block[]` attributes that name targets, sorted by name as the manifest's
- *  `pointerAttributes` holds them: the attributes `pmdoc.CheckBlockPointers` checks, since one
- *  that names no targets points at any block. */
+/** What the replay reads of a block schema: each type's `block[]` attributes that name targets,
+ *  sorted by name as the manifest's `pointerAttributes` holds them, the attributes
+ *  `pmdoc.CheckBlockPointers` checks, since one that names no targets points at any block; and
+ *  `staged`, the schema as the bundle's read of BLOCK_SCHEMA_ROUTE holds it, which the case's
+ *  parser installs, undefined for a bundle that holds none, whose parser keeps the schema its build
+ *  embeds. */
 export type CaseBlockSchema = {
-  readonly names: readonly string[];
   readonly pointerAttributes: ReadonlyMap<string, readonly PointerAttribute[]>;
+  readonly staged?: unknown;
 };
 
 /** The members of a block schema the replay reads (packages/contracts/schemas/
@@ -61,12 +62,11 @@ const SchemaFile = z.looseObject({
     .min(1),
 });
 
-/** The CaseBlockSchema of `value`, a block schema as JSON gives it; it throws for a value that is
- *  no block schema. */
+/** The pointer attributes of `value`, a block schema as JSON gives it (CaseBlockSchema); it throws
+ *  for a value that is no block schema. */
 export function caseBlockSchema(value: unknown): CaseBlockSchema {
   const { types } = SchemaFile.parse(value);
   return {
-    names: types.map((type) => type.name).sort(),
     pointerAttributes: new Map(
       types.map((type) => [
         type.name,
@@ -85,7 +85,7 @@ export function caseBlockSchema(value: unknown): CaseBlockSchema {
 /** The repository's own schema file, the schema of a bundle that holds none. */
 export const REPOSITORY_BLOCK_SCHEMA = caseBlockSchema(repositoryFile);
 
-/** The schema a staged case's `reads` hold: their read of BLOCK_SCHEMA_ROUTE, else the
+/** The schema a staged case's `reads` hold: their read of BLOCK_SCHEMA_ROUTE, staged, else the
  *  repository's (REPOSITORY_BLOCK_SCHEMA). It throws for a read of the route that holds no block
  *  schema, which the stage refuses before it stages the case. */
 export function stagedBlockSchema(reads: readonly CapturedRead[]): CaseBlockSchema {
@@ -95,5 +95,6 @@ export function stagedBlockSchema(reads: readonly CapturedRead[]): CaseBlockSche
     throw new Error(
       `the case's read of ${BLOCK_SCHEMA_ROUTE} answered ${read.status}, not its text`
     );
-  return caseBlockSchema(parsedJson(read.body));
+  const staged = parsedJson(read.body);
+  return { ...caseBlockSchema(staged), staged };
 }

@@ -20,7 +20,7 @@ import path from "node:path";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import { capturedAnswer, dispatchIssue, plansPath } from "./dispatch-fixtures";
+import { capturedAnswer, dispatchIssue, plansPath, repositoryParser } from "./dispatch-fixtures";
 import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
 import { RunRow } from "./scored-runs-contracts";
@@ -722,7 +722,11 @@ describe("owner-cases-run.ts", () => {
           observed,
           R,
         ],
-        { TMPDIR: scratch, SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir }
+        {
+          TMPDIR: scratch,
+          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+          SKILL_SCENARIOS_DISPATCH_BLOCKS: repositoryParser().binary,
+        }
       );
       return { result, R, scratch, bundle, observed };
     };
@@ -749,6 +753,7 @@ describe("owner-cases-run.ts", () => {
       family: "claude",
       at: AT,
       commit: origin.commit,
+      parser: repositoryParser().commit,
       fact: null,
     });
     expect(JSON.parse(readFileSync(path.join(R, "captured-reads.json"), "utf8"))).toEqual(QUOTED);
@@ -1291,7 +1296,11 @@ echo exit=0 >>"$R/out.txt"
         process.execPath,
         path.join(root, "packages/envoy-client/bin/dispatch.ts"),
       ],
-      { TMPDIR: fresh("tmp"), SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir }
+      {
+        TMPDIR: fresh("tmp"),
+        SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+        SKILL_SCENARIOS_DISPATCH_BLOCKS: repositoryParser().binary,
+      }
     );
     return { replayed, work, R, fixture };
   }

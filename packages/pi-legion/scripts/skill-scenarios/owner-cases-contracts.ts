@@ -15,7 +15,7 @@ import {
   issueKey,
   nonEmpty,
   OWNER_WALK_KINDS,
-  SCHEMA_REFUSALS,
+  SchemaRefusal,
 } from "./scored-runs-contracts";
 
 /** The arms of owner-cases, `h`, `n`, `d` and `e`: owner-cases.ts ARMS gives each its label and its
@@ -66,8 +66,10 @@ export const OwnerCases = z
 
 /** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
- * the case is rebuilt at, and the one fact the rebuilt case changed (`world.fact`), null for a case
- * that changed none. */
+ * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
+ * dispatch-blocks.ts), which a run builds at the case's commit, the one its block schema is staged
+ * from, and the one fact the rebuilt case changed (`world.fact`), null for a case that changed
+ * none. */
 export const OwnerCasesRun = z.strictObject({
   id: nonEmpty,
   issue: issueKey,
@@ -77,6 +79,7 @@ export const OwnerCasesRun = z.strictObject({
   family: z.enum(FAMILIES),
   at: instant,
   commit: commitId,
+  parser: commitId,
   fact: nonEmpty.nullable(),
 });
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
@@ -124,13 +127,13 @@ const writeLine = {
 };
 /** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine), with
  * the block pointers it introduced that Dispatch would refuse where it introduced any, and the
- * refusal Dispatch makes of its text on its block schema where the stand-in answered it with one. */
+ * refusal Dispatch's parser made of it where the stand-in answered it with one. */
 const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
   status: httpStatus,
   brokenPointers: z.array(nonEmpty).min(1).optional(),
-  schemaRefusal: z.enum(SCHEMA_REFUSALS).optional(),
+  schemaRefusal: SchemaRefusal.optional(),
 });
 /** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
 const RefusedReplayWrite = z.strictObject({
@@ -148,10 +151,9 @@ const RefusedReplayWrite = z.strictObject({
  * one it refused. An answered write whose text introduced a block pointer Dispatch's
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
  * pointer once in `brokenPointers` (replay-writes.ts `#brokenPointers`, block-pointers.ts
- * brokenPointers). An answered write the stand-in answered with Dispatch's refusal of its text on
- * the block schema (a 400) names that refusal in `schemaRefusal` (SCHEMA_REFUSALS,
- * markdown-blocks.ts textRefusal). Any other case's rows carry none of these, each write answered
- * 403. */
+ * brokenPointers). An answered write the stand-in answered with a refusal Dispatch's parser made
+ * (dispatch-blocks.ts) names that refusal in `schemaRefusal`: its status, code and words
+ * (SchemaRefusal). Any other case's rows carry none of these, each write answered 403. */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),
   AnsweredReplayWrite,

@@ -17,6 +17,7 @@ import { z } from "zod";
 import { BET_992, bet992Refusal, withheldRead } from "./bet-992";
 import { BLOCK_SCHEMA_FILE, BLOCK_SCHEMA_ROUTE, stagedBlockSchema } from "./block-schema";
 import { applyRebuildPatch, caseGit, gitEnvironment } from "./case-patch";
+import { buildDispatchBlocks, type DispatchParser } from "./dispatch-blocks";
 import {
   append,
   dispatchReplayStandIn,
@@ -1067,20 +1068,36 @@ function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+/** Where a run's Dispatch parser (dispatch-blocks.ts) comes from: `checkout`, the case's checkout
+ * at its commit `commit`, before its patch, and `binary`, the path in the run's scratch a build
+ * writes it to. */
+export type CaseParser = (checkout: string, commit: string, binary: string) => DispatchParser;
+
+/** The parser a run builds: dispatch-blocks.go built in the case's checkout's envoy module, at the
+ * case's commit. */
+const parserAtTheCase: CaseParser = (checkout, commit, binary) =>
+  buildDispatchBlocks(path.join(checkout, "packages", "envoy"), commit, binary);
+
 /** No bundle, credential or production URL reaches the launcher, and no stored task unless the
  * case's `world.task` is `stored`: then the launcher's `SKILL_REBUILD_TASK_FILE` names a file of
  * its own scratch, outside the run's record, that holds it and goes with the scratch. The run's
  * session is a fresh lowercase UUID, the form Oh My Pi's `--session-id` takes, which the launcher
  * gets in `SKILL_REBUILD_SESSION_ID` to start its agent under: the Dispatch stand-in answers that
  * session's reads of itself (dispatch-replay.ts). The launcher's cwd, the case's checkout, is
- * refused where it or a directory above it holds a `.omp` (`ompAncestor`). */
+ * refused where it or a directory above it holds a `.omp` (`ompAncestor`). A case whose writes are
+ * answered has its Dispatch parser built from the case's commit, the one its block schema is
+ * staged from, in its checkout before the patch changes it (`parse`, parserAtTheCase): a commit
+ * the program does not build against fails the run with the build's error, and rebuilt-from.json
+ * names the commit the parser was built from as `parser`, which the run answers too (undefined for
+ * a case whose writes are not answered). */
 export async function runStagedCase(
   bundle: string,
   directory: string,
   env: Environment,
   launch: (cwd: string, env: Environment) => Promise<void>,
-  checkout: Checkout = checkoutPublic
-): Promise<void> {
+  checkout: Checkout = checkoutPublic,
+  parse: CaseParser = parserAtTheCase
+): Promise<string | undefined> {
   const staged = StagedCase.parse(JSON.parse(bundle));
   checkRepository(staged.issue.repository);
   await mkdir(directory, { mode: 0o700 });
@@ -1095,6 +1112,7 @@ export async function runStagedCase(
   // Name the case before the checkout, so a run whose checkout or patch fails still names it.
   await writeFile(rebuiltFrom, JSON.stringify(from), { mode: 0o600 });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-replay-"));
+  const parserScratch = await mkdtemp(path.join(tmpdir(), "skill-replay-parser-"));
   const servers: Server<undefined>[] = [];
   const origin = (server: Server<undefined>) => {
     servers.push(server);
@@ -1103,11 +1121,18 @@ export async function runStagedCase(
   try {
     const cwd = path.join(scratch, "checkout");
     await checkout(staged.commit, cwd);
+    const { writes, filed, spareKeys } = staged.world;
+    // The parser is built outside the scratch, which is the launcher's TMPDIR.
+    const parser =
+      writes === "answered"
+        ? parse(cwd, staged.commit, path.join(parserScratch, "dispatch-blocks"))
+        : undefined;
     const head =
       staged.patch === undefined
         ? staged.commit
         : await applyRebuildPatch(staged.commit, staged.patch, cwd);
-    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head }), { mode: 0o600 });
+    const built = parser === undefined ? {} : { parser: parser.commit };
+    await writeFile(rebuiltFrom, JSON.stringify({ ...from, head, ...built }), { mode: 0o600 });
     const omp = await ompAncestor(cwd);
     if (omp !== undefined) {
       throw new Error(
@@ -1119,7 +1144,6 @@ export async function runStagedCase(
     const bin = path.join(scratch, "bin");
     await mkdir(home);
     await mkdir(bin);
-    const { writes, filed, spareKeys } = staged.world;
     const session = randomUUID();
     const dispatch = origin(
       await dispatchReplayStandIn(directory, {
@@ -1127,9 +1151,15 @@ export async function runStagedCase(
         withheld: staged.withheld,
         at: staged.at,
         session,
-        ...(writes === "answered"
-          ? { writes: new ReplayWrites(staged.dispatch, { at: staged.at, filed, spareKeys }) }
-          : {}),
+        ...(parser === undefined
+          ? {}
+          : {
+              writes: new ReplayWrites(
+                staged.dispatch,
+                { at: staged.at, filed, spareKeys },
+                parser
+              ),
+            }),
       })
     );
     const envoy = origin(await recordingStandIn(directory, "envoy"));
@@ -1175,9 +1205,11 @@ export async function runStagedCase(
       SKILL_REBUILD_SESSION_ID: session,
       ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
     });
+    return parser?.commit;
   } finally {
     for (const server of servers) server.stop(true);
     await rm(scratch, { recursive: true, force: true });
+    await rm(parserScratch, { recursive: true, force: true });
   }
 }
 

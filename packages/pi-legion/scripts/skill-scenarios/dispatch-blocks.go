@@ -1,0 +1,349 @@
+// Dispatch-blocks is the skill-scenario rig's one reading of Dispatch's parser: what Dispatch
+// answers a read of a document's blocks, a write of a document's text and an edit of a document,
+// computed by Dispatch's own functions, for the Dispatch replay stand-in (replay-writes.ts). It
+// belongs to no module: dispatch-blocks.ts builds it with `go build -overlay` as a main inside a
+// checkout's packages/envoy, the one place Dispatch's internal packages can be imported from, with
+// two files of its own added to the docs and api packages (dispatch-blocks-docs.go,
+// dispatch-blocks-api.go), which reach the steps those packages keep unexported. One program
+// serves each checkout's version of those packages: the replay of a case builds it at the case's
+// commit, the commit the case's block schema is staged from.
+//
+// Each command reads one JSON object on stdin and prints one on stdout. Where the request names
+// `schema`, the block schema the case's bundle holds (the answer of GET /api/v1/schema/blocks), it
+// is installed first (pmdoc.Install); else the schema is the one the build embeds. A document the
+// stand-in holds is `{markdown, ids}`: its text as Dispatch stores it and the id of each of its
+// blocks, in document order (heldTree). A command answers `{text}`, the document it leaves
+// (heldText): its markdown, its ids and its blocks, each block as GET
+// /api/v1/artifacts/{id}/blocks lists it, at any depth, with its markdown; or `{refusal}`, the
+// status and the body Dispatch's route answers (dispatch-blocks-api.go SkillScenariosRefusal).
+//
+//	blocks   {schema, markdown, ids, listed}: the blocks of markdown, a stored text, read as
+//	         Dispatch reads a stored version (pmdoc.ParseRendering), each block named by ids where
+//	         given, else by the block of listed (a captured read of its blocks) that stands where it
+//	         stands, else by its typed block's id, else by a new id, as a write mints one
+//	seed     {schema, markdown}: a new document's text, a filing's spec or an upload naming a new
+//	         document, as Dispatch seeds it (docs.SeedRendering)
+//	replace  {schema, document, markdown}: an upload over the held document
+//	         (SkillScenariosReplace), or, with no document, over one whose text the stand-in does
+//	         not hold, which the most permissive replacement answers (docs.ReplacementRendering)
+//	edit     {schema, document, body}: POST /api/v1/artifacts/{id}/edits with body over the held
+//	         document, which also answers `applied`, `changed`, `unchanged` and `written` as the
+//	         route does (SkillScenariosEditOps, SkillScenariosEdit)
+//	commit   prints the commit the program was built from (builtFrom)
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+const usage = "usage: dispatch-blocks blocks | seed | replace | edit < request.json | commit"
+
+// builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
+// stamps with -ldflags -X.
+var builtFrom string
+
+// request is every command's input; each command reads the members its line in the header names.
+type request struct {
+	Schema   json.RawMessage `json:"schema"`
+	Markdown string          `json:"markdown"`
+	IDs      []string        `json:"ids"`
+	Listed   []listedBlock   `json:"listed"`
+	Document *document       `json:"document"`
+	Body     string          `json:"body"`
+}
+
+// document is a document the stand-in holds: its stored text and the id of each of its blocks,
+// in document order.
+type document struct {
+	Markdown string   `json:"markdown"`
+	IDs      []string `json:"ids"`
+}
+
+// listedBlock is a block of a captured read of a document's blocks, as far as blocks names it.
+type listedBlock struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+}
+
+// block is one block of a text: what GET /api/v1/artifacts/{id}/blocks lists of it (its id, its
+// type, its range of the text's bytes and a typed block's attributes) and the markdown in that
+// range.
+type block struct {
+	ID         string                      `json:"id"`
+	Type       string                      `json:"type"`
+	From       int                         `json:"from"`
+	To         int                         `json:"to"`
+	Markdown   string                      `json:"markdown"`
+	Attributes []model.BlockAttributeValue `json:"attributes,omitempty"`
+}
+
+type text struct {
+	Markdown string   `json:"markdown"`
+	IDs      []string `json:"ids"`
+	Blocks   []block  `json:"blocks"`
+}
+
+type refusal struct {
+	Status int             `json:"status"`
+	Body   json.RawMessage `json:"body"`
+}
+
+type answer struct {
+	Text      *text    `json:"text,omitempty"`
+	Refusal   *refusal `json:"refusal,omitempty"`
+	Applied   *int     `json:"applied,omitempty"`
+	Changed   *bool    `json:"changed,omitempty"`
+	Unchanged []int    `json:"unchanged,omitempty"`
+	Written   *string  `json:"written,omitempty"`
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) == 1 && args[0] == "commit" {
+		if builtFrom == "" {
+			fmt.Fprintln(os.Stderr, "dispatch-blocks commit: the program was built with no commit")
+			os.Exit(1)
+		}
+		fmt.Println(builtFrom)
+		return
+	}
+	commands := map[string]func(request) (answer, error){
+		"blocks": blocks, "seed": seed, "replace": replace, "edit": edit,
+	}
+	command, known := commands[firstOf(args)]
+	if len(args) != 1 || !known {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
+	}
+	out, err := run(command)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch-blocks %s: %v\n", args[0], err)
+		os.Exit(1)
+	}
+	os.Stdout.Write(append(out, '\n'))
+}
+
+func firstOf(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
+}
+
+func run(command func(request) (answer, error)) ([]byte, error) {
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return nil, err
+	}
+	var req request
+	if err := json.Unmarshal(input, &req); err != nil {
+		return nil, fmt.Errorf("read the request: %w", err)
+	}
+	if len(req.Schema) > 0 {
+		var schema pmdoc.BlockSchema
+		if err := json.Unmarshal(req.Schema, &schema); err != nil {
+			return nil, fmt.Errorf("read the case's block schema: %w", err)
+		}
+		if err := pmdoc.Install(schema); err != nil {
+			return nil, fmt.Errorf("install the case's block schema: %w", err)
+		}
+	}
+	result, err := command(req)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(result)
+}
+
+// refused is Dispatch's answer of err, the refusal of a write or of a read of a text.
+func refused(err error) answer {
+	status, body := api.SkillScenariosRefusal(err)
+	return answer{Refusal: &refusal{Status: status, Body: body}}
+}
+
+// blockNodes is each node of tree that carries a block id, in document order: every block, at
+// any depth, which a parse stamps (pmdoc.EnsureBlockIDs).
+func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
+	var nodes []*pmdoc.Node
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" && node.Type != "doc" {
+			nodes = append(nodes, node)
+		}
+		return true
+	})
+	return nodes
+}
+
+// heldText is the text tree leaves: its rendering, the markdown Dispatch stores, its block ids in
+// document order, and its blocks as its rendering places them (pmdoc.RenderWithBlockOffsets, which
+// GET /api/v1/artifacts/{id}/blocks lists).
+func heldText(tree *pmdoc.Node) (*text, error) {
+	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return nil, fmt.Errorf("render the document: %w", err)
+	}
+	nodes := blockNodes(tree)
+	ids := make([]string, len(nodes))
+	for index, node := range nodes {
+		ids[index], _ = node.Attrs[pmdoc.BlockIDAttr].(string)
+	}
+	listed := make([]block, len(offsets))
+	for index, offset := range offsets {
+		listed[index] = block{
+			ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To,
+			Markdown: markdown[offset.From:offset.To], Attributes: offset.Attributes,
+		}
+	}
+	return &text{Markdown: markdown, IDs: ids, Blocks: listed}, nil
+}
+
+// heldTree is the tree of held, a document the stand-in holds: its stored text read as Dispatch
+// reads a stored version, each block given the id held names for it. Its text is a rendering this
+// program made, which reads back as the tree it was rendered from (pmdoc.ParseWritten refuses a
+// write whose rendering reads back otherwise), so the two hold as many blocks.
+func heldTree(held document) (*pmdoc.Node, error) {
+	tree, err := pmdoc.ParseRendering(held.Markdown)
+	if err != nil {
+		return nil, fmt.Errorf("read the held document: %w", err)
+	}
+	nodes := blockNodes(tree)
+	if len(nodes) != len(held.IDs) {
+		return nil, fmt.Errorf("the held document reads as %d blocks, and names %d ids", len(nodes), len(held.IDs))
+	}
+	for index, node := range nodes {
+		node.Attrs[pmdoc.BlockIDAttr] = held.IDs[index]
+	}
+	return tree, nil
+}
+
+func blocks(req request) (answer, error) {
+	if req.IDs != nil {
+		tree, err := heldTree(document{Markdown: req.Markdown, IDs: req.IDs})
+		if err != nil {
+			return answer{}, err
+		}
+		return textAnswer(tree)
+	}
+	tree, err := pmdoc.ParseRendering(req.Markdown)
+	if err != nil {
+		return refused(err), nil
+	}
+	if len(req.Listed) > 0 {
+		if err := nameListed(tree, req.Listed); err != nil {
+			return refused(err), nil
+		}
+	}
+	return textAnswer(tree)
+}
+
+// nameListed gives each block of tree that stands where a block of listed stands, of its type,
+// that block's id.
+func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
+	_, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		return err
+	}
+	byID := map[string]*pmdoc.Node{}
+	for _, node := range blockNodes(tree) {
+		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		byID[id] = node
+	}
+	type place struct {
+		kind     string
+		from, to int
+	}
+	named := map[place]string{}
+	for _, entry := range listed {
+		named[place{entry.Type, entry.From, entry.To}] = entry.ID
+	}
+	for _, offset := range offsets {
+		if id, ok := named[place{offset.Type, offset.From, offset.To}]; ok && id != "" {
+			byID[offset.ID].Attrs[pmdoc.BlockIDAttr] = id
+		}
+	}
+	return nil
+}
+
+func textAnswer(tree *pmdoc.Node) (answer, error) {
+	held, err := heldText(tree)
+	if err != nil {
+		return answer{}, err
+	}
+	return answer{Text: held}, nil
+}
+
+func seed(req request) (answer, error) {
+	canonical, err := docs.SeedRendering(req.Markdown)
+	if err != nil {
+		return refused(err), nil
+	}
+	return storedText(canonical)
+}
+
+// storedText is the text Dispatch stores as canonical, read back as a stored version, its untyped
+// blocks given new ids as a new document's are.
+func storedText(canonical string) (answer, error) {
+	tree, err := pmdoc.ParseRendering(canonical)
+	if err != nil {
+		return answer{}, fmt.Errorf("read back the stored text: %w", err)
+	}
+	return textAnswer(tree)
+}
+
+func replace(req request) (answer, error) {
+	if req.Document == nil {
+		canonical, err := docs.ReplacementRendering(req.Markdown)
+		if err != nil {
+			return refused(err), nil
+		}
+		return storedText(canonical)
+	}
+	live, err := heldTree(*req.Document)
+	if err != nil {
+		return answer{}, err
+	}
+	tree, _, err := docs.SkillScenariosReplace(live, req.Markdown)
+	if err != nil {
+		return refused(err), nil
+	}
+	return textAnswer(tree)
+}
+
+func edit(req request) (answer, error) {
+	if req.Document == nil {
+		return answer{}, errors.New("an edit names the document it edits")
+	}
+	live, err := heldTree(*req.Document)
+	if err != nil {
+		return answer{}, err
+	}
+	ops, err := api.SkillScenariosEditOps([]byte(req.Body))
+	if err != nil {
+		return refused(err), nil
+	}
+	outcome, tree, err := docs.SkillScenariosEdit(live, ops)
+	if err != nil {
+		return refused(err), nil
+	}
+	result, err := textAnswer(tree)
+	if err != nil {
+		return answer{}, err
+	}
+	unchanged := outcome.Unchanged
+	if unchanged == nil {
+		unchanged = []int{}
+	}
+	result.Applied, result.Changed, result.Unchanged, result.Written = &outcome.Applied, &outcome.Changed, unchanged, &outcome.Written
+	return result, nil
+}

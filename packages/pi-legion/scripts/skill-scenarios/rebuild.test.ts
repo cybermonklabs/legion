@@ -24,7 +24,7 @@ import type { Server } from "bun";
 import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import { DAEMON_MODULE } from "./daemon-pane";
-import { capturedAnswer, dispatchIssue, plansPath } from "./dispatch-fixtures";
+import { capturedAnswer, dispatchIssue, plansPath, repositoryParser } from "./dispatch-fixtures";
 import { type CapturedRead, DispatchReadLine } from "./owner-cases-contracts";
 import {
   captureDispatch,
@@ -2203,14 +2203,22 @@ async function agentDispatch(
 
 /** Stages `input`, a planning case, from the planning world's production Dispatch, as `stage`
  * does with `capture`, and runs it with `launch`, the run given `runEnv` and `launch` the requests
- * production Dispatch has had so far; the run's record directory and those requests. */
+ * production Dispatch has had so far; the run's record directory and those requests. A case whose
+ * writes are answered gets the tests' Dispatch parser (repositoryParser), or with `builtAtTheCase`
+ * the one runStagedCase builds in the case's checkout. */
 async function stagePlanningRun(
   launch: (cwd: string, agent: Environment, requests: readonly string[]) => Promise<void>,
   {
     capture = captureDispatch,
     input = planningKase,
     runEnv = {},
-  }: { capture?: typeof captureDispatch; input?: RebuildCase; runEnv?: Environment } = {}
+    builtAtTheCase = false,
+  }: {
+    capture?: typeof captureDispatch;
+    input?: RebuildCase;
+    runEnv?: Environment;
+    builtAtTheCase?: boolean;
+  } = {}
 ): Promise<{ run: string; requests: readonly string[] }> {
   const { dir, deps, objects } = fixture();
   const production = await planningDispatch(dir, "broker");
@@ -2224,7 +2232,8 @@ async function stagePlanningRun(
         run,
         { PATH: process.env.PATH, ...runEnv },
         (cwd, agent) => launch(cwd, agent, production.requests),
-        checkout
+        checkout,
+        builtAtTheCase ? undefined : () => repositoryParser()
       );
     },
   });
@@ -2458,6 +2467,26 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
       from: "writes",
     })
   );
+});
+
+// Catches: a case whose commit the replay's Dispatch parser does not build against run with another
+// parser, or with none, rather than refused naming the build's error; or a run of a case whose
+// writes are answered whose record does not name the commit its parser was built from. The
+// fixture's checkout of the case's commit holds no envoy module, so the program cannot be built
+// there; the control is the tests' parser, built from this repository.
+test("a run builds its Dispatch parser at the case's commit, fails on one it cannot build, and names the commit", async () => {
+  await expect(
+    stagePlanningRun(async () => {}, { input: answeredKase, builtAtTheCase: true })
+  ).rejects.toThrow(
+    new RegExp(
+      `^dispatch-blocks\\.go does not build against .*/packages/envoy at ${answeredKase.commit}: go: chdir `
+    )
+  );
+  const { run } = await stagePlanningRun(async () => {}, { input: answeredKase });
+  expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject({
+    commit: answeredKase.commit,
+    parser: repositoryParser().commit,
+  });
 });
 
 // Catches: a plan's upload to a filed issue refused or not kept with its text, the plan not read

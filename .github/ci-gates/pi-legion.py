@@ -5,6 +5,14 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                'const result = Bun.spawnSync(["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {',
                f"daemon-pane.test.ts and daemon-standin.test.ts, run by {at('pi-legion', 'Test pi-legion')}", DAEMON, ["./cmd/daemon-pane"], mode="build",
                overlay={f"{DAEMON}/cmd/daemon-pane/main.go": "packages/pi-legion/scripts/skill-scenarios/daemon-pane.go"}),
+    script_run("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts",
+               '["go", "-C", module, "build", ...flags, "-o", binary, "./cmd/dispatch-blocks"],',
+               "`packages/pi-legion/scripts/skill-scenarios/dispatch-fixtures.ts#repositoryParser`, which replay-writes.test.ts, "
+               f"rebuild.test.ts, owner-cases-rig.test.ts and dispatch-blocks.test.ts call, run by {at('pi-legion', 'Test pi-legion')}",
+               ENVOY, ["./cmd/dispatch-blocks"], mode="build",
+               overlay={f"{ENVOY}/cmd/dispatch-blocks/main.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.go",
+                        f"{ENVOY}/internal/dispatch/docs/skill_scenarios_blocks.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-docs.go",
+                        f"{ENVOY}/internal/dispatch/api/skill_scenarios_blocks.go": "packages/pi-legion/scripts/skill-scenarios/dispatch-blocks-api.go"}),
     script_run("packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
                'go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api',
                "`label-texts.sh build`, which rig.sh batch-scored runs in a build pod's scored Job (scored-job.sh), "
@@ -47,7 +55,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                                         "pattern cleanDetail runs to recheck's verdict"),
     ("packages/envoy-client/test/route-answers.ts", "`packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts#answersOf` imports it from @legion/envoy-client/test/route-answers"),
     ("packages/envoy/internal/dispatch/pmdoc/schema/blocks.json", "`packages/pi-legion/scripts/skill-scenarios/block-schema.ts#repositoryFile` imports it as the schema of a bundle that stages none, and "
-                                                                  "`packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts#REPOSITORY_BLOCK_SCHEMA` judges the replay's writes by it"),
+                                                                  "`packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts#repositoryFile` builds a case's own schema from it"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions, src and scripts/skill-scenarios tests import @legion/test-fixtures; `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#fileLimit` imports its row-clock, and the temporary-directories fixture runs its remove-trees.ts as a process of its own"),
@@ -78,6 +86,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                              "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#pgUrl` copies it into its scratch checkout beside rig.sh"),
     (".omp-pin", "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies .omp-pin"),
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#runDaemonPane` writes the overlay and runs go run"),
+    ("packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts", "`packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts#buildDispatchBlocks` writes the overlay and runs go build"),
     ("packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#compile` runs go test -c of three daemon packages"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")

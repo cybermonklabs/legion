@@ -4498,6 +4498,7 @@ function plantOwnerCasesRun(work: string, label: string, kase: string): string {
     noRoute: [],
     refusedWrites: [],
     schemaRefusals: [],
+    parser: "a".repeat(40),
     ownerTextReads: [],
     brokenPointers: [],
   });

@@ -523,6 +523,7 @@ const OWNER_CASES_ROW = {
   noRoute: [],
   refusedWrites: [],
   schemaRefusals: [],
+  parser: "a".repeat(40),
   ownerTextReads: [],
   brokenPointers: [],
 };
@@ -759,9 +760,10 @@ test("each log line of a run parses, and one with an unknown field does not", ()
 // answers (from: "session"), or a round trip it keeps as a read, so every such run is a rig error;
 // or a row the stand-in never writes (a refusal with no reason or another status than 403, an
 // answered write with no status or with a reason, another POST kept as a read, broken pointers or
-// a schema refusal on a refused or unanswered write, an empty list of pointers, or a schema refusal
-// of no kind the stand-in makes) taken; or a write with no answer taken as an answered one; or an
-// owner-cases row with no refusedWrites, schemaRefusals, planned or ownerTextReads record.
+// a refusal of Dispatch's parser on a refused or unanswered write, an empty list of pointers, or a
+// parser's refusal with no status or a status of no refusal) taken; or a write with no answer
+// taken as an answered one; or an owner-cases row with no refusedWrites, schemaRefusals, parser,
+// planned or ownerTextReads record, or a parser that is no commit.
 test("the replay's read and write rows parse with and without the answered case's fields", () => {
   const read = {
     at: AT,
@@ -774,6 +776,12 @@ test("the replay's read and write rows parse with and without the answered case'
   const reason = "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers";
   const roundTrip = { ...read, method: "POST", path: "/api/v1/markdown/round-trip" };
   const pointer = "dispatch://DEMO-21/spec#b-r-gone";
+  const parserRefusal = {
+    status: 400,
+    code: "INVALID_MARKDOWN",
+    error:
+      'markdown is not a Proof document: outside Proof schema: typed block "check" is unclosed at document level',
+  };
   expect(
     parsing({
       "a read of a case whose writes are not answered": [DispatchReadLine, read],
@@ -794,9 +802,9 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: true, status: 409 },
       ],
-      "a write Dispatch refuses on its block schema, answered": [
+      "a write Dispatch's parser refuses, answered": [
         ReplayWriteLine,
-        { ...write, answered: true, status: 400, schemaRefusal: "malformed-directive" },
+        { ...write, answered: true, status: 400, schemaRefusal: parserRefusal },
       ],
       "a refused write": [ReplayWriteLine, { ...write, answered: false, status: 403, reason }],
     })
@@ -810,7 +818,7 @@ test("the replay's read and write rows parse with and without the answered case'
     "an answered write",
     "an answered write with its broken pointers",
     "a write Dispatch refuses, answered",
-    "a write Dispatch refuses on its block schema, answered",
+    "a write Dispatch's parser refuses, answered",
     "a refused write",
   ]);
   expect(AnsweredWriteLine.safeParse(write).success).toBe(false);
@@ -853,17 +861,21 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: true, status: 201, brokenPointers: [] },
       ],
-      "a schema refusal on a refused write": [
+      "a parser's refusal on a refused write": [
         ReplayWriteLine,
-        { ...write, answered: false, status: 403, reason, schemaRefusal: "repeated-block-id" },
+        { ...write, answered: false, status: 403, reason, schemaRefusal: parserRefusal },
       ],
-      "a schema refusal on a write of a case whose writes are not answered": [
+      "a parser's refusal on a write of a case whose writes are not answered": [
         ReplayWriteLine,
-        { ...write, schemaRefusal: "repeated-block-id" },
+        { ...write, schemaRefusal: parserRefusal },
       ],
-      "a schema refusal of no kind the stand-in makes": [
+      "a parser's refusal with no status": [
         ReplayWriteLine,
-        { ...write, answered: true, status: 400, schemaRefusal: "undeclared-attribute" },
+        { ...write, answered: true, status: 400, schemaRefusal: without(parserRefusal, "status") },
+      ],
+      "a parser's refusal at a status of no refusal": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, schemaRefusal: { ...parserRefusal, status: 201 } },
       ],
     })
   ).toEqual([]);
@@ -876,6 +888,7 @@ test("the replay's read and write rows parse with and without the answered case'
     withheld: [],
     noRoute: [],
     schemaRefusals: [],
+    parser: "a".repeat(40),
     ownerTextReads: [],
     brokenPointers: [],
   };
@@ -888,18 +901,26 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...row, refusedWrites: [], withheld: ["/api/v1/artifacts/art-1/versions/1"] },
       ],
-      "an owner-cases row with its writes refused on the block schema": [
+      "an owner-cases row with its writes Dispatch's parser refused": [
         RunRow,
         {
           ...row,
           refusedWrites: [],
-          schemaRefusals: [{ method: "POST", path: write.path, refusal: "unclosed-typed-block" }],
+          schemaRefusals: [{ method: "POST", path: write.path, refusal: parserRefusal }],
         },
       ],
       "an owner-cases row with no refusedWrites record": [RunRow, row],
       "an owner-cases row with no schemaRefusals record": [
         RunRow,
         { ...without(row, "schemaRefusals"), refusedWrites: [] },
+      ],
+      "an owner-cases row with no parser record": [
+        RunRow,
+        { ...without(row, "parser"), refusedWrites: [] },
+      ],
+      "an owner-cases row whose parser is no commit": [
+        RunRow,
+        { ...row, refusedWrites: [], parser: "main" },
       ],
       "an owner-cases row with no withheld record": [
         RunRow,
@@ -921,7 +942,7 @@ test("the replay's read and write rows parse with and without the answered case'
         RunRow,
         { ...row, refusedWrites: [without(refused, "reason")] },
       ],
-      "a write refused on the block schema with no refusal": [
+      "a write Dispatch's parser refused with no refusal": [
         RunRow,
         { ...row, refusedWrites: [], schemaRefusals: [{ method: "POST", path: write.path }] },
       ],
@@ -946,7 +967,7 @@ test("the replay's read and write rows parse with and without the answered case'
     "an owner-cases row with its refused writes",
     "an owner-cases row with none",
     "an owner-cases row with its withheld reads",
-    "an owner-cases row with its writes refused on the block schema",
+    "an owner-cases row with its writes Dispatch's parser refused",
   ]);
 });
 

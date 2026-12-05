@@ -15,7 +15,9 @@
 //     capturedReads), which the run's agent so never sees.
 //     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit is
 //     fetched from in place of github.com/cybermonklabs/legion, runStagedCase's own: a test's or a
-//     pod's own copy.
+//     pod's own copy. SKILL_SCENARIOS_DISPATCH_BLOCKS, when set, is the replay's Dispatch parser
+//     (dispatch-blocks.ts) already built, in place of the one runStagedCase builds in the case's
+//     checkout: a test's, built from this repository's commit, whose checkout holds no envoy module.
 //   bun owner-cases-run.ts gateway-429 <run dir>
 //     Prints the model error the run's transcript ended a turn on, when that error is a 429, and
 //     nothing otherwise (gateway429).
@@ -51,13 +53,15 @@ const REPLAY_VARIABLES = {
 } as const;
 
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
- * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, and the one
- * fact the rebuilt case changed, null for a case that changed none. */
+ * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, the commit
+ * the replay's Dispatch parser was built from (`parser`), and the one fact the rebuilt case
+ * changed, null for a case that changed none. */
 function caseRecord(
   kase: OwnerCase,
   bundle: StagedCase,
   arm: string,
-  family: string
+  family: string,
+  parser: string | undefined
 ): OwnerCasesRun {
   return OwnerCasesRun.parse({
     id: kase.case,
@@ -68,6 +72,7 @@ function caseRecord(
     family,
     at: bundle.at,
     commit: bundle.commit,
+    parser,
     fact: bundle.world.fact ?? null,
   });
 }
@@ -161,10 +166,12 @@ async function runCase(
     { checkoutFrom, runStagedCase, StagedCase },
     { capturedReads, caseKeys, filedPlans },
     { gitEnvironment },
+    { openDispatchBlocks },
   ] = await Promise.all([
     import("./rebuild"),
     import("./planning-capture"),
     import("./case-patch"),
+    import("./dispatch-blocks"),
   ]);
   const bundle = StagedCase.parse(JSON.parse(text));
   const lacked = optInsLacked(bundle);
@@ -178,17 +185,22 @@ async function runCase(
   // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
   // file protocol; unset, runStagedCase fetches from GitHub.
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
-  await runStagedCase(
+  const built = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
+  const parser = await runStagedCase(
     text,
     path.join(runDir, "case"),
     process.env,
     (cwd, replay) => ownerSession(command, cwd, replay),
     origin === undefined || origin === ""
       ? undefined
-      : checkoutFrom({ origin, env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" } })
+      : checkoutFrom({ origin, env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" } }),
+    built === undefined || built === "" ? undefined : () => openDispatchBlocks(built)
   );
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;
-  await writeFile(path.join(runDir, "case.json"), json(caseRecord(kase, bundle, arm, family)));
+  await writeFile(
+    path.join(runDir, "case.json"),
+    json(caseRecord(kase, bundle, arm, family, parser))
+  );
   await writeFile(path.join(runDir, "captured-reads.json"), json(capturedReads(bundle)));
 }
 

@@ -1,7 +1,29 @@
 // Dispatch's answers as the rebuild and owner-cases tests plant them (rebuild.test.ts,
 // owner-cases-rig.test.ts, owner-cases-score.test.ts, replay-writes.test.ts), so their worlds name
-// each read one way.
+// each read one way, and the Dispatch parser those tests answer blocks with (repositoryParser).
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { buildDispatchBlocks, type DispatchParser, ENVOY_MODULE } from "./dispatch-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
+
+let repository: DispatchParser | undefined;
+
+/** The tests' Dispatch parser (dispatch-blocks.ts): dispatch-blocks.go built once per test process
+ * from this repository's packages/envoy, at this repository's commit, in place of a case's commit,
+ * which every test of the replay that reads or writes blocks answers them with, and which a test
+ * hands a process it starts as SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts). The binary
+ * goes with the process. */
+export function repositoryParser(): DispatchParser {
+  if (repository !== undefined) return repository;
+  const directory = mkdtempSync(path.join(os.tmpdir(), "dispatch-blocks-tests-"));
+  process.on("exit", () => rmSync(directory, { recursive: true, force: true }));
+  const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: ENVOY_MODULE });
+  const commit = head.stdout.toString().trim();
+  if (head.exitCode !== 0) throw new Error(`git rev-parse HEAD exited ${head.exitCode}`);
+  repository = buildDispatchBlocks(ENVOY_MODULE, commit, path.join(directory, "dispatch-blocks"));
+  return repository;
+}
 
 /** The path `dispatch plans --project <project>` sends: the plans read of a project. */
 export const plansPath = (project: string) =>
