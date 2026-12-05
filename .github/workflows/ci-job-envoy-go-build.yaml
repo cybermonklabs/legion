@@ -164,12 +164,6 @@ jobs:
       - name: Test the listener's wire package, its clients and wirecheck
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-wire.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./listenerwire/ ./internal/wirecheck/
         working-directory: packages/envoy
-      - name: Check Go contracts are generated from the shared schema
-        run: bun run check:go
-        working-directory: packages/contracts
-      - name: Check the OpenAPI document is generated from the route table
-        run: go run ./cmd/dispatch openapi --check
-        working-directory: packages/envoy
       # No CI job compares the spec files with the approved spec: R2 of The Spec gives that
       # comparison at each push to Dispatch. The guard reads every file under .github/workflows,
       # .github/actions, .github/scripts and scripts as text, names each place where the command's

@@ -7,7 +7,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 ## Code (paths under `web/src/`)
 
-- API types come from `@legion/contracts`; `api/hand-written-shapes.md` lists the hand-written ones.
+- API types come from `@legion/contracts` (`docs/contracts.md` at the repository root); `api/hand-written-shapes.md` lists the hand-written ones.
 
 - Requests go through `api/client.ts`; every content write, through the store in `features/writes/`.
 

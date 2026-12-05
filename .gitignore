@@ -178,6 +178,9 @@ packages/claude-envoy/legion/
 # with `export type *`, so no bundle and no `bun` run loads one.
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+# What `bun run contracts` writes and no commit holds: its stamp of the inputs it read
+# (docs/contracts.md).
+packages/contracts/generated/
 
 # Gatsby files
 .cache/

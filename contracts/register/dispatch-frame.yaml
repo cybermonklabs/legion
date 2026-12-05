@@ -1,0 +1,36 @@
+id: dispatch-frame
+family: events
+owner: dispatch
+release: [legion-envoy-v]
+baseline_path: packages/contracts/schemas/dispatch-frame.schema.json
+source:
+  symbol: packages/contracts/src/dispatch-api-events.ts#DispatchEventSchema
+  paths:
+    - packages/contracts/src/dispatch-api-events.ts
+    - packages/contracts/src/dispatch-api-targeted.ts
+    - packages/contracts/scripts/dispatch-frame-corpus.ts
+steps:
+  - id: gen-go-dispatch-frame
+    kind: generator
+    generator: {kind: script, script: packages/contracts/scripts/gen-go.ts}
+    run: "bun packages/contracts/scripts/gen-go.ts --only packages/contracts/schemas/dispatch-frame.schema.json,packages/contracts/fixtures/dispatch-frame-verdicts.json,packages/envoy/internal/contracts/dispatch_frame_generated.go --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-go.ts --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-go.ts
+      paths:
+        - packages/contracts/schemas/envelope.schema.json
+        - packages/contracts/schemas/block-schema.schema.json
+        - packages/contracts/src/dashboard-pages.json
+    outputs:
+      - path: packages/contracts/schemas/dispatch-frame.schema.json
+      - path: packages/contracts/fixtures/dispatch-frame-verdicts.json
+        tracked: {reason: "dispatch_frame_test.go reads it", child: events}
+      - path: packages/envoy/internal/contracts/dispatch_frame_generated.go
+        exception: {child: events}
+writers:
+  - {path: packages/envoy/internal/dispatch/outbox, releases: [legion-envoy-v]}
+readers:
+  - {path: packages/envoy-client/src/delivery.ts, releases: [pi-envoy-v, pi-legion-v, claude-envoy-v]}
+  - {path: packages/envoy/internal/contracts/dispatch_frame.go, releases: [legion-envoy-v]}
+  - {path: packages/envoy/cmd/listener, releases: [legion-envoy-v]}
+compatibility: corpus

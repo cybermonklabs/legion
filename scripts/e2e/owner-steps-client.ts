@@ -32,9 +32,9 @@
  * Exit 0 for either; exit 2 only when the request itself cannot be read.
  */
 import { resolve } from "node:path";
-// By path: the root package does not depend on @legion/contracts. It is this checkout's, whatever
-// tree the client comes from: a tree of a commit before daemonContract() has a manifest that
-// declares its contract, which daemonContract() answers first.
+// By path, so the contract is this checkout's whatever tree the client comes from: a tree of a
+// commit before daemonContract() has a manifest that declares its contract, which daemonContract()
+// answers first.
 import { daemonContract } from "../../packages/contracts/src/daemon-contract";
 
 interface Request {
