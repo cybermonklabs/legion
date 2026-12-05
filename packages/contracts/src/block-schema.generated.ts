@@ -43,6 +43,11 @@ export interface BlockTypeSchema {
    */
   readonly render: "host";
   /**
+   * WaitsOnPerson marks a block of this type that waits on a person's answer: it is an ask, which the
+   * server opens, settles and carries as one.
+   */
+  readonly waits_on_person?: boolean;
+  /**
    * Attributes is the block's attributes, in the order this file declares them: the order the server
    * writes them in a typed block's markdown, and the order every client reads them back in. A JSON
    * object holds no order of its own, so the decoder keeps the keys in the order the source text

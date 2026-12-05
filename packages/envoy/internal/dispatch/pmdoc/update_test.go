@@ -53,24 +53,19 @@ func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 // code block's null language and image's null title "".
 func asTheLiveDocumentHoldsIt(doc *Node) *Node {
 	out := *doc
-	set := func(name string, value any) {
-		if doc.Attrs[name] != nil {
-			return
-		}
-		attrs := Attrs{}
-		for key, current := range out.Attrs {
-			attrs[key] = current
-		}
-		attrs[name] = value
-		out.Attrs = attrs
-	}
 	switch doc.Type {
 	case "table_cell", "table_header":
-		set("alignment", "none")
+		core := attrsOf[TableCellAttrs](doc.Attrs.Core)
+		core.Alignment = Some(core.Alignment.Or("none"))
+		out.Attrs.Core = core
 	case "code_block":
-		set("language", "")
+		core := attrsOf[CodeBlockAttrs](doc.Attrs.Core)
+		core.Language = Some(core.Language.Or(""))
+		out.Attrs.Core = core
 	case "image":
-		set("title", "")
+		core := attrsOf[ImageAttrs](doc.Attrs.Core)
+		core.Title = Some(core.Title.Or(""))
+		out.Attrs.Core = core
 	}
 	out.Children = make([]*Node, len(doc.Children))
 	for index, child := range doc.Children {
@@ -191,7 +186,7 @@ func hasMark(node *Node, markType string) bool {
 // attribute as written. The plugin writes an edited node back with the attributes the editor
 // holds, schema defaults included: an unaligned column comes back left unless the live document
 // holds "none", and a code block with no language and an image with no title come back holding ""
-// unless the read gives "" back as null (liveNulls).
+// unless the read gives "" back as null.
 func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	t.Parallel()
 	written, err := ParseWithBlockIDs("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) tail\n", counterBlockIDs())
@@ -223,12 +218,18 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	if want := "| ax | b | c |\n| --- | :---: | ---: |\n| dy | e | f |\n\n```\ncodez\n```\n\n![alt2](src.png) tail\n"; markdown != want {
 		t.Fatalf("after the browser editor's edits, the document renders %q, want %q", markdown, want)
 	}
-	for _, attr := range []struct{ node, name string }{{"code_block", "language"}, {"image", "title"}} {
+	for _, attr := range []struct {
+		node, name string
+		read       func(CoreAttrs) Attr[string]
+	}{
+		{"code_block", "language", func(core CoreAttrs) Attr[string] { return attrsOf[CodeBlockAttrs](core).Language }},
+		{"image", "title", func(core CoreAttrs) Attr[string] { return attrsOf[ImageAttrs](core).Title }},
+	} {
 		node := firstNodeOfType(tree, attr.node)
 		if node == nil {
 			t.Fatalf("no %s in the edited tree", attr.node)
 		}
-		if value := node.Attrs[attr.name]; value != nil {
+		if value := attr.read(node.Attrs.Core); value != Null[string]() {
 			t.Errorf("after the browser editor's edit, the %s's %s reads back %#v, want null", attr.node, attr.name, value)
 		}
 	}
@@ -459,8 +460,8 @@ func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
 // y-prosemirror as both, and rewritten as nothing.
 func TestUpdateWritesEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	t.Parallel()
-	bob := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}
-	alice := Mark{Type: "proofComment", Attrs: Attrs{"id": "c2", "by": "user:alice"}}
+	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
+	alice := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c2"), By: Some("user:alice")}}}
 	want := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "quick ", Marks: []Mark{bob}},
 		{Type: "text", Text: "brown", Marks: []Mark{bob, alice}},

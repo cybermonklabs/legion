@@ -24,7 +24,7 @@ import (
 
 // A person's answer is held once, on the ask's node, and the text a person approves is the
 // document's words and blocks. What changes the bytes beside them is the answer's old second copy:
-// the server-owned attributes of every ask block (askServerAttributeNames), which the release
+// the server-owned attributes of every ask block, which the release
 // before wrote into every version. While two builds serve, the roll window keeps all of them in
 // step with each ask (rollWindowAskAttributes); once the whole fleet runs this build, every write
 // takes the answer's words and selection off, and an open ask's state, and keeps the state of an
@@ -133,16 +133,6 @@ const carriedReasonEnd = ", were the whole change since it."
 // approval was carried to, as restoreCarriedReason names the version whose text is restored.
 const carriedChainReasonEnd = ", were the whole change since version %d, which that approval was carried to."
 
-// askServerAttributeNames are the attributes of an ask block the release before kept in agreement
-// with its ask row, which a stored version may hold: `invalid` never reaches stored bytes
-// (pmdoc.BlockAttributeSchema.InMarkdown), and the other seven do wherever that release wrote
-// them. It is the one place the eight are spelled. Outside the tests two read it, each through
-// withoutAskServerAttributes: the carry (attributeRemovalCase), which compares stored versions, and
-// the text routes (TextWithAsks, through servedAskTree), which take the eight off every tree they
-// render for a reader of the asks member. A stored version is never rewritten, so both still meet
-// the eight after the fleet stops writing them, and the list stays.
-var askServerAttributeNames = [...]string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"}
-
 // carryCase is one kind of difference between an approved version and a later one that carries
 // the approval: what its reason says the change was, and neutral, a copy of a tree with what the
 // case may change taken out of it, with whether it took anything out. Two versions that differ by
@@ -154,10 +144,10 @@ type carryCase struct {
 	neutral func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool)
 }
 
-// attributeRemovalCase is R5's: the server-owned attributes of every ask block
-// (askServerAttributeNames), which the first accepted write once the fleet is one build cuts to the
-// ones a version keeps (keptAskState), which every change of an ask's state then rewrites, and
-// which a write while two builds serve keeps in step with an answer given since.
+// attributeRemovalCase is R5's: the server-owned attributes of every ask block,
+// which the first accepted write once the fleet is one build cuts to the ones a
+// version keeps (keptAskState). Every change of an ask's state then rewrites them,
+// and a write while two builds serve keeps them in step with an answer given since.
 var attributeRemovalCase = carryCase{
 	change: "the server-owned attributes of its ask blocks, which hold no answer",
 	neutral: func(tree *pmdoc.Node, _ carryInput, _ bool) (*pmdoc.Node, bool) {
@@ -165,12 +155,8 @@ var attributeRemovalCase = carryCase{
 	},
 }
 
-// checkMarkNames are the marks of a check block (schema/blocks.json): subject, what the check
-// reads - code, production or the graph - and program, the deployed program it reads.
-var checkMarkNames = [...]string{"subject", "program"}
-
 // checkMarksCase is the Decision that an edit that only adds the marks does not reword a check: a
-// check block the approved version holds with neither of its marks (checkMarkNames) gains one or
+// check block the approved version holds with neither of its marks (subject and program) gains one or
 // both, and Dispatch and Legion read the check as the approved one. It takes the marks off each
 // check block of N whose block of the same id in A holds neither (withoutGainedCheckMarks), and
 // nothing off A. A check block whose approved block holds a mark keeps its marks, and every other
@@ -493,7 +479,7 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 // than the source's, as its row or its node (onNode) holds it (showsItsAsksState with the source's
 // document). Its wording is the source's by the classification that found it.
 func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
-	if _, flagged := node.Attrs["invalid"]; flagged {
+	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	return showsItsAsksState(node, source.ask, onNode, source.document)
@@ -508,7 +494,7 @@ func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model
 // (askBlock.asks, settlement's own test), which settlement writes back over a decided block. An
 // open row's body is free: its question is still being written, and the row takes it.
 func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
-	if _, flagged := node.Attrs["invalid"]; flagged {
+	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
 		return false
 	}
 	if !showsItsAsksState(node, ask, onNode, "") {
@@ -548,28 +534,21 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) b
 // attributesOf is a node of node's type holding a copy of its attributes alone, for a write to an
 // ask block's attributes to be tried on without changing node.
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {
-	attributes := make(pmdoc.Attrs, len(node.Attrs))
-	maps.Copy(attributes, node.Attrs)
+	attributes := node.Attrs
+	attributes.Block = maps.Clone(attributes.Block)
 	return &pmdoc.Node{Type: node.Type, Attrs: attributes}
 }
 
 // withoutAskServerAttributes is attributeRemovalCase's neutral, and the tree the text routes
 // render (TextWithAsks): a copy of tree with every ask block's server-owned attributes
-// (askServerAttributeNames) taken off, and whether any block held one (withoutAskAttributes).
+// taken off, and whether any block held one.
 func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
-	return withoutAskAttributes(tree, askServerAttributeNames[:])
-}
-
-// withoutAskAttributes is a copy of tree with each attribute names names taken off every ask
-// block, and whether any block held one. Each container on the way and each such block is a fresh
-// node; every other node is the tree's own, which nothing here changes (withBlocksOfTypeChanged).
-func withoutAskAttributes(tree *pmdoc.Node, names []string) (*pmdoc.Node, bool) {
-	return withBlocksOfTypeChanged(tree, "ask", func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		var stripped pmdoc.Attrs
-		for _, name := range names {
-			if _, held := node.Attrs[name]; held {
+	return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+		var stripped pmdoc.BlockValues
+		for _, name := range pmdoc.ServerAttributes(node.Type) {
+			if _, held := node.Attrs.Block[name]; held {
 				if stripped == nil {
-					stripped = maps.Clone(node.Attrs)
+					stripped = maps.Clone(node.Attrs.Block)
 				}
 				delete(stripped, name)
 			}
@@ -578,13 +557,13 @@ func withoutAskAttributes(tree *pmdoc.Node, names []string) (*pmdoc.Node, bool) 
 			return node, false
 		}
 		shown := *node
-		shown.Attrs = stripped
+		shown.Attrs.Block = stripped
 		return &shown, true
 	})
 }
 
 // withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with the
-// marks (checkMarkNames) taken off each check block whose block of the same id in approved, A's
+// subject and program taken off each check block whose block of the same id in approved, A's
 // tree, is a check block holding neither (unmarkedCheckIDs), and whether any block held one.
 // Each container on the way and each such block is a fresh node; every other node is the tree's
 // own, which nothing here changes (withBlocksOfTypeChanged).
@@ -593,17 +572,16 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 	if len(unmarked) == 0 {
 		return version, false
 	}
-	return withBlocksOfTypeChanged(version, "check", func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 		check := CheckBlockOf(node)
 		if _, wasUnmarked := unmarked[check.BlockID]; !wasUnmarked || !checkBlockMarked(check) {
 			return node, false
 		}
-		stripped := maps.Clone(node.Attrs)
-		for _, name := range checkMarkNames {
-			delete(stripped, name)
-		}
 		shown := *node
-		shown.Attrs = stripped
+		shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+		view := pmdoc.CheckOf(&shown)
+		view.ClearSubject()
+		view.ClearProgram()
 		return &shown, true
 	})
 }
@@ -817,10 +795,10 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 	var nodes map[string]*pmdoc.Node
 	repeated := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated = nodes[id]; repeated {
 			return false
 		}
@@ -984,7 +962,7 @@ func blockIDsStand(approved, version *pmdoc.Node) bool {
 	stands := true
 	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
 		if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+			id := node.ID()
 			if _, held := standing[id]; !held {
 				stands = false
 			}
@@ -999,8 +977,7 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			ids[id] = struct{}{}
+			ids[node.ID()] = struct{}{}
 		}
 		return true
 	})
@@ -1126,13 +1103,13 @@ func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {
 	copied := *node
 	copied.Children = make([]*pmdoc.Node, 0, len(node.Children))
 	for _, child := range node.Children {
-		if child.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(child.Type) {
 			continue
 		}
 		copied.Children = append(copied.Children, WithoutAskBlocks(child))
 	}
 	if len(copied.Children) == 0 {
-		copied.Children = append(copied.Children, &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}})
+		copied.Children = append(copied.Children, &pmdoc.Node{Type: "paragraph"})
 	}
 	return &copied
 }

@@ -1,0 +1,5 @@
+kind: Fixed
+body: A heading level or ordered-list start outside Markdown's range no longer stops or breaks rendering when a collaborator's editor writes it.
+time: 2026-12-03T16:20:05Z
+custom:
+    Issue: document-number-bounds

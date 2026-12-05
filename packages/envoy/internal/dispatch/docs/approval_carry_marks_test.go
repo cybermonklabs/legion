@@ -190,8 +190,8 @@ func TestACarriedApprovalCarriedAgainNamesTheVersionItWasCarriedTo(t *testing.T)
 		t.Helper()
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-				if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "check" && id == "c-first" {
-					node.Attrs["subject"], node.Attrs["program"] = "production", "dispatch"
+				if node.Type == "check" && node.ID() == "c-first" {
+					node.Attrs.Block["subject"], node.Attrs.Block["program"] = "production", "dispatch"
 				}
 				return true
 			})

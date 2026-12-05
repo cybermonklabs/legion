@@ -323,7 +323,7 @@ func browserCommentMark(t *testing.T, service *Service, artifactID, markID, text
 			paragraph := tree.Children[0]
 			paragraph.Children = append(paragraph.Children, &pmdoc.Node{
 				Type: "text", Text: text,
-				Marks: []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": markID, "by": "user:alice"}}},
+				Marks: []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(markID), By: pmdoc.Some("user:alice")}}}},
 			})
 			return tree
 		})

@@ -65,6 +65,14 @@ Migration `20261201075933_graph_supertags_plan_role` requires `20261129151022_gr
 
 Migration `20261201081635_graph_supertags_check_ci_repo` requires `20261201075933_graph_supertags_plan_role` first. It adds the attribute node `check/ci_repo`, a string read from version 14 and created from version 15, with its tuples, and moves all eight block types to version 14 over what `20261201075933` left, with a `version` tuple each. It moves the `creatable_since` of the `decision`, `reading` and `plan_role` type nodes, of `decision`'s attribute nodes and of `ask/shaped` from 14 to 15, with a `creatable_since` tuple each, and leaves their `since` as it was: a raise of the version by a change that is not an element's writer sets that element's `creatable_since` to the new version plus one.
 
+Migration `20261203111020_graph_supertags_ask_waits_on_person` adds `waits_on_person: true` to the `ask` supertag and appends the tuple for that value.
+It uses the supertag attributes left by `20261201081635_graph_supertags_check_ci_repo` and keeps block schema version 14.
+The pre-deploy sizing census runs before that migration, so its `ask_copy` count uses the embedded manifest's waiting types when the store marks none.
+The server applies the migration before it installs the store's block schema.
+The previous build ignores the new JSON field and still treats only `ask` as waiting on a person.
+To roll back this release, roll back the image and leave the node and tuple in the store.
+A migration that makes another type wait on a person must also replace `search_document_text`, which strips fenced `:::ask{…}` blocks from search text by name.
+
 It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows.

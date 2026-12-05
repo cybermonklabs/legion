@@ -140,7 +140,7 @@ func TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace(t *testing.T)
 			}
 			assertRenderedMarkdown(t, out, test.want)
 			for index, want := range test.hoisted {
-				if got := out.Children[0].Children[index].Attrs[BlockIDAttr]; got != want {
+				if got := out.Children[0].Children[index].ID(); got != want {
 					t.Fatalf("hoisted item %d id = %v, want %s", index, got, want)
 				}
 			}
@@ -191,7 +191,7 @@ func TestMoveBlockRelocatesTheBlockWithItsIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRenderedMarkdown(t, out, "# Context\n\nThe context ends with no drift.\n\n"+ask+"\n## Next\n")
-	if got := out.Children[2].Attrs[BlockIDAttr]; got != "decision" {
+	if got := out.Children[2].ID(); got != "decision" {
 		t.Fatalf("moved block id = %v, want decision", got)
 	}
 
@@ -332,7 +332,7 @@ func TestMoveBlockRejectsAListAnchorTheMoveEmpties(t *testing.T) {
 func TestRetypeBlockRetypesATypedBlock(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: first\n:::\n")
-	out, err := RetypeBlock(doc, "decision", "callout", Attrs{"kind": "note"})
+	out, err := RetypeBlock(doc, "decision", "callout", map[string]any{"kind": "note"})
 	if err != nil {
 		t.Fatalf("retype ask block: %v", err)
 	}
@@ -406,7 +406,7 @@ func TestTableDescendantIDsListsEachTablesBlockIDsOnce(t *testing.T) {
 	block := func(typ, id string, children ...*Node) *Node {
 		node := &Node{Type: typ, Children: children}
 		if id != "" {
-			node.Attrs = Attrs{BlockIDAttr: id}
+			node.Attrs.BlockID = Some(id)
 		}
 		return node
 	}
@@ -416,7 +416,7 @@ func TestTableDescendantIDsListsEachTablesBlockIDsOnce(t *testing.T) {
 		}
 		return block(typ, cellID, block("paragraph", paragraphID, inline...))
 	}
-	image := &Node{Type: "image", Attrs: Attrs{BlockIDAttr: "image", "src": "https://example.com/i.png"}}
+	image := &Node{Type: "image", Attrs: Attrs{BlockID: Some("image"), Core: ImageAttrs{Src: Some("https://example.com/i.png")}}}
 	first := block("table", "t1",
 		block("table_header_row", "t1-head", cell("table_header", "t1-h1", "t1-h1-p"), cell("table_header", "", "t1-h2-p")),
 		block("table_row", "t1-row1", cell("table_cell", "dup", "t1-c1-p", image), cell("table_cell", "dup", "t1-c2-p")),

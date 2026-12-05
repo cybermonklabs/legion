@@ -40,7 +40,7 @@ func CalledFootnoteLabels(block *Node) []string {
 		if node.Type != "footnote_reference" && node.Type != "footnote_definition" {
 			return true
 		}
-		label, ok := node.Attrs["label"].(string)
+		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
 		switch {
 		case !ok:
 		case node.Type == "footnote_definition":
@@ -75,7 +75,7 @@ func FootnoteDefinitionLabels(doc *Node) []string {
 		if node.Type != "footnote_definition" {
 			return true
 		}
-		label, ok := node.Attrs["label"].(string)
+		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
 		if _, repeated := seen[label]; ok && !repeated {
 			seen[label] = struct{}{}
 			defined = append(defined, label)

@@ -66,8 +66,8 @@ func newerRendering(t *testing.T, markdown, blockID, value string) string {
 	}
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" && id == blockID {
-			node.Attrs[newerAskAttribute] = value
+		if node.Type == "ask" && node.ID() == blockID {
+			node.Attrs.Block[newerAskAttribute] = value
 			held = true
 		}
 		return true

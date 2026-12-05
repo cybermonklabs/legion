@@ -238,12 +238,9 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 					return nil
 				}
 				block := tree.Children[headings[rng.IntN(len(headings))]]
-				attrs := pmdoc.Attrs{}
-				for key, value := range block.Attrs {
-					attrs[key] = value
-				}
-				attrs["level"] = float64(1 + rng.IntN(5))
-				block.Attrs = attrs
+				attrs, _ := block.Attrs.Core.(pmdoc.HeadingAttrs)
+				attrs.Level = pmdoc.Some(float64(1 + rng.IntN(5)))
+				block.Attrs.Core = attrs
 				return tree
 			})
 			kinds["heading"]++

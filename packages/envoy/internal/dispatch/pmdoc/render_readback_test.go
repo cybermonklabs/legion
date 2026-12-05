@@ -43,14 +43,14 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 	// to leave it.
 	soft := func(doc *Node) *Node {
 		for _, node := range all(doc, "hardbreak") {
-			node.Attrs["isInline"] = true
+			node.Attrs.Core = HardbreakAttrs{IsInline: Some(true)}
 		}
 		return doc
 	}
 	tight := func(markdown string) *Node {
 		doc := parsed(markdown)
 		for _, node := range append(all(doc, "bullet_list"), all(doc, "list_item")...) {
-			node.Attrs["spread"] = false
+			setListSpread(node, Some(false))
 		}
 		return doc
 	}
@@ -59,7 +59,7 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 	type cellChange struct {
 		row, cell int
 		inline    string
-		attrs     Attrs
+		attrs     TableCellAttrs
 		remove    bool
 	}
 	cells := func(markdown string, changes ...cellChange) *Node {
@@ -70,9 +70,14 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 			if change.inline != "" {
 				cell.Children[0].Children = parsed(change.inline).Children[0].Children
 			}
-			for key, value := range change.attrs {
-				cell.Attrs[key] = value
+			core := attrsOf[TableCellAttrs](cell.Attrs.Core)
+			if change.attrs.Colspan.Present() {
+				core.Colspan = change.attrs.Colspan
 			}
+			if change.attrs.Rowspan.Present() {
+				core.Rowspan = change.attrs.Rowspan
+			}
+			cell.Attrs.Core = core
 		}
 		for index := len(changes) - 1; index >= 0; index-- {
 			if change := changes[index]; change.remove {
@@ -83,7 +88,10 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		return doc
 	}
 	level := func(doc *Node, heading int) *Node {
-		all(doc, "heading")[0].Attrs["level"] = heading
+		node := all(doc, "heading")[0]
+		core := attrsOf[HeadingAttrs](node.Attrs.Core)
+		core.Level = Some(float64(heading))
+		node.Attrs.Core = core
 		return doc
 	}
 	cellText := func(markdown, text string) *Node {
@@ -93,7 +101,10 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 	}
 	bareURL := func(url string) *Node {
 		doc := texts("https://x.com/a b\n", url, " b")
-		all(doc, "text")[0].Marks[0].Attrs["href"] = url
+		mark := &all(doc, "text")[0].Marks[0]
+		core := attrsOf[LinkAttrs](mark.Attrs.Core)
+		core.Href = Some(url)
+		mark.Attrs.Core = core
 		return doc
 	}
 	const table = "| h |\n| --- |\n| c |\n"
@@ -138,10 +149,10 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"hard break between marked text in a cell", cells(table, cellChange{row: 1, inline: "*b1*\\\n*b2*\n"}), "| h |\n| --- |\n| *b1* *b2* |\n"},
 		// 5. A spanning cell is written as the cells it covers, empty past its first, and a header
 		// narrower than the table is written as wide, so no cell's text is lost.
-		{"header cell spanning two columns", cells(table2, cellChange{row: 0, cell: 0, attrs: Attrs{"colspan": 2}}, cellChange{row: 0, cell: 1, remove: true}), "| h1 |  |\n| --- | --- |\n| c1 | c2 |\n"},
-		{"body cell spanning two columns", cells(table2, cellChange{row: 1, cell: 0, attrs: Attrs{"colspan": 2}}, cellChange{row: 1, cell: 1, remove: true}), "| h1 | h2 |\n| --- | --- |\n| c1 |  |\n"},
-		{"body cell spanning two rows", cells(table2+"| d1 | d2 |\n", cellChange{row: 1, cell: 0, attrs: Attrs{"rowspan": 2}}, cellChange{row: 2, cell: 0, remove: true}), "| h1 | h2 |\n| --- | --- |\n| c1 | c2 |\n|  | d2 |\n"},
-		{"body cell spanning two columns and two rows", cells(table3, cellChange{row: 1, cell: 0, attrs: Attrs{"colspan": 2, "rowspan": 2}}, cellChange{row: 1, cell: 1, remove: true}, cellChange{row: 2, cell: 0, remove: true}, cellChange{row: 2, cell: 1, remove: true}), "| h1 | h2 | h3 |\n| --- | --- | --- |\n| c1 |  | c3 |\n|  |  | d3 |\n"},
+		{"header cell spanning two columns", cells(table2, cellChange{row: 0, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0)}}, cellChange{row: 0, cell: 1, remove: true}), "| h1 |  |\n| --- | --- |\n| c1 | c2 |\n"},
+		{"body cell spanning two columns", cells(table2, cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0)}}, cellChange{row: 1, cell: 1, remove: true}), "| h1 | h2 |\n| --- | --- |\n| c1 |  |\n"},
+		{"body cell spanning two rows", cells(table2+"| d1 | d2 |\n", cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Rowspan: Some(2.0)}}, cellChange{row: 2, cell: 0, remove: true}), "| h1 | h2 |\n| --- | --- |\n| c1 | c2 |\n|  | d2 |\n"},
+		{"body cell spanning two columns and two rows", cells(table3, cellChange{row: 1, cell: 0, attrs: TableCellAttrs{Colspan: Some(2.0), Rowspan: Some(2.0)}}, cellChange{row: 1, cell: 1, remove: true}, cellChange{row: 2, cell: 0, remove: true}, cellChange{row: 2, cell: 1, remove: true}), "| h1 | h2 | h3 |\n| --- | --- | --- |\n| c1 |  | c3 |\n|  |  | d3 |\n"},
 		{"header narrower than a body row", cells(table2, cellChange{row: 0, cell: 1, remove: true}), "| h1 |  |\n| --- | --- |\n| c1 | c2 |\n"},
 		// 6. A line feed in text, which the editor draws as a line break, is written as a hard break.
 		{"line feed in a paragraph", texts("Before after.\n", "Beforeline1\nline2 after."), "Beforeline1\\\nline2 after.\n"},
@@ -276,14 +287,16 @@ func TestBareURLMarkdownComesBackFromAWriteAsWritten(t *testing.T) {
 func TestAWWWLinkTheBareTextWouldLoseIsWrittenAsALink(t *testing.T) {
 	t.Parallel()
 	link := func(text string) *Node {
-		return &Node{Type: "text", Text: text, Marks: []Mark{{Type: "link", Attrs: Attrs{"href": "http://" + text, "title": nil}}}}
+		return &Node{Type: "text", Text: text, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("http://" + text), Title: Null[string]()}}}}}
 	}
 	urlLink := func(url string) *Node {
-		return &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: Attrs{"href": url, "title": nil}}}}
+		return &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}}}}
 	}
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	code := func(value string) *Node { return &Node{Type: "text", Text: value, Marks: []Mark{{Type: "inlineCode"}}} }
-	html := func(value string) *Node { return &Node{Type: "html", Attrs: Attrs{"value": value}} }
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
 	tests := []struct {
 		name   string
 		inline []*Node
@@ -747,13 +760,33 @@ func TestReferencesInEveryValueRenderAndReadBackInBothParsers(t *testing.T) {
 		set                  func(doc *Node, value string)
 	}{
 		{"paragraph text", "a", "", func(doc *Node, value string) { inline(doc).Children[0].Text = value }},
-		{"link title", `[a](u "t")`, "", func(doc *Node, value string) { inline(doc).Children[0].Marks[0].Attrs["title"] = value }},
-		{"image title", `![a](u "t")`, "", func(doc *Node, value string) { inline(doc).Children[0].Attrs["title"] = value }},
-		{"image address", "![a](u)", "", func(doc *Node, value string) { inline(doc).Children[0].Attrs["src"] = value }},
-		{"image alt", "![a](u)", "", func(doc *Node, value string) { inline(doc).Children[0].Attrs["alt"] = value }},
+		{"link title", `[a](u "t")`, "", func(doc *Node, value string) {
+			mark := &inline(doc).Children[0].Marks[0]
+			core := attrsOf[LinkAttrs](mark.Attrs.Core)
+			core.Title = Some(value)
+			mark.Attrs.Core = core
+		}},
+		{"image title", `![a](u "t")`, "", func(doc *Node, value string) {
+			node := inline(doc).Children[0]
+			core := attrsOf[ImageAttrs](node.Attrs.Core)
+			core.Title = Some(value)
+			node.Attrs.Core = core
+		}},
+		{"image address", "![a](u)", "", func(doc *Node, value string) {
+			node := inline(doc).Children[0]
+			core := attrsOf[ImageAttrs](node.Attrs.Core)
+			core.Src = Some(value)
+			node.Attrs.Core = core
+		}},
+		{"image alt", "![a](u)", "", func(doc *Node, value string) {
+			node := inline(doc).Children[0]
+			core := attrsOf[ImageAttrs](node.Attrs.Core)
+			core.Alt = Some(value)
+			node.Attrs.Core = core
+		}},
 		{"footnote label", "x[^l]", "\n[^l]: d\n", func(doc *Node, value string) {
-			firstNodeOfType(inline(doc), "footnote_reference").Attrs["label"] = value
-			doc.Children[len(doc.Children)-1].Attrs["label"] = value
+			firstNodeOfType(inline(doc), "footnote_reference").Attrs.Core = FootnoteAttrs{Label: Some(value)}
+			doc.Children[len(doc.Children)-1].Attrs.Core = FootnoteAttrs{Label: Some(value)}
 		}},
 	}
 	var names []string
@@ -773,7 +806,10 @@ func TestReferencesInEveryValueRenderAndReadBackInBothParsers(t *testing.T) {
 		}
 	}
 	addressWithASpace := parsed("![a](u)\n")
-	addressWithASpace.Children[0].Children[0].Attrs["src"] = "u &amp; v"
+	image := addressWithASpace.Children[0].Children[0]
+	core := attrsOf[ImageAttrs](image.Attrs.Core)
+	core.Src = Some("u &amp; v")
+	image.Attrs.Core = core
 	names = append(names, "image address holding a space and &amp;")
 	trees = append(trees, addressWithASpace)
 	for _, markdown := range []string{"[a](u \"\\&amp;\")\n", "![a](u\\&amp;v)\n"} {
