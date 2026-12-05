@@ -256,7 +256,11 @@ function gapAfterReplay(
   return gapBetween(older, first ?? newer, cursor);
 }
 
-function topAt(kind: PageableTop["kind"], cursor: HistoryCursor | null, replay: number): SettledTop {
+function topAt(
+  kind: PageableTop["kind"],
+  cursor: HistoryCursor | null,
+  replay: number
+): SettledTop {
   return cursor === null
     ? { kind: "start" }
     : { before: cursor.before, beforeTurnId: cursor.beforeTurnId, kind, replay };
