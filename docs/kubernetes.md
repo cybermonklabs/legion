@@ -3310,9 +3310,11 @@ The daemon queues one at the boot ready of a claim, at each boot, and in the tra
 A claim whose idle pod the daemon released, or that a project pause's stop suspended, keeps its role, and so does a claim launched again over the session it kept.
 After a suspension by any other source, the resume's first write over the kept session, `queued` or `launching`, queues one too: it puts the session back in the set before the agent registers.
 A claim whose session holds its role and that takes another role, as the start of a key's step of another role re-roles a claim the idle release suspended, queues one in the transaction of that write too: the session holds the new role from then on, and no change of the session that holds it would queue the set.
+A phase worker's entry that moves the step's worker to a different claim queues one too, so Dispatch's fold, which picks the holder by `works_step`, reaches the claim that works the step now: a `works_step` the phases write alone moves is one no claim write's publication sees (the daemon's `enter`, `record.WorkerClaim`).
 The migration changes no column.
 
-The daemon and Dispatch deploy in either order.
+Deploy Dispatch first: until it serves the route, no holder change reaches it, and it refuses a session's writes as the role it would take (`store/role_holders.go`).
+A daemon deployed first loses nothing — it waits, as below — but the holders Dispatch holds stay as they were until it has the route.
 A Dispatch without the route answers `404 NO_ROUTE` "no route for …", and the daemon waits: it runs the row again on its backoff, at most 64 s apart, until Dispatch has the route.
 While it waits, each issue's row logs `outbox row waits` and no ERROR line: INFO at its first run, DEBUG after, and from its seventh retry, about two minutes after the first run, one WARN line at each run.
 That WARN line means a fault only once the Dispatch release that has the route is live: then the daemon reaches a Dispatch that does not serve the route.

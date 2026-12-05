@@ -150,7 +150,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	// as admission's resumeSlottedWorkers passes over one. A fact the sweep read off another claim
 	// of the role (swept) — two claims of one issue can hold one role (record.WorkerClaim) — says nothing of the
 	// worker's quiet, and is passed over too; a fact that names none is the worker's.
-	token, err := record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{row})
+	token, err := record.WorkerClaimOfRow(project, issue.Key, role, row)
 	if err != nil || swept != "" && swept != token {
 		return nil, nil
 	}

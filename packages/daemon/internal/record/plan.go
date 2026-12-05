@@ -295,16 +295,12 @@ func (s PlanStep) RunsAsAgent() claim.Agent {
 	return claim.RoleAgentName(role)
 }
 
-// StepToken is the claim token of the agent whose claim runs step, a step of issue, whose tree is
-// tree, in project (already a claim.ProjectToken): the one rule of a step's token, which the
-// workflow writes when the step starts and a launch's addressing names. A step of the key owner is
-// the tree's architect's, whose token names the tree and no name on the issue; every other step's
-// is the token of the name its claim ends in (RunsAsAgent) — a second agent of a role its own
-// numbered name, a keyed agent of another role its role's own name.
-func StepToken(project, issue, tree string, step PlanStep) (claim.Token, error) {
-	if step.PlanAgent().Owner() {
-		return claim.NewToken(project, tree, claim.RoleArchitect)
-	}
+// StepToken is the claim token of the agent whose claim runs step, a step of issue that is not the
+// key owner's, in project (already a claim.ProjectToken): the one rule of such a step's token,
+// which the workflow writes when the step starts and a launch's addressing names, the token of the
+// name its claim ends in (RunsAsAgent). The owner's step runs on the issue's own architect's claim
+// (record.OwnerClaim), read before this (startAgent), so this is never asked for an owner's step.
+func StepToken(project, issue string, step PlanStep) (claim.Token, error) {
 	return claim.AgentToken(project, issue, step.RunsAsAgent())
 }
 

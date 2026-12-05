@@ -83,20 +83,7 @@ func suspendReachesSecondClaim(t *testing.T) {
 	engine := New(record.NewStore(), Config{Project: "LEGION"}, nil)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-	own := claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer))
-	second := walkSecondAgent(t, issue.Key, claim.RoleImplementer)
-	for _, token := range []claim.Token{own, second} {
-		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, 'legion', $2, $3, 'implementer', 1, '', '', 'suspended', 0, 0, 0, 0)`, string(token), issue.Tree, issue.Key); err != nil {
-			t.Fatalf("seed the claim %s: %v", token, err)
-		}
-	}
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return engine.store.PutIssue(ctx, tx, issue)
-	}); err != nil {
-		t.Fatalf("write the issue: %v", err)
-	}
+	second := seedTwoImplementerClaims(t, pool, engine, issue)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return engine.suspend(ctx, tx, issue, claim.RoleImplementer, "the issue's pod stops")
 	}); err != nil {
@@ -224,20 +211,17 @@ func checkCloseReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep keeps look_claim_close_test.go's
-// role's-own-claim case for the check's close: where the role's own claim works the checking step,
-// every row names none and the executor reads each as the role's own token
+// TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep covers the check's close where the
+// role's own claim works the checking step: its row names no claim (as enter writes it), every
+// close row names none, and the executor reads each as the role's own token
 // (record.SuperviseClaimNamed, ClaimOf), so the merge's close spares the role's own token and the
 // check's own close (closeCheck) reaches it, the one the merge's close leaves for it.
 func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)
 	seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	own, err := claim.NewToken("legion", "LEGION-209", claim.RoleTester)
-	if err != nil {
-		t.Fatalf("the tester's own token of LEGION-209: %v", err)
-	}
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: own,
+	own := wakeTokenOf(t, "LEGION-209", claim.RoleTester)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "",
 		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
 	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 	if rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", own) {

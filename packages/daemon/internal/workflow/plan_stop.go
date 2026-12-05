@@ -75,7 +75,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	if err != nil || role == "" {
 		return nil, err
 	}
-	// The stop reaches the claim that works the step, which may be a keyed agent's rather than the
+	// The stop reaches the claim that works the step, which may be a numbered agent's rather than the
 	// role's own (record.WorkerClaim). A row names it only where it is not the role's own token
 	// (claimNamed); the executor reads a row that names none as that token (record.SuperviseRequest.ClaimOf).
 	named, err := e.workerNamed(ctx, tx, issue, role, nil)

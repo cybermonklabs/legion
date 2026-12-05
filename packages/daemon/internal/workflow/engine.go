@@ -174,6 +174,14 @@ type Config struct {
 	// (supervise.MessageMarked). nil tells nobody, and the mark still stands in the store for the
 	// next launch and the next boot to read.
 	MessageMarked func(token claim.Token, mark time.Time)
+	// PublishRoleHolders queues the role-holder publication of issue, due at nextAt, and wakes the
+	// issue's board lane once the fact's transaction commits: the one queue-and-wake path, which the
+	// daemon wires to workflowRuntime.enqueueRoleHolders (store.EnqueueRoleHolders, then the board
+	// lane's wake on commit). enter calls it when a phase worker's entry moves the step's worker to a
+	// different claim, so Dispatch's fold reaches the claim that works the step now rather than wait
+	// for the next outbox sweep. Nil queues and wakes nothing: an engine built without a workflow's
+	// outbox, and every test that drives no publication.
+	PublishRoleHolders func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
 	// Hooks are the deployment's hooks (`hooks`, config.Config.Hooks), each put in front of the
 	// roles it names every Every moves back of what it selects. The empty list fires nothing:
 	// the one hook a deployment that writes no key runs is the configuration's default
@@ -2661,7 +2669,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // the caller did not ask about. A restart that names no claim is the architect's of the role's
 // step as it stands, and is never refused here. The operator's retry names its claim's token
 // whole, the role's own included (api's restartWorkedPhase, intake.RestartPhase.Claim), so a step
-// that moved from the role's own claim to a keyed agent's is refused too.
+// that moved from the role's own claim to a numbered agent's (record.WorkerClaim) is refused too.
 // An issue whose key names no claim has no worker to refuse a restart for.
 func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, asked claim.Token) (*intake.Refusal, error) {
 	if asked == "" {
@@ -4094,8 +4102,8 @@ func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // rowWorker is the claim of the agent that works role's step, read from row, the role's row now, as
-// record.WorkerClaim reads it from the issue's rows: row.Claim where that row runs a step of the
-// plan and names a claim of issue's project, the role's own token otherwise. The step-worker fences
+// record.WorkerClaimOfRow reads it from one row: row.Claim where that row runs a step of the plan
+// and names a claim of issue's project, the role's own token otherwise. The step-worker fences
 // read the worker so, so a row that runs a step but names none reads as the role's own claim's step
 // rather than no worker's.
 func rowWorker(issue record.Issue, role claim.Role, row record.PhaseRow) (claim.Token, error) {
@@ -4103,7 +4111,7 @@ func rowWorker(issue record.Issue, role claim.Role, row record.PhaseRow) (claim.
 	if err != nil {
 		return "", err
 	}
-	return record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{{Issue: issue.Key, Role: role, Claim: row.Claim, StepTask: row.StepTask}})
+	return record.WorkerClaimOfRow(project, issue.Key, role, row)
 }
 
 // stepWorkers is one read of an issue's phases rows under its project token, what

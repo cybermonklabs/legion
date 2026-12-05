@@ -282,7 +282,7 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 // record moves them, because the pod starts to come back at the release's end, and at is the
 // time of this release's give-up, which the close compares strictly with a resume's own time. So
 // the role's next wake does not close the resume as one whose pod went away (ClosePodGoneResume),
-// the open resume refuses that wake's take (pod_resumes_one_open_per_role), and the role gets no
+// the open resume refuses that wake's take (pod_resumes_one_open_per_claim), and the role gets no
 // second start. A release recorded later, or a later release that gives up on its record, takes
 // the pod again and lets the next wake close it, as it does for every such resume. A held wake
 // keeps its pause. The same transaction retells the start of each such wake in the release's

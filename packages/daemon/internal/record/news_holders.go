@@ -64,7 +64,7 @@ type NewsHolder struct {
 // agent is agent (Issue.Running, RunningStep.Agent), one of the steps that take work
 // (Issue.TakesWork: not held, not the architect's).
 // The claim is the one WorkerClaim names from the member's phases rows (readPhases). It can belong
-// to a keyed agent that started on an earlier step of another role. An agent with no step that
+// to a numbered agent of the role on its step (WorkerClaim). An agent with no step that
 // takes work or a role whose own token cannot be built has no phase holder and causes no read. A
 // WorkerClaim error after that token check breaks an invariant: WorkerClaim must yield either a
 // stored claim or the role's own token.

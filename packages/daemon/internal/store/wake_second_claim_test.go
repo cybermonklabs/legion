@@ -85,7 +85,7 @@ func readWorkerClaimFromPhases(st *Store) {
 	})
 }
 
-// The role's one backstop belongs to the claim that works its step (WorkerClaimReader), so the
+// The role's one backstop belongs to the claim that works its step (OwnsBackstop), so the
 // claim-keyed take-over cancels it only where the named claim is that worker (CancelPodBackstopsOf).
 // Two claims of one issue can hold one role: the implementer's step is worked by a numbered agent
 // `…-implementer-2`, its phases row names it, beside the role's own claim. A take-over that names
@@ -100,8 +100,10 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 	own := rootToken(claim.RoleImplementer)
 	numbered := secondAgentClaimToken(t, claim.RoleImplementer)
 	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
-	if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
-		values ($1, 'implementer', $2, '', 0, '', 'a', 1, 1)`, rootIssue, string(numbered)); err != nil {
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer,
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
 		t.Fatalf("seed the implementer's step for the numbered agent: %v", err)
 	}
 	arm := func() {
@@ -139,7 +141,7 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 }
 
 // A wake cancels the role's one backstop only where the woken claim is the step's worker
-// (WorkerClaimReader, TakePodWake). The implementer's step is worked by a numbered agent
+// (OwnsBackstop, TakePodWake). The implementer's step is worked by a numbered agent
 // `…-implementer-2`, the backstop's claim; the role's own claim is a second released claim of the
 // role. A wake of the role's own claim leaves the numbered agent's backstop, and a wake of the
 // numbered agent, the step's worker, drops it. The two wakes are each other's control: the dropped
@@ -161,8 +163,10 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 		}
 	}
 	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
-	if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
-		values ($1, 'implementer', $2, '', 0, '', 'a', 1, 1)`, rootIssue, string(numbered)); err != nil {
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer,
+			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
+	}); err != nil {
 		t.Fatalf("seed the implementer's step for the numbered agent: %v", err)
 	}
 	at := time.Now().UTC()
