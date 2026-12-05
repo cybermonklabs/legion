@@ -47,7 +47,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections import Counter, defaultdict
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1082,135 +1082,27 @@ def apply_rules(session: Session, rules: dict, source: str, seen: set) -> list:
     return reads
 
 
-# Paths opened solely to decide listing_skipped (go.work and go.mod files): subtracted from OPENED
-# in engine_inputs() so skipping a redundant listing does not alter gen.yaml.inputs or make a
-# go.mod/go.work edit trigger base-tree filter generation.
-SKIP_OPENED: list = []
 _SKIP_STATE: tuple | None = None
 
 
-def _read_text_for_skip(path: Path) -> str | None:
-    """Read a go.work or go.mod for listing_skipped without counting the open in engine_inputs()."""
-    raw = str(path)
-    SKIP_OPENED.append(raw)
+def _go_edit_json(kind: str, path: Path) -> dict | None:
+    """go's own reading of a go.work (`kind` "work") or a go.mod ("mod"): `go <kind> edit -json`
+    of that file, which writes nothing, as Session.module_files reads a go.work; None where go
+    refuses the file or cannot run, which listing_skipped reads as a scope it cannot bound."""
     try:
-        with open(raw, encoding="utf-8", errors="replace") as handle:
-            return handle.read()
-    except OSError:
+        done = subprocess.run(["go", kind, "edit", "-json", str(path)], capture_output=True, text=True,
+                              env=dict(os.environ, GOTOOLCHAIN="local", GOFLAGS="", GOWORK=""))
+        return json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, ValueError):
         return None
 
 
-def _tokenize_go_mod_line(line: str) -> list | None:
-    """Tokenize one line of a go.work or go.mod file, stripping // comments and unquoting strings;
-    returns None on a malformed string."""
-    tokens: list = []
-    i, n = 0, len(line)
-    while i < n:
-        c = line[i]
-        if c in " \t\r\n":
-            i += 1
-        elif c == "/" and i + 1 < n and line[i + 1] == "/":
-            break
-        elif c in "()":
-            tokens.append(c)
-            i += 1
-        elif c == '"':
-            i += 1
-            chars = []
-            while i < n and line[i] != '"':
-                if line[i] == "\\":
-                    i += 1
-                    if i >= n:
-                        return None
-                    esc = line[i]
-                    if esc in ('"', "\\", "/"):
-                        chars.append(esc)
-                    elif esc == "n":
-                        chars.append("\n")
-                    elif esc == "t":
-                        chars.append("\t")
-                    elif esc == "r":
-                        chars.append("\r")
-                    else:
-                        return None
-                else:
-                    chars.append(line[i])
-                i += 1
-            if i >= n:
-                return None
-            i += 1
-            tokens.append("".join(chars))
-        elif c == "`":
-            end = line.find("`", i + 1)
-            if end < 0:
-                return None
-            tokens.append(line[i + 1:end])
-            i = end + 1
-        else:
-            start = i
-            while i < n and line[i] not in " \t\r\n()" and not (line[i] == "/" and i + 1 < n and line[i + 1] == "/"):
-                i += 1
-            tokens.append(line[start:i])
-    return tokens
-
-
-def _parse_go_directives(text: str) -> tuple | None:
-    """Parse `use` paths and local-path `replace` targets from a go.work or go.mod file.
-    Returns (uses, local_replaces), or None if a directive cannot be parsed cleanly."""
-    uses: list = []
-    replaces: list = []
-    block: str | None = None
-
-    def handle(kind: str, rest: list) -> bool:
-        if kind == "use":
-            if len(rest) != 1:
-                return False
-            uses.append(rest[0])
-            return True
-        if kind == "replace":
-            if "=>" not in rest:
-                return False
-            arrow = rest.index("=>")
-            left, right = rest[:arrow], rest[arrow + 1:]
-            if len(left) not in (1, 2) or len(right) not in (1, 2):
-                return False
-            if len(right) == 1:
-                replaces.append(right[0])
-            return True
-        return True
-
-    for line in text.splitlines():
-        tokens = _tokenize_go_mod_line(line)
-        if tokens is None:
-            return None
-        if not tokens:
-            continue
-        if block is None:
-            if len(tokens) == 2 and tokens[1] == "(":
-                block = tokens[0]
-            elif len(tokens) >= 3 and tokens[1] == "(" and tokens[-1] == ")":
-                if not handle(tokens[0], tokens[2:-1]):
-                    return None
-            elif "(" in tokens or ")" in tokens:
-                return None
-            else:
-                if not handle(tokens[0], tokens[1:]):
-                    return None
-        else:
-            if tokens == [")"]:
-                block = None
-            elif tokens[-1] == ")":
-                if len(tokens) > 1 and not handle(block, tokens[:-1]):
-                    return None
-                block = None
-            elif "(" in tokens or ")" in tokens:
-                return None
-            else:
-                if not handle(block, tokens):
-                    return None
-    if block is not None:
-        return None
-    return uses, replaces
+def _local_replace_dirs(edited: dict, base: Path) -> list:
+    """The directories of the local-path `replace` targets of a `go ... edit -json` answer: a
+    target with no version is a directory (go refuses a module path without one), relative to
+    the file's own directory."""
+    return [(base / r["New"]["Path"]).resolve() for r in edited.get("Replace") or []
+            if not r.get("New", {}).get("Version")]
 
 
 def _listing_scope(run_: Run) -> tuple | None:
@@ -1262,13 +1154,11 @@ def _listing_scope(run_: Run) -> tuple | None:
         gowork_rel = rel(str(gowork))
         if gowork_rel is None:
             return None
-        work_text = _read_text_for_skip(gowork)
-        parsed = _parse_go_directives(work_text) if work_text is not None else None
-        if parsed is None or not parsed[0]:
+        edited = _go_edit_json("work", gowork)
+        if edited is None or not edited.get("Use"):
             return None
-        uses, work_replaces = parsed
-        main_modules = [(gowork.parent / u).resolve() for u in uses]
-        extra_dirs = [(gowork.parent / t).resolve() for t in work_replaces]
+        main_modules = [(gowork.parent / u["DiskPath"]).resolve() for u in edited["Use"]]
+        extra_dirs = _local_replace_dirs(edited, gowork.parent)
         if (gowork.parent / "vendor").is_dir():
             extra_dirs.append((gowork.parent / "vendor").resolve())
     else:
@@ -1289,11 +1179,10 @@ def _listing_scope(run_: Run) -> tuple | None:
     for mod_dir in main_modules:
         if rel(str(mod_dir)) is None or not (mod_dir / "go.mod").is_file():
             return None
-        mod_text = _read_text_for_skip(mod_dir / "go.mod")
-        parsed = _parse_go_directives(mod_text) if mod_text is not None else None
-        if parsed is None:
+        edited = _go_edit_json("mod", mod_dir / "go.mod")
+        if edited is None:
             return None
-        extra_dirs.extend((mod_dir / t).resolve() for t in parsed[1])
+        extra_dirs.extend(_local_replace_dirs(edited, mod_dir))
     dir_rels_set: set = set()
     for directory in main_modules + extra_dirs:
         d_rel = rel(str(directory))
@@ -5759,16 +5648,10 @@ def engine_inputs() -> list:
     that run the computation and every file this run's Python opened, the engine's own modules
     among them, but the Go files (whose //ci: lines and imports a filter of the jobs that compile
     them selects) and the files of .github/ci-gates (each selected by the filter it declares).
-    Opens made solely by listing_skipped to read go.work and go.mod (SKIP_OPENED) are excluded:
-    skipping a listing whose superset is already declared moves no filter.
     A change to one of these can change what many filters select without any of them selecting
     it, which the changes job holds against the filters of the base tree (ci-filters-generate.sh)."""
     found = {SCRIPT, GENERATE_SCRIPT}
-    skip_counts = Counter(SKIP_OPENED)
     for opened in OPENED:
-        if skip_counts.get(opened):
-            skip_counts[opened] -= 1
-            continue
         path = rel(opened)
         if path and not path.endswith(".go") and not path.startswith(".github/ci-gates/") \
                 and (REPO / path).is_file():
