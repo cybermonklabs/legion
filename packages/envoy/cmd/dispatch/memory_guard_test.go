@@ -10,10 +10,9 @@ import (
 // TestTheBlockIndexGuardPlacesEachPassByItsOwnTime holds the measured window's guard
 // (blockIndexPassIn) to each block-index line's own time rather than to where it landed in the
 // server's output. A pass that ran before the window opened can still land after the window's
-// start offset, as the first tick of a server that another build serves did in
-// TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold, so its line passes. A line
-// stamped at or after the moment the window opened, its first millisecond included, fails, and so
-// does one with no time to place it by.
+// start offset, as the first tick of a fresh server can where another build serves
+// (registerOtherBuild), so its line passes. A line stamped at or after the moment the window
+// opened, its first millisecond included, fails, and so does one with no time to place it by.
 func TestTheBlockIndexGuardPlacesEachPassByItsOwnTime(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 12, 5, 16, 42, 30, 600_400_000, time.UTC)
