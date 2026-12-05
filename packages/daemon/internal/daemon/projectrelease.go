@@ -129,14 +129,17 @@ type projectReleaseStore interface {
 }
 
 // releasingStore is the daemon's store as a project release reads it: the store itself, whether
-// the record holds an issue's pull request merged, read as the per-issue read reads the pull
-// request's record (issueRecord), and every stored claim of an issue (record.Store.IssueClaims).
-// An issue the record does not hold, and one with no pull request recorded, has none merged.
+// the record holds the pull request of the issue's task that merges as merged
+// (record.Store.MergePullRequestRow), so a merged pull request of another task of its plan does
+// not count, and every stored claim of an issue (record.Store.IssueClaims). An issue the record
+// does not hold, and one with no such pull request recorded, has none merged.
 type releasingStore struct{ *store.Store }
 
 func (s releasingStore) PullRequestMerged(ctx context.Context, issue string) (bool, error) {
-	_, pr, err := issueRecord(ctx, s.Pool(), record.NewStore(), issue)
-	return pr != nil && pr.State == record.PullRequestMerged, err
+	return store.ReadOnly(ctx, s.Pool(), "read the merge pull request of "+issue, func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		pr, err := record.NewStore().MergePullRequestRow(ctx, tx, issue)
+		return pr != nil && pr.State == record.PullRequestMerged, err
+	})
 }
 
 func (s releasingStore) IssueClaims(ctx context.Context, project, issue string) ([]record.IssueClaim, error) {

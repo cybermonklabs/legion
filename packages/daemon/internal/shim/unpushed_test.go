@@ -185,6 +185,29 @@ func TestTheShimReadsUnpushedWork(t *testing.T) {
 	})
 }
 
+// The project release's read counts a file a task's agent edited in its task's working copy and
+// no jj command has recorded yet, as the workspace read does
+// (TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit): a task's working copy is another jj
+// workspace of the issue's clone, beside the issue's own (workspace.TaskDir), and the count reads
+// every working copy of the clone (working_copies()) only as its last snapshot left it, so the read
+// records each task's first. The clean read before the edit is the row's own check that the task's
+// working copy holds no work until the edit.
+//
+// The fault it catches is a release that deletes a pod with its disk while a task's working copy
+// holds an edit no remote has (its control: the read without the record of each task's working
+// copy, which counts the edit as nothing unpushed).
+func TestTheUnpushedReadCountsAnEditNoJJRecordedInATasksWorkingCopy(t *testing.T) {
+	f := newUnpushedWorkFixture(t)
+	name := strings.ToLower(workIssue) + ".read"
+	dir := filepath.Join(filepath.Dir(f.ws), name)
+	f.jj(f.clone, "workspace", "add", "-R", f.clone, "--name", name, "-r", "main@origin", dir)
+	request := shimwire.ReadUnpushed{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000}
+	requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{})
+
+	f.writeIn(dir, "task-edit.txt")
+	requireUnpushed(t, f.home, f.ws, unpushedEnv(f.home), request, shim.Unpushed{Commits: 1})
+}
+
 // unpushedIssue is the issue the fixture's pod works on, whose branch the remote holds.
 const unpushedIssue = "INFRA-945"
 

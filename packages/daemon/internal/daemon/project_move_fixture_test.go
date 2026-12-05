@@ -206,7 +206,12 @@ func (m *projectMove) resumeTask(t *testing.T, issue string) string {
 	if err != nil || stored == nil {
 		t.Fatalf("read the record of %s: %+v, %v", issue, stored, err)
 	}
-	task, err := workflow.New(records, engineConfig(m.rig.cfg, "", nil), quietLogger()).ResumeTask(ctx, tx, *stored)
+	engine := workflow.New(records, engineConfig(m.rig.cfg, "", nil), quietLogger())
+	s, err := engine.PromotedScope(ctx, tx, *stored, workflow.RoleFor(stored.Phase))
+	if err != nil {
+		t.Fatalf("read the scope of %s for its resume task: %v", issue, err)
+	}
+	task, err := engine.ResumeTask(ctx, tx, s)
 	if err != nil {
 		t.Fatalf("compose the resume task of %s: %v", issue, err)
 	}

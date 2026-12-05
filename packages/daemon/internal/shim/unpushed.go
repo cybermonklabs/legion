@@ -14,7 +14,8 @@ import (
 // The project release's read: whether the workspace every role of the issue shares holds the
 // issue's work that no remote branch or tag holds, which the release asks before it deletes the
 // pod with its disk. Two facts cross the wire, a count and a flag; the read runs no git, sends no
-// commit and writes no file. What it does write is jj's own record of the working copy's snapshot.
+// commit and writes no file. What it does write is jj's own record of each working copy's
+// snapshot: the workspace's and that of each task's working copy beside it.
 
 // unpushedCandidates is every commit that can be unpushed work: each visible commit that no remote
 // branch and no tag holds, less the root commit and each commit with no change and no description.
@@ -113,14 +114,18 @@ type Unpushed struct {
 // (unpushedRevset), with the jj of PATH, the one the pane's or pod's own shell runs, under env and
 // within the request's budget, which bounds ctx (openWorkspaceAt). A request the frame's rules
 // refuse is refused here too (shimwire.ReadUnpushed.Validate), since its issue and its session
-// names go into the revset. Its first jj runs without --ignore-working-copy, so jj snapshots the
-// working copy before it reads whether the working copy holds a change: a change not yet
-// snapshotted is unpushed work too. The count after it is --ignore-working-copy, so both facts
-// describe one state of the workspace. Both commands run in dir itself (workspace.RunCommand),
-// each started by start: the shim's guard (s.children.Starter) for the shim's own read, so the
-// shim's reaper leaves their exits to them. It is exported for a test's stand-in agent, which
-// answers the daemon's read-unpushed on a workspace of its own as this shim does, outside any
-// shim, with procgroup.NoReaper.
+// names go into the revset. It first records the working copy of each task of the issue beside
+// dir (workspace.SnapshotTaskWorkingCopies), each command run in the working copy it names, as the
+// workspace read does (readWorkspaceWork): the count reads the working copy of every workspace of
+// the clone (working_copies()), and jj holds a task's working copy only as its last snapshot left
+// it, so a change a task's agent left there that jj has not recorded is unpushed work too. Its
+// next jj runs in dir without --ignore-working-copy, so jj snapshots dir's working copy before it
+// reads whether that working copy holds a change, and the count after it is
+// --ignore-working-copy, so both facts describe one state of the workspace. Each command is
+// started by start: the shim's guard (s.children.Starter) for the shim's own read, so the shim's
+// reaper leaves their exits to them. It is exported for a test's stand-in agent, which answers the
+// daemon's read-unpushed on a workspace of its own as this shim does, outside any shim, with
+// procgroup.NoReaper.
 func ReadUnpushed(ctx context.Context, start procgroup.Starter, dir string, env []string, request shimwire.ReadUnpushed) (Unpushed, error) {
 	if err := request.Validate(); err != nil {
 		return Unpushed{}, err
@@ -130,12 +135,16 @@ func ReadUnpushed(ctx context.Context, start procgroup.Starter, dir string, env 
 		return Unpushed{}, err
 	}
 	defer done()
-	jj, run := opened.jj, opened.run
-	changed, err := run(nil, jj, "log", "-R", dir, "-r", workingCopyChangedRevset, "--no-graph", "-T", "commit_id")
+	jj := opened.jj
+	runIn := func(at string, args ...string) (string, error) { return opened.runIn(at, nil, args...) }
+	if err := workspace.SnapshotTaskWorkingCopies(runIn, jj, dir, request.Issue, nil); err != nil {
+		return Unpushed{}, err
+	}
+	changed, err := runIn(dir, jj, "log", "-R", dir, "-r", workingCopyChangedRevset, "--no-graph", "-T", "commit_id")
 	if err != nil {
 		return Unpushed{}, err
 	}
-	commits, err := run(nil, jj, "log", "-R", dir, "--ignore-working-copy", "-r", unpushedRevset(request), "--no-graph", "-T", `commit_id ++ "\n"`)
+	commits, err := runIn(dir, jj, "log", "-R", dir, "--ignore-working-copy", "-r", unpushedRevset(request), "--no-graph", "-T", `commit_id ++ "\n"`)
 	if err != nil {
 		return Unpushed{}, err
 	}

@@ -314,12 +314,17 @@ func (p Plan) WriterOf(task string) Giver {
 }
 
 // Line is the phases a task walks: the phase each step runs as (RunsAs), in the steps' order, so
-// step for a role the deployment defines, then Legion's own retro and merge, which no plan names
-// and no plan leaves out.
-func Line(steps []Step) []phase.Phase {
+// step for a role the deployment defines, then Legion's own retro and merge where the task
+// merges, which no plan names. The work of an issue merges once, at the end of the one task no
+// task needs (Sinks), so that task alone has a retro and a merge, and a task another task needs is
+// done at its last step.
+func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {
 		line = append(line, RunsAs(step.Role))
+	}
+	if !merges {
+		return line
 	}
 	return append(line, phase.Retro, phase.Merging)
 }
@@ -331,14 +336,15 @@ func Line(steps []Step) []phase.Phase {
 // Legion's five roles, so a later release whose checks take another line moves the set with them.
 // In this release it holds 28 of the 56 pairs of phase.MovePairs, each a pair of two different
 // phases of today's line. Of the other 28, 14 are a move back of no line: each step phase to retro
-// or to merging, and retro to merging, since the retro and the merge end every line; and
-// implementing to testing, reviewing or accepting, since every tester, reviewer and acceptance step
-// comes after the implementer's (stepReasons). The last 14 are the pairs of step, the phase a role
-// the deployment defines runs as: no task this release takes holds such a step, since
-// register_plan and a project's default_steps judge a plan against Legion's roles alone, so they
-// come with the piece that lets register_plan take a role of the deployment. The configuration
-// loader takes a hook's moves from this set alone (config's readHookMoves), so no hook names a move
-// that never fires, and refuses each other pair with the reason MoveBackRefusal gives.
+// or to merging, and retro to merging, since the retro and the merge end every line that holds
+// them; and implementing to testing, reviewing or accepting, since every tester, reviewer and
+// acceptance step comes after the implementer's (stepReasons). The last 14 are the pairs of step,
+// the phase a role the deployment defines runs as: no task this release takes holds such a step,
+// since register_plan and a project's default_steps judge a plan against Legion's roles alone, so
+// they come with the piece that lets register_plan take a role of the deployment. The
+// configuration loader takes a hook's moves from this set alone (config's readHookMoves), so no
+// hook names a move that never fires, and refuses each other pair with the reason MoveBackRefusal
+// gives.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
@@ -380,7 +386,9 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			line := Line(steps)
+			// The plan's one task is the one no task needs, so it merges, and its line ends with
+			// the retro and the merge; a task another task needs walks the same line without them.
+			line := Line(steps, true)
 			for at, from := range line {
 				for _, to := range line[:at] {
 					found[phase.Pair(from, to)] = true

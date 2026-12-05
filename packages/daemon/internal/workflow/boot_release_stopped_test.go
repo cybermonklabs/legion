@@ -254,17 +254,6 @@ func deliverRetroAfterClose(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []record.SuperviseRequest {
-	t.Helper()
-	var starts []record.SuperviseRequest
-	for _, request := range supervisesSince(t, pool, key, mark) {
-		if request.Op == "start" {
-			starts = append(starts, request)
-		}
-	}
-	return starts
-}
-
 // The project release stops the agent of a retro after a close as it stops every live claim,
 // though the issue that retro serves has left the workflow. The next boot
 // starts that agent again all the same, since the retro is what the closed issue still runs
