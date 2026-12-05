@@ -1,4 +1,9 @@
-import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
+import {
+  type AgentMessageSource,
+  type ArtifactOwner,
+  api,
+  type WriteBounds,
+} from "../../api/client";
 import type {
   AnchorInput,
   AskOption,
@@ -115,6 +120,8 @@ export interface SentRequest {
     | undefined;
   readonly kind: ComposerKind;
   readonly owner: ComposerOwner;
+  /** The original press's source, used when a Retry or a reload builds a request from this detail. */
+  readonly messageSource?: AgentMessageSource;
   /** The mode a message with no delivery command goes in when it answers no thread
    *  (`plainDelivery`, from the addressed sessions' capabilities as Send found them). */
   readonly plainDelivery: DeliveryCapability;
@@ -386,10 +393,10 @@ export function requestFor(
   ) {
     return underItsKey ? refused : { ...refused, sendKey: newSendKey() };
   }
-  return {
-    ...next,
-    sendKey: underItsKey && sameMessage(refused, next) ? refused.sendKey : newSendKey(),
-  };
+  if (underItsKey && sameMessage(refused, next)) {
+    return { ...next, messageSource: refused.messageSource, sendKey: refused.sendKey };
+  }
+  return { ...next, sendKey: newSendKey() };
 }
 
 /** One attempt of `sent`, an edit or a send to an issue or a document, under `bounds`: built from
@@ -483,7 +490,7 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
  * an error of the page's own.
  */
 export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
-  const { edit, owner, replyTo } = sent;
+  const { edit, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
     const body = sent.draft.body.trim();
     return (bounds) => edit.save(edit.id, body, edit.carried, bounds);
@@ -491,7 +498,7 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
   if (isSessionSend(sent)) {
     const { sessionId } = sent.owner;
     const message = agentMessage(sent);
-    return (bounds) => api.createAgentMessage(sessionId, message, bounds);
+    return (bounds) => api.createAgentMessage(sessionId, message, bounds, messageSource);
   }
   if (owner.kind === "session") {
     return () => Promise.reject(new Error("The direct session channel does not support asks."));
