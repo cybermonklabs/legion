@@ -492,6 +492,7 @@ packages/envoy:
       - migrationtime
       - testdbcost
       - testdbcost/pgcounters
+      - testdbcost/setunset
       - testexec
       - programfile
       - lockwaittest

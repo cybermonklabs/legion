@@ -1314,10 +1314,9 @@ store's pool, reset before the drop, opens its next connections on the copy. Eve
 database that holds a relation, or at a second call on one store, applies the migrations as before.
 A run keeps one template for each version its tests ask for (`migratedTemplate`), each built from
 the nearest template below it by the migrations between, and the package's `TestMain` drops them
-when the run ends. Each template's create span records its size (`bytes`). On the pod's
-PostgreSQL 18.7 on 2026-12-05, a template was 8.3 MB through migration 1 and 12.0 MB through the
-newest of 235, and the tests named at most 136 versions in their first `migrateThrough` call, so a
-run's templates held at most 1.64 GB (1.52 GiB).
+when the run ends. On the pod's PostgreSQL 18.7 on 2026-12-05, a template was 8.3 MB through
+migration 1 and 12.0 MB through the newest of 235, and the tests named at most 136 versions in
+their first `migrateThrough` call, so a run's templates held at most 1.64 GB (1.52 GiB).
 `TestMigrateThroughAnEmptyStoreGivesTheSchemaItsMigrationsGive` checks that a copy has the schema,
 the rows and the versions that migrations 1 to N give when applied one by one. A copy keeps its
 template's `applied_at` for each version, so each is earlier than the test's start.
@@ -1418,6 +1417,13 @@ A test that reads the spans its own helpers record takes `testdbcost.Divert(t)`,
 Divert gives the test a directory of its own, and when the test ends it appends what was written there to the binary's file, so a shared template that the test happened to make first stays in the record.
 Like `t.Setenv`, Divert is not for a parallel test.
 Each module's `internal/textcheck` inventories fail when a database site, a migration runner, a shared seed or a test-started server has no span or no reading: `TestEveryCreatedDatabaseIsRecorded`, `TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`, `TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and, in Envoy, `TestEverySharedSeedIsTimed`.
+
+A helper's span changes no value, error, statement or order of the helper's database work, so the helper does the same work with the recorder set and unset.
+`packages/envoy/testdbcost/setunset` proves that from a test in the helper's own package: `setunset.Run` runs the test again in two copies of its binary, one with `DATABASE_COST_DIR` naming a fresh directory and one with `DATABASE_COST_DIR` and `RUNNER_TEMP` empty, each with the package's database URLs pointing at a PostgreSQL wire-protocol proxy of the test's own that records the SQL text of each Query and Parse message of each connection.
+The scenario prints the helpers' values and errors through `setunset.Value`; the harness compares those lines exactly and compares the connections' statement sequences as a sorted multiset, normalizing only generated names, hex suffixes, pids and timestamps, and omitting no statement.
+A scenario runs its steps one after another and waits for the drops each step started, so the admin pools run one statement at a time in one order in both copies.
+`TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset` in Dispatch's `storetest`, in `internal/testpg/testdb` and in the broker's `storetest` are such tests.
+A span therefore reads nothing from the server for itself, not even the size of the database it made (`pg_database_size`), which only the copy with the recorder set would send.
 
 A scratch Dispatch that a daemon test starts runs `cmd/dispatch`, a program that links no `testdbcost`, so the migrations of its boot write no span.
 Its first start (`scratchDispatch.start` in `packages/daemon/internal/daemon`) records one span of the test process instead: kind `migrate`, key `daemon scratch dispatch` and `process=child`, from just before the launch until `GET /api/v1` answers 200.
