@@ -51,8 +51,13 @@
 -- 20261202010918_pull_request_link_reads, first in legion-envoy-v35.108.0. Over a store where
 -- either is pending, the census therefore refuses this migration where graph_nodes or graph_tuples
 -- is above its limit, so this migration's release note requires legion-envoy-v35.119.0, the first
--- release that holds 20261201081635 and a release that holds both, to be applied first: a store
--- that release migrated holds every migration that sorts below this one. The rows are stated here
+-- release that holds 20261201081635 and a release that holds both, to be applied first. A store
+-- that release migrated can still meet, pending beside this one, the migrations that sort below it
+-- and that a later release first holds: 20261203072649 to 20261204150510. Each of those holds only
+-- statements of kinds on the keep-on list (`create table`, `alter table` of a table with no
+-- CASCADE, `create index`, `create function` in plpgsql of a name pg_catalog does not hold,
+-- `create trigger`, `insert`, `update` and `delete`), names no relation of pg_catalog and calls no
+-- set_config, so none of them takes this migration's exemptions. The rows are stated here
 -- rather than read from the file, since a migration states what the database held at one version
 -- and must not change when the file does; TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt
 -- holds what it leaves to the file. cmd/dispatch's

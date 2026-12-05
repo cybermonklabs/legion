@@ -8,7 +8,11 @@ body: |-
   owner/repo pair, is `400 INVALID_CI_CHECK`. The help of `dispatch results` says such a check is
   read at the open heads there, or the final head of the last to merge there, and reads `no_head`
   where the issue has no open or merged pull request there. The help of `dispatch read` names every
-  attribute the block schema gives a `check` and a `plan_task`.
+  attribute the block schema gives a `check` and a `plan_task`. A write of `ci_repo` needs a
+  Dispatch that runs a legion-envoy release holding block schema 15 (the INFRA-7087 merge). A
+  Dispatch at block schema 14 refuses it with `this Dispatch build reads attribute "ci_repo" of
+  typed block "check" but cannot write it yet`, and one below 14 refuses it as an attribute it does
+  not know.
 time: 2026-12-05T05:41:36Z
 custom:
     Issue: INFRA-7087
