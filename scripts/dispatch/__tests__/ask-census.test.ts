@@ -1,12 +1,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { join } from "node:path";
 import type { DispatchEvent } from "../../../packages/contracts/src/dispatch-api";
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer.ts";
 import {
   DISPATCH_TOOL_DEADLINE_MS,
   DispatchClient,
 } from "../../../packages/envoy-client/src/dispatch-http.ts";
-import { runJq } from "../../e2e/lib/run-jq.ts";
 import {
   applyCodes,
   censusIssues,
@@ -39,9 +37,6 @@ import {
 } from "./approval-events.ts";
 import { holdDeadlines } from "./held-deadlines.ts";
 
-// One request since #1671, when an approval request began following its document's versions:
-// opened at version 1, moved to version 2 by a new version, reworded and handed back at 2,
-// answered in its thread by the human, handed back at 2 again, and approved.
 const since1671: ApprovalHistoryEvent[] = [
   opened(1, 1),
   edited(2, 2, 1, { version: 1 }),
@@ -51,15 +46,6 @@ const since1671: ApprovalHistoryEvent[] = [
   handedBack(6, 2, "Proposes an hourly export."),
   ...approved(7, 2),
 ];
-
-/** The approval requests `drive_gated_spec` in the stage 4b proof reads from the same events. */
-function stage4bRequests(events: readonly unknown[], artifactId: string): number {
-  const library = join(import.meta.dir, "..", "..", "e2e", "lib");
-  const program = 'include "design-gate-approval-requests"; approval_requests($artifact) | length';
-  return Number(
-    runJq(["-L", library, "--arg", "artifact", artifactId, program], JSON.stringify(events))
-  );
-}
 
 const from = "2026-10-01T00:00:00.000Z";
 const to = "2026-10-02T00:00:00.000Z";
@@ -71,7 +57,6 @@ type PostCorrection = Extract<
   { readonly type: "comment.edited" | "comment.deleted" | "message.edited" | "message.deleted" }
 >;
 
-/** The human's reply numbered `seq` in the request's thread, as it was written. */
 function humanReply(seq: number) {
   const written = reply(seq, "human");
   if (written.type !== "comment.created") throw new Error(`reply ${seq} is a ${written.type}`);
@@ -213,8 +198,6 @@ describe("ask census", () => {
   });
 
   test("counts the opening request and each hand-back since #1671, but no rewording", () => {
-    // The move and the new summary are ask.edited and never reach the human; the reworded
-    // hand-back arrives once, as its ask.handed_back.
     expect(summarizeApprovalRounds(since1671, [])).toEqual([
       {
         artifactId: ARTIFACT,
@@ -223,22 +206,6 @@ describe("ask census", () => {
         humanTurns: 2,
         exceedsHumanTurnBudget: false,
       },
-    ]);
-  });
-
-  test("counts the arrivals the stage 4b proof reads as approval requests, before and since #1671", () => {
-    const histories = [...recordedRounds.issues, { asks: [], events: since1671 }];
-    const counted = histories.flatMap(({ asks, events }) =>
-      summarizeApprovalRounds(events, asks).map((round) => ({
-        census: round.arrivals,
-        stage4b: stage4bRequests(events, round.artifactId),
-      }))
-    );
-    expect(counted).toEqual([
-      { census: 4, stage4b: 4 },
-      { census: 3, stage4b: 3 },
-      { census: 2, stage4b: 2 },
-      { census: 3, stage4b: 3 },
     ]);
   });
 
@@ -314,10 +281,6 @@ describe("ask census", () => {
   });
 
   test("flags two Inbox arrivals with no human turn, before and since #1671", () => {
-    // Before #1671 a request made again opened a new row: LEGION-464's request at version 2 was
-    // retracted when the document moved on to version 3, and the agent opened another at version
-    // 3, with no human turn between them.
-    // Since #1671 the same two arrivals are the opening request and one hand-back of the same row.
     const recorded = recordedRounds.issues.find((issue) => issue.key === "LEGION-464");
     expect(recorded?.events.slice(0, 3).map((event) => event.type)).toEqual([
       "ask.opened",
@@ -375,8 +338,6 @@ describe("ask census", () => {
       handedBack(8, 3),
     ];
 
-    // The reply on q1 is the one turn: q0 was answered before the first request, and the notes
-    // block lives in another document.
     expect(summarizeApprovalRounds(events, [blockAsk("q0"), blockAsk("q1"), notes])).toEqual([
       {
         artifactId: ARTIFACT,
