@@ -1836,8 +1836,13 @@ So a `go test` step gives its tests no secret, whether through the workflow's, t
 ## The CPU time of each test binary
 
 Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
-A `go test` that `.github/scripts/go-test.sh` runs on a runner also runs each test binary under the trace (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary), whose `-exec` on the command line go takes over GOFLAGS', so go-test.sh puts go-cpu-exec.py behind the trace's wrapper in that one value: go runs `go-test-trace.sh`, which runs go-cpu-exec.py in the binary's cgroup, keyed to the run's bpftrace, which runs the test binary, and the row is the test binary's, in the class `test` below.
-go-cpu-exec.py runs the binary unchanged and exits as it did, and then writes one JSON row for it.
+A `go test` that `.github/scripts/go-test.sh` runs on a runner also runs each test binary under the trace (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary).
+Since go takes a command-line `-exec` over GOFLAGS', go-test.sh combines the trace wrapper with GOFLAGS' value.
+It also preserves this repository's recorder after an explicit `-exec` value: with the cleanup detector the order is `go-test-trace.sh`, `env GODEBUG=checkfinalizers=1`, `go-cpu-exec.py`, then the test binary, all in the binary's cgroup.
+The recorder sees the `.test` binary, not env, so its row remains class `test` below.
+`GO_TEST_TRACE=off` removes only the tracer; the detector and CPU recorder still run in that order.
+Only GOFLAGS naming the recorder beside go-test.sh, as a bare or quoted path with no arguments, is preserved beside an explicit executor; other inherited executors keep go's command-line override rule.
+go-cpu-exec.py runs the binary unchanged, writes one JSON row for it, then exits as the binary did.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
 `go-test-events-check` and the `coverage` command read only the top-level `*.jsonl` files for test events; CPU records are in `cpu/`.

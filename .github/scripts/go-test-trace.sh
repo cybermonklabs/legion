@@ -16,11 +16,14 @@
 #   go-test-trace.sh --preflight
 #
 # go-test.sh hands it to every go test it runs on a runner, as `-exec go-test-trace.sh`, or in front
-# of the -exec program the step's command or GOFLAGS names already, and runs --preflight first, after
-# it has the tracer ready. go test runs it as `go-test-trace.sh [that program...] <test binary>
+# of the -exec program the step's command or GOFLAGS names already. With both the cleanup detector
+# and this repository's GOFLAGS CPU recorder, the order is this wrapper, env, go-cpu-exec.py, then
+# the test binary, so the recorder sees the binary rather than env. go-test.sh runs --preflight
+# before starting the tracer. go test runs `go-test-trace.sh [executor words...] <test binary>
 # <flags>` from the package's directory (cmd/go/internal/test/test.go, runTestActor), so the binary,
-# the program in front of it and every process under them run in the cgroup, and never the go command
-# or the compiler. go test caches no result of a run with -exec, so every package's tests run traced.
+# the programs in front of it and every process under them run in the cgroup, and never the go
+# command or the compiler. go test caches no result of a run with -exec, so every package's tests
+# run traced.
 #
 # THE RECORD is GO_TEST_READS_DIR/<the package's directory>/<n>.json, its directory relative to the
 # checkout (`_outside/<absolute path>` for one outside it), n the next number free there, so a rerun
