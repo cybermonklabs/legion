@@ -343,6 +343,7 @@ and does not register.
   when Codex unloads it and registers again under the same id when resumed.
   SessionStart limits its shared-record gate acquisition to three seconds, before Codex's 20-second hook timeout.
   The hook says why the thread was not recorded and never publishes that timed-out record later.
+  Other record-write failures keep their original diagnostic, even if the acquisition signal expires before the write fails.
   Codex unloads a thread after `thread_unload_delay_secs` of idle time with no connected client.
   The default is 60 seconds. A message can start a turn while the thread is still loaded.
   When several loaded threads have only one MCP process, a standby process keeps delivering

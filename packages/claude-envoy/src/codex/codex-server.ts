@@ -680,8 +680,6 @@ async function runSharedCodexOwner(
     if (live.size === 0) return false
     const deadline = Date.now() + SHUTDOWN_STANDBY_START_MS
     await provisionStandby(true)
-    // A live child can still be loading the bundle after one record poll.
-    // Retain loaded registrations only after actual publication, within the startup deadline.
     while (Date.now() < deadline) {
       if (await hasStandbyServer(serversDirectory, owner)) {
         standbyBackoff.ended(serversDirectory)

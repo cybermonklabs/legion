@@ -148,7 +148,16 @@ async function sessionStart(raw: unknown): Promise<void> {
             )
             recorded = true
           } catch (error) {
-            if (!signal.aborted) throw error
+            if (
+              !signal.aborted ||
+              (error !== signal.reason &&
+                !(
+                  error instanceof Error &&
+                  error.name === "AbortError" &&
+                  error.cause === signal.reason
+                ))
+            )
+              throw error
             process.stderr.write(
               `envoy: this thread was not recorded because the shared-record gate was not acquired within ${SHARED_RECORD_TIMEOUT_MS} ms. It gets no Envoy messages.\n`,
             )

@@ -836,16 +836,78 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
     try {
       const [exitCode, stderr] = await Promise.all([hook.exited, new Response(hook.stderr).text()])
       expect(exitCode).toBe(0)
-      expect(performance.now() - before).toBeLessThan(20_000)
+      const elapsed = performance.now() - before
+      expect(elapsed).toBeGreaterThanOrEqual(3_000)
+      expect(elapsed).toBeLessThan(8_000)
       expect(stderr).toContain("shared-record gate")
       expect(existsSync(file)).toBe(false)
       expect(readdirSync(gate)).toEqual(["1.json"])
-      await unregisterServer(gate, holder)
-      expect(existsSync(file)).toBe(false)
     } finally {
       if (hook.exitCode === null) hook.kill("SIGKILL")
       await hook.exited
       await unregisterServer(gate, holder)
+    }
+  })
+
+  test("SessionStart preserves a record write error after its acquisition signal aborts", async () => {
+    const root = makeDirectory()
+    const state = join(root, "state")
+    const started = processStarted(process.pid)
+    if (started === undefined) throw new Error("the test process's start cannot be read")
+    const file = sharedCodexRecordFile(state, process.pid, A)
+    const gate = sharedCodexMutationDirectory(file, started)
+    const preload = join(root, "hook-preload.ts")
+    writeFileSync(
+      preload,
+      `
+        import { spyOn } from "bun:test"
+        import { mkdirSync } from "node:fs"
+        import * as fs from "node:fs/promises"
+        import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
+        spyOn(records, "codexProcessId").mockReturnValue(${process.pid})
+        spyOn(records, "sharedAppServer").mockReturnValue(true)
+        const acquisition = new AbortController()
+        spyOn(AbortSignal, "timeout").mockReturnValue(acquisition.signal)
+        const writeFile = fs.writeFile
+        spyOn(fs, "writeFile").mockImplementation(async (path, data, options) => {
+          if (String(path) === ${JSON.stringify(file)} + "." + process.pid + ".tmp") {
+            mkdirSync(String(path))
+            acquisition.abort(new DOMException("acquisition deadline", "TimeoutError"))
+          }
+          return writeFile(path, data, options)
+        })
+      `,
+    )
+    const config = join(root, "envoy.json")
+    writeFileSync(
+      config,
+      JSON.stringify({ envoy: { enabled: false }, dispatch: { enabled: false } }),
+    )
+    const hook = Bun.spawn([process.execPath, "--preload", preload, hookEntry, "session-start"], {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: root,
+        PLUGIN_DATA: state,
+        ENVOY_CONFIG_FILE: config,
+        ...NO_TRANSPILER_CACHE,
+      },
+      stdin: new TextEncoder().encode(
+        JSON.stringify({ cwd: root, session_id: A, transcript_path: join(root, "rollout.jsonl") }),
+      ),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    try {
+      const [exitCode, stderr] = await Promise.all([hook.exited, new Response(hook.stderr).text()])
+      expect(exitCode).toBe(0)
+      expect(stderr).toContain("could not record the session id")
+      expect(stderr).toContain("EISDIR")
+      expect(stderr).not.toContain("shared-record gate")
+      expect(existsSync(file)).toBe(false)
+      expect(readdirSync(gate)).toEqual([])
+    } finally {
+      if (hook.exitCode === null) hook.kill("SIGKILL")
+      await hook.exited
     }
   })
 
