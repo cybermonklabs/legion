@@ -128,13 +128,15 @@ func resumesTold(t *testing.T, told string) []string {
 }
 
 // Under SQL session storage, a start that names its session by its id alone (ResumeSession: the
-// daemon records no file of it) resumes the newest row of the session table whose path ends
-// `_<id>.jsonl` (ompsessions.FindByID): its child is started with `--resume=` that row's path in
+// daemon records no file of it) resumes the newest row of the session table whose session header
+// names the id (ompsessions.FindByID; the test's database has no id table, so the candidates are
+// the rows whose path ends `_<id>.jsonl`): its child is started with `--resume=` that row's path in
 // place of the argv's `--resume=<id>`, and never with the id itself, which Oh My Pi would resolve
 // on its own. The table also holds a subagent's file of the session and a session whose id shares
-// the first 30 characters, written later, and neither is taken. A table holding no row of the
-// session answers that it holds no such session (shimwire.SessionGone), and one that cannot be
-// asked answers so (shimwire.SessionStoreUnreachable); neither starts a child.
+// the first 30 characters, written later, whose headers name the id too, and neither is taken. A
+// table holding no row of the session answers that it holds no such session (shimwire.SessionGone),
+// and one that cannot be asked answers so (shimwire.SessionStoreUnreachable); neither starts a
+// child.
 func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 	// Not parallel: it writes the package variable resumeLookupBackoff (shortenResumeLookup), which
 	// parallel tests read.
@@ -159,7 +161,7 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 		}
 		defer conn.Close(context.Background())
 		for path, at := range rows {
-			if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+			if _, err := ompsessions.Import(context.Background(), conn, path, []byte(`{"type":"session","version":3,"id":"`+session+`"}`+"\n"), at); err != nil {
 				t.Fatal(err)
 			}
 		}

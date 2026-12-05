@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    `ompsessions.FindByID`, the role launcher's lookup of a session named by its id alone, reads
+    its candidates from the id table `omp_session_files_ids` through its `session_id` index, newest
+    by `mtime_ms`, then the least path. It reads each candidate's first bytes and answers the first
+    whose session header names the id, so it never hands Oh My Pi a file that holds another
+    session. A database with no id table is read by name, as before, with the same header check.
+    `Import`, `Append` and `Replace` write, in their own transaction, the id row and the blob
+    references Oh My Pi's store writes for the content, where the database holds those tables.
+    `ompsessions.Titles` is removed: nothing outside its tests called it.
+time: 2026-12-05T10:03:08Z
+custom:
+    Issue: INFRA-7923

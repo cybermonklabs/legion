@@ -1,12 +1,10 @@
 package ompsessions
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 const describedSession = `{"type":"title","v":1,"title":"Legion tester · INFRA-204","source":"auto","updatedAt":"2026-10-26T00:00:00.000Z","pad":"   "}
@@ -63,56 +61,5 @@ func TestDescribeFileLimitsTheHeadRead(t *testing.T) {
 	}
 	if got, err := DescribeFile(path, true); err != nil || got.ID != "0001" {
 		t.Errorf("DescribeFile with claims = %+v, %v; want id 0001", got, err)
-	}
-}
-
-// The table's sessions list with the title column where Oh My Pi set one, and otherwise the title
-// slot of the content Import copied.
-func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
-	conn := connect(t)
-	ctx := context.Background()
-	if titled, err := Titles(ctx, conn); err != nil || len(titled) != 0 {
-		t.Fatalf("Titles before any table = %v, %v; want none", titled, err)
-	}
-	if _, err := Import(ctx, conn, "/s/a.jsonl", []byte(describedSession), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Import(ctx, conn, "/s/b.jsonl", []byte(describedSession), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.c.Exec(ctx, "UPDATE omp_session_files SET title = 'Renamed', title_source = 'user' WHERE path = '/s/b.jsonl'"); err != nil {
-		t.Fatal(err)
-	}
-	titled, err := Titles(ctx, conn)
-	if err != nil || len(titled) != 2 {
-		t.Fatalf("Titles = %v, %v", titled, err)
-	}
-	if titled[0].Path != "/s/a.jsonl" || titled[0].Title != "Legion tester · INFRA-204" || titled[0].TitleSource != "auto" || titled[0].ParentSession != "/sessions/parent.jsonl" {
-		t.Errorf("the imported row = %+v, want the content's title and header", titled[0])
-	}
-	if titled[1].Title != "Renamed" || titled[1].TitleSource != "user" || titled[1].ID != "0001" {
-		t.Errorf("the titled row = %+v, want the column's title", titled[1])
-	}
-}
-
-func TestTitlesLimitsTheHeadToBytesAcrossParts(t *testing.T) {
-	conn := connect(t)
-	ctx := context.Background()
-	const path = "/s/long-head.jsonl"
-	// The row ends one byte before the limit. The part starts with the newline of the
-	// first line, so there is no room left for the header.
-	prefix := strings.Repeat("é", headBytes/2-1) + "x"
-	part := "\n" + `{"type":"session","id":"0001"}` + "\n"
-	now := time.Now()
-	if _, err := Import(ctx, conn, path, []byte(prefix), now); err != nil {
-		t.Fatal(err)
-	}
-	if err := Append(ctx, conn, path, int64(len(prefix)), []byte(part), now); err != nil {
-		t.Fatal(err)
-	}
-	titled, err := Titles(ctx, conn)
-	want := Titled{Path: path}
-	if err != nil || len(titled) != 1 || titled[0] != want {
-		t.Errorf("Titles = %+v, %v; want [%+v]", titled, err, want)
 	}
 }
