@@ -177,11 +177,47 @@ a reload.
 Dragging a card across lanes sets its priority, in the same drop that a drag across columns sets
 its status. Keyboard roving (`j`/`k`, the arrow keys) stays within the focused lane.
 
+A card sits in the lane of the priority its issue works at: its own, or the one it inherits (see
+[Priority](#priority)). A drag within that lane keeps an inherited priority. A drag to another
+lane sets the issue's own priority. A card that inherits its priority does not move to
+**No priority**, because it has no priority of its own to clear.
+
 ### Priority
 
 Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
 Inbox row. Choose it and pick a value. Closed issues cannot change priority.
+
+An issue with no priority of its own takes the priority of the nearest issue above it that has
+one, in any project. Its badge shows that priority and the issue it comes from, such as
+**P0 · from ACME-1**, and the key is a link to that issue. The picker sets the issue's own
+priority, so for an inherited priority it reads **Unset**. A pick of **Unset** clears the issue's
+own priority, and the issue then takes the priority of the nearest issue above it that has one.
+
+These use the priority an issue works at, its own or the inherited one:
+
+- the Board's lanes
+- the List's **Priority** column, its sort and its filter
+- the Inbox's grouping and its priority tag
+- the `dispatch` command, which prints an inherited priority as `P0 (from ACME-1)`
+
+Dispatch requires the `p0` scope for a write that makes an issue P0 unless a role exception applies.
+A browser sign-in holds `p0`.
+A personal token holds it only when its maker gave it.
+
+These writes can make work P0:
+
+- Set an issue's own priority to 0.
+- Move an issue under a P0 parent so it inherits P0.
+- Clear an issue's own priority so it inherits P0.
+- Create a child with no priority of its own under a P0 parent.
+
+The controller can make all four writes in its own project with a broker credential that proves its registered session.
+A shared token does not prove the session.
+The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
+If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.
+
+A move or a clear that makes no issue P0 needs no scope. A move to no parent never needs `p0`.
 
 ### Assignee
 
@@ -274,6 +310,9 @@ changes it. It stays open or closed as you left it, on every issue, in this brow
 - **Referenced by** lists every issue, document, ask, comment, and message that links here.
 - **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
 - **Repository**: the repository the issue's work lands in.
+- **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
+  change saves when you leave the box or press Enter; Escape puts back the day the issue holds.
+  A closed issue's due date can't be changed until the issue is reopened.
 - **Components** shows which parts of the project's architecture the issue belongs to. When the
   project has an architecture source you can change them, picking from the components of every
   source of the project.

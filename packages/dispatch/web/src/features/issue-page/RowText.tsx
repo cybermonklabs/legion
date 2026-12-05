@@ -9,24 +9,30 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
+import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
-import { deletedLineText } from "../refs/post-marks";
+import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
-import { parseNodeReference } from "../refs/routes";
+import { issueOfRoute, parseNodeReference } from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
+import { joinSplitLinks } from "./joined-links";
 import { documentWord } from "./node-row-chip";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import {
+  drawnRowReferences,
   knownIssueKeys,
   linkRowReferences,
+  type RowReferenceNaming,
+  rowReferenceNames,
   rowReferences,
   rowReferenceWords,
 } from "./row-references";
@@ -50,8 +56,9 @@ import { titleReading } from "./statement-rules";
  * of an issue that exists - is a link to its target, and a person words with no link (R5), named
  * by the one rule every plain line of a record names a reference by (`useRowNames`): from the
  * page's one batched read of what its references point at, which the page publishes
- * (`refs/reference-names.tsx`), and a party by its own read. An issue reads as its key and
- * title, and a block or a document as a chip in place, named as a tie's chip is, in the plain
+ * (`refs/reference-names.tsx`), and a party by its own read. An issue reads as its status mark
+ * and its key, its title in its accessible name, since a row opens no peek, and a block or a
+ * document as a chip in place, named as a tie's chip is, in the plain
  * words the shared projection reads a name to (`target-naming.ts`'s `treeContext`, part G's R4),
  * so a numbered step keeps its number (decisions 66 and 88). A short reference that two or more
  * targets answer to names no one of them: the page publishes it as ambiguous, apart from the
@@ -61,13 +68,22 @@ import { titleReading } from "./statement-rules";
  * The row asks the server nothing for a reference the page reads (R21), so the body's own link
  * pass, which reads one target for each reference, is given nothing to link.
  *
- * A reference to a post its author corrected reads as the page published it (INFRA-1523, R2 and
- * R3): a post its author edited by its words, cut, then ` · edited` (`rowReferenceWords`,
- * `KnownReferences.edited`); one its author deleted by the deleted line without its time, in
- * the deleted line's italic as a link to it is (`RefLink`), its actor named as the page names an
- * author (`AgentText.author`), as the row's own deleted line names it (`node-line.tsx`'s
- * `DeletedLine`), by issue page decision 342, and not as the published name holds it
- * (`KnownReferences.deleted`).
+ * A reference to a post - a comment, an ask, a part of an ask, a message, or a block of a comment
+ * or a message - reads as its citation, as a link to it does (`refs/post-citation.ts`'s
+ * `postCitation`): its issue's key or its project document's name, its kind, and its author,
+ * named as the page names an author (`AgentText.author`) from what the page's read answered of
+ * it (`KnownReferences.cited`), never as the published name holds them. One its author corrected
+ * reads as the page published it: a post its author edited by its citation, then ` · edited`
+ * (`rowReferenceWords`, `KnownReferences.edited`); one its author deleted by its citation and the
+ * deleted line without its time, in the deleted line's italic as a link to it is (`RefLink`), its
+ * actor named as the page names an author, as the row's own deleted line names it
+ * (`node-line.tsx`'s `DeletedLine`), by issue page decision 342, and not as the published name
+ * holds it (`KnownReferences.deleted`).
+ *
+ * A copy of a selection that holds a reference the row's pass drew writes the reference's
+ * address in place of the name it is drawn as, as a copy of a bare reference in a body does, and
+ * keeps its link in the rich text: the text hands what its pass drew to the page's one copy
+ * handler (`copy-references.ts`), which reads it at the copy.
  *
  * The words are a reading of the text: an `ask` block in a document is a node of the tree of its
  * own, where a reader answers it, so the text draws its question and options rather than a
@@ -163,23 +179,15 @@ function ParsedText({
   );
 }
 
-/** What a row draws the references of its words by (`useRowNames`). */
-interface RowNames {
-  readonly ambiguous: ReadonlySet<string>;
+/** What a row draws the references of its words by (`useRowNames`): what it names them by, which
+ *  its link pass reads whole (`linkRowReferences`), and what it draws beside them. */
+interface RowNames extends RowReferenceNaming {
   /** The references among `names` whose post its author deleted, which a row draws in the
    *  deleted line's italic (`KnownReferences.deleted`). */
   readonly deleted: ReadonlySet<string>;
   /** The words each reference is drawn in, as one key, which changes only where one of them
    *  does. */
   readonly drawn: string;
-  /** The references whose post its author edited, which a row marks ` · edited` after the cut
-   *  (`KnownReferences.edited`). */
-  readonly edited: ReadonlySet<string>;
-  /** The keys the page's batched read named an issue for: a row links one where it stands bare. */
-  readonly issues: readonly string[];
-  /** The name each reference is drawn by, an issue's title apart from its key, and a block's
-   *  first block of words, which a chip in place names it by (`rowReferenceWords`). */
-  readonly names: ReadonlyMap<string, string>;
   /** The reads of the references the page reads no name for, which draw nothing. */
   readonly reads: ReactNode;
 }
@@ -190,7 +198,9 @@ interface RowNames {
  * reference in the same words: the name the page published from its batched read, and a party's
  * own read, by the issue the record is on (`issue`), where a role is read. The page's names are
  * read once for each of its answers and shared by every row. An issue's name is its title, which
- * a row draws apart from its key. A block and a whole document are drawn as chips in place,
+ * a row draws in its accessible name beside its status's words, and its status, which the page's
+ * batched read answers beside the name, or the issue's own read where the page read none, is
+ * drawn as its mark before its key. A block and a whole document are drawn as chips in place,
  * named as a tie's chip names them, by the line the page's store projects beside the name
  * (`KnownReferences.lines`): a block by the first block of its words that holds any, and a
  * document by the page's word for it alone, since a chip never draws a document's name, which a
@@ -199,7 +209,14 @@ interface RowNames {
  * (`rowReferenceWords`).
  */
 function useRowNames(words: string, issue: string | undefined): RowNames {
-  const { ambiguous, deleted: deletions, edited, lines, names: known } = useKnownReferences();
+  const {
+    ambiguous,
+    cited,
+    deleted: deletions,
+    edited,
+    lines,
+    names: known,
+  } = useKnownReferences();
   const { author } = useAgentText();
   const issues = useMemo(() => knownIssueKeys(known), [known]);
   const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
@@ -215,24 +232,29 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     [found, issue]
   );
   const { names: named, reads } = useReferenceNames(addresses, issue);
-  // A post the page read as deleted is named by its deleted line, the actor named by the page's
-  // rule for an author, in place of the published name, which names the actor as no registry
-  // knows it.
-  const names = useMemo(() => {
-    const byReference = new Map<string, string>();
-    for (const one of found) {
-      const deletion = deletions.get(one.reference);
-      const name =
-        deletion !== undefined
-          ? deletedLineText(deletion, { label: author })
-          : (lines.get(one.reference) ??
-            (documentWord(one.route, issue) === undefined
-              ? named.get(one.reference)?.name
-              : undefined));
-      if (name !== undefined) byReference.set(one.reference, name);
+  // A post is named by its citation, its author and, where the page read it as deleted, the
+  // actor of its delete named by the page's rule for an author, in place of the published name,
+  // which names them as no registry knows them (`rowReferenceNames`).
+  const names = useMemo(
+    () =>
+      rowReferenceNames(
+        found,
+        { cited, deleted: deletions, lines },
+        (reference) => named.get(reference)?.name,
+        issue,
+        author
+      ),
+    [author, cited, deletions, found, issue, lines, named]
+  );
+  // Each issue's status, as the same names answer it beside the name (`ReferenceName.status`).
+  const statuses = useMemo(() => {
+    const byStatus = new Map<string, string>();
+    for (const reference of addresses) {
+      const status = named.get(reference)?.status;
+      if (status !== undefined) byStatus.set(reference, status);
     }
-    return byReference;
-  }, [author, deletions, found, issue, lines, named]);
+    return byStatus;
+  }, [addresses, named]);
   const deleted = useMemo(
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
     [deletions, found]
@@ -241,13 +263,20 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     () =>
       found
         .map((one) => {
-          const { key, words: name } = rowReferenceWords(one, names, issue, edited);
-          return `${key ?? ""} ${name}`;
+          const drawn = rowReferenceWords(one, { edited, names, statuses }, issue);
+          return drawn.key === undefined
+            ? ` ${drawn.words}`
+            : `${drawn.key} ${drawn.status} ${drawn.title}`;
         })
         .join("\n"),
-    [edited, found, issue, names]
+    [edited, found, issue, names, statuses]
   );
-  return { ambiguous, deleted, drawn, edited, issues, names, reads };
+  // One value for as long as every field holds, so the row's link pass runs again only when one
+  // of them changes.
+  return useMemo(
+    () => ({ ambiguous, deleted, drawn, edited, issues, names, reads, statuses }),
+    [ambiguous, deleted, drawn, edited, issues, names, reads, statuses]
+  );
 }
 
 /** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
@@ -317,11 +346,13 @@ function dropDirectiveLines(root: HTMLElement): void {
 /**
  * Follows an address of this application in a node's words in place, on a plain click, as a link
  * the router draws does: the words are drawn as HTML (`MarkdownBody`, `linkRowReferences`), and
- * their links would load the whole page again. A click with a key held or with another button, a
- * link to a download, to another window, to another origin or to a path the server answers
- * itself (`SERVER_ROOT`), and a click a picture already answered (`DispatchPicture`) are the
- * browser's. A link to the address the reader is at replaces it, as the router's `Link` does, so
- * Back leaves the page as it does from a tie's chip to that address.
+ * their links would load the whole page again. An address at any origin of this Dispatch
+ * (`dispatchOrigins`) is followed on the page's own, where the reader holds a session. A click
+ * with a key held or with another button, a link to a download, to another window, to an origin
+ * Dispatch does not name or to a path the server answers itself (`SERVER_ROOT`), and a click a
+ * picture already answered (`DispatchPicture`) are the browser's. A link to the address the
+ * reader is at replaces it, as the router's `Link` does, so Back leaves the page as it does from a
+ * tie's chip to that address.
  */
 function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
   const navigate = useNavigate();
@@ -334,7 +365,7 @@ function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
       if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget.contains(anchor)) return;
       if (anchor.hasAttribute("download") || anchor.getAttribute("target") !== null) return;
       const url = new URL(anchor.href, window.location.href);
-      if (url.origin !== window.location.origin || SERVER_ROOT.test(url.pathname)) return;
+      if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
       event.preventDefault();
       const path = `${url.pathname}${url.search}${url.hash}`;
       navigate(path, { replace: path === current });
@@ -351,6 +382,18 @@ const SERVER_ROOT = /^\/(?:api|v1|auth|ws|healthz|assets)(?:\/|$)/u;
 /** What takes the focus in a drawn text: every control a reading can hold. */
 export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, iframe, [tabindex]";
 
+/** The class `mermaid-diagrams.ts`'s `drawBlock` gives a drawn diagram's preview, which scrolls
+ *  sideways when the diagram is wider than the words (`styles.css`). */
+const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
+
+/** Every element in drawn words that can scroll its own content: the ones `styles.css` gives an
+ *  `overflow-x: auto` - a code block's `pre` and a table (in a node's words, a document's reading,
+ *  an ask block's footer), and a drawn diagram's preview (`DIAGRAM_PREVIEW`) - and one whose own
+ *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
+ *  of them cost seconds of a large issue's load, so `useOutOfTabOrder` reads the style only of
+ *  these. */
+const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Chromium makes
  *  such an element a tab stop of its own once its content runs past its box, while no control
  *  inside it is in the tab order: a wide code block's `pre`, a table's scrolling wrapper. */
@@ -358,10 +401,6 @@ function scrolls(element: Element): boolean {
   const { overflowX, overflowY } = getComputedStyle(element);
   return [overflowX, overflowY].some((overflow) => overflow === "auto" || overflow === "scroll");
 }
-
-/** The class `mermaid-diagrams.ts`'s `drawBlock` gives a drawn diagram's preview, which scrolls
- *  sideways when the diagram is wider than the words (`styles.css`). */
-const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
 
 /** The mark a scroller carries while `useOutOfTabOrder` keeps its tab stop, so that a tree's keys
  *  can tell a kept scroller from the row's other controls. Its reader is part I's tree keys,
@@ -438,7 +477,7 @@ export function useOutOfTabOrder(
     const untab = (): void => {
       // Every style and every size is read before any tab index is written, so the reads cost
       // one style pass and one layout.
-      const scrollers = [...element.querySelectorAll<HTMLElement>("*")].filter(scrolls);
+      const scrollers = [...element.querySelectorAll<HTMLElement>(SCROLLABLE)].filter(scrolls);
       const kept = new Map<HTMLElement, string>(
         keepScrollers
           ? scrollers
@@ -522,10 +561,10 @@ function DrawnText({
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   // What the reading's words cite, read from the reading itself: a block's stored text is an
-  // excerpt, or plain words with its references left out (`TreeNode.text`).
+  // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
   const issue = source?.issue;
-  const { ambiguous, deleted, drawn, edited, issues, names, reads } = useRowNames(words, issue);
+  const rowNames = useRowNames(words, issue);
   // After every paint of the reading, and again when the references take their names. The
   // row's pass takes its links out of the tab order as it makes them; a view with tab stops
   // puts them back.
@@ -533,13 +572,17 @@ function DrawnText({
     const element = box.current;
     if (element === null) return;
     dropDirectiveLines(element);
-    linkRowReferences(element, names, issues, issue, ambiguous, edited);
+    // A link whose words carry a mark is drawn as one anchor (decision 407).
+    joinSplitLinks(element);
+    linkRowReferences(element, rowNames, issue);
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
       const reference = anchor.getAttribute("data-row-reference") ?? "";
       const route = parseNodeReference(reference);
-      if (route !== undefined && route.kind !== "issue") anchor.setAttribute(ROW_CHIP, "");
+      if (route !== undefined && issueOfRoute(route) === undefined) {
+        anchor.setAttribute(ROW_CHIP, "");
+      }
       // A deleted post's line is in the deleted line's italic, as a link to it is (`RefLink`).
-      if (deleted.has(reference)) {
+      if (rowNames.deleted.has(reference)) {
         anchor.classList.add("italic");
         anchor.setAttribute(POST_DELETED, "");
       } else if (anchor.hasAttribute(POST_DELETED)) {
@@ -548,27 +591,37 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [ambiguous, deleted, edited, issue, issues, names, tabStops]);
+  }, [issue, rowNames, tabStops]);
   useLayoutEffect(link, [link]);
-  useRedrawn(drawn, onRedrawn);
+  // The references the row's pass drew go to the page's one copy handler, read from the words at
+  // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null) return;
+    return registerCopiedReferences(element, () => drawnRowReferences(element));
+  }, []);
+  useRedrawn(rowNames.drawn, onRedrawn);
   useOutOfTabOrder(box, !tabStops, { keepScrollers: focused });
   const follow = useFollowInPlace();
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the press is the links' own, followed in place.
     // biome-ignore lint/a11y/useKeyWithClickEvents: a link's Enter is a click, which this follows.
     <div className="min-w-0 break-words" onClick={follow} ref={box} {...authorText}>
-      {reads}
+      {rowNames.reads}
       <TextAskCard.Provider value={undefined}>
         {/* The body's own link pass is held to the references of `referenceText`: none, so it
-            reads no target, and the row's pass links what the words cite (`linkRowReferences`). */}
-        <MarkdownBody
-          markdown={markdown}
-          onRendered={link}
-          referenceText=""
-          source={source}
-          surface="node-row-words"
-          tree={tree}
-        />
+            reads no target, and the row's pass links what the words cite (`linkRowReferences`).
+            A link whose words its author wrote keeps those words alone, with no status mark. */}
+        <WordedLinksMarked.Provider value={false}>
+          <MarkdownBody
+            markdown={markdown}
+            onRendered={link}
+            referenceText=""
+            source={source}
+            surface="node-row-words"
+            tree={tree}
+          />
+        </WordedLinksMarked.Provider>
       </TextAskCard.Provider>
     </div>
   );

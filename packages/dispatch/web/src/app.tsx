@@ -29,6 +29,7 @@ import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
+import { buildInboxPath } from "./features/inbox/inbox-route";
 import { useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
@@ -39,24 +40,16 @@ import {
   type MarginDrawerPage,
   MarginSlotProvider,
 } from "./features/issue-page/margin-slot";
-import {
-  type ShellNavigation,
-  ShellNavigationContext,
-} from "./features/issue-page/shell-navigation";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
-import { RefPreviewHost } from "./features/refs/RefPreview";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
-import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
   ANSWERS_PATH,
-  buildInboxPath,
   buildPersonPath,
   buildProjectPath,
   liveViewSessionOf,
@@ -67,7 +60,11 @@ import {
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
-} from "./features/refs/routes";
+  unknownToShell,
+} from "./features/refs/page-routes";
+import { RefPreviewHost } from "./features/refs/RefPreview";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
+import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
@@ -81,6 +78,7 @@ import {
 import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
+import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
   SignInChannel,
@@ -89,6 +87,7 @@ import {
 import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
+  PHONE_VIEWPORT_QUERY,
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
@@ -103,6 +102,7 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
   badgeBlocking,
@@ -116,7 +116,6 @@ import {
   card,
   linkHoverText,
   linkText,
-  pagePaperBg,
   primaryButtonBg,
   primaryButtonHoverBg,
   railAccentHoverText,
@@ -137,7 +136,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
-} from "./theme/classes";
+} from "./theme/shell-classes";
 
 const IssuePage = lazy(() =>
   import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
@@ -298,7 +297,8 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  * The Inbox page, in two named groups in this order:
  *
  * - **Heading**: the page's title, then **Answered by you**. Too narrow for both on one line,
- *   the link moves whole to a line of its own under the title; the title never shortens.
+ *   the link moves whole to a line of its own under the title; the title never shortens. A
+ *   phone draws no heading: the Inbox's own bar names the page and holds the link (`Inbox`).
  * - **Inbox**: the list and the row the reader is reading (`Inbox`), below the heading at every
  *   width. From the reading column's width, and below it while the reader has a row open, it
  *   fills the height left under the heading (`useInboxFillsViewport`); otherwise the page
@@ -310,15 +310,18 @@ function InboxPage(): ReactNode {
   // fills the viewport (`fillsViewport` below) and the Inbox divides the height left under the
   // heading; otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
       {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
-      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h1 className="text-[22px] font-semibold tracking-tight">Inbox</h1>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
-          Answered by you
-        </Link>
-      </div>
+      {phone ? null : (
+        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h1 className="text-[22px] font-semibold tracking-tight">Inbox</h1>
+          <Link className={`text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
+            Answered by you
+          </Link>
+        </div>
+      )}
       <Inbox />
     </section>
   );
@@ -451,8 +454,10 @@ function NavigationContents({
           </button>
         ) : null}
       </div>
+      {/* `$mod+k` is Cmd+K on a Mac and Ctrl+K elsewhere (`keymap.ts`'s `matchesCombo`), so the
+          button names only the key that opens the palette on this platform. */}
       <RailButton
-        ariaKeyshortcuts="Control+K Meta+K"
+        ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
         className="mt-4"
         label="Search"
         onOpen={() => {
@@ -567,8 +572,12 @@ function ShellProviders({
  * `Margin`'s (`features/margin/Margin.tsx`). A page that
  * scrolls inside itself - the Inbox from its reading column's width, or below it with a row
  * open (`useInboxFillsViewport`) - gets a viewport-tall frame whose Main hands that page the
- * height left under Navigation. The status corner, the search bar, the Inbox drawer and the
- * dialogs float over the frame and are in none of its groups.
+ * height left under Navigation. On a phone, once the Inbox page has drawn its own one bar, the
+ * shell draws no top bar of its own and no inset above Main (`mainInset`): that bar names the
+ * page and opens the navigation (`ShellNavigationButton`), and an item the reader opened takes
+ * the screen under one strip (`PhoneReadingView`). Until then, and in a fallback in the page's
+ * place, the shell's bar and its Menu stay. The status corner, the search bar, the Inbox drawer
+ * and the dialogs float over the frame and are in none of its groups.
  */
 function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
@@ -668,6 +677,27 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
+  const inboxOnPhone = useMediaQuery(PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  // How many of a page's own navigation controls are drawn now (`ShellNavigationButton`). On a
+  // phone the Inbox draws its one bar, and that control in it, only once its reads answer, so the
+  // shell keeps its own bar, with Menu, while the Inbox loads, fails or is a fallback.
+  const [pageNavigation, setPageNavigation] = useState(0);
+  const holdNavigation = useCallback(() => {
+    setPageNavigation((count) => count + 1);
+    return () => setPageNavigation((count) => count - 1);
+  }, []);
+  const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
+  // `<main>`'s inset, its bottom with one owner in each case: under a page that scrolls the
+  // document, the end room the foot needs; under one that fills the screen, the inset alone. The
+  // Inbox's bar on a phone takes no inset above it, and 20 px at its sides, the room a row's
+  // checkbox square reaches into (`MarkCheckbox`).
+  const mainInset = inboxBarOnPhone
+    ? fillsViewport
+      ? "px-5 pb-3"
+      : "px-5 pb-32"
+    : fillsViewport
+      ? "p-6"
+      : "p-6 pb-32 xl:pb-6";
   // The session whose live view the address names, or `null` on every other page. The shell
   // mounts that view and the one the person left (`MountedLiveViews`, below `<Routes>`), so it
   // is the one thing about the live view the router still decides.
@@ -733,13 +763,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     open: navigationOpen && (isCompactViewport || issueFrame),
   });
   // What the page's header draws its `☰` from below `md`, where the frame draws neither the
-  // shell's bar nor the rail; undefined wherever the shell draws a control of its own.
+  // shell's bar nor the rail, and what the Inbox's bar draws it from on a phone; undefined
+  // wherever the shell draws a control of its own.
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
-      issueFrame && !railFits
-        ? { onOpen: () => setNavigationOpen(true), open: navigationOpen }
+      (issueFrame && !railFits) || inboxOnPhone
+        ? { hold: holdNavigation, onOpen: () => setNavigationOpen(true), open: navigationOpen }
         : undefined,
-    [issueFrame, navigationOpen, railFits]
+    [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, railFits]
   );
   const navigate = useNavigate();
   // The registry as described when `?` fired (focus still on the caller); `null` while closed.
@@ -748,12 +779,22 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // `?` does.
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const routeProject = routeProjectOf(location.pathname);
+  // An address of the new issue page alone is none the shell knows where the reader draws
+  // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
+  const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
+  const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
+  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`): every
+  // one that opens a dialog, the bar or the drawer, or goes to another page, moves them, and so
+  // does `Shift+M` in the new issue page's frame, which opens Details with the focus on its Close
+  // and closes it giving the focus back (`Margin.tsx`); the sidebar's toggle and the margin's only
+  // redraw the page around what the reader is reading, which the page's keepers hold them
+  // through, and move nothing.
   useKeymap("global", [
     {
       // Opens only: while the bar is open the `dialog` scope is the only one consulted, and
       // the bar's own `$mod+k` binding closes it. It fires while the reader is writing, so
       // the key reaches the bar from inside a document's editor too.
+      effect: "moves the reader",
       id: "search",
       inEditable: true,
       keys: "$mod+k",
@@ -764,6 +805,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       // The same bar. No row: chosen from the bar it would only reopen the bar. Not
       // `inEditable`, so a slash typed into a document stays a slash, and the Agents page
       // shadows it with its own filter box.
+      effect: "moves the reader",
       id: "search-only",
       keys: "/",
       label: "Search",
@@ -771,16 +813,42 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => setBarOpen(true),
     },
     {
+      effect: "moves the reader",
       id: "help",
       keys: "?",
       label: "Keyboard shortcuts",
       run: () => setHelpSnapshot(appKeymap.describe()),
     },
-    { id: "create", keys: "c", label: "Create issue", run: () => setCreateOpen(true) },
-    { id: "go-inbox", keys: "g i", label: "Go to Inbox", run: () => navigate("/") },
-    { id: "go-agents", keys: "g a", label: "Go to Agents", run: () => navigate("/agents") },
-    { id: "go-settings", keys: "g s", label: "Go to Settings", run: () => navigate("/settings") },
     {
+      effect: "moves the reader",
+      id: "create",
+      keys: "c",
+      label: "Create issue",
+      run: () => setCreateOpen(true),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-inbox",
+      keys: "g i",
+      label: "Go to Inbox",
+      run: () => navigate("/"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-agents",
+      keys: "g a",
+      label: "Go to Agents",
+      run: () => navigate("/agents"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-settings",
+      keys: "g s",
+      label: "Go to Settings",
+      run: () => navigate("/settings"),
+    },
+    {
+      effect: "moves the reader",
       id: "go-documents",
       keys: "g d",
       label: "Go to Documents",
@@ -794,6 +862,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     {
       // The same bar again, where a reader after a project types its name: its projects are
       // rows of the one list. No row, for `/`'s reason.
+      effect: "moves the reader",
       id: "go-project",
       keys: "g p",
       label: "Go to project…",
@@ -801,6 +870,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       run: () => setBarOpen(true),
     },
     {
+      effect: "moves the reader",
       id: "inbox-drawer",
       keys: "i",
       label: "Open the inbox",
@@ -810,6 +880,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       when: () => !routeIsInbox(location.pathname),
     },
     {
+      effect: "moves nothing",
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
@@ -818,21 +889,30 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       // so it is in the new issue page's frame, whose navigation is its icon rail.
       when: () => !isCompactViewport && !issueFrame,
     },
-    {
-      // In the new issue page's frame the margin is Details, which this key opens and closes at
-      // every width. Its id follows the gate, so that crossing it registers the binding again
-      // and the list of keys reads the label of the shell it is in.
-      id: detailsDrawer === undefined ? "toggle-margin" : "toggle-details",
-      keys: "Shift+M",
-      label: detailsDrawer === undefined ? "Toggle margin" : "Open or close Details",
-      run: () =>
-        detailsDrawer === undefined
-          ? setMarginHidden(!marginHidden)
-          : detailsDrawer.setOpen(!detailsDrawer.open),
-      // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the preference
-      // only from `xl`, so a toggle there would change nothing on screen and flip it for later.
-      when: () => detailsDrawer !== undefined || (!isCompactViewport && hasMargin),
-    },
+    // In the new issue page's frame the margin is Details, which `Shift+M` opens and closes at
+    // every width; elsewhere it toggles the margin. Each is a binding of its own, whose id
+    // follows the gate, so that crossing it registers the binding again and the list of keys
+    // reads the label of the shell it is in.
+    detailsDrawer === undefined
+      ? {
+          effect: "moves nothing",
+          id: "toggle-margin",
+          keys: "Shift+M",
+          label: "Toggle margin",
+          run: () => setMarginHidden(!marginHidden),
+          // Below `xl` the margin is a sheet the route opens itself: `Margin` reads the
+          // preference only from `xl`, so a toggle there would change nothing on screen and flip
+          // it for later.
+          when: () => !isCompactViewport && hasMargin,
+        }
+      : {
+          // Opening Details puts the focus on its Close, and closing it gives the focus back.
+          effect: "moves the reader",
+          id: "toggle-details",
+          keys: "Shift+M",
+          label: "Open or close Details",
+          run: () => detailsDrawer.setOpen(!detailsDrawer.open),
+        },
   ]);
   const login = user.login;
   // Each press signs out the person signed in when it was made, and carries their login: the
@@ -890,7 +970,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // genuine page change — a different issue, or a different top-level route —
   // should move focus to the main region.
   const pageIdentity =
-    parseIssuePath(location.pathname)?.key ??
+    (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
     location.pathname;
 
@@ -949,10 +1029,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // One count on one control: the work waiting on the reader and the threads they have not
   // read, which the Inbox lists together now. On the Inbox page it stays plain text - the page
   // is the Inbox already, so there is nowhere for it to go. The peek that opened the drawer
-  // from this bar stays beside it, without the count it used to carry.
-  const inboxLabel = inboxCount === 0 ? "Inbox" : `Inbox ${inboxCount}`;
+  // from this bar stays beside it, without the count it used to carry. Until every read the
+  // count adds up has answered (`useInboxCount`) the control is drawn without a number.
+  const counted = inboxCount !== undefined && inboxCount !== 0;
+  const inboxLabel = counted ? `Inbox ${inboxCount}` : "Inbox";
   const inboxBadgeClass = `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
-    inboxCount === 0 ? railHoverBg : `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`
+    counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
   }`;
 
   return (
@@ -1003,9 +1085,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             </p>
           ) : null}
         </div>
-        {isCompactViewport && !issueFrame ? (
+        {/* Every box below whose place hangs on the 1280 px breakpoint - this bar, the sidebar's
+            column and rail, and the margin's (`features/margin/Margin.tsx`) - takes its display
+            from an `xl:` class, the clock the shell's own `xl:flex` runs on. The browser applies
+            those in the frame a window crosses the breakpoint, while `isCompactViewport` follows
+            a task or two later, so a box this state placed would draw a frame or two of the other
+            layout. So the state chooses what a box holds, and never where the box goes. */}
+        {isCompactViewport && !issueFrame && !inboxBarOnPhone ? (
           <header
-            className={`flex items-center justify-between border-b px-3 ${railBorder} ${railBg} ${railText}`}
+            className={`flex items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
           >
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <Link className="shrink-0 text-lg font-semibold" to="/">
@@ -1076,10 +1164,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             project={routeProject}
             user={user}
           />
-        ) : isCompactViewport || issueFrame ? null : sidebarHidden ? (
+        ) : issueFrame ? null : isCompactViewport ? (
+          // Below `xl` the navigation is the drawer's, and this column holds none of it. It is
+          // drawn all the same, hidden until `xl`, so that the frame which already lays the
+          // desktop shell out while this render is still the compact one holds the sidebar's
+          // width, and `<main>` is laid out at the width it keeps rather than across the
+          // sidebar's column. A collapsed sidebar's gutter is `<main>`'s own padding.
+          sidebarHidden ? null : (
+            <div aria-hidden="true" className="hidden order-1 w-80 xl:block" />
+          )
+        ) : sidebarHidden ? (
           <aside
             aria-label="Collapsed sidebar"
-            className={`fixed inset-y-0 left-0 z-10 flex w-14 justify-center border-r p-2 ${railBorder} ${railBg} ${railText}`}
+            className={`fixed inset-y-0 left-0 z-10 hidden w-14 justify-center border-r p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
             data-testid="sidebar-rail"
           >
             <button
@@ -1099,7 +1196,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           // longer shifts what they are looking at.
           <aside
             aria-label="Navigation"
-            className={`relative order-1 w-80 max-w-none border-r [overflow-anchor:none] ${railBorder} ${railBg} ${railText}`}
+            className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${railBorder} ${railBg} ${railText}`}
           >
             {/* The aside stretches to the page's height, so the navigation is a viewport-tall
                 column that sticks inside it: on a long issue the links stay reachable, and the
@@ -1119,7 +1216,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           className={
             issueFrame
               ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
-              : `min-w-0 flex-1 p-6 outline-none xl:order-2 ${fillsViewport ? "flex min-h-0 flex-col" : "pb-32 xl:pb-6"} ${mainLayoutClass}`
+              : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
           }
           data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
           {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}
@@ -1184,7 +1281,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
+        {createOpen ? (
+          <CreateIssueDialog
+            newPage={issuePageChoice === "outline"}
+            onClose={() => setCreateOpen(false)}
+          />
+        ) : null}
         <RefPreviewHost surface="reference-hover-card" />
       </div>
     </ShellProviders>

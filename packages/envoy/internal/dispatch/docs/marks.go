@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -237,6 +237,20 @@ func wallMarkTimer(d time.Duration) (<-chan time.Time, func() bool) {
 	return timer.C, timer.Stop
 }
 
+// markTimerOn is the timer VerifyMark arms for a browser's update on a service whose Deps.Clock is
+// c (Service.markTimer): wallMarkTimer where c is nil, as in production, and where a test hands a
+// clock, a timer of d on c, and the function that stops it, so the test fires the wait by moving
+// c past d.
+func markTimerOn(c clock.Clock) func(time.Duration) (<-chan time.Time, func() bool) {
+	if c == nil {
+		return wallMarkTimer
+	}
+	return func(d time.Duration) (<-chan time.Time, func() bool) {
+		timer := c.NewTimer(d)
+		return timer.C(), timer.Stop
+	}
+}
+
 // anchorTree is the document a mark is verified against: the stored document for a comment's
 // anchor on a closed issue (VerifyMark says why), the live one every other read sees (docTree).
 func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore bool) (*pmdoc.Node, error) {
@@ -387,7 +401,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		var replacement *pmdoc.Node
 		if code {
 			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
-		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget); err != nil {
+		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
 			return err
 		}
 		// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
@@ -644,7 +658,7 @@ func (s *Service) recordedMarkRefs(ctx context.Context, artifactID string) (map[
 func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 	recordedRefs, err := s.recordedMarkRefs(context.Background(), room)
 	if err != nil {
-		slog.Error("dispatch: list recorded marks for sweep", "room", room, "error", err)
+		s.log().Error("dispatch: list recorded marks for sweep", "room", room, "error", err)
 		return
 	}
 	now := s.now()
@@ -709,7 +723,7 @@ func (s *Service) sweepUnrecordedMarks(room string, tree *pmdoc.Node) {
 		return
 	}
 	if err := s.unmarkExpired(room, expired); err != nil {
-		slog.Error("dispatch: sweep unrecorded marks", "room", room, "error", err)
+		s.log().Error("dispatch: sweep unrecorded marks", "room", room, "error", err)
 	}
 }
 

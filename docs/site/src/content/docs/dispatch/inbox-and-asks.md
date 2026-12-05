@@ -54,18 +54,20 @@ stands rather than disappearing under you.
 
 ## Below 1280 px
 
-In a window narrower than 1280 px, and on a phone, the Inbox page lists the same short rows, and
-opens nothing by itself. Click a row, or focus it and press `Enter`, and what the right column
-would show takes the place of the list, full width: the same head with **Priority**, **Assign to
-me**, **Snooze** and the copy button, then the question's card, the document or the thread.
+In a window narrower than 1280 px the Inbox page lists the same short rows, and opens nothing by
+itself. Click a row, or focus it and press `Enter`, and what the right column would show takes the
+place of the list, full width: the same head with **Priority**, **Assign to me**, **Snooze** and
+the copy button, then the question's card, the document or the thread. A phone draws the list and
+the opened row in its own way ([On a phone](#on-a-phone)): its strip's **←** stands for
+**← Inbox**, and the rest of this section holds there too.
 
-**← Inbox**, above it, goes back to the list, at the row you opened, and so do the browser's
-**Back** and `Escape`; a screen reader names it "Back to the Inbox list". The checkbox beside
-**← Inbox** ticks that row, as the row's own checkbox does. Answering, snoozing or dismissing the
-row opens the next one, as the right column does; after the last one you are back at the list. A
-row that leaves your Inbox while you read it - the agent withdraws it, or it is answered
-elsewhere - takes you back to the list at its place, which says "This item left your Inbox."
-until your next key or click, or until the window is 1280 px wide.
+**← Inbox**, above the opened row, goes back to the list, at the row you opened, and so do the
+browser's **Back** and `Escape`; a screen reader names it "Back to the Inbox list". The opened row
+has no checkbox: `x` marks it, or its row's checkbox in the list. Answering, snoozing or
+dismissing the row opens the next one, as the right column does; after the last one you are back
+at the list. A row that leaves your Inbox while you read it - the agent withdraws it, or it is
+answered elsewhere - takes you back to the list at its place, which says "This item left your
+Inbox." until your next key or click, or until the window is 1280 px wide.
 
 The row you opened is in the address, so a link or a reload opens it again. The first row the
 right column picks by itself at 1280 px is not one you opened: when the window narrows, the list
@@ -115,20 +117,26 @@ still yours. Each card also says `Waiting on you` or `Waiting on <agent>` on its
 
 ### Filter
 
-**Filter**, at the left of the bar, narrows the list by the same five fields: Priority, Urgency,
-Type, Project and Assignee. Each opens a list you can search, and every value in it carries how
-many rows it holds, counted inside what the other four fields have already narrowed — so a value
-that reads 3 has three rows behind it, and picking it never empties the list.
+**Filter**, beside the search box at the left of the bar, narrows the list by the same five
+fields: Priority, Urgency, Type, Project and Assignee. Each opens a list you can search, and every
+value in it carries how many rows it holds, counted inside what the other four fields have
+already narrowed — so a value that reads 3 has three rows behind it, and picking it never empties
+the list.
 
 Type is the field that tells the kinds apart: Question, Decision, Approval, Reply and Agent
 message.
 
-Each value you pick becomes a chip under the bar. Remove one with its ×, or all of them with
-**Clear filters**. The filters are in the address as well, so a narrowed list is a link.
+Each value you pick becomes a chip, on a line of its own under the bar while any filter is on.
+Remove one with its ×, or all of them with **Clear filters**, at the end of that line. The filters
+are in the address as well, so a narrowed list is a link.
 
-The banner at the top, for example `Blocked on you: 2 items, oldest 6h`, counts the open asks
-that wait on you and that you have not snoozed, and every credential
-request waiting on you, whatever the filter below it is set to.
+**Blocked on you · 2**, among the bar's own controls, counts the open asks that wait on you and
+that you have not snoozed, and every credential request waiting on you, whatever the filter is
+set to. Hold the pointer on it to read the count with the oldest one's age, for example
+`Blocked on you: 2 items, oldest 6h`. Press it to narrow the list to the asks waiting on you; the
+credential requests stay above the list. It is not shown while nothing waits on you, in the
+**Dismissed** view, or while the list is narrowed to one agent's asks.
+On a phone it is under **Inbox options**, and the bar's **Inbox** count says how much waits on you.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
@@ -137,10 +145,10 @@ in to the broker ([approve a request](/legion/broker/guides/approve-a-request/))
 decides no secret request. A **Machine login** links to Dispatch's machine-login page, where you
 type the code the machine shows and approve or deny it
 ([log a machine in](/legion/broker/guides/log-a-machine-in/)). They count toward the sidebar's
-**Inbox** number and the banner like an ask that waits on you. A request whose deadline passed
-before anybody decided it stays in the list, marked **Expired** with its deadline, with no link,
-until you click **Dismiss**; nobody can decide it, so it counts toward neither number. The Inbox
-says `Nothing needs you` only when your own list holds no ask and no credential request still
+**Inbox** number and **Blocked on you** like an ask that waits on you. A request whose deadline
+passed before anybody decided it stays in the list, marked **Expired** with its deadline, with no
+link, until you click **Dismiss**; nobody can decide it, so it counts toward neither number. The
+Inbox says `Nothing needs you` only when your own list holds no ask and no credential request still
 waiting on a decision; with the filter on someone else it says `Nothing matches this filter`, and
 with the filter cleared, `Nothing needs anyone`. An open Inbox picks up a new request, or one that
 is no longer pending, within moments on its own - no reload needed.
@@ -201,16 +209,17 @@ whose asks you were looking at.
 While the filter names anybody but you alone, the **Waiting on you** band reads **Waiting on a
 person** instead, since those asks wait on whoever holds them.
 
-The banner, a project's **Blocked on you** pill and the Agents page's **Needs you** pill mean
-one thing wherever they appear: the open asks whose turn is a person's, that wait on you and
-that you have not snoozed. The banner adds the credential requests waiting on you, and so
-does the sidebar's **Inbox** number, which adds your unread threads on top of both; a project's
-pill counts no credential request, because a request belongs to no project. None of them follows
-the filter, so a widened filter lists more asks than the number beside the Inbox.
+The Inbox's **Blocked on you** control, a project's **Blocked on you** pill and the Agents page's
+**Needs you** pill mean one thing wherever they appear: the open asks whose turn is a person's,
+that wait on you and that you have not snoozed. The Inbox's control adds the credential requests
+waiting on you, and so does the sidebar's **Inbox** number, which adds your unread threads on top
+of both; a project's pill counts no credential request, because a request belongs to no project.
+None of them follows the filter, so a widened filter lists more asks than the number beside the
+Inbox.
 
 The Agents page links each agent's asks too. Its **Needs you** pill opens the Inbox filtered to
-that agent's asks waiting on you, under an `Asks from <agent> waiting on you · clear` chip. Choose
-the chip to remove the filter, or the **↗** beside it to open the agent's
+that agent's asks waiting on you, under an `Asks from <agent> waiting on you` chip. Choose the
+chip's **×** to remove the filter, or the **↗** beside it to open the agent's
 [live view](/legion/dispatch/agents/#the-live-view).
 
 ### Later and snooze
@@ -229,14 +238,15 @@ column:
 A snoozed ask moves into the folded **Later** band, which is there whatever you group the list
 by. Open the band to see when each ask comes back and to end a snooze early. A snooze outranks
 whose turn it is: an agent replying to a snoozed ask does not bring it back, and it does not
-count toward the sidebar's **Inbox** number or the banner. A thread cannot be snoozed: it is
-read or it is not.
+count toward the sidebar's **Inbox** number or **Blocked on you**. A thread cannot be snoozed: it
+is read or it is not.
 
 To snooze several asks at once, tick each row's checkbox, or press `x` on the row the right
-column is showing (on the focused row where there is no second column). A bar appears above the
-list reading `3 selected`, with the same four choices and **Clear**. If the server refuses some
-of them, the bar says how many and why, and those rows stay ticked. Press `Escape` with no row
-focused to drop every tick.
+column is showing (on the focused row where there is no second column). A bar appears over the
+list, at the foot of the window, so no row moves: it reads `3 selected`,
+with the same four choices and **Clear selection**. If the server refuses some of them, the bar
+says how many and why, and those rows stay ticked. Press `Escape` with no row focused to drop
+every tick.
 
 ## Replies and agent messages
 
@@ -263,7 +273,7 @@ it is showing, and a thread somebody wrote in after the list was read stays unre
 **Dismiss** is what takes a thread out of the Inbox. It is on the row itself — while your pointer
 is on the row, and always on the row you are reading — in the right column's head, and on the
 card where there is no second column. The key `e` dismisses the row you are on, and with rows
-selected the bar above them dismisses all of them at once. A question has no **Dismiss**: you
+selected the selection bar dismisses all of them at once. A question has no **Dismiss**: you
 answer or snooze an ask instead.
 
 What you dismissed is behind **View → Show → Dismissed**, newest dismissal first, where the same
@@ -286,8 +296,9 @@ row.
 
 ![An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
 
-1. Read the question. The line under it names who asked, when, and the ask's `dispatch://`
-   reference, which you can copy.
+1. Read the question. The line above it shows the kind of ask, who asked, and when, and the
+   question uses the full width of the card. The copy button at the end of that line copies the
+   ask's `dispatch://` reference.
 2. Pick an option. When the ask allows more than one, the options are checkboxes. To answer in your
    own words, pick **Other** and type your answer; Other needs text.
 3. Add a note if you want. You can type context beside any option.
@@ -355,14 +366,26 @@ before you send it, the card shows your text where the reply box was, for you to
 
 An agent can ask you to approve a document at a specific version.
 
-In the right column the Inbox opens the document's latest version, with **Approve** and
-**Request changes** at the head of the column. Where you approved the document before, every
-block that changed since the version you approved is marked, and **Next change** moves the
-column to the next one.
+In the right column the Inbox opens the document's latest version. The head of the column lists
+each document in the request and its version. It shows **Approved** or **Awaiting approval** once it
+knows the document's state. One press of **Approve** answers the whole request at the revision
+shown. It approves each document at its listed version. The first document's approval chip has
+its own **Request changes** button.
+
+If a document gets a new version after the column shows the request, Dispatch refuses the answer.
+The column says nothing was approved. It offers the request again with the new versions.
+
+For other refusals from Dispatch, you see Dispatch's reason. If Dispatch refuses **Approve**
+because of the form of The Spec, the reason appears only once. While the first document awaits
+this request, the reason appears below its header chip. In that case, **Request changes** opens
+with Dispatch's reason filled in. Otherwise, the reason appears in the column.
+
+Where you approved the document before, every block that changed since the version you approved is
+marked, and **Next change** moves the column to the next one.
 
 Where there is no second column the request is a card. The card reads **Approval requested**,
 and its question is `Approve <document> (version N)?`, followed by the agent's summary of what
-that version proposes. The column and the card both offer two fixed choices and no Other row:
+that version proposes. The card offers two fixed choices and no Other row:
 
 - **Approve** approves that version.
 - **Request changes** needs a reason, which goes back to the agent.
@@ -431,11 +454,41 @@ Inbox page itself, since the page already shows everything the drawer would.
 
 ## On a phone
 
-The Inbox works the same on a phone as below 1280 px: the same bar, the same bands, one short row
-for each question and thread. Tap a row to open it full width, with its own controls — a
-question with its options, **Assign to me** and **Snooze**, a thread with its messages and
-**Dismiss** — and **← Inbox** to go back.
+On a phone the Inbox page has one bar, 44 px tall, which scrolls away with the list: **☰** for
+the navigation, **Inbox** with its count, **Inbox search**, which opens the search box in the bar,
+and **Inbox options**, which opens **Answered by you**, **Filter**, **Mark all read**, **Blocked on
+you** and **View** in a panel over the list, so the list does not move; `Escape` or a tap outside
+closes it. The chips of a narrowed list and **Clear filters** stand under the bar whether or not
+the options are open. The first row starts right under the bar, and the
+first band has no heading over it, so it cannot be folded there; each row still shows its priority
+and its issue or document. While the Inbox loads, or if it fails to load, the Dispatch bar and its
+**Menu** stay at the top.
 
-![The Inbox on a phone in dark mode: one question open full width, under the Inbox control that goes back to the list.](/legion/media/dispatch/inbox-phone.png)
+Each row says who wrote, what it is about and what they wrote: a question names who asked on its
+first line and shows the first two lines of the question under its issue or document, and a
+thread shows its subject and, under its issue, who replied.
+
+Tap a row to open it. One strip, 44 px tall, lies over the top of the item: **←** back to the
+list, the item's title on one line, the question's urgency, **‹** and **›** to the previous and
+the next item, and **⋯** (More), which opens the item's controls over it: **Open page**,
+**Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and
+**Request changes** for an approval. The strip slides away as
+you scroll the item down and comes back as you scroll up, or as you move the focus into it; it
+stays while **⋯** is open. The item's words start right under the strip, also while the keyboard
+is up. The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the
+search box.
+
+Under the question of an opened approval, the item shows the name and version of the one
+document known to await you, or a count if several documents wait.
+A request for one document shows its approval chip there; once every document in a larger
+request is approved at its listed version, the item shows the lead document's chip instead.
+
+The strip's controls always fit on the screen, down to 320 px, and no letter is drawn cut.
+Where the line has no room for everything, the item's issue gives way: its title, then
+its key, each ending in an ellipsis, down to the key's first three characters, as in "INF…".
+A key of five characters or fewer, such as "TSK-4", stays whole at this step.
+Where the line still has no room, even a short key ends in an ellipsis after fewer characters,
+down to its first character, as in "W…". No part of the strip covers another part or a control.
+A screen reader still reads every word in full.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.

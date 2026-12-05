@@ -11,7 +11,7 @@ Read your own issue (`read_record`), its criteria, its children and their handof
 
 Release a child a person created at once and as it is: `legion({ op: "release_children", issues: ["ACME-41", "ACME-42"] })`.
 The answer names `released`, `started` and `held`, each held child with what it waits on.
-A release refused with a code below writes nothing: release the rest again without the child it names.
+A release refused with a code in the list below writes nothing: release the rest again without the child it names.
 
 - `CHILD_NOT_ADOPTABLE`: it runs or ran as a tree of its own.
   Leave it where it stands.
@@ -20,8 +20,15 @@ A release refused with a code below writes nothing: release the rest again witho
 
 - `ISSUE_NOT_OWNED`: the issue is another architect's; send the move to the architect above you.
 
+- `ISSUE_OF_ANOTHER_PROJECT`: the issue is of another Dispatch project, whose status this daemon does not write.
+  Release the rest without it.
+
 - `CHILD_UNDER_ACCEPTED_PARENT`: the daemon has already accepted an ancestor's head, the head its task's last step passed.
   Release again once it has closed, unless it is the tree's root.
+
+A release refused with `ISSUE_CHANGED` names the child that changed in Dispatch after the daemon read it, and the children it wrote before that child.
+Those writes stand.
+Read the child again (`dispatch read --issue <KEY>`) and call `release_children` again with the same wave.
 
 ## Creating children
 
@@ -65,6 +72,7 @@ A release refused with a code below writes nothing: release the rest again witho
 No person reads a child's spec: review every version of it and of its Verification document, whoever wrote it, before the child's work goes on with that version.
 
 1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
+   Refuse gaps that break the rule in `skill://legion-worker/references/results.md#what-a-result-is`. Report first if the text omits why data cannot be recovered.
    Ask whether the version serves each requirement of your spec that it names, whether it narrows or contradicts any of them, whether it adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
    Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
 

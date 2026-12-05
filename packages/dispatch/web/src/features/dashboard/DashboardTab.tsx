@@ -9,10 +9,12 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { pageHairBorder, pageInkText, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { decisionsDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { useWaitingWalk } from "../issue-page/waiting";
 import { PublishedReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
@@ -47,7 +49,7 @@ function threadReads(
 }
 
 /**
- * Dashboard (dispatch://INFRA-5702/spec#b-r-today-tab, #b-r-new-page): one screen of where the
+ * Dashboard: one screen of where the
  * issue stands for the reader, drawn from the top as R3, R4, R6 and R7 say - the phase track,
  * what waits on the reader, the four tiles and the agents at work - inside `NoTooltips`, so its
  * words and colours are the issue page's; on today's page it carries no `data-issue-page`, and on
@@ -70,6 +72,17 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
   // item is drawn that leaves, and no count stands, as a read lands.
   const { items, loaded } = useWaitingItems(issueKey);
   const [drawn, setDrawn] = useState(WAITING_STEP);
+  // The header's count walks this list, one press after the other: it
+  // is told how many items are drawn, to draw the next five when a press goes past the fifth, and
+  // hands back the element that holds the list, whose items take the focus.
+  const walkRoot = useWaitingWalk({
+    active: page === "new",
+    drawn,
+    items,
+    loaded,
+    setDrawn,
+    step: WAITING_STEP,
+  });
   const shownThreads = items
     .slice(0, drawn)
     .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
@@ -130,8 +143,9 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       <PublishedReferenceNames published={names.published}>
         <div
           className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+          ref={walkRoot}
         >
-          <PhaseTrack handoffs={handoffs ?? undefined} legion={legion} />
+          <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
           <WaitingList
             decisionsDocument={decisionsDocumentId(issue.data?.artifacts, decisions.data)}
             drawn={drawn}

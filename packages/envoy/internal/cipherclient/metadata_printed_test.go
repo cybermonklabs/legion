@@ -12,6 +12,7 @@ import (
 // credential, or one that is no URL, prints by its setting alone, as ProjectedToken.Describe
 // names AGENT_SECRETS_MACHINE_TOKEN_FILE. Control: a plain audience prints whole.
 func TestMetadataDescribeNeverPrintsTheAudiencesCredential(t *testing.T) {
+	t.Parallel()
 	const secret = "hunter2audpw7c1"
 	for _, audience := range []string{
 		"https://aud:" + secret + "@broker.example",
@@ -38,6 +39,7 @@ func TestMetadataDescribeNeverPrintsTheAudiencesCredential(t *testing.T) {
 // names, and a Compute Engine VM's metadata server is at its own address. Controls: the setting
 // that chose the identity, and a GCE_METADATA_HOST that is set, are named.
 func TestAMetadataIdentityNamesOnlyTheSettingsThatChoseIt(t *testing.T) {
+	// Not parallel: t.Setenv of GOOGLE_APPLICATION_CREDENTIALS and GCE_METADATA_HOST, directly and through startDetectMetadata
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("GCE_METADATA_HOST", "")
 	detected := (&MetadataIdentity{Audience: "agent-secrets-vm", FromBroker: true}).Describe()
@@ -63,6 +65,7 @@ func TestAMetadataIdentityNamesOnlyTheSettingsThatChoseIt(t *testing.T) {
 // refused value from the environment, so the refusal names the variable and the people signed in,
 // not the value. Control: a person who is signed in is chosen.
 func TestARefusedPersonIsNamedAndNotEchoed(t *testing.T) {
+	t.Parallel()
 	store := storeFor(t)
 	if err := store.Write(signedIn(t, "ada@example.com")); err != nil {
 		t.Fatal(err)

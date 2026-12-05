@@ -130,6 +130,37 @@ func TestNoTriageWakeForAChildOrARecordedRoot(t *testing.T) {
 	}
 }
 
+// An issue under a Dispatch parent of another project is at the top of a tree of its own, since
+// that parent's own project's daemon runs the parent's tree: a person's label on such an unrecorded
+// issue in triage queues its todo as the person's handover, as it does for a root. An issue under a
+// parent of its own project is a child, and a person's label on it queues nothing.
+func TestAPersonsLabelQueuesATriageRootUnderAParentOfAnotherProject(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parent string
+		want   []effect
+	}{
+		{"a parent of another project", "OTHR-17", []effect{
+			{kind: record.OutboxKindDispatchStatus, issue: "LEGION-307", payload: record.PersonHandoverStatusWrite("todo", "triage")},
+		}},
+		{"a parent of the same project", "LEGION-300", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+			apply(t, pool, admission, "labelled-by-a-person", intake.DispatchIssue{Key: "LEGION-307", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "triage",
+				Title: "Handed over by a person", Parent: tc.parent, Rank: "A", HandedOver: handed, LabelSetter: "user"}, engineStub{})
+
+			assertEffects(t, pool, tc.want)
+			assertWaiting(t, pool, nil)
+			if got := maybeIssue(t, pool, "LEGION-307"); got != nil {
+				t.Fatalf("the issue in triage was recorded: %#v", got)
+			}
+		})
+	}
+}
+
 // The stream can redeliver a NAK'd issue.created after a later event, under another event id,
 // recorded the root: by then the root is the daemon's, so the late creation wakes nobody.
 func TestALateCreationOfARecordedRootWakesNobody(t *testing.T) {
@@ -443,7 +474,7 @@ func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testi
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
-	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+	seedSlotted(t, pool, "LEGION-750", "A")
 	const root, child = "LEGION-WAIT", "LEGION-CHILD"
 	parent := root
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
@@ -467,7 +498,7 @@ func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testi
 	}
 
 	// The active slot frees, the waiting root is promoted, and its stranded child is re-entered too.
-	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-ACTIVE", Rank: "A"}, engine)
+	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-750", Rank: "A"}, engine)
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	got := issue(t, pool, child)
 	if got.Tree != root || got.Phase != phase.Admitted || got.Generation != 2 {

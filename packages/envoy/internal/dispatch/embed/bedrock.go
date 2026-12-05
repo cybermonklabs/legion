@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/smithy-go/logging"
 
+	"github.com/sjawhar/envoy/awsbody"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 )
 
@@ -21,9 +22,8 @@ const (
 	// LEGION-386's benchmark measured (searchbench-results.md, linear-parity-plan.md "Who we
 	// call") - reached through the AWS SDK's default credential chain (Dispatch's task role in
 	// production, the devbox's instance role locally) and bedrock:InvokeModel, never Cohere's own
-	// API or a shared API key (LEGION-549 ask 649cdaf2: Sami ruled out a hand-seeded secret and
-	// any one-off admin apply). It is also the identity every Bedrock vector already stored
-	// carries, so a deployment that keeps Bedrock never re-embeds.
+	// API, a shared API key, a hand-seeded secret or a one-off admin apply. It is also the identity
+	// every Bedrock vector already stored carries, so a deployment that keeps Bedrock never re-embeds.
 	BedrockModel = "us.cohere.embed-v4:0"
 	// BedrockMaxBatchTexts is the most texts one Bedrock call sends: Cohere Embed v4's texts
 	// input accepts up to 96, on Bedrock as through Cohere's own API.
@@ -90,7 +90,10 @@ func NewBedrock(ctx context.Context, opts ...BedrockOption) (*BedrockClient, err
 // NewBedrockWithConfig builds a BedrockClient directly from an already-loaded AWS configuration,
 // skipping NewBedrock's region check and credential-chain loading - a test supplies its own
 // static, fake credentials and WithBaseEndpoint rather than touching the real AWS SDK default
-// chain.
+// chain. Its HTTP client goes through awsbody.Client, so an answered InvokeModel over HTTP/1.1 is
+// not failed by smithy-go closing the request body before net/http has finished with it (package
+// awsbody). Bedrock's own endpoint answered over HTTP/2, which that failure does not reach; a
+// stand-in over plain HTTP, as the queue's tests use, is HTTP/1.1.
 func NewBedrockWithConfig(cfg aws.Config, opts ...BedrockOption) *BedrockClient {
 	c := &BedrockClient{model: BedrockModel}
 	for _, opt := range opts {
@@ -100,6 +103,7 @@ func NewBedrockWithConfig(cfg aws.Config, opts ...BedrockOption) *BedrockClient 
 		if c.endpoint != "" {
 			o.BaseEndpoint = aws.String(c.endpoint)
 		}
+		o.HTTPClient = awsbody.Client(o.HTTPClient)
 	})
 	return c
 }

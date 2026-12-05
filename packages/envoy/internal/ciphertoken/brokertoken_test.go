@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -313,6 +314,82 @@ func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	rig.broker.Says(sound, liveToken(caller.jkt, time.Hour))
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, sound)); err != nil {
 		t.Fatalf("a session's own token was refused: %v", err)
+	}
+}
+
+// TestAConsentedTokenCarriesOnlyConsentableScopes holds the new project-scope word to the exact
+// shape the broker mints. Changing the consented arm to accept a missing person, a missing
+// sign-in, read, a cut, a word no sign-in may hold or a word named twice makes one of the refusal
+// rows pass. The non-consentable word is legion-status, not approve: approveShapeOf refuses any
+// answer holding approve before the consented arm runs, so a row holding approve reaches no code
+// of that arm. p0 is consentable (dispatch://INFRA-5943/ask/3dfbf22b-74af-4e6d-af17-3bf368aac9fa),
+// beside person or alone, so taking it out of the consentable list makes those two rows fail. A
+// run goes beside a results token alone, and shapeOf refuses it beside every other token before
+// the consented arm runs, so the row with a run fails where that rule stops covering a consented
+// token. The Caller carries the answer's sign-in, from which its principal is built
+// (Caller.Principal).
+func TestAConsentedTokenCarriesOnlyConsentableScopes(t *testing.T) {
+	rig := newRig(t)
+	caller := newSigner(t)
+	const signIn = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
+	consented := liveToken(caller.jkt, time.Hour)
+	consented.ProjectScope, consented.Projects, consented.Scope, consented.SignIn = ciphertoken.ProjectScopeConsented, nil, oauthwire.ScopePerson, signIn
+	empty := consented
+	empty.Scope = ""
+	withP0 := consented
+	withP0.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeP0
+	p0Alone := consented
+	p0Alone.Scope = oauthwire.ScopeP0
+	for name, tc := range map[string]struct {
+		answer ciphertoken.Introspection
+		want   ciphertoken.Caller
+	}{
+		"person": {consented, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{oauthwire.ScopePerson}, SignIn: signIn}},
+		"empty":  {empty, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{}, SignIn: signIn}},
+		"person and p0": {withP0, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson,
+			Consented: []string{oauthwire.ScopePerson, oauthwire.ScopeP0}, SignIn: signIn}},
+		"p0 alone": {p0Alone, ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{oauthwire.ScopeP0}, SignIn: signIn}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := "consented-" + strings.ReplaceAll(name, " ", "-")
+			rig.broker.Says(token, tc.answer)
+			got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Verify(%s) = %+v, %v; want %+v", name, got, err, tc.want)
+			}
+		})
+	}
+
+	noPerson := consented
+	noPerson.Person, noPerson.Service = "", "example-fleet"
+	noSignIn := consented
+	noSignIn.SignIn = ""
+	read := consented
+	read.Scope = oauthwire.ScopePerson + " " + ciphertoken.ScopeRead
+	cut := consented
+	cut.AsOf = "2026-11-26T08:00:00Z"
+	nonConsentable := consented
+	nonConsentable.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopeLegionStatus
+	twice := consented
+	twice.Scope = oauthwire.ScopePerson + " " + oauthwire.ScopePerson
+	withRun := consented
+	withRun.CI = resultsRun()
+	for name, answer := range map[string]ciphertoken.Introspection{
+		"without a person":                noPerson,
+		"without a sign-in":               noSignIn,
+		"with read":                       read,
+		"with a cut":                      cut,
+		"with a word no sign-in may hold": nonConsentable,
+		"with a word named twice":         twice,
+		"with a run":                      withRun,
+	} {
+		t.Run(name, func(t *testing.T) {
+			token := "invalid-consented-" + strings.ReplaceAll(name, " ", "-")
+			rig.broker.Says(token, answer)
+			if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrNotASession) {
+				t.Fatalf("Verify(%s) = %v, want ErrNotASession", name, err)
+			}
+		})
 	}
 }
 
@@ -1075,6 +1152,42 @@ func TestABrokerThatCannotBeReachedIsTheUnreachableOutcome(t *testing.T) {
 	}
 	if errors.Is(err, ciphertoken.ErrNotActive) {
 		t.Fatalf("a broker that cannot be reached refused the token: %v", err)
+	}
+}
+
+// TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter: the broker answers an
+// introspection 503 asking for a wait when it could not check Dispatch's own account token
+// because the key set of that token's issuer could not be read. That is the unreachable outcome,
+// never a refusal of the token presented, and it carries the broker's wait (RetryAfter), which
+// whoever mounts the check sends on as its own Retry-After, so a wait past a minute is carried
+// whole; a 503 naming no wait carries none. The stub replays the broker's own answer, captured
+// from its server (unreadablekeysettest).
+func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
+	outage := unreadablekeysettest.Read(t).JSONRoute
+	for _, row := range []struct {
+		name       string
+		retryAfter string
+		wait       time.Duration
+		carried    bool
+	}{
+		{"a 503 asking 5 s", "5", 5 * time.Second, true},
+		{"a 503 asking 90 s", "90", 90 * time.Second, true},
+		{"a 503 naming no wait", "", 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRig(t)
+			const presented = "a-token-the-broker-could-not-check-its-caller-for"
+			answer := outage.Asking(row.retryAfter)
+			rig.broker.Answers(presented, answer.Write)
+
+			_, err := rig.verifier.Verify(t.Context(), newSigner(t).at(resourcePath, presented))
+			if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+				t.Fatalf("a broker answering %d with Retry-After %q answered %v, want ErrBrokerUnreachable and no refusal", answer.Status, answer.RetryAfter, err)
+			}
+			if wait, carried := ciphertoken.RetryAfter(err); wait != row.wait || carried != row.carried {
+				t.Fatalf("RetryAfter(%v) = %s, %t, want %s, %t", err, wait, carried, row.wait, row.carried)
+			}
+		})
 	}
 }
 

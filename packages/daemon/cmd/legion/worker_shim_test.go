@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -146,7 +147,7 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: "boot-token"}) {
+			if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: "boot-token", ModelTotals: true}) {
 				return errors.New("the first frame was " + string(line))
 			}
 			return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})
@@ -220,10 +221,12 @@ func TestWorkerShimWarmsTheWorkspacesCodegraphIndexOnceTheAgentStarts(t *testing
 	}
 }
 
-// A role's stop is one signal to its whole process group (internal/launcher's signalGeneration:
-// `kill(-1)` in the role's PID namespace): Oh My Pi exits at once on its own SIGTERM, the shim
-// follows its child, and the `codegraph init` the warm-up still has in flight dies with them. That
-// build's lease, `.codegraph/legion-warm.lock`, is released by the warm-up once its dead child is
+// A role's stop is one SIGTERM to every process of the role (internal/launcher: `kill(-1)` in a
+// gVisor role's PID namespace, signalGeneration, and in a microVM pod one signal through a pidfd
+// to each descendant of role-init's, signalDescendants): Oh My Pi exits at once on its own
+// SIGTERM, the shim follows its child, and the `codegraph init` the warm-up still has in flight
+// dies with them. That build's lease, `.codegraph/legion-warm.lock`, is released by the warm-up
+// once its dead child is
 // reaped — which can only happen while the shim process is still alive. So the command returns
 // only once an in-flight warm-up has let go, with the agent's exit status as before: a shim that
 // exits the moment the agent does leaves the lease behind, and the role's relaunch within
@@ -332,7 +335,7 @@ init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > '` + building + `'; e
 index) exit 0 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "codegraph"), []byte(standIn), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "codegraph"), []byte(standIn), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -396,9 +399,6 @@ esac
 
 	secondDaemon := acknowledgeHello(ln)
 	var stdout, stderr bytes.Buffer
-	// The agent waits for the warm-up's second `status`, which runs under the lease, then for the
-	// lease's release, which follows whatever the warm-up decided; it gives up after a minute and
-	// ends 9, which the exit status below reads as the failure it is.
 	waiting := `echo '{"type":"fake_ready"}'; ticks=0
 while [ "$(grep -c '^status$' "$0")" -lt 2 ] || [ -e "$1" ]; do
   [ "$ticks" -lt 1200 ] || exit 9
@@ -453,9 +453,6 @@ func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) 
 	for _, name := range podsafety.ScratchVariables {
 		told += ` "$` + name + `"`
 	}
-	// $3 is the directory the pod's shim made under the state home, or "" for a pane, whose state
-	// home must then hold nothing. $4 is the temporary directory the pod's shim made on the role's
-	// scratch, or "" for a pane, which must find none of the scratch it was told of made at all.
 	check := `touch "$0"; [ "$PI_CONFIG_FILES" = "$1" ] && [ "${OMP_SESSION_STORAGE-unset}" = "$2" ]` +
 		` && case "$3" in "") [ ! -e "$XDG_STATE_HOME/omp" ];; *) [ -d "$3" ];; esac` +
 		` && case "$4" in "") [ -n "$TMPDIR" ];; *) [ "$TMPDIR" = "$4" ] && [ -d "$4" ];; esac` +
@@ -666,8 +663,9 @@ exit 9
 // The shim's lines and its refusals pass the URL rule. An Oh My Pi extension that failed on a
 // URL carrying a user name and a token in its query is shown on the pane as the shim summarizes
 // an extension_error event (internal/shim's summarize), and a --connect the shim refuses is
-// quoted in its refusal: each keeps the URL's host and path, and neither the user name nor the
-// token reaches the pane.
+// quoted in its refusal: each shows the URL as the URL rule writes it (redact.URLCredentials, read
+// from the rule, never written out here), and neither the user name nor the token reaches the
+// pane.
 func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 	// Not parallel: it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
@@ -681,8 +679,10 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const fetchFailed = "fetch https://legion-reader@daemon.example/legion/v1/claims?token=planted-query-token-1 failed"
 	failed := `{"type":"extension_error","extensionPath":"/opt/legion/pi-legion/dist/legion.js","event":"session_start",` +
-		`"error":"fetch https://legion-reader@daemon.example/legion/v1/claims?token=planted-query-token-1 failed: connection refused"}`
+		`"error":"` + fetchFailed + `: connection refused"}`
+	const connect = "tcp://legion-reader@127.0.0.1:1/?token=planted-query-token-2"
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -696,13 +696,13 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 			name:   "the agent's extension_error, summarized on the pane",
 			args:   []string{"--connect", "unix://" + socket, "--boot-token-file", token, "--", "sh", "-c", `printf '%s\n' "$0"; exit 7`, failed},
 			daemon: true, code: 7,
-			shown: "fetch https://[a URL with credentials]/legion/v1/claims failed", planted: "planted-query-token-1",
+			shown: redact.URLCredentials(fetchFailed), planted: "planted-query-token-1",
 		},
 		{
 			name:  "a --connect the shim refuses",
-			args:  []string{"--connect", "tcp://legion-reader@127.0.0.1:1/?token=planted-query-token-2", "--boot-token-file", token, "--", "true"},
+			args:  []string{"--connect", connect, "--boot-token-file", token, "--", "true"},
 			code:  1,
-			shown: `got "tcp://[a URL with credentials]/"`, planted: "planted-query-token-2",
+			shown: "got " + redact.URLCredentials(`"`+connect+`"`), planted: "planted-query-token-2",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

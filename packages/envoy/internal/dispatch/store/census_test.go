@@ -288,7 +288,7 @@ func TestCensusExemptsNoMigrationTheRunnerReadsAsOtherStatements(t *testing.T) {
 	}) {
 		t.Errorf("after 0002 set standard_conforming_strings off for the session, the census answered 0003 with exemption %q and refusals %v; want no exemption and a refusal on the size of things", entry.TableSizeExemption, entry.Refusals)
 	}
-	config, err := pgxpool.ParseConfig(url)
+	config, err := PoolConfig(url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestCensusAndTheRunnerResolveNamesAlikeAfterStoredCodeChangesTheSession(t *
 			// runner is a store on a pool of one connection to url.
 			runner := func(url string) *Store {
 				t.Helper()
-				config, err := pgxpool.ParseConfig(url)
+				config, err := PoolConfig(url)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -802,7 +802,8 @@ func TestCensusRefusesALockHolderWhoseAgeItCannotSee(t *testing.T) {
 	}
 	asCensus, err := neturl.Parse(base)
 	if err != nil {
-		t.Fatal(err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	asCensus.User = neturl.UserPassword(censusRole, "census-test")
 	holderPID := holder.PgConn().PID()
@@ -1636,20 +1637,13 @@ func TestCensusReadsTheAgeOfAHolderOfItsOwnRoleWhoseTransactionBeganDuringTheCen
 		done <- result{report, err}
 	}()
 	// Wait until the census is queued on blocker, which it reaches only after reading others' holders.
-	deadline := time.Now().Add(pgmigrate.LockTimeout - time.Second)
-	for {
-		var waiting bool
-		if err := store.Pool.QueryRow(ctx, "select exists (select from pg_locks where relation = 'blocker'::regclass and not granted and database = (select oid from pg_database where datname = current_database()))").Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the census never queued on blocker")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// The census's lock_timeout starts once it queues, so how long it takes to get there (its
+	// connection, its catalog reads, a process still busy with what it started first) bounds
+	// nothing under test. A wait of the lock timeout less a second, counted from the census's start
+	// rather than from its queueing, failed this row when it ran first in its test binary, as the
+	// first serial test of a group of the package's tests does: "the census never queued on
+	// blocker" after 4.32 s.
+	waitForQueuedLock(t, store, "blocker", "AccessShareLock")
 	held, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

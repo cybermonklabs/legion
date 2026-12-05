@@ -123,15 +123,19 @@ type PodReleaseRecords struct {
 // a streak of its own.
 //
 // It also points at this release each wake taken while the release still stood: a resume of the
-// issue above the mark's wake_row, of a role in the mark's suspended set, with no first turn and
-// not closed. Such a wake came after a stop of this release recorded the role as `released`, so
-// it ends this release, but the take read the release before it, since this one had no row yet
-// (TakePodWake). Its release_id and seen_release become this release's id, and its time and its
-// stuck clock (clock_at) become this release's time when they were earlier, because the pod starts
-// to come back at the release's end. A resume dated before its release would count negative pod
-// hours, and a stuck clock started at the take would warn of a pod still being built. A
-// seen_release below this release would let the role's next wake close the resume as one whose pod
-// went away (ClosePodGoneResume), and take a second wake with a second start. A held wake, one a
+// issue above the mark's wake_row, with no first turn and not closed, of a role in the mark's
+// suspended set or, where the mark is a release of a pod no claim of the issue can use
+// (issue_releases.kind 'unowned', workflow.UnownedPodRelease), of any role. A wake of a role in the
+// suspended set came after a stop of this release recorded the role as `released`; a wake under an
+// unowned mark came after the mark, for a role that a pause's stop or another release had already
+// suspended, since that release suspends no role. Either wake ends this release, but the take read
+// the release before it, since this one had no row yet (TakePodWake). Its release_id and
+// seen_release become this release's id, and its time and its stuck clock (clock_at) become this
+// release's time when they were earlier, because the pod starts to come back at the release's end.
+// A resume dated before its release would count negative pod hours, and a stuck clock started at
+// the take would warn of a pod still being built. A seen_release below this release would let the
+// role's next wake close the resume as one whose pod went away (ClosePodGoneResume), and take a
+// second wake with a second start. A held wake, one a
 // project's pause holds (pod_resumes.pause_id), keeps release_id 0, as every held wake does
 // (pod_resumes_held_wake_pairs_with_no_release, decision 15 of dispatch://INFRA-3759): its
 // seen_release and its times move, and the release measurements leave its wait out. The teardown
@@ -255,11 +259,12 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 // no resume that a record pointed at its release is changed here.
 //
 // Otherwise it settles each wake taken while the release stood, the resumes the record would
-// point at itself: a resume of the issue above the mark's wake_row, of a role in the mark's
-// suspended set, with no first turn and not closed. The start that such a wake queued waits for
-// the teardown row (record's outboxInOrder), so it is the role's one start, in the pod that comes
-// back, as after a recorded release. The resume pairs with release 0. The release it ends has no
-// row, and the release before it, which the take read (LatestPodRelease), did not take this pod. A
+// point at itself: a resume of the issue above the mark's wake_row, with no first turn and not
+// closed, of a role in the mark's suspended set or, under an unowned mark, of any role. The start
+// that such a wake queued waits for the teardown row (record's outboxInOrder), so it is the role's
+// one start, in the pod that comes back, as after a recorded release. The resume pairs with
+// release 0. The release it ends has no row, and the release before it, which the take read
+// (LatestPodRelease), did not take this pod. A
 // resume of release 0 that no pause holds is the resume of no release, as the first wake of an
 // issue is: the stranded report leaves it out (UnfinishedPodResumesTx), and the stuck warning
 // still reads it. Its seen_release stays the issue's newest release when the wake was taken
@@ -343,12 +348,11 @@ func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue stri
 
 // wakeTakenUnderMark is the rule of which resumes are the wakes taken while a release stood, over
 // the outer tables pod_resumes `r` and issue_releases `m`, the release's mark: a resume of the
-// mark's issue above its wake_row, of a role in its suspended set, with no first turn and not
-// closed. The release's record points these resumes at itself (RecordPodRelease), and the
-// teardown that gives up on that record settles the same resumes (SettleUnrecordedRelease), so the
-// give-up settles exactly the set the record would have pointed at itself.
+// mark's issue above its wake_row, of a role in its suspended set or any role
+// whose unowned pod the mark took, with no first turn and not closed. The record
+// and the teardown that gives up on that record settle the same set of wakes.
 const wakeTakenUnderMark = `r.project = m.project and r.issue = m.issue
-	and r.id > m.wake_row and r.role = any(m.suspended) and r.first_turn_at is null and r.closed_at is null`
+	and r.id > m.wake_row and (m.kind = 'unowned' or r.role = any(m.suspended)) and r.first_turn_at is null and r.closed_at is null`
 
 // lockMarkForRecord takes, through tx, the first steps of a release's record (RecordPodRelease)
 // and of the teardown that gives up on that record (SettleUnrecordedRelease), in their lock order.
@@ -401,11 +405,12 @@ func recordReleaseGiveUp(ctx context.Context, tx pgx.Tx, project, issue string, 
 // retellWakesUnderRelease rewrites the task of each start that a wake taken under the release's
 // mark queued, for the release's record (RecordPodRelease) and for the teardown that gives up on
 // that record (SettleUnrecordedRelease). roles are the roles of the wakes that the record points at
-// itself, or that the give-up settles, as the update returns them: each role of the mark's
-// suspended set that has a resume above the mark's wake_row with no first turn and not closed. The
-// update changes none of the columns that choose those resumes, so this reads the starts of the
-// same roles and does not choose them again. The starts are the starts of those roles above last,
-// the mark's last_row, that have a wake's own shape (wakeStartRow). A root architect's entry start
+// itself, or that the give-up settles, as the update returns them: each role that has a resume
+// above the mark's wake_row with no first turn and not closed, of the mark's suspended set or,
+// under an unowned mark, of any role (wakeTakenUnderMark). The update changes none of the columns
+// that choose those resumes, so this reads the starts of the same roles and does not choose them
+// again. The starts are the starts of those roles above last, the mark's last_row, that have a
+// wake's own shape (wakeStartRow). A root architect's entry start
 // and a production check's look are no wake's start, and keep their task. retell answers the
 // task a start carries from now on, from the wake kind and the detail the start carries
 // (record.SuperviseRequest.WakeKind and WakeDetail), which its task was rendered with, and from
@@ -422,12 +427,13 @@ func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, roles
 		and outbox.payload->>'role' = any($3)`, issue, last, roles)
 }
 
-// retellStarts rewrites, through tx, the task of each start that it reads of the wakes taken
-// while the release of issue stood: a cancel's (retellWakesOf) and the release's record's
-// (retellWakesUnderRelease). choose is the rest of the statement after `from outbox`, the joins
-// and the where clause that choose those starts, over args. The statement reads, for each start
-// in the order of its outbox id, its outbox id, its role, its task ("" for none), the wake kind it
-// carries (record.SuperviseRequest.WakeKind), and the wake's detail
+// retellStarts rewrites, through tx, the task of each start of issue's wakes that it reads, for
+// its three callers: a cancel (retellWakesOf), the release's record (retellWakesUnderRelease), and
+// the finish of a replacement that took a pod a pause held (FinishPodReplacement). choose is the
+// rest of the statement after `from outbox`, the joins and the where clause that choose those
+// starts, over args. The statement reads, for each start in the order of its outbox id, its outbox
+// id, its role, its task ("" for none), the wake kind it carries (record.SuperviseRequest.WakeKind),
+// and the wake's detail
 // (record.SuperviseRequest.WakeDetail), NULL where the payload carries none. That kind and that
 // detail are what WakeTask rendered the start's task with. retell answers the task the start
 // carries from now on: WakeTask of that kind and detail in other words, rendered again
@@ -449,7 +455,7 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 		outbox.payload->>'wakeKind', outbox.payload->>'wakeDetail' from outbox `
 	rows, err := tx.Query(ctx, startsToRetell+choose+` order by outbox.id`, args...)
 	if err != nil {
-		return fmt.Errorf("read the starts of the wakes taken while the release of %s stood: %w", issue, err)
+		return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
 	}
 	type retold struct {
 		id   int64
@@ -462,7 +468,7 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 		var detail *string
 		if err := rows.Scan(&id, &role, &task, &kind, &detail); err != nil {
 			rows.Close()
-			return fmt.Errorf("read the starts of the wakes taken while the release of %s stood: %w", issue, err)
+			return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
 		}
 		if task == "" {
 			continue
@@ -477,12 +483,12 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the starts of the wakes taken while the release of %s stood: %w", issue, err)
+		return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
 	}
 	for _, w := range writes {
 		if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{task}', to_jsonb($2::text)) where id = $1`,
 			w.id, w.task); err != nil {
-			return fmt.Errorf("rewrite the task of outbox row %d, the start of a wake taken while the release of %s stood: %w", w.id, issue, err)
+			return fmt.Errorf("rewrite the task of outbox row %d, the start of a wake of %s: %w", w.id, issue, err)
 		}
 	}
 	return nil

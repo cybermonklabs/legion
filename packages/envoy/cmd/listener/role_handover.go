@@ -92,7 +92,7 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 		}
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, takeoverRecordWindow)
+	writeCtx, cancel := context.WithTimeout(ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
 	if err := cfg.client.WriteHandoverRecord(writeCtx, bus.HandoverSubject(role, previous, successor), record); err != nil {
@@ -152,7 +152,9 @@ const handoverReadBound = roleHolderReadTimeout
 // one principal, so that handover stands. An agent session that names a person's session is
 // refused by design: its credential acts for its service, for another principal, or for that
 // person on a project an operator's entry names, which is another principal than the person's own
-// token (ciphertoken.Caller.Principal). A credential that proves no principal acts for any session
+// token (ciphertoken.Caller.Principal). So is a session of one of the person's Dispatch sign-ins
+// that names the session of another, or of their own token: each sign-in is a principal of its
+// own (oauthwire.ConsentedPrincipal). A credential that proves no principal acts for any session
 // on every route already, and may name a session whose last registration proved none either,
 // which is every handover on a listener its clients reach with no credential; it may not name a
 // session that registered as a principal.
@@ -398,10 +400,10 @@ const (
 )
 
 // recordedPrincipal is what the known-session bucket's leader records of the principal sessionID
-// last registered as (principalRecord), read within handoverReadBound, and that principal, which
-// is "" for every answer but principalRecorded. A read that did not answer is the error.
+// last registered as (principalRecord), read within sendRequestBound(handoverReadBound), and that
+// principal, which is "" for every answer but principalRecorded. A read that did not answer is the error.
 func recordedPrincipal(ctx context.Context, known *session.KnownSessions, sessionID string) (string, principalRecord, error) {
-	readCtx, cancel := context.WithTimeout(ctx, handoverReadBound)
+	readCtx, cancel := context.WithTimeout(ctx, sendRequestBound(handoverReadBound))
 	defer cancel()
 	record, found, err := known.Read(readCtx, sessionID)
 	switch {
@@ -427,7 +429,7 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	if cfg.sessions == nil {
 		return false, errors.New("this listener holds no session registry")
 	}
-	_, _, err := liveSessionEntry(ctx, cfg.sessions, sessionID, roleHolderReadTimeout, sessionIsLive, cfg.sessions.RefreshFromLeader)
+	_, _, err := liveSessionEntry(ctx, cfg.clk(), cfg.sessions, sessionID, roleHolderReadTimeout, sessionIsLive, cfg.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return false, nil
@@ -469,7 +471,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		handed.EventID = handedOverEventID(previous, seq)
 	}
 	msgID := handedOverMsgID(successor, handed.EventID)
-	if _, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) {
+	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
 		return cfg.keepPublish(ctx, handed.Topic, handed, msgID)
 	}); err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)

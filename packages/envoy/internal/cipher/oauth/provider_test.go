@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -89,7 +90,7 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		RefreshLifetime: time.Hour,
 		ProofSkew:       10 * time.Second,
 		VerificationURL: "https://dispatch.example/credentials/machine",
-		Exchange:        oauth.ExchangeConfig{Policy: newPolicy(t, nil, nil)},
+		Exchange:        oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}
 	adjust(&cfg)
 	provider, err := oauth.New(cfg, store)
@@ -233,6 +234,18 @@ func (f *fixture) newCredential(t *testing.T) string {
 	id := uuid.NewString()
 	if _, err := f.pool.Exec(context.Background(), `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
 		values ($1, 'ada@example.com', 'example-host', $2, '{}'::jsonb, now() + interval '30 days')`, id, "thumbprint-"+id); err != nil {
+		t.Fatalf("insert launcher_credentials: %v", err)
+	}
+	return id
+}
+
+// newSignInCredential inserts a Dispatch sign-in's launcher credential holding scopes, as an
+// approval mints one (its dispatch_scopes is written once, at the insert).
+func (f *fixture) newSignInCredential(t *testing.T, scopes []string) string {
+	t.Helper()
+	id := uuid.NewString()
+	if _, err := f.pool.Exec(context.Background(), `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at, dispatch_scopes)
+		values ($1, 'ada@example.com', 'example-host', $2, '{}'::jsonb, now() + interval '30 days', $3)`, id, "thumbprint-"+id, scopes); err != nil {
 		t.Fatalf("insert launcher_credentials: %v", err)
 	}
 	return id
@@ -665,7 +678,7 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 	sound := oauth.Config{
 		Secret: secret, DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.example/credentials/machine", ProofSkew: time.Minute,
-		Exchange: oauth.ExchangeConfig{Policy: newPolicy(t, nil, nil)},
+		Exchange: oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}
 	for name, spoil := range map[string]func(*oauth.Config){
 		"no device lifetime":          func(c *oauth.Config) { c.DeviceLifetime = 0 },
@@ -674,8 +687,11 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 		"no access lifetime":          func(c *oauth.Config) { c.AccessLifetime = 0 },
 		"no proof skew":               func(c *oauth.Config) { c.ProofSkew = 0 },
 		"a secret too short":          func(c *oauth.Config) { c.Secret = make([]byte, 31) },
-		"an issuer configured in part": func(c *oauth.Config) {
-			c.Exchange.Kubernetes = oauth.IssuerConfig{Issuer: "https://kubernetes.example"}
+		// An issuer configured in part is refused where the registry is built
+		// (identity.TokenType.Validate, TestTokenTypesAreTheConfiguredOnes); what oauth.New holds
+		// is a configured type it could not serve.
+		"a machine's type with nothing to mint its credential": func(c *oauth.Config) {
+			c.Exchange.Registry = identities{googleIssuer: issuer{URL: "https://accounts.example", Audience: "broker-machines", Keys: oidc.NewKeysAt("https://accounts.example/keys")}}.registry(t)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

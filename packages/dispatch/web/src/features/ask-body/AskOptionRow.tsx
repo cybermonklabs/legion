@@ -2,20 +2,17 @@ import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
 import {
-  borderDefault,
   cardHoverBorder,
-  linkText,
   pageHairBorder,
   pageInkBorder,
-  pageInkText,
   pageMarkBg,
-  pageMutedText,
   pageRowHoverBg,
   selectedCardBg,
   selectedCardBorder,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
@@ -103,7 +100,6 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
-  disabled = false,
   hotkey = false,
   multiple,
   name,
@@ -115,7 +111,6 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
-  disabled?: boolean;
   hotkey?: boolean;
   multiple: boolean;
   name: string;
@@ -138,7 +133,6 @@ export function AskChoiceRow({
       <input
         checked={checked}
         data-ask-option={hotkey ? "" : undefined}
-        disabled={disabled}
         name={name}
         onChange={onChange}
         type={multiple ? "checkbox" : "radio"}

@@ -2,7 +2,6 @@ package access
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -18,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // The people and projects of verification v15's seed, plus the group case R2 adds. PUB is public
 // and PRIV private; OTHER is private and lists only the group crew, whose members are dave, a
@@ -256,25 +255,11 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 	}
 }
 
-// viewerArg is the jsonb a statement binds a viewer as, in the shape "Contracts / K2, the
-// visibility argument" names (the author is no clause's concern).
+// viewerArg is the jsonb a statement binds a viewer as, the visibility argument
+// (VisibilityArgument), so every clause test reads the production encoding.
 func viewerArg(t *testing.T, viewer model.Viewer) []byte {
 	t.Helper()
-	data, err := json.Marshal(map[string]any{
-		"person": nullable(viewer.Person), "session": nullable(viewer.Session), "open": viewer.Open,
-		"all": viewer.All, "sees": viewer.Sees, "private": viewer.AnyPrivate,
-	})
-	if err != nil {
-		t.Fatalf("encode viewer: %v", err)
-	}
-	return data
-}
-
-func nullable(value string) any {
-	if value == "" {
-		return nil
-	}
-	return value
+	return VisibilityArgument(viewer)
 }
 
 // The callers TestTheClausesOverTheSeededCallers reads the clauses for, by their names in

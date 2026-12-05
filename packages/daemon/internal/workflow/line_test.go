@@ -43,7 +43,8 @@ func walkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
 		}
-		w, err = engine.walk(ctx, tx, *issue)
+		s, err := firstScope(ctx, tx, engine, *issue)
+		w = s.walk
 		return err
 	})
 
@@ -76,7 +77,7 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 // taskStands says why key's task does not stand at place in state with issues.phase the phase
 // that place derives, nil when it does. The phase and the task's row are read in one select, so
 // the two are the store's at one moment; want is the phase the move should have reached, which
-// holds the derivation (issuePhaseOf) to the line as well as to itself.
+// holds the derivation (record.PhaseAt) to the line as well as to itself.
 func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, place record.TaskPlace, state record.TaskState, want phase.Phase) error {
 	t.Helper()
 	var got string
@@ -90,7 +91,7 @@ func taskStands(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, pl
 	if stood != place || stoodState != state {
 		return fmt.Errorf("the task of %s stands at %+v, %s; want %+v, %s", key, stood, stoodState, place, state)
 	}
-	derived := issuePhaseOf(walkOf(t, pool, engine, key), stood, stoodState)
+	derived := record.PhaseAt(walkOf(t, pool, engine, key).Line, stood, stoodState)
 	if phase.Phase(got) != derived || phase.Phase(got) != want {
 		return fmt.Errorf("issues.phase of %s = %s with its task at %+v, %s, which derives %s; want %s", key, got, stood, stoodState, derived, want)
 	}
@@ -250,7 +251,11 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			if err := engine.store.PutPullRequest(ctx, tx, *pr); err != nil {
 				return err
 			}
-			_, err = engine.closeMerged(ctx, tx, *stored, pr)
+			s, err := firstScope(ctx, tx, engine, *stored)
+			if err != nil {
+				return err
+			}
+			_, err = engine.closeMerged(ctx, tx, s, pr)
 			return err
 		})
 
@@ -375,4 +380,48 @@ func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	if got := issueOf(t, todays, engine, today.Key); got.Phase != phase.Testing {
 		t.Fatalf("after the refused move %s stands in %s, want testing", today.Key, got.Phase)
 	}
+}
+
+// A move of the task puts its running step at the place it moves to on the issue the caller holds,
+// so a reader of that issue after the move, in the same transaction, reads the running steps a
+// fresh read of the store gives: the implementer's at the first step, the reviewer's at the second
+// and the implementer's at the retro, which it works.
+func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedOwnersPlan(t, pool, root.Key, root.Generation)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", root.Key, err, issue != nil)
+		}
+		s, err := engine.standingScope(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		for _, move := range []struct {
+			to   phase.Phase
+			role claim.Role
+		}{
+			{phase.Implementing, claim.RoleImplementer},
+			{phase.Reviewing, claim.RoleReviewer},
+			{phase.Retro, claim.RoleImplementer},
+		} {
+			if err := engine.moveTask(ctx, tx, &s, move.to, record.TaskRunning); err != nil {
+				return err
+			}
+			read, err := engine.store.Issue(ctx, tx, root.Key)
+			if err != nil {
+				return err
+			}
+			if len(s.issue.Running) != 1 || s.issue.Running[0].Role != move.role || s.issue.Running[0].Phase != move.to ||
+				!slices.Equal(s.issue.Running, read.Running) {
+				t.Errorf("after the move to %s, the moved issue's running steps = %+v and a fresh read's = %+v, want the %s's step there",
+					move.to, s.issue.Running, read.Running, move.role)
+			}
+		}
+		return nil
+	})
 }

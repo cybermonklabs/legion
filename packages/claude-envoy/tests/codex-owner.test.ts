@@ -38,7 +38,6 @@ import { waitFor } from "./channel-session-harness"
 
 const ownerModule = resolve(import.meta.dir, "../src/codex/codex-owner.ts")
 
-/** A probe over a fixed table: pids not in it answer ESRCH. */
 function probeOf(table: Record<number, string | undefined>): ProcessProbe {
   return {
     signal: (pid) => {
@@ -83,8 +82,8 @@ function heldListing() {
 // Root reads and writes a directory whatever its mode, so only another user can be refused.
 const asRoot = process.getuid?.() === 0
 
-/** The timeout of each row that waits for an event, given to its `test`: the package's own
- *  `--timeout=60000` (`bun run test`), stated here so the row keeps it under any runner. */
+/** The timeout of each row that waits for an event, given to its `test` so the row keeps it under
+ *  any runner: 60 s, inside the package's own `--timeout=150000` (`bun run test`). */
 const WAITING_ROW_TIMEOUT_MS = 60_000
 
 /** How long before its timeout a waiting row's waits give up. It covers the time from Bun starting
@@ -138,7 +137,6 @@ describe("the owner of a codex process's Envoy session", () => {
   test("is gone only on ESRCH or a readable start that differs", () => {
     const entry = { pid: 101, seq: 1, started: "s101" }
     expect(serverAlive(entry, probeOf({ 101: "s101" }))).toBe(true)
-    // A start that cannot be read now says nothing either way.
     expect(serverAlive(entry, probeOf({ 101: undefined }))).toBe(true)
     expect(serverAlive({ ...entry, started: null }, probeOf({ 101: "other" }))).toBe(true)
     expect(serverAlive(entry, probeOf({ 101: "reused" }))).toBe(false)
@@ -151,7 +149,6 @@ describe("the owner of a codex process's Envoy session", () => {
       Array.from({ length: 20 }, (_, index) => registerServer(directory, 200 + index, null)),
     )
     expect(new Set(entries.map((entry) => entry.seq)).size).toBe(20)
-    // Only whole entries are there: the temporary files are gone.
     expect(readdirSync(directory).filter((name) => name.endsWith(".tmp"))).toEqual([])
   })
 
@@ -182,7 +179,6 @@ describe("the owner of a codex process's Envoy session", () => {
     const stalled = heldListing()
     const placing = registerServer(directory, 301, "s301", stalled.list)
     await stalled.reached
-    // Meanwhile 302 publishes (2) and 303 (3), and 302, the owner, stops and frees its number.
     const first = await registerServer(directory, 302, "s302")
     const second = await registerServer(directory, 303, "s303")
     await unregisterServer(directory, first)
@@ -198,7 +194,6 @@ describe("the owner of a codex process's Envoy session", () => {
   test("no owner is decided while a server is publishing and a server below stops inside the look that finds it gone", async () => {
     const directory = join(root, "stopped-inside")
     await registerServer(directory, 2 ** 22 + 17, "dead")
-    // Server 301 reads the directory (its number is 2) and is held right after.
     const stalled = heldListing()
     const placing = registerServer(directory, 301, "s301", stalled.list)
     await stalled.reached
@@ -215,7 +210,6 @@ describe("the owner of a codex process's Envoy session", () => {
     expect(await currentOwner(directory, probe)).toBeUndefined()
     stalled.release()
     const late = await placing
-    // 301 took the number 302 freed, below 303's: 301 owns, and 303 was never told it does.
     expect(late.seq).toBeLessThan(second.seq)
     expect((await currentOwner(directory, probe))?.pid).toBe(301)
   })
@@ -320,7 +314,6 @@ describe("the owner of a codex process's Envoy session", () => {
         }
         expect(warnings).toHaveLength(1)
         expect(warnings[0]).toContain("EACCES")
-        // The owner goes: the standby owns with the entry it published first.
         running.delete(101)
         await waitFor(async () => ended, "the standby to own", state, left())
         expect(owned).toBe(published[0])
@@ -342,8 +335,6 @@ describe("the owner of a codex process's Envoy session", () => {
       const published: number[] = []
       let looks = 0
       let taken = false
-      // Each look asks once whether 101 runs. Inside the first, after 303 published, 303's entry
-      // goes (a failed write, or someone tidying) and 404 places its entry at that number.
       const probe = probeOver(running, (pid) => {
         if (pid !== 101) return
         looks++
@@ -382,7 +373,6 @@ describe("the owner of a codex process's Envoy session", () => {
           pid: 404,
           started: "s404",
         })
-        // 101 goes: 404, ahead of 303, owns. Once 404 goes too, 303 owns with its new entry.
         running.delete(101)
         expect((await currentOwner(directory, probe))?.pid).toBe(404)
         running.delete(404)
@@ -410,8 +400,6 @@ describe("the owner of a codex process's Envoy session", () => {
       let listings = 0
       let streakFrom: number | undefined
       let breakNext = true
-      // Inside a look that asks whether 101 runs, 303's entry goes and the directory takes no new
-      // file, so each look after it fails to publish again.
       const probe = probeOver(running, (pid) => {
         if (pid === 999) listings++
         if (pid !== 101 || !breakNext) return
@@ -498,7 +486,6 @@ describe("the owner of a codex process's Envoy session", () => {
         ended = true
       })
       try {
-        // The first look publishes; the second finds the entry there and publishes nothing more.
         await waitFor(async () => looks >= 2 || ended, "two looks", state, left())
         expect(published).toHaveLength(1)
         rmSync(join(directory, `${published[0]}.json`))
@@ -527,7 +514,6 @@ describe("the owner of a codex process's Envoy session", () => {
   test("two server processes racing for a dead owner's place: exactly one owns", async () => {
     for (let run = 0; run < 10; run++) {
       const directory = join(root, `race-${run}`)
-      // A dead owner, published before both racers.
       await registerServer(directory, 2 ** 22 + 17, "dead")
       const racer = () =>
         Bun.spawn(
@@ -602,7 +588,6 @@ describe("watching the record", () => {
         50,
       )
       try {
-        // The watch reads the record once at once; nothing moves the record after that.
         await waitFor(async () => seen.length > 0, "the watch's first look", undefined, left())
       } finally {
         stop()

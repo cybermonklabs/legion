@@ -125,26 +125,18 @@ def token(path, name):
 
 
 def by_line(path):
-    """The refusal of a citation of path by a line number."""
     return f"cites {BACKTICK}{path}{BACKTICK} by a line number; write it as {token(path, 'Name')}"
 
 
-# The token, with the backtick written as \x60 for the reason token() gives.
 TOKEN = re.compile(r"\x60([^\x60\s#]+)#([^\x60\n]+)\x60")
 LINE_NAME = re.compile(r"^L?\d+(?:\s*[-,:]\s*L?\d+)*$")
-# A word that may be a path: path characters after none of them, behind any ./ ../ or /. A word
-# inside a URL is never one, as each part of a URL's path follows a slash.
 CANDIDATE = re.compile(r"(?<![\w.@/~$%+-])((?:\.\.?/)*/?)([\w@%+-][\w.@%+/-]*|\.[\w@%+-][\w.@%+/-]*)")
-# A comment marker at the start of a line of a comment.
 MARKER = r"(?:#+|//+|\*|--)"
-# A line that holds nothing but a comment marker, which ends a paragraph as a blank line does.
 BLANK_LINE = rf"[ \t]*{MARKER}?[ \t]*(?:\n|$)"
 # A code span: a run of backticks, then text up to a run of as many, over as many lines as its
 # paragraph holds, as CommonMark pairs one; a blank line ends the paragraph, and the span with it.
 CODE_SPAN = re.compile(rf"(\x60+)(?=[^\x60])([^\x60\n]*(?:\n(?!{BLANK_LINE})[^\x60\n]*)*)\1(?!\x60)")
 
-# A line break in a comment or a paragraph, past the next line's comment marker: the one place
-# the patterns below that read across a wrap take it from.
 LINE_BREAK = rf"[ \t]*\n[ \t]*{MARKER}?[ \t]*"
 # A line break inside a code span, which its reading joins to one space. There a comment marker
 # is one only where a space or the line's end follows it: a hash with a name right after the
@@ -154,49 +146,33 @@ SPAN_BREAK = re.compile(rf"[ \t]*\n[ \t]*(?:{MARKER}(?=\s))?[ \t]*")
 # or inside a code span that the path does not start. A hash and a number is the line-number
 # rule's.
 HASH_NAME = re.compile(r"#(?!L?\d)([^\s\x60#]+)")
-# The anchor of a Markdown heading, as a link names one, and any closing punctuation after it.
 ANCHOR = re.compile(r"[\w-]+[)\].,;:'\"]*")
-# What may stand between a code span's opening backticks and the path word that starts it.
 SPAN_LEAD = re.compile(r"\s*['\"]?")
-# Whitespace, which may wrap onto the next line.
 GAP = rf"(?:[ \t]+|{LINE_BREAK})"
 GAP0 = f"(?:{GAP})?"
 NUMBERS = rf"\d+(?:{GAP0}(?:-|–|to|and|,){GAP0}\d+)*\b"
-# A line number right after a path word, which may be closed by a backtick or a quote.
 AFTER_PATH = re.compile(
     rf"(?:[\x60\"]|'(?!s\b))?"
     rf"(?::L?\d|#L?\d|:{LINE_BREAK}\d|{GAP}L\d+\b"
     rf"|(?:'s|’s)?,?{GAP0}\(?[ \t]*(?:(?:at|on|in){GAP})?[Ll]ines?{GAP}\d)")
-# A line number written before a path word that starts where this match ends.
 BEFORE_PATH = re.compile(rf"\b[Ll]ines?{GAP}{NUMBERS}{GAP}(?:of|in){GAP}(?:the{GAP})?[\x60\"']?$")
-# Spellings that carry no path of their own, refused in a path word's line and the next.
 NEAR_PATH = re.compile(r"\(l\.\s*\d+\)|\(#\d+\)|\bline\d+\b|(?:\(|\bat\s+|\band\s+|,\s*):\d+\b")
-# What may stand between a path word, or the code span that is that word alone, and a backticked
-# text right after it: a closing quote, a possessive, a comma, a colon or an opening parenthesis,
-# on the same line or the next.
 NAME_AFTER = re.compile(rf"(?:\"|'(?!s\b))?(?:'s|’s|,|:)?{GAP0}\(?[ \t]*")
-# What may stand between a backticked text and the path word after it: in, of or from.
 NAME_FIRST = re.compile(rf"{GAP}(?:in|of|from){GAP}(?:the{GAP})?[\"']?")
 
 TS_KINDS = {"ts", "tsx", "js", "mjs", "cjs"}
 HASH_KINDS = {"sh", "bash", "yaml", "yml", "toml", "jq", "Dockerfile", "Makefile", "CODEOWNERS",
               "gitignore", "dockerignore", "shellcheckrc"}
-# The tokens of a Python file that are no code: its comments and every part of every string.
 PYTHON_TEXT = {getattr(tokenize, kind) for kind in ("COMMENT", "STRING", "FSTRING_START", "FSTRING_MIDDLE",
                                                     "FSTRING_END", "TSTRING_START", "TSTRING_MIDDLE",
                                                     "TSTRING_END") if hasattr(tokenize, kind)}
 
 
 class ScanFailed(Exception):
-    """A scanner program's run that failed, so no file it was given has code to hold a name in."""
+    pass
 
-
-# ---- the code of a cited file -----------------------------------------------------------------
 
 def held(name, code):
-    """Whether code holds name with neither end of it running on into a longer word: where the
-    name starts with a letter, a digit, an underscore or a hyphen, none of those stands right
-    before it, and where it ends with one, none stands right after it."""
     pattern = re.escape(name)
     if re.match(r"[\w-]", name):
         pattern = r"(?<![\w-])" + pattern
@@ -206,9 +182,6 @@ def held(name, code):
 
 
 class Code:
-    """The code of a cited file as its language's scanner reads it: the text a name is held
-    against, and for Python, TypeScript, JavaScript and Go the identifier tokens that an
-    identifier must be one of."""
 
     def __init__(self, text, identifiers=None):
         self.text = text
@@ -248,7 +221,6 @@ def string_end(body, i):
 
 
 def strip_hash(body):
-    """A # comment at a line's start or after whitespace, outside '...' and "..."."""
     out, i, n = [], 0, len(body)
     while i < n:
         ch = body[i]
@@ -266,8 +238,6 @@ def strip_hash(body):
 
 
 def python_code(body):
-    """A Python file's NAME tokens, and its text with every comment and string blanked; or why
-    tokenize reads no code in it."""
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(body).readline))
     except (tokenize.TokenError, SyntaxError) as error:
@@ -306,7 +276,6 @@ def scanned_code(runner, program, paths, **env):
 
 
 class Repo:
-    """The tracked files, the files a path word names among them, and the code of each cited one."""
 
     def __init__(self):
         out = subprocess.run(["git", "-C", ROOT, "ls-files", "-z"], capture_output=True, check=True).stdout
@@ -322,15 +291,12 @@ class Repo:
                 # name is a path word only with a dot in it or a capital first letter.
                 if "/" in tail or "." in tail or tail[:1].isupper():
                     self.named.setdefault(tail, set()).add(f)
-        # path: its Code, or why it holds no name.
         self.code = {}
 
     def names(self, word):
-        """The tracked files a word names: the file at that path, or those whose path ends so."""
         return self.named.get(word, set())
 
     def shown(self, word):
-        """The root path of the one file a path word names, else the word as written."""
         found = self.names(word)
         return next(iter(found)) if len(found) == 1 else word
 
@@ -374,7 +340,6 @@ class Citing:
             masked[m.start():m.end()] = " " * (m.end() - m.start())
         self.text = "".join(masked)
         self.starts = [0] + [m.end() for m in re.finditer("\n", body)]
-        # (start, end, word) of each path word.
         self.words = []
         for m in CANDIDATE.finditer(self.text):
             word = m.group(2).rstrip(".")
@@ -395,18 +360,14 @@ class Citing:
         return self.starts[number] - 1 if number < len(self.starts) else len(self.text)
 
     def span_at(self, offset):
-        """The index of the code span that holds offset, or None."""
         i = bisect.bisect_right(self.opens, offset) - 1
         return i if i >= 0 and offset < self.spans[i][1] else None
 
     def leads(self, i, start):
-        """Whether the path word at start, with any ./ before it, is the first word of code span i."""
         return SPAN_LEAD.fullmatch(self.text, self.bodies[i], start) is not None
 
 
 def token_problems(citing, repo):
-    """Each token whose path is no tracked file, whose name is a line number, or whose name its
-    file's code does not hold."""
     for m in citing.tokens:
         cited, name = m.group(1), m.group(2)
         here = citing.line(m.start())
@@ -421,7 +382,6 @@ def token_problems(citing, repo):
 
 
 def line_number_problems(citing, repo):
-    """Each line number written beside a path word, once a line for each file it names."""
     refused = set()
     for start, end, word in citing.words:
         shown = repo.shown(word)
@@ -480,13 +440,9 @@ def hash_problems(citing, repo):
 
 
 def beside_problems(citing, repo):
-    """Each backticked text that is no token right after a path word, or before in, of or from
-    and one."""
     spans, opens = citing.spans, citing.opens
     for start, end, word in citing.words:
         shown = repo.shown(word)
-        # The word, or the code span that holds it and nothing else; a word inside a longer span,
-        # such as a command, is no path a name is written beside.
         i = citing.span_at(start)
         if i is not None:
             s, e, inner = spans[i]
@@ -512,7 +468,6 @@ def beside_problems(citing, repo):
 # ---- the scan ---------------------------------------------------------------------------------
 
 def texts(repo, inside):
-    """Every tracked text file under .github/, or every one outside it: no symlink, and UTF-8."""
     for path in repo.files:
         full = os.path.join(ROOT, path)
         if path.startswith(SCOPE) != inside or os.path.islink(full) or not os.path.isfile(full):

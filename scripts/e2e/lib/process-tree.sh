@@ -10,8 +10,8 @@
 # (/proc/<pid>/exe).
 #
 # Sourced, never run, by lib/rig.sh, by lib/leftovers.sh when no script has sourced it yet (for
-# proc_walk_complaint), by stage2-tmux-supervision.sh, which sources no rig, and by
-# packages/dispatch/e2e/acceptance/replace-blocks.sh. It needs nothing of its caller's.
+# proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh.
+# It needs nothing of its caller's.
 
 # record_pid_sh is the POSIX sh a tmux pane's command runs as
 # `sh -c "$record_pid_sh" record-pid FILE COMMAND…`: it writes its own pid and its start time (stat
@@ -124,8 +124,15 @@ proc_unreadable() {
 # children and stop_tree would leave them running. A Linux /proc that cannot be read
 # (proc_unreadable), and pgrep's own failure, any status above 1, make it print why and fail with 2,
 # so no caller reads either as no children.
+#
+# A children file can name a child's threads beside the child itself: gVisor's does (measured in a
+# Legion issue pod, where the children file of a pane's `legion worker-shim` named its Oh My Pi's
+# pid and then each of that Oh My Pi's threads), where Linux's names child
+# processes alone. A caller that counts the children running one program (child_running, child_of)
+# would then count one process once per thread and refuse it, so only an id that is its own
+# thread group's leader (proc_thread_group_leader) is printed.
 proc_children() {
-  local list status=0
+  local list status=0 child
   local -a more
   ! proc_unreadable proc_children "the children of $1 were not read" || return 2
   if [ ! -d /proc/self ] || { [ -d "/proc/$1" ] && [ ! -e "/proc/$1/task/$1/children" ]; }; then
@@ -139,8 +146,26 @@ proc_children() {
   for list in /proc/"$1"/task/*/children; do
     more=()
     { read -r -a more <"$list"; } 2>/dev/null || :
-    [ "${#more[@]}" = 0 ] || printf '%s\n' "${more[@]}"
+    for child in ${more[@]+"${more[@]}"}; do
+      ! proc_thread_group_leader "$child" || printf '%s\n' "$child"
+    done
   done
+}
+
+# proc_thread_group_leader ID is whether ID is a process rather than another thread of one: the
+# Tgid of /proc/ID/status is ID. An ID whose status cannot be read has ended, and is neither.
+proc_thread_group_leader() {
+  local line tgid=
+  while IFS= read -r line; do
+    case $line in
+      Tgid:*)
+        tgid=${line#Tgid:}
+        tgid=${tgid//[[:space:]]/}
+        break
+        ;;
+    esac
+  done 2>/dev/null <"/proc/$1/status" || :
+  [ -n "$tgid" ] && [ "$tgid" = "$1" ]
 }
 
 # signalable PID is whether PID can name one process the run started: a number without a leading
@@ -172,8 +197,6 @@ signalable() {
 # nothing. A second source of this file keeps what is recorded.
 declare -gA started_at
 
-# record_start PID records PID's start time in started_at, for stop_pid to hold PID to, and fails
-# with 1 when PID has no live process to read it from.
 record_start() {
   local start
   start=$(proc_start "$1")
@@ -287,25 +310,6 @@ env_has() {
   done
   return 1
 }
-# env_length PID NAME prints the length in bytes of the first value PID's environment gives NAME, and
-# 0 when it gives none, and fails with 2 when the environment cannot be read (env_of): a check of a
-# secret's presence reads its length without the value ever standing in a variable of its caller.
-# The count is in the C locale (a local LC_ALL), so a value of multibyte characters counts its bytes.
-env_length() {
-  local - entry LC_ALL=C
-  local -a entries=()
-  set +x
-  process_environ "$1" entries || return 2
-  for entry in "${entries[@]}"; do
-    case $entry in "$2="*)
-      entry=${entry#*=}
-      printf '%s\n' "${#entry}"
-      return 0
-      ;;
-    esac
-  done
-  printf '0\n'
-}
 # environ_laid_out PID succeeds once PID's environment holds a variable, and fails until then. Linux
 # names the program an exec starts (/proc/PID/exe) before it has laid out that program's arguments
 # and environment: in Linux 7.0, begin_new_exec sets the exe and installs the new memory
@@ -315,9 +319,9 @@ env_length() {
 # /proc/PID/environ reads nothing until that end is (fs/proc/base.c). On a devbox at load 1065, a
 # poll saw an exe naming the program and an empty environment in 91 of 200 starts of a copy of
 # sleep, for up to 62 ms. So a caller that found PID by the program it runs (launched, a wait on
-# /proc/PID/exe) waits on this before it reads PID's environment: in that window env_of, env_has
-# and env_length answer 2, an environment that could not be read, for a process that will run with
-# a full one. Read the exe first: before that exec, PID runs another program (env, a shell) with an
+# /proc/PID/exe) waits on this before it reads PID's environment: in that window env_of and env_has
+# answer 2, an environment that could not be read, for a process that will run with a full one.
+# Read the exe first: before that exec, PID runs another program (env, a shell) with an
 # environment of its own. It fails, too, for a process that has gone, and for one started with an
 # empty environment, which no wait makes readable.
 environ_laid_out() {
@@ -429,14 +433,6 @@ kill_frozen() {
   return "$status"
 }
 
-# kill_held DIR NAME… reads `PID START` lines on stdin, as a walk of the run's processes prints them
-# (procs_naming), and ends each with everything under it (kill_frozen) once freeze_if has stopped it
-# while it is still the process that started at START and its environment still gives one of the
-# NAMEs the value DIR or a path under it (names_dir). A pid that passed to another process since
-# the walk gets no signal, and a blank line is skipped. The run's sweep (stop_marked_processes, with
-# run_marks) and the skill-scenario rig's stop_env_processes (with SKILL_SCENARIO_RUN) end their
-# walks' processes through it, so the loop and its rows are written once. It fails with 2 when a
-# tree's processes could not all be read (kill_frozen).
 kill_held() {
   local dir=$1 pid start status=0
   shift
@@ -505,7 +501,7 @@ proc_walk_complaint() {
 # should be, or one whose pid entries this user cannot see), it makes procs_naming print why and
 # fail with 2, so no caller reads an unread machine as one with nothing left.
 procs_naming() {
-  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name
+  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name naming
   local -a names=("${@:2}") naming_patterns=() naming_files=() entries=()
   # An empty DIR would match `NAME=` followed by any absolute path (names_dir).
   [ -n "$dir" ] || {
@@ -518,10 +514,16 @@ procs_naming() {
     return 2
   }
   for name in "${names[@]}"; do naming_patterns+=(-e "$name=$dir"); done
-  # `|| exit` keeps xargs's status for the wait below, and keeps a caller's ERR trap (`set -E`) from
-  # firing inside the substitution for the batches every walk has with no match.
-  mapfile -t naming_files < <(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit)
-  wait "$!" || status=$?
+  # The names are read through a command substitution, whose status bash gives as the command's;
+  # a process substitution's status read with `wait "$!"` is not: bash 5.2 answers it with -1
+  # about once in 2,000 reads (.github/scripts/release-push.sh, at its shopt line). `|| exit "$?"`
+  # keeps a caller's ERR trap (`set -E`) from firing inside the substitution for the batches every
+  # walk has with no match. It names the status, since inside an EXIT trap a bare `exit` exits with
+  # the status from before the trap: in a sweep that an EXIT trap runs after `exit 1`, the walk read
+  # 1 and the sweep stopped no process.
+  # Read the status on the left side of `||`, which runs no ERR trap of a caller's.
+  naming=$(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit "$?") || status=$?
+  [ -z "$naming" ] || mapfile -t naming_files <<<"$naming"
   case $status in
     0 | 123) ;;
     *)
@@ -553,12 +555,7 @@ procs_naming() {
 # `pane_watcher &`): its /proc/<pid>/environ is the driver's environment at the driver's own exec,
 # which an `export` does not rewrite, so no sweep sees it, and each is stopped by the pid it had
 # when it started, and ends of itself once the driver has gone where its loop reads `kill -0 "$$"`.
-# They are: claude-backend-tmux.sh's, stage3-devbox-workflow.sh's and stage3-4b13b-acceptance.sh's
-# pane_watcher (watcher_pid), stage3-4b13b-acceptance.sh's instructor (instructor_pid),
-# stage4b-sandbox-tree.sh's watch_raw pod and event watches (watch_pid, events_pid), its node-memory
-# and interests samplers (sampler_pid, interests_pid) and its pod_shape_watcher (shape_pid),
-# lib/github-apps.sh's token refresher (app_token_refresher) and lib/bridge-tunnel.sh's watchdog
-# (bridge_watchdog_pid).
+# This includes claude-backend-tmux.sh's pane_watcher (watcher_pid).
 run_marks=(LEGION_E2E_RUN XDG_CONFIG_HOME)
 
 # marked_processes DIR prints `PID START` for every process still alive that carries the mark of the
@@ -577,55 +574,21 @@ marked_processes() {
   procs_naming "$1" "${run_marks[@]}"
 }
 
-# stop_marked_processes DIR [GRACE] ends every process of the run under DIR (marked_processes), with
+# stop_marked_processes DIR ends every process of the run under DIR (marked_processes), with
 # everything under each, and no other: each is stopped only through freeze_if, while it is the
 # process the walk read and still carries the run's mark, and then ended with its tree
-# (kill_frozen), so a child that cleared its environment, and so carries no mark, goes with the
-# process that started it. A pid the kernel gave to another process since gets no signal. GRACE, in
-# seconds (default 0), gives each SIGTERM first and that long for all of them to exit: a pane's Oh
-# My Pi in the middle of a token refresh gets the time to write the rotated token back to the
-# operator's database before it goes, where a plain SIGKILL could leave it a refresh token that is
-# already spent. Each one's children are read while it is stopped for its TERM, and theirs below,
-# under running parents, each parent held to its start and each child to its parent and its own
-# start (proc_descendants), so a child it leaves behind when it exits is still ended, by its own
-# start time, and a stranger that took a reaped pid below is not. A process still alive after
-# GRACE, or every one with no GRACE, is ended with its tree. It prints why and fails with 2 when the
-# run's processes could not be read, having signalled nothing, and fails with 2 after its signals
-# when a process's tree below it could not be read (proc_children).
+# (kill_frozen), so a child that cleared its environment goes with the process that started it.
+# A pid the kernel gave to another process since gets no signal. It prints why and fails with 2
+# when the run's processes could not be read, having signalled nothing, and fails with 2 after
+# its signals when a process's tree below it could not be read (proc_children).
 stop_marked_processes() {
-  local dir=$1 grace=${2:-0} pairs pid start i entry status=0 found
-  local -a sent=() alive=() below=()
+  local dir=$1 pairs
   pairs=$(marked_processes "$dir") || {
     echo "stop_marked_processes: stopped no process of the run under $dir, since none could be named" >&2
     return 2
   }
   [ -n "$pairs" ] || return 0
-  if [ "$grace" -gt 0 ]; then
-    while read -r pid start; do
-      freeze_if "$pid" "$start" STOP names_dir "$dir" "${run_marks[@]}" || continue
-      found=$(proc_descendants "$pid" "$start") || status=2
-      [ -z "$found" ] || mapfile -t -O "${#below[@]}" below <<<"$found"
-      kill -TERM "$pid" 2>/dev/null || true
-      kill -CONT "$pid" 2>/dev/null || true
-      sent+=("$pid $start")
-    done <<<"$pairs"
-    alive=(${sent[@]+"${sent[@]}"})
-    for ((i = 0; i < grace * 5 && ${#alive[@]} > 0; i++)); do
-      sleep 0.2
-      sent=("${alive[@]}")
-      alive=()
-      for entry in "${sent[@]}"; do
-        [ "$(proc_start "${entry%% *}")" != "${entry#* }" ] || alive+=("$entry")
-      done
-    done
-    pairs=
-    [ "${#alive[@]}" = 0 ] || pairs=$(printf '%s\n' "${alive[@]}")
-  fi
-  kill_held "$dir" "${run_marks[@]}" <<<"$pairs" || status=2
-  for entry in ${below[@]+"${below[@]}"}; do
-    freeze_if "${entry%% *}" "${entry#* }" KILL || true
-  done
-  return "$status"
+  kill_held "$dir" "${run_marks[@]}" <<<"$pairs"
 }
 
 # proc_describe PID... prints one line for each PID that runs: its pid, parent, process group,

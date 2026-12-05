@@ -8,7 +8,9 @@ import type {
   IssueDetails,
   IssuePriority,
   Sleep,
+  WhoamiResponse,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { urlForText } from "@legion/contracts/log-text";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import type { DispatchHost, ExecFn } from "../dispatch-cwd";
@@ -21,6 +23,7 @@ import {
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture } from "../dispatch-picture-tools";
 import type { ToolImage } from "../dispatch-pictures";
+import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
 
 /**
@@ -76,6 +79,9 @@ export interface ExecuteDispatchToolInput {
   /** The wait before each new attempt of a request Dispatch answered with no route
    *  (`DispatchClient`); a test passes one that returns at once. */
   readonly sleep?: Sleep;
+  /** The `User-Agent` the call's requests send (`DispatchClient`): the `dispatch` command names
+   *  itself and the host plugin that ships it (`dispatchCommandUserAgent`). */
+  readonly userAgent?: string;
   readonly exec?: ExecFn;
   /** The topics the session's Envoy subscriptions hold, or null when they cannot be read (Envoy
    *  off, or no answer from its listener); called only by a write that would name its owner as
@@ -198,12 +204,23 @@ export interface CheckedCall {
   readonly pictures: LocalPicture[];
 }
 
-/** What the pre-send check reads: the call's arguments, its checkout and environment, and the
+/** One read of `GET /api/v1/whoami` for the server's origins, its canonical, served and former
+ *  addresses: called at most once per command, where a `ref` is an absolute http or https URL no
+ *  configured address matches, so a link at a served or former address reads as a reference. */
+export type WhoamiOriginsFn = () => Promise<Pick<WhoamiResponse, "origins">>;
+
+/** What the pre-send check reads: the call's arguments, its checkout and environment, the
  *  Dispatch server's addresses, whose dashboard URLs a `ref` may be (none when the session has no
- *  Dispatch configured, which only a dry run checks with). */
+ *  Dispatch configured, which only a dry run checks with, and none for a hostless `dispatch api`),
+ *  and the server's own list of its origins (`whoami`). A session's real call reads that list
+ *  (`executeDispatchTool`, `readDocumentBlocks`). A CI job's (`jobResultCommand`) goes without it:
+ *  `dispatch_result`, the one call it makes, takes no `ref`. A dry run that asks Dispatch nothing
+ *  goes without it too (dispatch-cli.ts, `dryRunAsksDispatch`), so it refuses a link at another
+ *  address of the server that the real call reads. */
 export interface DispatchCallCheckInput
   extends Pick<ExecuteDispatchToolInput, "tool" | "args" | "cwd" | "env" | "exec"> {
   readonly serverUrls: readonly string[];
+  readonly whoami?: WhoamiOriginsFn;
 }
 export function stringArg(args: Record<string, unknown>, name: string): string {
   const value = args[name];
@@ -223,7 +240,8 @@ export function optionalString(args: Record<string, unknown>, name: string): str
 }
 
 /** A field the server reads as a tri-state: absent leaves it, null clears it, a string sets it.
- *  `assignee` is one, and `--clear-assignee` is how the command sends its null. */
+ *  `assignee` and `parent` are two, and `--clear-assignee` and `--clear-parent` are how the
+ *  command sends their null. */
 export function optionalNullableString(
   args: Record<string, unknown>,
   name: string
@@ -336,7 +354,12 @@ export interface SessionContext {
    * then every link prints as its `dispatch://` reference (`linkBaseOf`, `linkFor`).
    */
   readonly linkBase: string | undefined;
-  /** This host's own session id, trimmed; a command that needs one refuses an empty one itself. */
+  /** This host's own session id with Go's `strings.TrimSpace` cut from both ends (`goTrimSpace`):
+   *  Dispatch trims it on the routes that read it so and
+   *  refuses an id holding whitespace on those that read it with `requestSessionID`,
+   *  so an id blank to Go is none. A command that sends the id reads it here,
+   *  and one that needs one
+   *  refuses an empty one itself. */
   readonly hostSession: string | undefined;
   /**
    * A factory, not one instance: the constructor starts the request deadline, and the main path
@@ -383,23 +406,47 @@ export interface CommandContext extends SessionContext {
   readonly shown: Set<string> | undefined;
 }
 
+/**
+ * What a read command is handed (`reads` in the command table): its context, and whoami's answer
+ * with the cut it reads at, read before any other request (`readAtCut`).
+ */
+export type ReadingContext<C extends SessionContext> = C & { readonly reading: Reading };
+
 /** One Dispatch command: the whole of what `dispatch <command>` does, after the check passed. */
 export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolResult>;
+
+/** One `DispatchClient` of `input`'s server, credential and fetch, with its signal, its write
+ *  pacing, its sleep and its `User-Agent`, and `options` laid over them. */
+export function dispatchClientFor(
+  input: Pick<
+    ExecuteDispatchToolInput,
+    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent"
+  >,
+  options: DispatchClientOptions = {}
+): DispatchClient {
+  return new DispatchClient(input.config.url, input.config.credential, input.fetchImpl ?? fetch, {
+    signal: input.signal,
+    writeRetry: input.writeRetry,
+    sleep: input.sleep,
+    userAgent: input.userAgent,
+    ...options,
+  });
+}
 
 /**
  * The context every spec command starts from, built from the checked call. The client names the
  * configured server in a transport error (`DispatchClient`: its URL by `urlForText`, the failure
- * by `errorClass`), since a session whose Dispatch moved reads that message and nothing else;
- * every link is built on a clean base or printed as its reference (`linkBaseOf`). The client's
- * requests go to the URL as configured.
+ * by `errorClass`), since a session whose Dispatch moved reads that message and nothing else; a
+ * write the failure leaves unsettled names its request and quotes that message whole. Every link
+ * is built on a clean base or printed as its reference (`linkBaseOf`). The client's requests go to
+ * the URL as configured.
  */
 export function sessionContext(
   input: ExecuteDispatchToolInput,
   checked: CheckedCall
 ): SessionContext {
-  const { url, credential } = input.config;
+  const { url } = input.config;
   const configUrl = urlForText(url, "the configured Dispatch URL");
-  const fetchImpl = input.fetchImpl ?? fetch;
   return {
     input,
     args: checked.args,
@@ -407,13 +454,7 @@ export function sessionContext(
     pictures: checked.pictures,
     configUrl,
     linkBase: linkBaseOf(input.config.publicUrl ?? url),
-    hostSession: input.sessionId?.trim(),
-    newClient: (options = {}) =>
-      new DispatchClient(url, credential, fetchImpl, {
-        signal: input.signal,
-        writeRetry: input.writeRetry,
-        sleep: input.sleep,
-        ...options,
-      }),
+    hostSession: input.sessionId === undefined ? undefined : goTrimSpace(input.sessionId),
+    newClient: (options = {}) => dispatchClientFor(input, options),
   };
 }

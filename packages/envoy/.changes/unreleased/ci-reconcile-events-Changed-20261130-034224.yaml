@@ -1,0 +1,80 @@
+kind: Changed
+body: |-
+  The CI reconcile no longer lists every open pull request of every repository it covers at every
+  pass. It takes up only the open pull request heads an event moved since a pass last looked
+  (`pull_request_heads.ci_read_sha`), once the head's webhooks have had ten minutes to arrive:
+  a head whose CI record the listener's webhooks write is stamped with no GitHub call, and any
+  other head is read from GitHub whole, its record keyed by the name GitHub gives the repository
+  (each check suite's `full_name`), not the row's lower-cased spelling. The listener's webhook
+  writes now mark the record (`webhook`), and a read of the head keeps the mark. A head whose
+  record no webhook has marked -- a fork's head, whose webhooks name no pull request, one whose
+  every delivery was lost, and one whose record a writer of the release before wrote last, until
+  a webhook of the head marks it -- is never stamped while that lasts: the pass reads it again
+  after a wait that doubles from ten minutes to six hours, while its pull request is open at that
+  commit, so a rerun, a reopen, a workflow_run chain or a late App's check reaches the record. That
+  costs about nine reads (some 27 requests) of each such head on its first day and four (some 12
+  requests) each day after. No record in the bucket at deploy carries the mark, so a pull request
+  from a branch of the repository itself that is open and idle at deploy, whose head no webhook
+  then marks, has that head read the same way, about four times a day after the first day, until
+  its next push. A head whose read found no check run at all is read on the same wait, and a
+  head whose read failed is read again after one minute doubled to eight, not at every pass.
+  A GitHub Actions check suite that completed with the conclusion action_required and lists no
+  pull request, a workflow run of a fork's pull request waiting for a person to approve it, now
+  holds its head in the listener's record, so such a pull request no longer settles green on the
+  workflows that ran at once before the approved ones have run. The same suite listing its pull
+  request, a bot's review wait on a head in the pull request's own repository that nobody
+  approves, holds nothing.
+  The listener now asks Dispatch to read a head it holds on a check run or a suite that has not
+  finished, once its record has had no event for ten minutes and again on a doubling wait up to
+  six hours (`read.<key>` requests in the CI bucket), for a record a webhook marked. Dispatch's
+  verify loop lists them at most once a minute and answers each. It deletes a request unread when
+  the pull request closed or merged, or its row holds another head it learned after the request
+  was written (`event_at` after the request's time). A row that holds another head it learned
+  before the request may hold the older one, as after a lost `synchronize`, so the requested head
+  is read; that is also so of a head a push left behind with a run still going, read at each of
+  its asks, since the row cannot tell which head is newer.
+  Those reads count under the `ci_reconcile` caller kind in the rate reading, as the pass's own do,
+  and each answer logs its requests. A branch push that names an open pull request in a merge
+  commit subject GitHub wrote, on its base branch, or that deletes its head branch, leaves that
+  pull request's row unread, so a lost `closed` event is read once.
+  Once an hour a pass compares the repositories projects default to with the repositories the
+  App's installations cover, and logs one WARN, `ci reconcile skipped a repository it holds no token
+  for`, with `repositories_without_app` and `count`, where the App is missing from any. An
+  installation whose repositories it cannot read, such as a suspended one, is named at WARN, `ci
+  reconcile did not read the repositories of an App installation`, with its `account` and
+  `defaults_unchecked`, the repositories projects default to on that account, and the check goes
+  on with the other installations.
+  The pass line drops `list_pages`, `head_requests`, `heads_not_modified`, `heads_unchanged`,
+  `heads_too_large`, `defaults_skipped`, `repositories_without_app`, `pace`, `cycle_complete` and
+  the GraphQL and cursor fields, and adds `heads_unread`, `heads_recorded`, `heads_failed`,
+  `heads_waiting`, `heads_held`, `heads_given_up`, `read_requests_read` and
+  `read_request_requests`; `GET /api/v1/ci-reconcile/passes` drops the GraphQL, 304, REST-head and
+  cursor fields, and its `heads_known` now counts the unread heads a pass took up rather than the
+  open heads a listing knew. One migration adds the column null, so the first passes take up every
+  open head once and read each from GitHub, since no record written before this release carries
+  the mark. The unused open pull request listing of the GitHub client is deleted.
+
+  Limits: no pass lists open pull requests, so two losses past the 72-hour redelivery window are
+  not repaired. A run GitHub never delivered whole, on a head other webhooks recorded, is absent
+  from the record, and the head settles without it; with `ENVOY_CI_VERIFY` on, the verify read
+  before the settlement brings it only where GitHub created it before that read. And a pull
+  request whose `opened`, `synchronize` or `reopened` delivery was lost, or one opened before the
+  App was installed, has no row or no head move, so no pass takes that head up until its next
+  event. With `ENVOY_CI_VERIFY` off, the listener's default, a head whose webhooks made its record
+  gets no commit status read at all, so a required status never reaches its record, the Legion
+  daemon never counts it green nor names it failed, and the merge window names no failed status;
+  set it on wherever required statuses matter. A status that changes after a head webhooks write
+  has settled reaches no record (the listener drops `status` events), nor the merge window's
+  failed checks. A close or a merge whose delivery was lost and that no branch push
+  carries (a close that keeps its branch, a rebase merge, a batch merge's other pull requests)
+  leaves the row open until the pull request's next event. A held fork head's approved CI reaches
+  its record up to six hours late, at the pass's next read. GitHub lists only open pull requests
+  on a suite, so a same-repository head read after its pull request closed holds on a bot's review
+  wait until a reopen; a fork's head where a bot's review starts a wait after its CI ran holds too.
+  Deploy the listener before Dispatch: a listener of the release before settles a fork head green
+  and drops the record's `webhook` mark and the suite's `no_pull_request`; Dispatch reads a head
+  whose record lost the mark on its wait until a webhook marks it again, and writes the suite's
+  listing back without re-arming the record.
+time: 2026-11-30T03:42:24Z
+custom:
+    Issue: ci-reconcile-events

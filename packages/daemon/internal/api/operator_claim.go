@@ -7,9 +7,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -23,9 +25,10 @@ import (
 // carries and no claim's; the table's withheld column reaches no surface at all,
 // the claim's two hashes among it. Two fields stand here whole where a claim view reduces them:
 // the four counts, under `budgets` and again inside `failure`, and the pending task with its
-// text, under `pending`. Three keys below are no field of the claim record and stand on the
-// answer of the one route that writes them rather than on every claim: ForgottenSession,
-// ForgottenSessionFile and PhaseNotRestarted.
+// text, under `pending`, where a look's task has its look id withheld (DeliveryView.Task). Three
+// keys below are no field of the claim record and stand on the answer of the one route that
+// writes them rather than on every claim: ForgottenSession, ForgottenSessionFile and
+// PhaseNotRestarted.
 type OperatorClaim struct {
 	Token                claim.Token `json:"token"`
 	Tree                 string      `json:"tree"`
@@ -38,11 +41,14 @@ type OperatorClaim struct {
 	ForgottenSession     string      `json:"forgottenSession,omitempty"`
 	ForgottenSessionFile string      `json:"forgottenSessionFile,omitempty"`
 	// PhaseNotRestarted is what the request did to the claim that the claim itself does not
-	// record, which only the retry with `--fresh-session` sets (freshSession): the claim came
-	// back owing no task and the workflow refused that phase's restart, or this request
-	// stopped the claim and the machine refused the forget or the start that would have
-	// brought it back (notStartedAgain). It is absent everywhere else, a refused retry
-	// included, since that answer is the refusal itself and nothing of the claim changed.
+	// record, which only the retry sets (retryClaim). Both of its forms name a start that waits
+	// for its issue's admission slot (slotWait). The retry with `--fresh-session` also names
+	// what FreshSessionResponse.PhaseNotRestarted names (freshSession): the claim came back
+	// owing no task and the workflow refused that phase's restart, a start refused after the
+	// claim's session was left behind (refusedAfterTheForget), or this request stopped the claim
+	// and the machine refused the forget or the start that would have brought it back
+	// (notStartedAgain). It is absent everywhere else, a refused retry included, since that
+	// answer is the refusal itself and nothing of the claim changed.
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
 	// Locator is the claim's process, the runtime's nested shape; none while nothing runs.
 	Locator         *runtime.Locator `json:"locator,omitempty"`
@@ -152,7 +158,11 @@ func BudgetsViewOf(b supervise.Budgets) BudgetsView {
 // turn a send started; each absent until it happens. SendFailures, LastSendFailureAt and
 // LastSendError stand beside them as the record of the sends that did not get that far.
 type DeliveryView struct {
-	ID   string `json:"id"`
+	ID string `json:"id"`
+	// Task is the task's text, with every occurrence of a look's id withheld (withheldTask): the
+	// look id is secret, and only the look's own task, in the session of the checking role, gives
+	// it (R3 of dispatch://INFRA-3518). The controller under `controller: operator` reaches these
+	// routes, so no field of the view serves the id either.
 	Task string `json:"task"`
 	// Phase is the issue phase the task was queued for, and empty for a task of no phase — an
 	// operator's own, an architect's. It is what says whether a pending task is still the work to
@@ -290,12 +300,59 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 	}
 	if p := c.Pending; p != nil {
 		view.Pending = &DeliveryView{
-			ID: p.ID, Task: p.Task, Phase: p.Phase, QueuedAt: p.QueuedAt,
+			ID: p.ID, Task: withheldTask(*p), Phase: p.Phase, QueuedAt: p.QueuedAt,
 			DeliveredAt: instant(p.DeliveredAt), ConfirmedAt: instant(p.ConfirmedAt), Interrupted: p.Interrupted,
 			SendFailures: p.SendFailures, LastSendFailureAt: instant(p.LastSendFailureAt), LastSendError: p.LastSendError,
 		}
 	}
 	return view
+}
+
+// lookIDWithheld is what the operator claim view writes in a pending task's text in place of the
+// look id the task gives (withheldTask).
+const lookIDWithheld = "<look id withheld>"
+
+// withheldTask is the text of d as the operator claim view writes it: every occurrence of the look
+// id its delivery holds (supervise.Delivery.LookID) replaced by lookIDWithheld, and the id that
+// each look-id line of the text gives too (withheldLookIDLines). The second covers a look's task
+// whose delivery holds no look id, or another look's, while its text gives the look's id: a
+// delivery the release before wrote after a rollback (docs/kubernetes.md, "Rolling back the
+// release whose look report gives its look id"). A task that names no look has no such line and
+// stays as it is. The rest of the text stays, so an operator still reads which check, which look
+// and which wake the task is of.
+func withheldTask(d supervise.Delivery) string {
+	task := d.Task
+	if d.LookID != "" {
+		task = strings.ReplaceAll(task, d.LookID, lookIDWithheld)
+	}
+	return withheldLookIDLines(task)
+}
+
+// withheldLookIDLines is task with the text between intake.LookIDLineOpen and
+// intake.LookIDLineClose of each look-id line (intake.LookIDLine) replaced by lookIDWithheld. A
+// line whose close is missing, and everything after it, stays.
+func withheldLookIDLines(task string) string {
+	if !strings.Contains(task, intake.LookIDLineOpen) {
+		return task
+	}
+	var withheld strings.Builder
+	withheld.Grow(len(task))
+	for {
+		at := strings.Index(task, intake.LookIDLineOpen)
+		if at < 0 {
+			break
+		}
+		at += len(intake.LookIDLineOpen)
+		end := strings.Index(task[at:], intake.LookIDLineClose)
+		if end < 0 {
+			break
+		}
+		withheld.WriteString(task[:at])
+		withheld.WriteString(lookIDWithheld)
+		task = task[at+end:]
+	}
+	withheld.WriteString(task)
+	return withheld.String()
 }
 
 // operatorAnswer is the answer every operator route about one claim writes: the claim its caller

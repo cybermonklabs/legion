@@ -5,6 +5,7 @@ Read this before you write a root spec, before any edit to an approved one, and 
 
 ## Writing the root spec
 
+- Leave no gap in the spec or its Verification document that breaks the gap rule in `skill://legion-worker/references/results.md#what-a-result-is`: a bare `unknown` or `not measured`, with no reason why its data cannot be recovered, is such a gap.
 - Write it as `skill://dispatch-writing-specs` says, extending the issue's primary document in
   place with `dispatch doc-edit`. Never post a second spec artifact: `dispatch artifact --force`
   replaces a whole document. Each point the person decides is a decision block.
@@ -33,9 +34,16 @@ whole suite is the CI job that runs it.
    never `ci-ok`, which passes when jobs it did not select were skipped
    (`.github/scripts/ci-ok.sh`).
 2. Name it as GitHub writes it: `<caller> / <job>` for a job of a called workflow (`test / test`).
-3. Name a held-back job only when a test that job alone runs is the proof: the merge queue runs
-   it anyway, and while a check names it, its label (`lane:<output>`, never `full-ci`) reruns it
-   on every push; without the label the check reads `absent` or `skipped`.
+3. Name a held-back job only when a test that job alone runs is the proof: while a check names it,
+   its label (on cybermonklabs/legion `lane:<output>`) reruns it on every push, and
+   without the label the check reads `absent` or `skipped`. The merge queue runs a slow suite when
+   the queue's own selection, against the queue's base, picks it, and on cybermonklabs/legion
+   ci-ok's `not run at this head:` line names a held-back job that a pull request's paths select and
+   that it did not run.
+   On cybermonklabs/legion, a `dispatch-browser-pr / <job>` check reads `absent` only while the
+   pull request's run selects the full browser lane, which runs the `@pr` rows instead. Name
+   `dispatch-browser / <job>` for the `@pr` rows only when another check of the issue already
+   needs the full browser lane. Name only one browser lane's checks per issue.
 4. Write in `negative_control` the case inside that job that fails when the property breaks: a
    step with `continue-on-error` keeps its job green.
 
@@ -111,7 +119,8 @@ person's later request is a requirement only once written into the spec and appr
 
 ## A decision block for a read no pod can make
 
-When a check needs evidence from a production or outside system, first check whether a credential
-the pod carries reaches it: read the pod's environment (for example `AWS_CONFIG_FILE` or
-`AGENT_SECRETS_URL`) and `skill://agent-secrets`. If none does, write the missing capability as a
-decision block (which system, which read, why); never fold in a read another session made.
+When a check needs evidence from a production or outside system, try the read with the pod's own
+tools. A refusal by a tool, or a 404 for a resource that the work shows exists, is a missing grant
+of the auth shim: write it as the missing capability in a decision block (which system, which
+read, the call and its answer, why). Look for no credential, and never fold in a read another
+session made.

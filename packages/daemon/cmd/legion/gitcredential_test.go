@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -298,7 +299,7 @@ func (namedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, 
 // repository routes to (ghconfig.RouteDir), cybermonklabs' wherever the pair resolves.
 func renamedCredentialBundle(t *testing.T, served []ghrepo.Repository, renames ghrepo.Renames) (root, defaultDir string) {
 	t.Helper()
-	credential := appauth.GitHubCredential(namedTokens{}, servesOneOf(served), renames, nil, nil, slog.Default())
+	credential := appauth.GitHubCredential(namedTokens{}, servesOneOf(served), renames, nil, nil, nil, slog.Default())
 	bundle, err := credential(context.Background(), legionclaim.RoleImplementer, ghrepo.MustParse("sjawhar/legion"))
 	if err != nil {
 		t.Fatalf("build the bundle: %v", err)
@@ -403,12 +404,12 @@ func forkBundle(t *testing.T, dflt string, owners ...string) (root, defaultDir s
 	return root, ghconfig.Dir(root, dflt)
 }
 
-// forkReadFixture is the absolute path of testdata/fork-read/<name>: one of GitHub's own answers
-// to `GET /repos/<owner>/<name>`, as `curl --include` prints it, with the outside names replaced
-// (that directory's README names each capture).
+// forkReadFixture is the absolute path of ../../internal/leakguard/testdata/fork-read/<name>.
+// The directory's README describes each capture of GitHub's `GET /repos/<owner>/<name>` answer
+// as `curl --include` prints it, with the outside names replaced.
 func forkReadFixture(t *testing.T, name string) string {
 	t.Helper()
-	path, err := filepath.Abs(filepath.Join("testdata", "fork-read", name))
+	path, err := filepath.Abs(filepath.Join("..", "..", "internal", "leakguard", "testdata", "fork-read", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +547,7 @@ func runGhGitCredentialHere(t *testing.T, stdin string) (code int, stdout, stder
 
 // answersNothingForTheFork fails the test unless the helper, asked for the repository slug of an
 // owner the bundle at root holds no directory for, answered nothing, exit 1, on one stderr that
-// says so as ghConfigDirFor says it and names slug and each of says, and that holds no token.
+// says so as ghroute.DirFor says it and names slug and each of says, and that holds no token.
 // Every token these tests write begins `ghs_`; the one that holds a line break ends `break_write`
 // after it.
 func answersNothingForTheFork(t *testing.T, code int, stdout, stderr, root, slug string, says ...string) {
@@ -573,7 +574,7 @@ func answersNothingForTheFork(t *testing.T, code int, stdout, stderr, root, slug
 // repository, the head of a pull request to it, then carries the token the role holds for the
 // served repository, and not nothing, which git ended every such push on. The owner and the name
 // are asked in another case and with `.git`, as git may send them, and the answer is the same;
-// the parent is routed as every request is (ghConfigDirFor), so a parent that a configured rename
+// the parent is routed as every request is (ghroute.DirFor), so a parent that a configured rename
 // moved is answered from the directory of the owner it moved to; and `legion gh auth
 // git-credential get`, which gh's own git asks, answers the same through the same function. Each
 // answer comes from one read.
@@ -595,10 +596,10 @@ func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 		// root is the bundle, configDir the directory of it GH_CONFIG_DIR names, and readToken
 		// that directory's token, the one the fake GitHub takes.
 		root, configDir, readToken string
-		path                       string // the path git asks for
-		answer                     string // the file the fake GitHub prints
-		viaGh                      bool   // asked through `legion gh auth git-credential get`
-		token                      string // the token answered
+		path                       string
+		answer                     string
+		viaGh                      bool
+		token                      string
 	}{
 		{
 			name: "a fork of a served repository", root: root, configDir: acme, readToken: "ghs_acme_write",
@@ -790,6 +791,72 @@ func TestGitCredentialsForkReadLeavesTheAirlocksProxyOut(t *testing.T) {
 	}
 }
 
+// A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
+// the airlock's placeholder, which only the airlock swaps for the real token. Under HTTPS_PROXY and
+// https_proxy that name the airlock, where GH_CONFIG_DIR's token is such a placeholder, the fork
+// read (leakguard.DirectoryToken) sends it to curl, which keeps both proxies, the caller's
+// ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle, by which curl verifies the
+// airlock; it keeps no TLS key log. Where that token is no placeholder, curl keeps neither the
+// airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE. Both keep NO_PROXY and no_proxy as they are,
+// and the helper answers the fork's parent's token, acme's, here GH_CONFIG_DIR's own directory.
+func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
+	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
+	const bundle = "/invented/airlock-bundle.pem"
+	always := map[string]string{
+		"NO_PROXY": "localhost,.internal", "no_proxy": "localhost,.svc", "CURL_CA_BUNDLE": "unset", "SSLKEYLOGFILE": "unset",
+	}
+	for _, tc := range []struct {
+		name, token string
+		want        map[string]string
+	}{
+		{
+			name: "a placeholder", token: airlockPlaceholder,
+			want: map[string]string{"HTTPS_PROXY": airlock, "https_proxy": airlock, "ALL_PROXY": "http://127.0.0.1:1", "all_proxy": "http://127.0.0.1:2", "SSL_CERT_FILE": bundle},
+		},
+		{
+			name: "a token that is no placeholder", token: "ghs_acme_write",
+			want: map[string]string{"HTTPS_PROXY": "unset", "https_proxy": "unset", "ALL_PROXY": "unset", "all_proxy": "unset", "SSL_CERT_FILE": "unset"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "gh")
+			if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+				"acme": ghconfig.Render(tc.token, "implement", time.Now().Add(time.Hour)),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HTTPS_PROXY", airlock)
+			t.Setenv("https_proxy", airlock)
+			t.Setenv("ALL_PROXY", "http://127.0.0.1:1")
+			t.Setenv("all_proxy", "http://127.0.0.1:2")
+			t.Setenv("NO_PROXY", always["NO_PROXY"])
+			t.Setenv("no_proxy", always["no_proxy"])
+			t.Setenv("SSL_CERT_FILE", bundle)
+			t.Setenv("CURL_CA_BUNDLE", bundle)
+			t.Setenv("SSLKEYLOGFILE", "/invented/keys")
+			github := newFakeGitHub(t, tc.token, printsAnswer(forkReadFixture(t, "fork-of-a-served-repository.http"), 0))
+			useForkRead(t, github.program, forkReadBound)
+			forkReadPane(t, root, ghconfig.Dir(root, "acme"))
+			code, stdout, stderr := runGitCredentialHere(t, forkRequest("outside-author/sample-project.git"), "get")
+			if want := "username=x-access-token\npassword=" + tc.token + "\n"; code != 0 || stdout != want {
+				t.Fatalf("legion git-credential get for outside-author/sample-project = exit %d, stdout %q, stderr %q; want exit 0 and %q", code, stdout, stderr, want)
+			}
+			runs := github.runs(t)
+			if len(runs) != 1 {
+				t.Fatalf("the fake GitHub ran %d times, want one read", len(runs))
+			}
+			for _, want := range []map[string]string{always, tc.want} {
+				for name, want := range want {
+					if got := runs[0].env[name]; got != want {
+						t.Errorf("curl was handed %s=%q, want %q", name, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 // forkCurlMargin is leakguard's curlMargin: the time the guard keeps back from a curl read's
 // --max-time, so curl stops itself before the read's deadline kills it.
 const forkCurlMargin = 500 * time.Millisecond
@@ -851,7 +918,7 @@ func TestGitCredentialAnswersNothingForAnOutsideRepositoryThatIsNoServedFork(t *
 // with the wait its Retry-After asks for; a curl that could not reach GitHub; a body that is not
 // JSON; a 200 with no fork field; a fork whose parent is a repository of an owner the bundle
 // holds a directory for, which a configured rename moved to an owner it holds none for, so that a
-// request for the parent answers nothing (ghConfigDirFor) and so does the fork, naming the parent
+// request for the parent answers nothing (ghroute.DirFor) and so does the fork, naming the parent
 // and the pair, with its source, acme/sample-project, not tried though the bundle holds acme's
 // directory; and no curl at the path. No read is made without a token: where GH_CONFIG_DIR is
 // unset, is no directory of the bundle, holds a hosts.yml with no token, or a token with a line
@@ -1048,10 +1115,10 @@ func TestGitCredentialNamesTheForksRouteWhenItsParentHoldsNoToken(t *testing.T) 
 // group. A stop that killed curl alone would leave what curl started running, reparented and
 // waited for by nobody.
 //
-// The row reads that in two reads, as TestAHelpReadThatTimesOutStopsWhatGhStarted does, so that
-// no verdict of it is a race with the clock. In the first, the read's bound is 2 s and the fake
-// GitHub never answers: the helper answers nothing, exit 1, naming the bound. In the second, the
-// fake GitHub starts a sleep of its own, detached from its output so nothing holds the read's
+// The row reads that in two reads, as ghroute's TestAHelpReadThatTimesOutStopsWhatGhStarted does,
+// so that no verdict of it is a race with the clock. In the first, the read's bound is 2 s and the
+// fake GitHub never answers: the helper answers nothing, exit 1, naming the bound. In the second,
+// the fake GitHub starts a sleep of its own, detached from its output so nothing holds the read's
 // pipes, records that sleep's PID and never answers, and the helper's context ends once the sleep
 // is recorded: the helper answers nothing, naming the cancel, and the sleep is gone too. Guard.run
 // gives curl the one stop procgroup makes whichever end of the read's context comes, its bound's or
@@ -1068,10 +1135,10 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		root, acme := gitCredentialBundle(t)
 		curlPid := filepath.Join(t.TempDir(), "curl.pid")
 		const curlSeconds = "86388"
-		github := newFakeGitHub(t, "ghs_acme_write", holdsStandIn(curlPid, curlSeconds))
+		github := newFakeGitHub(t, "ghs_acme_write", ghroutetest.HoldsStandIn(curlPid, curlSeconds))
 		useForkRead(t, github.program, 2*time.Second)
 		forkReadPane(t, root, acme)
-		killRecordedHelper(t, curlPid, curlSeconds)
+		ghroutetest.KillRecordedHelper(t, curlPid, curlSeconds)
 		answered, _ := startGitCredentialGet(t, forkRequest("outside-author/sample-project"))
 		got := testwait.Receive(t, "legion git-credential get to answer once the fork read's bound of 2 s passed", answered)
 		answersNothingForTheFork(t, got.code, got.stdout, got.stderr, root, "outside-author/sample-project")
@@ -1096,16 +1163,16 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		curlPid, sleepPid := filepath.Join(dir, "curl.pid"), filepath.Join(dir, "sleep.pid")
 		const curlSeconds, sleepSeconds = "86390", "86389"
 		github := newFakeGitHub(t, "ghs_acme_write",
-			"sleep "+sleepSeconds+" </dev/null >/dev/null 2>&1 &\necho $! > "+shellWord(sleepPid)+"\n"+holdsStandIn(curlPid, curlSeconds))
+			"sleep "+sleepSeconds+" </dev/null >/dev/null 2>&1 &\necho $! > "+shellWord(sleepPid)+"\n"+ghroutetest.HoldsStandIn(curlPid, curlSeconds))
 		useForkRead(t, github.program, forkReadBound)
 		forkReadPane(t, root, acme)
-		killRecordedHelper(t, sleepPid, sleepSeconds)
-		killRecordedHelper(t, curlPid, curlSeconds)
+		ghroutetest.KillRecordedHelper(t, sleepPid, sleepSeconds)
+		ghroutetest.KillRecordedHelper(t, curlPid, curlSeconds)
 		answered, stop := startGitCredentialGet(t, forkRequest("outside-author/sample-project"))
 		var pid int
 		testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll, "the fake GitHub to record the sleep it starts", func() bool {
 			var running bool
-			pid, running = recordedHelper(sleepPid, sleepSeconds)
+			pid, running = ghroutetest.RecordedHelper(sleepPid, sleepSeconds)
 			return running
 		})
 		stop()
@@ -1113,7 +1180,7 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		answersNothingForTheFork(t, got.code, got.stdout, got.stderr, root, "outside-author/sample-project", "stopped by a cancel")
 		testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll,
 			fmt.Sprintf("the fake GitHub's sleep, PID %d, to end once the helper answered: want the read's end to stop curl's whole process group", pid),
-			func() bool { return !helperRunning(pid, sleepSeconds) })
+			func() bool { return !ghroutetest.HelperRunning(pid, sleepSeconds) })
 	})
 }
 
@@ -1159,7 +1226,7 @@ func startGitCredentialGet(t *testing.T, stdin string) (<-chan gitCredentialAnsw
 
 // R2: a request for a repository of an owner the bundle holds a directory for is answered as it
 // was before the fork read, and no read is made: a served owner's repository gets that owner's
-// token; one a configured rename moved to an owner with no directory keeps ghConfigDirFor's
+// token; one a configured rename moved to an owner with no directory keeps ghroute.DirFor's
 // refusal naming the pair, since the path's own owner is served; and a path naming only an
 // outside owner, or an outside owner and a name GitHub serves no repository under (ghrepo.Parse
 // refuses `..`), answers nothing, as before, with no repository to read. So does an outside

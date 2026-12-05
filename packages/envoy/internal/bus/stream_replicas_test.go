@@ -76,7 +76,7 @@ func deployedClusterStream(change func(*nats.StreamConfig)) nats.StreamConfig {
 }
 
 // awaitKeptValue reads key through kv until the bucket answers with want, and fails the test if
-// no read does. The wait is bounded only by the test binary's deadline (testwait.UntilPolling): a
+// no read does. The wait is bounded only by the test binary's deadline (testwait.Until): a
 // copy a raise adds catches up with a one-message stream in milliseconds, and a loaded machine
 // only makes it later.
 //
@@ -88,7 +88,7 @@ func deployedClusterStream(change func(*nats.StreamConfig)) nats.StreamConfig {
 // on no copy, and no read answers with it.
 func awaitKeptValue(t *testing.T, kv KeyValue, key, want string) {
 	t.Helper()
-	testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("get %s after the raise to answer %q", key, want), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("get %s after the raise to answer %q", key, want), func() (string, bool) {
 		entry, err := kv.Get(key)
 		return fmt.Sprintf("%v, %v", entry, err), err == nil && string(entry.Value()) == want
 	})
@@ -540,7 +540,7 @@ func stopAFollower(t *testing.T, cluster *testnats.Cluster) int {
 func metaLeader(t *testing.T, cluster *testnats.Cluster) int {
 	t.Helper()
 	ctx := testwait.Context(t)
-	named := testwait.UntilPolling(t, 50*time.Millisecond, "every member's /jsz to name one JetStream meta leader", func() ([]string, bool) {
+	named := testwait.Until(t, "every member's /jsz to name one JetStream meta leader", func() ([]string, bool) {
 		named := make([]string, len(cluster.Servers))
 		for i, server := range cluster.Servers {
 			leader, err := jszMetaLeader(ctx, server)
@@ -662,6 +662,22 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	after := testnats.AwaitStreamCopies(t, js, Stream, 3)
 	if after.State.Msgs != 1 {
 		t.Fatalf("stream state = %+v once the stopped member caught up, want the one message", after.State)
+	}
+}
+
+// A create at more copies than the cluster has servers fails the start, and the error names the
+// replica setting, as a refused raise to the same count does (TestARefusedRaiseNamesTheReplicaSetting).
+func TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
+	if err == nil {
+		client.Close()
+		t.Fatal("a start created the stream at five copies on three servers")
+	}
+	var apiErr *nats.APIError
+	if !strings.HasPrefix(err.Error(), ReplicasEnvVar+"=5: ") || !errors.As(err, &apiErr) {
+		t.Fatalf("start error = %q, want the server's refusal naming %s=5", err, ReplicasEnvVar)
 	}
 }
 
@@ -792,7 +808,7 @@ func TestOwnedStreamRaisesTheConsumerCapWhereItBindsAndKeepsAHigherDeployedOne(t
 		version  string
 		want     int
 	}{
-		{"a stream with no cap, which the server answers as -1, on the hub's 2.15.1", -1, "2.15.1", streamMaxConsumers},
+		{"a stream with no cap, which the server answers as -1, on the VM hub's 2.15.1", -1, "2.15.1", streamMaxConsumers},
 		{"the same stream on 2.10.29, which caps no stream that sets none", -1, "2.10.29", -1},
 		{"a stream whose cap is 0, which the server reads as none too, on 2.15.1", 0, "2.15.1", streamMaxConsumers},
 		{"a stream whose cap is 0 on 2.10.29", 0, "2.10.29", 0},

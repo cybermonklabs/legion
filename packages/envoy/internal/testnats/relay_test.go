@@ -1,3 +1,5 @@
+//go:build unix
+
 package testnats
 
 import (
@@ -23,6 +25,7 @@ const clientStream = "CONNECT {\"verbose\":false,\"headers\":true}\r\nPING\r\n" 
 // message, and a PING counted from a payload would leave the relay waiting for a PONG the server
 // never sends.
 func TestTheRelaysRecordOfAClientsStreamFindsItsOperationsWhereverTheStreamIsCut(t *testing.T) {
+	t.Parallel()
 	for _, cut := range []int{1, 2, 3, 7, 64, len(clientStream)} {
 		var stream protocolStream
 		for start := 0; start < len(clientStream); start += cut {
@@ -60,6 +63,7 @@ func TestTheRelaysRecordOfAClientsStreamFindsItsOperationsWhereverTheStreamIsCut
 // asked about in order however the stream is cut, and a PONG in a message's payload is the
 // message's, not a PONG.
 func TestTheRelayDropsOnlyThePongsItIsToldToWhereverTheServersStreamIsCut(t *testing.T) {
+	t.Parallel()
 	const info = "INFO {\"server_id\":\"a\",\"headers\":true}\r\n"
 	const served = info +
 		"PONG\r\n" +
@@ -94,11 +98,13 @@ func TestTheRelayDropsOnlyThePongsItIsToldToWhereverTheServersStreamIsCut(t *tes
 // operations: a client's stays off every boundary, so a hold fails on it rather than put a PING
 // inside it, and the server's is passed on as it comes.
 func TestTheRelayRefusesAStreamItCannotRead(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, stream, says string
 		fromServer         bool
 	}{
 		{"a PUB with no size", "PUB notes.one\r\n", "a PUB line has 1 arguments", false},
+		{"a PUB with a CR before its size", "PUB notes.one\r3\r\nabc\r\n", "a PUB line has 1 arguments", false},
 		{"a PUB with too many arguments", "PUB a b c 3\r\nabc\r\n", "a PUB line has 4 arguments", false},
 		{"an HPUB with one size", "HPUB notes.one 3\r\nabc\r\n", "an HPUB line has 2 arguments", false},
 		{"a size that is not a number", "PUB notes.one three\r\nabc\r\n", "is not a count of bytes", false},

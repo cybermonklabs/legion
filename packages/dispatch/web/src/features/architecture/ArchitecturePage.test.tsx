@@ -1,10 +1,18 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -14,6 +22,7 @@ import type {
   ArchitectureTreeIssue,
   ArchitectureTreeSource,
 } from "../../api/types";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";
@@ -49,6 +58,8 @@ function issue(overrides: Partial<ArchitectureTreeIssue> & { key: string }): Arc
     external_links: [],
     parent: null,
     priority: null,
+    priority_from: null,
+    resolved_priority: null,
     status: "todo",
     title: `Title of ${overrides.key}`,
     updated_at: "2026-09-17T00:00:00Z",
@@ -145,17 +156,24 @@ function LocationProbe() {
   return <output data-testid="location">{location.search}</output>;
 }
 
-function renderPane(tree: ArchitectureTree, search = "") {
+/** The page on `tree` at `search`; `inMain` draws it in the shell's main content, as the app
+ *  shell draws it. */
+function renderPane(
+  tree: ArchitectureTree,
+  search = "",
+  { inMain = false }: { inMain?: boolean } = {}
+) {
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(tree);
   const syncArchitectureSource = spyOn(api, "syncArchitectureSource");
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const page = <ArchitecturePage project="CORE" />;
   const view = render(
     <MemoryRouter initialEntries={[`/projects/CORE/architecture${search}`]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <ArchitecturePage project="CORE" />
+          {inMain ? <main>{page}</main> : page}
           <LocationProbe />
         </KeymapProvider>
       </QueryClientProvider>
@@ -210,6 +228,19 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
     expect(legion.classList.contains("border-dashed")).toBe(false);
   } finally {
     pane.restore();
+  }
+});
+
+test("?view=toString opens the default view, as an unknown view does", async () => {
+  for (const search of ["?view=nonsense", "?view=toString"]) {
+    const pane = renderPane(fixture(), search);
+    try {
+      await screen.findByTestId("architecture-scope");
+      expect(screen.queryByText("Pointing at retired components"), search).not.toBeInTheDocument();
+      expect(screen.getByRole("list", { name: "Components" })).toBeInTheDocument();
+    } finally {
+      pane.restore();
+    }
   }
 });
 
@@ -284,6 +315,36 @@ test("j/k rove the rows, l/h descend and ascend, Enter opens a parent's children
     await user.click(rowFor("Docs"));
     await user.keyboard("{Escape}");
     expect(document.body).toHaveFocus();
+  } finally {
+    pane.restore();
+  }
+});
+
+// An Architecture row is a row of its list. A refetch that takes the row holding the focus away -
+// a sync that dropped its component - is a loss the reader did not cause, so with the page in the
+// shell's main content, as the shell draws it, the focus goes into no other row: the reader's next
+// key acts on no component they did not pick.
+test("a row a refetch takes away from under the focus hands it to no other row", async () => {
+  const roots = ["Alpha", "Bravo", "Charlie"].map((title) =>
+    component({ id: title.toLowerCase(), title })
+  );
+  const pane = renderPane(fixture({ components: roots }), "", { inMain: true });
+  try {
+    const list = await screen.findByRole("list", { name: "Components" });
+    const title = within(rowFor("Bravo")).getByRole("link", { name: "Bravo" });
+    act(() => title.focus());
+
+    pane.getArchitecture.mockResolvedValue(
+      fixture({ components: roots.filter((root) => root.id !== "bravo") })
+    );
+    await act(async () => {
+      await pane.queryClient.refetchQueries();
+    });
+    await waitFor(() => expect(title).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+
+    expect(document.activeElement?.closest("[data-component-row]") ?? null).toBeNull();
+    expect(within(list).getByRole("article", { name: /^Charlie,/ })).toBeInTheDocument();
   } finally {
     pane.restore();
   }
@@ -843,6 +904,39 @@ test("Retired: the re-attach picker starts from the issue's surviving live compo
   }
 });
 
+// The scope line's retired toggle: off, it says so and no list of retired links is drawn; a press
+// turns it on and draws the issues that point at retired components under the components, and a
+// second press turns it off again.
+test("the retired toggle turns the list of issues pointing at retired components on, and a second press turns it off", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(
+    fixture({
+      retired_links: [{ ids: ["legacy-ui"], key: "CORE-2", status: "in_progress", title: "Two" }],
+      totals: { ...fixture().totals, retired_links: 1 },
+    })
+  );
+  try {
+    await screen.findByRole("list", { name: "Components" });
+    const toggle = screen.getByRole("button", { name: "1 issue points at retired components" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("retired-list")).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("location").textContent).toBe("?view=retired");
+    const list = screen.getByTestId("retired-list");
+    expect(within(list).getByText("Pointing at retired components")).toBeTruthy();
+    expect(within(list).getByText("retired: legacy-ui")).toBeTruthy();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("location").textContent).toBe("");
+    expect(screen.queryByTestId("retired-list")).not.toBeInTheDocument();
+  } finally {
+    pane.restore();
+  }
+});
+
 test("the no-tracked-work link filters the tree to those components, wherever they sit", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture());
@@ -858,5 +952,77 @@ test("the no-tracked-work link filters the tree to those components, wherever th
     expect(rowFor("Legion")).toBeTruthy();
   } finally {
     pane.restore();
+  }
+});
+
+/** Where the opened component's details stand on the page, how tall they are, and how tall the
+ *  window is: happy-dom lays nothing out and scrolls nothing, so the rectangle the placement
+ *  measures and the page's own scroll are stated here (`features/doc/readers-place.ts`). The
+ *  page's placing port is `documentElement.clientHeight` - the window less a horizontal
+ *  scrollbar, and there is none here - which happy-dom lays out as 0 and the row states with
+ *  the window's height. */
+const DETAILS_TOP = 900;
+const DETAILS_HEIGHT = 200;
+const WINDOW_HEIGHT = 800;
+
+test("the opened component's details being brought into view is the page's own move", async () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const innerHeight = window.innerHeight;
+  const scrollBy = window.scrollBy;
+  let scrolled = 0;
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    value: WINDOW_HEIGHT,
+    writable: true,
+  });
+  const pagePort = Object.getOwnPropertyDescriptor(document.documentElement, "clientHeight");
+  Object.defineProperty(document.documentElement, "clientHeight", {
+    configurable: true,
+    get: () => WINDOW_HEIGHT,
+  });
+  window.scrollBy = ((_x: number, y: number) => {
+    scrolled += y;
+  }) as typeof window.scrollBy;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const details = this.getAttribute("data-testid") === "component-details";
+    const top = details ? DETAILS_TOP - scrolled : 0;
+    const height = details ? DETAILS_HEIGHT : 0;
+    return { bottom: top + height, height, top } as DOMRect;
+  });
+  const pane = renderPane(fixture(), "?component=web");
+
+  try {
+    await screen.findByTestId("component-details");
+
+    // The details of the component the address names open below the fold, and the page brings
+    // them into view. That is the page moving what it draws, written through the one call that
+    // records it (`placeInView`, `features/doc/readers-place.ts`), which measures what the
+    // browser's own `scrollIntoView({ block: "nearest" })` would do - the panel is shorter than
+    // the window, so its bottom edge comes to the bottom of the window and no further - so a
+    // landing correction watching the page goes on watching (`refocus-when-settled.ts`).
+    await waitFor(() => expect(window.scrollY).toBe(DETAILS_TOP + DETAILS_HEIGHT - WINDOW_HEIGHT));
+    expect(thePageLeftItThere(null)).toBe(true);
+
+    // The reader scrolls the page themselves, and the correction stops.
+    scrolled = 80;
+    expect(thePageLeftItThere(null)).toBe(false);
+  } finally {
+    pane.restore();
+    rect.mockRestore();
+    window.scrollBy = scrollBy;
+    window.innerHeight = innerHeight;
+    if (pagePort === undefined) {
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
+    } else {
+      Object.defineProperty(document.documentElement, "clientHeight", pagePort);
+    }
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
   }
 });

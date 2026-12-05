@@ -1,3 +1,5 @@
+//go:build unix
+
 package testnats
 
 import (
@@ -77,17 +79,22 @@ func startCluster(t testing.TB, n int, config string) *Cluster {
 		if err != nil {
 			t.Fatalf("hold member %d's route port: %v", i, err)
 		}
+		tcpListener, ok := listener.(*net.TCPListener)
+		if !ok {
+			_ = listener.Close()
+			t.Fatalf("hold member %d's route port: got %T, want *net.TCPListener", i, listener)
+		}
 		listeners[i] = listener
 		routes[i] = listener.Addr().String()
 		member := &members[i]
-		routeRelay := newRelay(listener, func() (string, error) {
+		routeRelay := newRelay(tcpListener, func() (string, error) {
 			server := member.Load()
 			if server == nil {
 				return "", errors.New("the NATS server has not started")
 			}
 			return server.clusterAddress()
 		}, false)
-		t.Cleanup(routeRelay.Close)
+		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays}
@@ -154,6 +161,22 @@ func (c *Cluster) Member(name string) int {
 	return -1
 }
 
+// WithoutInterest is the server_name of each running member that holds no interest in subject in
+// its global account: no subscription of its own clients matches it, and none its routes carry.
+// A subscription made on one member reaches the others over the cluster's routes after that member
+// processes it, so for a moment the others route nothing to it: a message they publish on subject
+// reaches no subscriber. The read is each member's account in this process, so it needs no
+// connection and no credential.
+func (c *Cluster) WithoutInterest(subject string) []string {
+	var without []string
+	for i, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil && !srv.GlobalAccount().SubscriptionInterest(subject) {
+			without = append(without, c.Name(i))
+		}
+	}
+	return without
+}
+
 // URLs are the members' client URLs, each the same for the test's life.
 func (c *Cluster) URLs() []string {
 	urls := make([]string, len(c.Servers))
@@ -171,10 +194,10 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // every running member, and no stopped one, as an online peer, every running member is current
 // with it, JetStream answers an account info request on every running member, and every running
 // member's routes hold the reply wildcard that request made on every other running member
-// (replyRoutesReady), for as long as the test may run (testDeadline): a cluster's JetStream start
-// on a loaded machine can take longer than any fixed wait allows. A test calls it after it starts
-// a stopped member again, or after it stops one, before it asks JetStream for anything that needs
-// the meta group.
+// (replyRoutesReady), each until the end of a wait on a server's own fact (testDeadline): a
+// cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
+// calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
+// for anything that needs the meta group.
 //
 // A member that no other running member's meta group hears from within muteAfter is restarted, at
 // most muteRestarts times in one call. Each restart starts the listening over for every member,
@@ -203,20 +226,13 @@ func (c *Cluster) AwaitReady(t testing.TB) {
 	c.awaitReplyRoutes(t)
 }
 
-// awaitReplyRoutes waits, until testDeadline, for replyRoutesReady.
+// awaitReplyRoutes waits, until testDeadline (until), for replyRoutesReady.
 func (c *Cluster) awaitReplyRoutes(t testing.TB) {
 	t.Helper()
-	bound := boundOf(t)
-	for {
+	until(t, boundOf(t), "every running member's routes to hold every other running member's JetStream reply wildcard", func() (error, bool) {
 		err := c.replyRoutesReady()
-		if err == nil {
-			return
-		}
-		if bound.over() {
-			t.Fatalf("the members' reply subjects were not routed by %s, short of the test's deadline: %v", bound, err)
-		}
-		bound.pause()
-	}
+		return err, err == nil
+	})
 }
 
 // replyRoutesReady reports why a running member could still drop the answer to the first
@@ -305,17 +321,40 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 	return routed, nil
 }
 
-// awaitMeta is AwaitReady's wait for the meta group, restarting a mute member as AwaitReady says.
+// AwaitInterest waits until every running member of the cluster holds interest in subject in its
+// global account, each member until the end of a wait on a server's own fact (testDeadline): a
+// subscription of one of its own clients, or one another member's route carried to it. A member
+// hears a subscription made through another member only over the one route connection its
+// account's pool index names (nats-server v2.15.1 updateRouteSubscriptionMap,
+// server/route.go:2640-2684), which carries it when the subscription is made, or later, when that
+// connection comes up (sendSubsToRoute, route.go:2430); AwaitReady reads the system account's
+// routes and says nothing of the global account's. Until a member has heard it, a message it
+// publishes on subject reaches no one.
+func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold interest in %s", c.Name(i), subject), func() (string, bool) {
+			srv := server.natsServer()
+			held := srv != nil && srv.GlobalAccount().SubscriptionInterest(subject)
+			return fmt.Sprintf("interest %t", held), held
+		})
+	}
+}
+
+// awaitMeta is AwaitReady's wait for the meta group, until testDeadline (until), read once as it
+// begins, restarting a mute member as AwaitReady says.
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
-	bound := boundOf(t)
 	// listening is when the wait began listening for the members: its call, or its last restart.
 	listening := time.Now()
 	restarts := 0
-	for {
+	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
 		err := c.metaReady()
 		if err == nil {
-			return
+			return nil, true
 		}
 		if restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
@@ -324,14 +363,10 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 				c.Servers[i].launch(t)
 				restarts++
 				listening = time.Now()
-				continue
 			}
 		}
-		if bound.over() {
-			t.Fatalf("JetStream was not ready by %s, short of the test's deadline (%d members restarted): %v", bound, restarts, err)
-		}
-		bound.pause()
-	}
+		return err, false
+	})
 }
 
 const (

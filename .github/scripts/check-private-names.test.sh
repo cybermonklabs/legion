@@ -22,10 +22,6 @@ set +x
 # shellcheck source=.github/scripts/check-private-names-test-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-private-names-test-lib.sh"
 
-# assert_each_refused <fixture-prefix> <label> <array-name> [line]: writes each line of the named
-# array into its own fixture, on the given line (1 by default; 2 is preceded by a filler line), and
-# checks the guard refuses it with that label there. Each case is named by its index, never the
-# assembled form.
 assert_each_refused() {
   local prefix=$1 label=$2 index
   local -n lines=$3
@@ -131,8 +127,6 @@ root=$(fixture public-host)
   printf 'Point it at api.%s.%s.\n' "$internal" "$example_host_suffix"
   printf 'listener.%s.%s at the start of a line\n' "$internal" "$example_host_suffix"
   printf 'now https://ENVOY.%s.%s\n' "${internal^^}" "${example_host_suffix^^}"
-  # A host that ends in `.internal` passes a run over the tree: only a pull request's own text
-  # is read for that ending (the case of it below).
   printf 'Point it at wobble.%s:4000, https://wobble.%s/x or wobble.%s\n' "$internal" "$internal" "$internal"
 } > "$root/docs/notes.md"
 mkdir -p "$root/$(dirname "$vendored_nats")"
@@ -140,8 +134,6 @@ printf '        this.%s.push(sv);\n' "$internal" > "$root/$vendored_nats"
 git -C "$root" add "$vendored_nats"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-# A Lean namespace, OCaml value paths, a Lean function's namespace and Lean's own option of the
-# cmdline snapshots, each in its own file: none of them names a host.
 namespaces=(
   "import Std.${internal^}.UV.System"
   "  if Environ.${internal^}.is_above_prop env q then"
@@ -500,8 +492,6 @@ mv "$work/pr-commits.next" "$work/pr-commits"
 run_pr_text
 check "a pull request whose head moved on mid-run passes" "$(is "$status" 0)"
 
-# The same commit, this time on the head the run checks: the case above passes because the script
-# read that head, not because the later push's name is one the guard would have let through.
 jq -c --argjson later "$later_commit" '{total_commits: 2, commits: (.commits + [$later])}' \
   "$work/compare" > "$work/compare.next"
 mv "$work/compare.next" "$work/compare"
@@ -575,8 +565,6 @@ check "reads one page of the comparison, then the compare route" \
 check "says why" "$(contains "$out" 'listed 100 of its 1001 commits, so the compare route reads them instead')"
 
 echo "case: a compare answer the script cannot check against a total"
-# The compare route is read once GitHub's GraphQL comparison comes back short, here a total of 1001
-# with one commit listed; the route's own answer is `$work/compare-rest`.
 short_comparison() {
   write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
   cp "$work/compare" "$work/compare-rest"
@@ -605,7 +593,6 @@ for total in '"300"' 300.5; do
   check "names the cause" "$(contains "$out" 'total_commits, so the commit list cannot be checked')"
 done
 
-# The same answers from GitHub's GraphQL comparison are no page of its commits, refused by name.
 for answer in '{"commits": []}' '{"total_commits": "300", "commits": []}' '{"total_commits": 300.5, "commits": []}'; do
   write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
   printf '%s\n' "$answer" > "$work/compare"
@@ -690,8 +677,6 @@ check "names the comment" "$(contains "$out" 'comment:801:1: names a private int
 check "names the review" "$(contains "$out" 'review:802:1: names a private internal host')"
 check "names the review comment" "$(contains "$out" 'review-comment:803:1: names a private internal host')"
 check "counts the twelve" "$(contains "$out" '^check-private-names: 12 finding(s)')"
-# The two well-known names of that shape pass, and so does the reserved example host; a longer
-# name holding one of the two, and a label glued to the ending, are refused.
 write_pr_text "fix(dispatch): keep the inbox order" \
   "$(printf 'http://metadata.google.%s/computeMetadata/v1/\nhost.docker.%s:8080\nwobble.%s.%s:4000\nwobble.%sx is one word\n' \
     "$internal" "$internal" "$internal" "$example_host_suffix" "$internal")" "fix: keep the order"
@@ -703,10 +688,6 @@ run_pr_text
 check "a longer name that holds one of them fails" "$(is "$status" 1)"
 check "names both lines" \
   "$(is "$(contains "$out" 'body:1: names a private')$(contains "$out" 'body:2: names a private')" truetrue)"
-# A label starts with a letter or a digit, and a `_` ends a host only with no letter or digit after
-# it: a shell default that names the metadata server, and an identifier that runs on past the
-# ending, pass; a host behind a `_` or a `-`, or followed by one, is refused, and so is a namespace
-# segment with no full stop after it, while one with a full stop passes.
 dollar='$'
 write_pr_text "fix(dispatch): keep the inbox order" \
   "$(printf '%s\n' "${dollar}{GCE_METADATA_HOST:-metadata.google.$internal}" "set nats.${internal}_url first" \
@@ -836,6 +817,111 @@ run_pr_text
 check "a review thread's comments that stop short fail" "$(is "$status" 1)"
 check "names the thread and both counts" \
   "$(contains "$out" "^::error::GitHub's GraphQL API reports 101 comments in review thread 1 of #7 but listed 20,")"
+
+echo "case: a list GitHub's GraphQL API counts other than it lists is read again, then refused"
+# GitHub's count of a list and the items it lists can disagree for a moment while an item lands:
+# run 46114422660 refused #5960 with its reviews counted 5 and listed 6, and a run of the same head
+# passed 84 s later. The stand-in counts a list one short of its items in its first N answers that
+# carry it (miscount.<list>); the check reads the list again, whole, from its first page, and
+# refuses it only when its third read still disagrees.
+for list in comments reviews threads; do
+  case $list in
+    comments) pages=comments name="issue comments" ;;
+    reviews) pages=reviews name=reviews ;;
+    threads) pages=review-comments name="review threads" ;;
+  esac
+  alone=$(jq -nc --arg list "$list" \
+    '{full: false, commits: false, history: false, comments: false, reviews: false, threads: false}
+      | .[$list] = true')
+  clean_pr
+  items 9001 "fine" 9002 "fine" > "$work/$pages.1"
+  echo 1 > "$work/miscount.$list"
+  run_pr_text
+  asking=$(grep "^graphql PrText .*\"$list\":true" "$work/calls" || true)
+  check "$name counted one short at their first read pass at their second" "$(is "$status" 0)"
+  check "$name: says they are read again, naming both counts" \
+    "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 1 $name of #7 but listed 2, so they are read again in 0 s\$")"
+  check "$name: two reads ask for them" "$(is "$(wc -l <<< "$asking")" 2)"
+  check "$name: the second asks for them alone" "$(contains "$(sed -n 2p <<< "$asking")" "${alone:1:-1}")"
+  check "$name: the second asks for them from their first page, with no cursor" \
+    "$(is "$(contains "$(sed -n 2p <<< "$asking")" "\"${list}After\"")" false)"
+  echo 3 > "$work/miscount.$list"
+  run_pr_text
+  check "$name counted one short at all three reads fail" "$(is "$status" 1)"
+  check "$name: the refusal names the list and both counts" \
+    "$(contains "$out" "^::error::GitHub's GraphQL API reports 1 $name of #7 but listed 2, so not every one can be checked")"
+  check "$name: three reads asked for them" "$(is "$(grep -c "^graphql PrText .*\"$list\":true" "$work/calls")" 3)"
+  clean_pr
+  jq -nc --argjson author "$app" '[range(1; 101) | {id: (9300 + .), body: "fine"} + $author]' \
+    > "$work/$pages.1"
+  jq -nc --argjson author "$app" '[range(101; 201) | {id: (9300 + .), body: "fine"} + $author]' \
+    > "$work/$pages.2"
+  items 9501 "fine" > "$work/$pages.3"
+  echo 1 > "$work/cut.$list"
+  echo 1 > "$work/miscount.$list"
+  run_pr_text
+  check "$name counted short at their first read and listed short at all three fail" \
+    "$(is "$status" 1)"
+  check "$name: says the first read's counts" \
+    "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 200 $name of #7 but listed 100, so they are read again in 0 s\$")"
+  check "$name: and the second read's, which differ" \
+    "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 201 $name of #7 but listed 100, so they are read again in 0 s\$")"
+  check "$name: the refusal names the last read's counts, which differ from the first read's" \
+    "$(contains "$out" "^::error::GitHub's GraphQL API reports 201 $name of #7 but listed 100, so not every one can be checked")"
+  check "$name: and no refusal names the first read's" \
+    "$(is "$(contains "$out" '^::error::.*[^0-9]200[^0-9]')" false)"
+done
+clean_pr
+items 9101 "fine" 9102 "fine" 9103 "fine" | jq -c '[.]' > "$work/review-comments.1"
+echo 1 > "$work/miscount.thread"
+run_pr_text
+check "a review thread's comments counted one short at their first read pass at their second" \
+  "$(is "$status" 0)"
+check "says the thread's comments are read again, naming both counts" \
+  "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 2 comments in review thread 1 of #7 but listed 3, so they are read again in 0 s\$")"
+check "reads them again once, by the thread's id from their first page" \
+  "$(is "$(grep '^graphql ThreadComments ' "$work/calls")" 'graphql ThreadComments {"thread":"thread-1-0","after":null}')"
+echo 3 > "$work/miscount.thread"
+run_pr_text
+check "a review thread's comments counted one short at all three reads fail" "$(is "$status" 1)"
+check "the refusal names the thread and both counts" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API reports 2 comments in review thread 1 of #7 but listed 3,")"
+check "after two reads again by the thread's id from their first page" \
+  "$(is "$(grep -c '^graphql ThreadComments {"thread":"thread-1-0","after":null}$' "$work/calls")" 2)"
+clean_pr
+jq -nc --argjson author "$app" '[[range(1; 23) | {id: (9600 + .), body: "fine"} + $author]]' \
+  > "$work/review-comments.1"
+echo 1 > "$work/cut.thread"
+echo 1 > "$work/miscount.thread"
+run_pr_text
+check "a review thread's comments counted short at their first read and listed short at all three fail" \
+  "$(is "$status" 1)"
+check "says the thread's first read's counts" \
+  "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 21 comments in review thread 1 of #7 but listed 20, so they are read again in 0 s\$")"
+check "and the second read's, which differ" \
+  "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 22 comments in review thread 1 of #7 but listed 20, so they are read again in 0 s\$")"
+check "the refusal names the thread and the last read's counts, which differ from the first read's" \
+  "$(contains "$out" "^::error::GitHub's GraphQL API reports 22 comments in review thread 1 of #7 but listed 20,")"
+check "and no refusal names the first read's" \
+  "$(is "$(contains "$out" '^::error::.*[^0-9]21[^0-9]')" false)"
+mkdir -p "$work/sleepbin"
+cat > "$work/sleepbin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$(dirname "$0")/slept"
+SLEEP
+chmod +x "$work/sleepbin/sleep"
+clean_pr
+items 9201 "fine" 9202 "fine" > "$work/reviews.1"
+echo 3 > "$work/miscount.reviews"
+PATH="$work/sleepbin:$PATH" GH_RETRY_SECONDS=1 run_pr_text
+check "reviews counted one short at all three reads, with waits of GH_RETRY_SECONDS=1, fail" \
+  "$(is "$status" 1)"
+check "waits 1 s before the second read" \
+  "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 1 reviews of #7 but listed 2, so they are read again in 1 s\$")"
+check "and 2 s before the third" \
+  "$(contains "$out" "^check-pr-text: GitHub's GraphQL API reports 1 reviews of #7 but listed 2, so they are read again in 2 s\$")"
+check "sleeps exactly those two waits, 1 s and then 2 s" \
+  "$(is "$(cat "$work/sleepbin/slept" 2> /dev/null)" "$(printf '1\n2')")"
 
 echo "case: a read GitHub's GraphQL API does not answer is refused by name"
 clean_pr

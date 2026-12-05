@@ -10,6 +10,7 @@ import type {
   WriteAdvice,
   WriteSuggestion,
 } from "@legion/contracts";
+import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
@@ -25,7 +26,7 @@ const config = {
   error: null,
 };
 const issueSuffix =
-  "(not subscribed to DSP-42; envoy_subscribe notifications.dispatch.issue.DSP-42.> for every event on it)";
+  "(not subscribed to DSP-42; envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.> for every event on it)";
 
 function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -50,19 +51,46 @@ function withAdvice<T extends Record<string, unknown>>(
   return advice === undefined ? body : { ...body, advice };
 }
 
+/** An issue as a row reads it on the chain from DSP-42 up: its project, labels and parent. */
+interface ChainIssue {
+  project: string;
+  labels: string[];
+  parent: string | null;
+}
+
 /** A write the tool makes end to end. `requestPaths`, when a row passes one, collects the path
- *  of every request the whole run made, so a row can hold what the run did NOT read. */
+ *  of every request the whole run made, so a row can hold what the run did NOT read. `chain`
+ *  answers the read of each issue it names, DSP-42 included, in place of the read below; a key
+ *  it maps to "refused" answers 403. */
 async function executeWrite(
   tool: string,
   args: Record<string, unknown>,
   advice?: AdviceFixture,
-  requestPaths?: string[]
+  requestPaths?: string[],
+  chain: Record<string, ChainIssue | "refused"> = {}
 ) {
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const target = new URL(String(url));
     requestPaths?.push(target.pathname);
     const method = init?.method ?? "GET";
     const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+
+    const issueRead =
+      method === "GET" ? /^\/api\/v1\/issues\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
+    const chained = issueRead === undefined ? undefined : chain[issueRead];
+    if (chained === "refused") {
+      return response({ code: "FORBIDDEN", message: "not this credential's project" }, 403);
+    }
+    if (chained !== undefined) {
+      return response({
+        key: issueRead,
+        title: "Chained issue",
+        status: "in_progress",
+        route: null,
+        external_links: [],
+        ...chained,
+      });
+    }
 
     if (target.pathname === "/api/v1/issues" && method === "POST") {
       return response(
@@ -106,6 +134,7 @@ async function executeWrite(
               project: "DSP",
               name: String(body.name),
               slug: "spec",
+              kind: "doc",
               primary: body.name === "spec.md",
             },
             version: { number: 1 },
@@ -247,7 +276,8 @@ async function executeWrite(
     config,
     env: {},
     exec: repoExec(),
-    fetchImpl: fetchImpl as typeof fetch,
+    // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
+    fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
     // A session the listener records with no topics: every write names its owner.
     subscriptions: async () => [],
   });
@@ -399,6 +429,111 @@ describe("Dispatch write advice", () => {
     expect(result.details.advice).toEqual(rawAdvice);
   });
 
+  // On an issue Legion runs, the posts are records Legion's roles keep for each other and no
+  // person is meant to answer them, so the count never ends there. DSP-42 holds no label of its
+  // own, as a Legion child issue holds none: the label is on the issue above it.
+  const legionChain: Record<string, ChainIssue> = {
+    "DSP-42": { project: "DSP", labels: [], parent: "DSP-7" },
+    "DSP-7": { project: "DSP", labels: ["Legion"], parent: null },
+  };
+  const cadenceTools = [
+    ["dispatch_message", { issue: "DSP-42", body: "Progress" }],
+    ["dispatch_comment", { issue: "DSP-42", body: "Progress" }],
+    ["dispatch_ask", { issue: "DSP-42", question: "What should we do?" }],
+  ] as const;
+
+  test.each(cadenceTools)(
+    "%s prints no cadence line at six writes on an issue Legion runs",
+    async (tool, args) => {
+      const rawAdvice = advice({ session_writes_since_human: 6 });
+      const result = await executeWrite(tool, args, rawAdvice, undefined, legionChain);
+
+      expect(result.text).not.toContain("no human response");
+      expect(result.details.advice).toEqual(rawAdvice);
+    }
+  );
+
+  test.each(cadenceTools)(
+    "%s still prints the cadence line at six writes on an issue Legion does not run",
+    async (tool, args) => {
+      const result = await executeWrite(
+        tool,
+        args,
+        advice({ session_writes_since_human: 6 }),
+        undefined,
+        {
+          "DSP-42": { project: "DSP", labels: ["bug"], parent: "DSP-7" },
+          "DSP-7": { project: "DSP", labels: ["legion-ops"], parent: null },
+        }
+      );
+
+      expect(result.text).toContain(
+        "Posted. You've sent 6 messages on DSP-42 with no human response."
+      );
+    }
+  );
+
+  // Dispatch reads the label only on the issues of the issue's own project.
+  test("prints the cadence line when the legion label is on a parent in another project", async () => {
+    const result = await executeWrite(
+      "dispatch_message",
+      { issue: "DSP-42", body: "Progress" },
+      advice({ session_writes_since_human: 6 }),
+      undefined,
+      {
+        "DSP-42": { project: "DSP", labels: [], parent: "OPS-3" },
+        "OPS-3": { project: "OPS", labels: ["legion"], parent: null },
+      }
+    );
+
+    expect(result.text).toContain("no human response");
+  });
+
+  test("prints the cadence line when the read of an issue above is refused", async () => {
+    const result = await executeWrite(
+      "dispatch_message",
+      { issue: "DSP-42", body: "Progress" },
+      advice({ session_writes_since_human: 6 }),
+      undefined,
+      { "DSP-42": { project: "DSP", labels: [], parent: "DSP-7" }, "DSP-7": "refused" }
+    );
+
+    expect(result.text).toStartWith("Posted message message-1");
+    expect(result.text).toContain("no human response");
+  });
+
+  test("reads no issue for a post that prints no cadence line", async () => {
+    const requestPaths: string[] = [];
+    await executeWrite(
+      "dispatch_message",
+      { issue: "DSP-42", body: "Progress" },
+      advice({ session_writes_since_human: 2 }),
+      requestPaths,
+      legionChain
+    );
+
+    expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
+  });
+
+  // Dispatch answers legion_managed_status itself on an issue in triage, and the client takes
+  // that answer without a read of its own.
+  test("takes Dispatch's legion_managed_status in place of reading the chain", async () => {
+    const requestPaths: string[] = [];
+    const result = await executeWrite(
+      "dispatch_message",
+      { issue: "DSP-42", body: "Progress" },
+      advice({
+        issue_status: "triage",
+        legion_managed_status: true,
+        session_writes_since_human: 6,
+      }),
+      requestPaths
+    );
+
+    expect(result.text).not.toContain("no human response");
+    expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
+  });
+
   test("renders the triage pointer once per issue per process", async () => {
     const rawAdvice = advice({ issue_status: "triage" });
     const first = await executeWrite(
@@ -538,7 +673,7 @@ describe("Dispatch write advice", () => {
     expect(result.text).toBe(
       `Replied on ask ${ownAsk} (comment comment-1; ask now waiting on human). ` +
         "You follow this ask: its answer and replies reach you directly. " +
-        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>"
+        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
     expect(result.details.advice).toEqual(rawAdvice);
   });
@@ -582,7 +717,7 @@ describe("Dispatch write advice", () => {
     [
       "dispatch_artifact",
       { issue: "DSP-42", name: "spec.md", content: "# Spec\n" },
-      `Uploaded spec.md as version 1 (artifact slug spec; dispatch://DSP-42/artifact/spec) ${issueSuffix}`,
+      `Uploaded spec.md as version 1, a document (kind doc; artifact slug spec; dispatch://DSP-42/artifact/spec) ${issueSuffix}`,
       { issue: "DSP-42", artifact: "artifact-42", version: 1 },
     ],
     [
@@ -604,7 +739,7 @@ describe("Dispatch write advice", () => {
       "Asked ask-new on DSP-42 (urgency med): What should we do?\n" +
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'What should'\n" +
         "You follow this ask: its answer and replies reach you directly. " +
-        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>",
+        "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>",
       { issue: "DSP-42", ask: "ask-new", follows: { ask: "ask-new" } },
     ],
     [
@@ -636,7 +771,7 @@ const createdLine = `Created DSP-42: Created issue → http://dispatch.test/issu
 const askedLine = "Asked ask-new on DSP-42 (urgency med): Should the billing service retry?";
 const followsLine =
   "You follow this ask: its answer and replies reach you directly. " +
-  "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP-42.>";
+  "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>";
 
 function issueItem(key: string, title: string, status = "backlog"): WriteSuggestion {
   return {
@@ -667,16 +802,17 @@ function otherProjectAsk(
   project: string,
   answer: string
 ): WriteSuggestion {
+  const ask = {
+    state: "answered" as const,
+    answer: { user: "sami", selected: [], text: answer, at: "2026-09-12T13:20:00Z" },
+  };
   return {
     kind: "ask",
     owner: { kind: "issue", key, title: "Webhook retries", status: "done", project },
     id,
     snippet: "Should webhook deliveries back off?",
     href: `/issues/${key}#ask-${id}`,
-    ask: {
-      state: "answered",
-      answer: { user: "sami", selected: [], text: answer, at: "2026-09-12T13:20:00Z" },
-    },
+    ask,
   };
 }
 
@@ -827,7 +963,7 @@ describe("the related-item check", () => {
       config,
       env: {},
       exec: repoExec(),
-      fetchImpl: fetchImpl as typeof fetch,
+      fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
       subscriptions: async () => [],
     });
 
@@ -881,7 +1017,7 @@ describe("the related-item check", () => {
         config,
         env: {},
         exec: repoExec(),
-        fetchImpl: fetchImpl as typeof fetch,
+        fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
         subscriptions: async () => [],
       });
 
@@ -913,13 +1049,7 @@ describe("the related-item check", () => {
           state: "answered",
           answer: answer(["Exponential", "Capped"], "Back off.\nCap at an hour."),
         }),
-        askItem("DSP-3", "a3", { state: "answered", answer: answer([], "Never retry.") }),
         askItem("DSP-4", "a4", { state: "resolved", resolution }),
-        askItem("DSP-5", "a5", {
-          state: "resolved",
-          resolution: { ...resolution, kind: "resolved" },
-          answer: answer(["Linear"], null),
-        }),
         askItem("DSP-6", "a6"),
       ],
     });
@@ -931,21 +1061,11 @@ describe("the related-item check", () => {
         "- DSP-1 [in_progress] Billing retries → http://dispatch.test/issues/DSP-1#ask-a1",
         "  Open: no answer yet.",
         "- DSP-2 [in_progress] Billing retries → http://dispatch.test/issues/DSP-2#ask-a2",
-        "  Answered by alice at 2026-09-12T13:20:00Z · options chosen: Exponential, Capped",
-        "  Answer text: Back off.",
-        "    Cap at an hour.",
-        "- DSP-3 [in_progress] Billing retries → http://dispatch.test/issues/DSP-3#ask-a3",
-        "  Answered by alice at 2026-09-12T13:20:00Z · options chosen: none",
-        "  Answer text: Never retry.",
+        "  Answered. Open the link to read the answer.",
         "- DSP-4 [in_progress] Billing retries → http://dispatch.test/issues/DSP-4#ask-a4",
-        "  Closed with no answer: retracted by user bob at 2026-09-13T08:00:00Z: Superseded.",
-        "- DSP-5 [in_progress] Billing retries → http://dispatch.test/issues/DSP-5#ask-a5",
-        "  Closed after an answer: resolved by user bob at 2026-09-13T08:00:00Z: Superseded.",
-        "  Last answer by alice at 2026-09-12T13:20:00Z · options chosen: Linear",
-        "  Answer text: none",
-        // An older server sends no state, and the item says so, as a search hit does.
+        "  Closed. Open the link to read the ask.",
         "- DSP-6 [in_progress] Billing retries → http://dispatch.test/issues/DSP-6#ask-a6",
-        "  Answer state not reported by this Dispatch; open the link to read the ask.",
+        "  Answer state not reported. Open the link to read the ask.",
       ].join("\n")
     );
   });
@@ -1485,7 +1605,7 @@ describe("a document write that superseded a person's approval", () => {
         config,
         env: {},
         exec: repoExec(),
-        fetchImpl: fetchImpl as typeof fetch,
+        fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
         subscriptions: async () => [],
       });
 
@@ -1619,7 +1739,7 @@ describe("a document write that superseded a person's approval", () => {
         config,
         env: {},
         exec: repoExec(),
-        fetchImpl: fetchImpl as typeof fetch,
+        fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
         subscriptions: async () => [],
       });
 
@@ -1927,7 +2047,7 @@ describe("dispatch_related", () => {
       config,
       env: {},
       exec: repoExec(),
-      fetchImpl: fetchImpl as typeof fetch,
+      fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
     });
     return { result, requests };
   }
@@ -2011,8 +2131,7 @@ describe("dispatch_related", () => {
         "- DSP-7 [backlog] Webhook retries → http://dispatch.test/issues/DSP-7",
         "Answered questions in other projects:",
         "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
-        "  Answered by sami at 2026-09-12T13:20:00Z · options chosen: none",
-        "  Answer text: Back off exponentially.",
+        "  Answered. Open the link to read the answer.",
       ].join("\n")
     );
   });
@@ -2020,7 +2139,7 @@ describe("dispatch_related", () => {
 
 // The check of a write that is a question offers the answered questions of other projects. They
 // print under a heading of their own, after every item of the asking project, so the reader sees
-// which project each one is in and what was answered there.
+// which project each one is in and can open the original ask.
 describe("the answered questions of other projects", () => {
   const question = { issue: "DSP-42", question: "Should the billing service retry?" };
   const ownItem = issueItem("DSP-9", "Billing retries", "in_progress");
@@ -2030,8 +2149,7 @@ describe("the answered questions of other projects", () => {
   ];
   const opsLines = [
     "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
-    "  Answered by sami at 2026-09-12T13:20:00Z · options chosen: none",
-    "  Answer text: Back off exponentially.",
+    "  Answered. Open the link to read the answer.",
   ];
   const opsItem = otherProjectAsk("OPS-9", "a9", "OPS", "Back off exponentially.");
 
@@ -2059,8 +2177,7 @@ describe("the answered questions of other projects", () => {
         "Answered questions in other projects:",
         ...opsLines,
         "- WEB: WEB-3 [done] Webhook retries → http://dispatch.test/issues/WEB-3#ask-a3",
-        "  Answered by sami at 2026-09-12T13:20:00Z · options chosen: none",
-        "  Answer text: Retry twice, then stop.",
+        "  Answered. Open the link to read the answer.",
         followsLine,
       ].join("\n")
     );
@@ -2080,15 +2197,7 @@ describe("the answered questions of other projects", () => {
       id: "a7",
       snippet: "Should webhook deliveries back off?",
       href: "/projects/OPS/documents/delivery-runbook?ask=a7",
-      ask: {
-        state: "answered",
-        answer: {
-          user: "sami",
-          selected: [],
-          text: "Back off exponentially.",
-          at: "2026-09-12T13:20:00Z",
-        },
-      },
+      ask: { state: "answered" },
     };
     const result = await executeWrite(
       "dispatch_ask",
@@ -2109,8 +2218,7 @@ describe("the answered questions of other projects", () => {
         ...ownLines,
         "Answered questions in other projects:",
         "- Delivery runbook (OPS/delivery-runbook) → http://dispatch.test/projects/OPS/documents/delivery-runbook?ask=a7",
-        "  Answered by sami at 2026-09-12T13:20:00Z · options chosen: none",
-        "  Answer text: Back off exponentially.",
+        "  Answered. Open the link to read the answer.",
         followsLine,
       ].join("\n")
     );

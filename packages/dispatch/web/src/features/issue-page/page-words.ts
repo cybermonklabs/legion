@@ -26,18 +26,22 @@
  *
  * - from its sibling `page-structure.ts`, the property and section names and help lines
  *   `DECLARED_WORDS` is derived from as well, and `freeze`, which its tables are made with;
- * - from `@legion/contracts`, the most issues one issue may wait on, the most priorities it may
- *   advance, and the types of how a result's commit stands, of when a check runs and of how a
- *   delivery stands;
+ * - from `@legion/contracts/dispatch-api-constants`, the most issues one issue may wait on and
+ *   the most priorities it may advance, and from `@legion/contracts` the types of how a result's
+ *   commit stands, of when a check runs and of how a delivery stands. The two values come from
+ *   the subpath, because a value import of the package index carries every module of that
+ *   package into the chunk that imports it; the types leave nothing in the build;
  * - from `../../api/types`, the type of an actor;
  * - from `../project/board-model`, the issue statuses and `statusLabel` and `statusText`, the
  *   board's word for a status, which `ISSUE_STATUS_WORDS` and `issueStatusWord` say;
  * - from `../refs/actor`, `ASK_RESOLUTION_WORDS`, the words a closed question is drawn in, and
  *   `isViewer`, whether an actor is the signed-in person;
  * - from `../refs/post-marks`, `POST_MARK_WORDS`, the words a deleted post's line and an edited
- *   post's mark say on every surface.
+ *   post's mark say on every surface;
+ * - from `../issue/due-date-words`, `DUE_DATE_REFUSAL_WORDS`, the sentences a refused due date
+ *   says on both issue pages, which `DUE_DATE_REFUSALS` takes in.
  *
- * The last three are the module's links to files today's pages use.
+ * The last four are the module's links to files today's pages use.
  *
  * Each table here is joined with the words of each open part of the page. A part keeps its new
  * words in its own file, `page-words-<letter>.ts`. `joinWords` from `./page-words-parts` makes
@@ -59,15 +63,11 @@
  * A test, a browser spec and a component therefore all read the same list.
  */
 
-import {
-  type CheckWhen,
-  type DeliveryAttemptState,
-  MAX_ISSUE_ADVANCES,
-  MAX_ISSUE_BLOCKERS,
-  type ResultCommitStands,
-} from "@legion/contracts";
+import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
@@ -87,6 +87,7 @@ export * from "./page-words-m";
 export * from "./page-words-n";
 export * from "./page-words-s";
 export * from "./page-words-t";
+export * from "./page-words-threads";
 export * from "./page-words-u";
 export * from "./page-words-w";
 export * from "./page-words-x";
@@ -100,13 +101,13 @@ function keysOf<T extends object>(value: T): readonly (keyof T)[] {
 
 /**
  * A plain name for every kind of node the page draws, which is every kind the model holds: the
- * issue, the documents and images it carries, the five typed blocks of those documents, the
+ * issue, the documents and images it carries, the typed blocks of those documents, the
  * decisions and asks, the conversation, the results recorded against a check, and the child
  * issues.
  *
  * A key is the model's own token for the kind, so the page needs no second table to read a
- * node: `callout`, `ask`, `requirement`, `plan_task` and `check` are the block type names in
- * `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json`, and `ask`, `comment` and
+ * node: `callout`, `ask`, `requirement`, `plan_task`, `plan_role` and `check` are the block type
+ * names in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json`, and `ask`, `comment` and
  * `message` are the item kinds of a `dispatch://` reference. A name is lowercase because the
  * page draws it inside its own sentences and rows, where a capital would read as a proper noun;
  * `sentenceCase` supplies the capital where a name opens a sentence or a heading.
@@ -126,7 +127,11 @@ export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
   image: "image",
   issue: "issue",
   message: "message",
+  /** A `plan_role` block: a role an owner's plan defines, which a plan task's step can name. */
+  plan_role: "plan role",
   plan_task: "plan task",
+  /** A `reading`: an agent's reading of a person's answer, inside the ask it reads. */
+  reading: "reading",
   /** A `requirement` block, drawn by his word for it (R22, the Design's "The words"): a
    *  sentence that must be true of the software. */
   requirement: "statement",
@@ -292,6 +297,7 @@ export const PRESET_ORDER = freeze([
   "verification",
   "plan",
   "decisions",
+  "threads",
 ] as const);
 
 /** One control of the filter row, by its own token: `dashboard`, `conversation`, which turns
@@ -307,6 +313,7 @@ export const PRESET_NAMES = joinWords("PRESET_NAMES", {
   decisions: "Decisions",
   plan: "Plan",
   spec: "Spec",
+  threads: "Threads",
   verification: "Verification",
 } as const satisfies Record<Preset, string>);
 
@@ -534,9 +541,8 @@ export function issueStatusWord(token: string): string {
 
 /**
  * Every line the page draws where a place holds nothing, one per situation: a preset whose
- * query matches nothing, and a spec with no summary or none the head can draw whole. Each is
- * one sentence, in the simple present, saying what is absent rather than what the reader should
- * do about it.
+ * query matches nothing, a plan with no task, an issue with no check. Each is one sentence, in
+ * the simple present, saying what is absent rather than what the reader should do about it.
  */
 export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
   /** The page with no filter on, on an issue whose tree holds nothing under it. */
@@ -553,13 +559,6 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
    *  shaped (R35): one statement, and several. */
   spec_no_decision_many: "No decision shaped these statements.",
   spec_no_decision_one: "No decision shaped this statement.",
-  spec_summary: "This spec has no summary.",
-  /** A summary whose stored excerpt stops inside its first sentence (`BlockExcerptRunes`, 480
-   *  runes): the spec has a summary, and the head has no whole sentence of it to draw. */
-  spec_summary_cut: "The summary is too long to show here.",
-  /** A summary whose whole text ends in no sentence end, so it holds no sentence the head
-   *  draws. */
-  spec_summary_unended: "The summary has no complete sentence.",
   verification: "This issue has no checks yet.",
   /** What the Verification filter's table says where the state its chip narrows to holds no
    *  statement. */
@@ -583,10 +582,10 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
  * block by its id. `shaped_disagreement` is a decision claiming a node whose own origin names
  * another, which the page draws rather than picking one of the two.
  *
- * Two of them are the chain's (R10), each read from what the page already holds
- * (`tree-drafts.ts`): `serves_not_requirement` is a citation that must name a requirement and
- * names a node of another kind, and `nobody_asked` a plan task naming neither a requirement it
- * serves nor a declaration it attempts.
+ * Three of them are the chain's (R10), each read from what the page already holds
+ * (`tree-drafts.ts`): `serves_not_requirement` is a citation naming a node of another kind or
+ * nothing, `serves_nothing` a check naming nothing it serves (`page-words-j.ts`), and
+ * `nobody_asked` a plan task naming neither a requirement it serves nor anything it attempts.
  *
  * The lines say each of these in the reader's words rather than the model's: a node is "this",
  * because the line is drawn in the node's own body, and a declaration is what a person asked
@@ -612,7 +611,7 @@ export const GAP_WORDS = joinWords("GAP_WORDS", {
   /** The task names no requirement it serves and nothing a person asked for, so no reason
    *  stands behind it. The chip says that and passes no judgement on the work. */
   nobody_asked: "No reason given",
-  /** The citation names a node, and that node is a requirement no longer. */
+  /** The citation names a node that is no statement, or nothing in a document the page holds. */
   serves_not_requirement: "Not a statement",
   /** A decision says it shaped the node, and the node says it came from somewhere else: the
    *  two name different sources. */
@@ -681,10 +680,11 @@ export const STATE_LINES = joinWords("STATE_LINES", {
 /**
  * What the page says in answer to the reader's own act, and never on load: a copy they pressed,
  * a list they opened still being read, and a write of theirs still out (dispatch://INFRA-1196
- * R22). The page's other answers are tables of their own - `BLOCKED_BY_REFUSALS` here, `HELP_LINES`
- * and `KEY_REPORTS` in `page-structure.ts`, `ADDRESS_FALLBACK_WORDS` in `page-words-l.ts` - and
- * `ANSWER_SOURCES` gathers all five, so a test can tell what the page says unasked from what it
- * says when asked. Each is at most one sentence and names no schema token.
+ * R22). The page's other answers are tables of their own - `BLOCKED_BY_REFUSALS` and
+ * `DUE_DATE_REFUSALS` here, `HELP_LINES` and `KEY_REPORTS` in `page-structure.ts`,
+ * `ADDRESS_FALLBACK_WORDS` in `page-words-l.ts` - and `ANSWER_SOURCES` gathers all six, so a test
+ * can tell what the page says unasked from what it says when asked. Each is at most one sentence
+ * and names no schema token.
  */
 export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   /** What a copy control says once the command is on the clipboard, and when the browser
@@ -703,6 +703,14 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
    *  read, and when they could not be (`HistoryHandoff.tsx`). */
   loading_handoff: "Loading handoff…",
   handoff_unreadable: "Could not load the handoff.",
+  /** What the history says where the handoff an address names is no handoff of the issue, and
+   *  when the list of the issue's handoffs, which Details opening reads, could not be read
+   *  (`IssueHistory.tsx`). */
+  handoff_missing: "No such handoff exists.",
+  handoffs_unreadable: "Could not load the handoffs.",
+  /** What the Legion block says when the page's own read of the issue's Legion state, which
+   *  Details opening subscribes, failed, with Retry beside it (`LegionBlock.tsx`). */
+  legion_unreadable: "Could not load the Legion status.",
   /** What the list of what references the focused row says while its read, which the reader
    *  opened, is out, and when it failed (`node-references/NodeReferences.tsx`). */
   references_loading: "Loading references…",
@@ -720,6 +728,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   saving_components: "Saving components…",
   saving_field: "Saving…",
   saving_labels: "Saving labels…",
+  saving_priorities: "Saving priorities…",
   saving_release: "Releasing…",
   saving_reopen: "Reopening…",
 } as const);
@@ -744,7 +753,7 @@ export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", {
  *  added there is a compile error here rather than a result that silently draws no word.
  *
  *  A result whose check's words moved since it was recorded is older work too, whatever its
- *  commit (`check-facts.ts`). That word is the one its check's `older` state reads: a check's
+ *  commit (`check-node-facts.ts`). That word is the one its check's `older` state reads: a check's
  *  row and its result's fact read one standing, the server's for that check, so one fact has
  *  one word, on the result and on its check. */
 export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", {
@@ -799,6 +808,16 @@ export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
 
 /** One refusal of a blocked-by list the page has a sentence for. */
 export type BlockedByRefusalWords = keyof typeof BLOCKED_BY_REFUSALS;
+
+/**
+ * What a due date's row of Details says when Dispatch refuses the day it saved
+ * (`DueDateControl.tsx`), one sentence per refusal, in place of the server's message, which names
+ * the field by its wire token (R21): a day Dispatch takes only as `YYYY-MM-DD` (`DUE_DATE_INPUT`).
+ * The words are `features/issue/due-date-words.ts`'s, which today's page says too and so cannot
+ * read from this list (`web/scripts/today-chunks.ts`, rule 1); this table takes them in, so the
+ * new page says them from its own list.
+ */
+export const DUE_DATE_REFUSALS = joinWords("DUE_DATE_REFUSALS", DUE_DATE_REFUSAL_WORDS);
 
 /**
  * How a document of the issue stands with its reviewers, in words (R5): the head's "How it gets
@@ -884,7 +903,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   children: "Children",
   /** The word between the words a shared control draws and the issue's key, in the name the
    *  control answers to inside `NoTooltips`: "Set components of CORE-1", "Saving components of
-   *  CORE-1" (`componentsControlName`) and "Saving labels of CORE-1" (`labelsControlName`). */
+   *  CORE-1" (`componentsControlName`), "Saving labels of CORE-1" (`labelsControlName`) and
+   *  "Saving priorities of CORE-1" (`savingPriorityTriggerName`). */
   control_name_of: "of",
   /** The word between the labels control's `add_label` and the issue's key, in the name it
    *  answers to inside `NoTooltips` while the issue has no label: "Add a label to CORE-1"
@@ -1004,6 +1024,32 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** Opens the list of the page's keys, at the right of the filter row (the 1440 px picture):
    *  what `?` opens. */
   keys: "Keys",
+  /** The Legion block of Details, above the history (dispatch://INFRA-4870/spec#b-r-block), in
+   *  the words of the parent's "Words for the state" (dispatch://INFRA-1336/spec). Its heading is
+   *  no part of `collaborators_legion`'s. The time the phase began follows "since", or "since
+   *  before" where Dispatch did not see the phase start. Its place: "At work" while the issue
+   *  holds a slot; "3rd of 5 in line", its place in the line, as a number with the ending
+   *  English gives it (`legion-block.ts`'s `ordinalEnding`), and the line's length; "Waits for"
+   *  and the keys of the issues it waits on; "Waits on a person"; "Past review" in `accepting`,
+   *  `retro` and `merging`; "Not started" in `admitted` with none of these. Its read: "Read from
+   *  Legion at" and the time, or, where that read failed, "Legion's read at", the time and
+   *  "failed". Each number, key and time is the author's text. The phase's word and each claim
+   *  state's word are `PHASE_WORDS` and `ROLE_STATE_WORDS` (`page-words-dashboard.ts`). */
+  legion: {
+    heading: "Legion status",
+    since: "since",
+    since_before: "since before",
+    at_work: "At work",
+    place_of: "of",
+    in_line: "in line",
+    ordinal_endings: { one: "st", two: "nd", three: "rd", other: "th" },
+    waits_for: "Waits for",
+    waits_on_person: "Waits on a person",
+    past_review: "Past review",
+    not_started: "Not started",
+    read_at: "Read from Legion at",
+    read_failed: { before: "Legion's read at", after: "failed" },
+  },
   /** Lets a node kept open close again (R2). */
   let_close: "Let it close",
   /** Says what the reader may do with their pins, which the panel lists (R14). */
@@ -1057,6 +1103,9 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** The row of six controls, Dashboard, Conversation and the four filters, as a reader hears it
    *  named (R2). */
   presets: "Filters",
+  /** What the priority says before the key of the issue it is inherited from, after the level:
+   *  "P0 · from ACME-1" (`PrioritySource`), in the header's priority and in Details' row. */
+  priority_from: "from",
   /** The priority picker, named by what the issue will do with the one picked. */
   priority_to_advance: "Priority to advance",
   /** Hands a claimed issue back, so another agent can take it (R11, row four). */
@@ -1118,9 +1167,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   set_parent: "Set parent issue",
   /** Ends that comparison and draws the pinned version itself (R16). */
   show_version: "Show version",
-  /** Opens the rest of a list of unbounded length in Details, which shows its first ten
-   *  entries and then this, with the whole count (R13): "Show all 14". */
-  show_all: "Show all",
   /** Opens a handoff's fields and every proof entry under its line in the history, and closes
    *  them again (the old conversation's handoff card, R19). */
   show_fields: "Show fields",
@@ -1203,10 +1249,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
 } as const);
 
 /**
- * A plain label for every attribute a typed block can draw in its header, keyed by the
- * attribute's own name in `blocks.json`. The server-owned ones are here too, because a block
- * whose type the schema no longer describes draws every attribute it carries
- * (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
+ * A plain label for every attribute that `blocks.json` declares, the server-owned ones too, keyed
+ * by the attribute's own name there. The page shows a label where it names an attribute in its
+ * own words: the facts of a check and of a result (`nodeFactLabel`) and the chip of a plan task's
+ * `needs` (`tree-drafts.ts`, `plan-order.ts`). A typed block's header shows each attribute under
+ * its own name, not under this label (`renderTypedBlock`, `features/doc/typed-block-drawing.ts`).
  *
  * A label is lowercase, like the block name it sits under, and the stylesheet adds the colon.
  */
@@ -1219,26 +1266,51 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   ci_check: "CI check",
   copied_from: "copied from",
   copied_from_document: "copied from document",
+  /** The author of a decision, which the server writes from who wrote the block. */
+  decided_by: "decided by",
+  /** The question an agent's decision settles. An ask is drawn as a question (R34). */
+  from_ask: "from question",
   /** Why the block cannot be answered as written; "invalid" names a verdict, not the reason. */
   invalid: "problem",
+  /** The person who kept the decision as it reads; the server writes it. */
+  kept_by: "kept by",
+  /** The sum of the words that person kept, which the server compares with the words now. */
+  kept_text_sum: "sum of the kept words",
   kind: "kind",
+  merges: "merges",
+  /** The model a plan role's agent starts on. */
+  model: "model",
   /** Whether the reader may choose more than one option. */
   multiple: "more than one answer",
   needs: "needs",
   negative_control: "negative control",
-  /** The one block a plan task stands directly under (`parent`, read from this release). */
+  /** The role a plan task names as its sub-owner (`owner`, read from block schema version 8),
+   *  which writes and changes the task's parts. The issue has an owner of its own, so "owner" alone
+   *  would read as that one, and a label holds no hyphenated word. */
+  owner: "task owner",
+  /** The one block a plan task stands directly under (`parent`, read from block schema version 7). */
   parent: "stands under",
   program: "program",
+  /** Whether a newer decision stands in this one's place. */
+  replaced: "replaced",
   run: "run",
   selected: "selected",
   /** The requirements a check or a plan task is there for; the spec's own verb for the edge. */
   serves: "serves",
+  /** The spec blocks a decision, or the answer of an ask, shaped. */
+  shaped: "shaped",
   state: "state",
   /** The steps of Legion a plan task runs, in their order. */
   steps: "steps",
   subject: "subject",
   surface: "surface",
   title: "title",
+  /** The kind of work a plan role does (`testing`, say), which names the GitHub App its agent
+   *  works as. */
+  type: "type",
+  /** How unsure the agent was of a decision, and in the next one why. */
+  uncertainty: "uncertainty",
+  uncertainty_reason: "why unsure",
   urgency: "urgency",
   when: "when",
 } as const);
@@ -1256,7 +1328,7 @@ export function blockAttributeLabel(name: string): string {
 
 /**
  * A plain label for every fact a node's body draws that is no attribute of a block: what a
- * recorded result says of itself (`check-facts.ts`). A check's own attributes
+ * recorded result says of itself (`check-node-facts.ts`). A check's own attributes
  * keep the labels their document's header draws them under, so a check reads the same in the
  * tree and in the document it lives in, and only what the schema has no name for is here.
  *
@@ -1398,7 +1470,9 @@ export const GLYPH_TOKENS = joinWords("GLYPH_TOKENS", {
     image: "image",
     issue: "issue",
     message: "message",
+    plan_role: "plan-role",
     plan_task: "plan-task",
+    reading: "reading",
     requirement: "requirement",
     result: "result",
   },
@@ -1531,6 +1605,7 @@ export const UNASKED_SOURCES: readonly unknown[] = freeze([
 export const ANSWER_SOURCES: readonly unknown[] = freeze([
   ANSWER_LINES,
   BLOCKED_BY_REFUSALS,
+  DUE_DATE_REFUSALS,
   HELP_LINES,
   KEY_REPORTS,
   ...PART_ANSWER_SOURCES,

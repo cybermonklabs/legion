@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -38,10 +39,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -49,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
@@ -132,6 +135,45 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 		}
 	}()
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
+}
+
+func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
+	t.Parallel()
+	const name = "DISPATCH_CLOSE_PULL_REQUESTS"
+	for _, row := range []struct {
+		label string
+		env   map[string]string
+	}{
+		{label: "unset"},
+		{label: "on", env: map[string]string{name: "on"}},
+		{label: "empty but set", env: map[string]string{name: ""}},
+		{label: "off", env: map[string]string{name: "off"}},
+		{label: "true", env: map[string]string{name: "true"}},
+		{label: "1", env: map[string]string{name: "1"}},
+		{label: "uppercase", env: map[string]string{name: "ON"}},
+		{label: "padded", env: map[string]string{name: " on "}},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			boot, err := resolveBootConfig(bootEnvironment(row.env))
+			if value, set := row.env[name]; set && value != "on" {
+				if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "unset") || !strings.Contains(err.Error(), `"on"`) {
+					t.Fatalf("resolveBootConfig with %s=%q: got %v, want a refusal naming the setting and both allowed states", name, value, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			closer := boot.pullRequestCloser(nil, nil, nil, nil, nil)
+			if _, on := row.env[name]; on {
+				if concrete, ok := closer.(*prclose.Closer); !ok || concrete == nil {
+					t.Fatalf("%s=on wired %T (%v), want a non-nil *prclose.Closer", name, closer, closer)
+				}
+			} else if closer != nil {
+				t.Fatalf("%s unset wired %T, want no closer", name, closer)
+			}
+		})
+	}
 }
 
 // bootEnvironment is an environment resolveBootConfig accepts, with overrides applied; an override
@@ -219,7 +261,9 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 		t.Fatalf("build the router: %v", err)
 	}
 	handler, background := routes.New(appCtx)
-	t.Cleanup(background.Wait)
+	t.Cleanup(func() {
+		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay, mention sender) to end once the test's lifetime ended", background.Wait)
+	})
 	return handler
 }
 
@@ -245,7 +289,8 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		if options.Events == nil {
 			options.Events = events.NewBroker()
 		}
-		documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, ServerURL: options.ServerURL})
+		origins := documentDeps(boot, options.ServerURL, docs.Deps{}).Origins
+		documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)
@@ -421,6 +466,22 @@ func errorCode(response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
+// natsConnect connects to url with the environment values holds, read through the settings table
+// alone (bus.WithEnvironment), and closes the client when the connect succeeds: a case reads only
+// its error.
+func natsConnect(values map[string]string, url string) error {
+	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
+	if err == nil {
+		client.Close()
+	}
+	return err
+}
+
+// localNATS is a NATS URL nothing listens on. Each of TestEverySettingReachesItsReader's cases
+// that connects to it fails before it dials, on the setting it names;
+// TestTheNATSSOCKS5ProxyCarriesTheConnect hands it to a proxy that refuses the connect.
+const localNATS = "nats://127.0.0.1:1"
+
 // Every setting reaches its reader through the table, as it resolved before the table existed:
 // each case hands its variable to the reader main hands it to, through the settings read alone,
 // never the process environment, so a reader that reads around the table fails its case.
@@ -442,16 +503,6 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		t.Helper()
 		return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 	}
-	natsConnect := func(values map[string]string, url string) error {
-		client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
-		if err == nil {
-			client.Close()
-		}
-		return err
-	}
-	// A URL nothing listens on: every case below fails before it dials, on the setting it names.
-	const localNATS = "nats://127.0.0.1:1"
-
 	// brokerReceived is the call the secrets broker DISPATCH_AGENT_SECRETS_URL names receives, as
 	// "<method> <request URI> <Authorization>", when a signed-in human lists the credential
 	// requests awaiting them, with token in the file DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE
@@ -484,6 +535,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 
 	cases := map[string]func(t *testing.T){
+		"DISPATCH_MERGE_WINDOW_REPOS":      TestMergeWindowRepositoriesSetting,
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": TestMergeWindowWorkerURLSetting,
+		"DISPATCH_CLOSE_PULL_REQUESTS":     TestTheCloseSettingIsOffUnlessOn,
 		"DATABASE_URL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 				t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
@@ -823,6 +877,26 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("set but empty: err = %v, want a refusal naming DISPATCH_SERVER_URL", err)
 			}
 		},
+		"DISPATCH_SERVED_ORIGINS": servedOriginsReachTheirReaders,
+		"DISPATCH_FORMER_ORIGINS": formerOriginsReachTheirReaders,
+		// Boot parses each entry, trimmed, as a CIDR, and the router is handed them as boot parsed
+		// them, under which it resolves every request's caller address
+		// (TestAConfiguredPeerIsReadSecondFromTheRight drives that end to end, and
+		// TestTheTrustedProxyRangesSettingRefusals each refusal).
+		"DISPATCH_TRUSTED_PROXY_RANGES": func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": " 192.0.2.0/24 , 2001:db8:100::/48 "})
+			const want = "[192.0.2.0/24 2001:db8:100::/48]"
+			if got := fmt.Sprint(boot.TrustedProxyRanges); got != want {
+				t.Errorf("TrustedProxyRanges = %s, want %s", got, want)
+			}
+			if got := fmt.Sprint(appContextOptions(boot, routes.AppContextOptions{}).TrustedProxyRanges); got != want {
+				t.Errorf("appContextOptions hands the router TrustedProxyRanges %s, want %s", got, want)
+			}
+			if unset := resolveWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": " "}); unset.TrustedProxyRanges != nil {
+				t.Errorf("a value of whitespace: TrustedProxyRanges = %s, want none", unset.TrustedProxyRanges)
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TRUSTED_PROXY_RANGES": "192.0.2.0/24,example.com"}, "DISPATCH_TRUSTED_PROXY_RANGES entry 2 of 2 must be a CIDR")
+		},
 		"NATS_URLS": func(t *testing.T) {
 			if cfg, err := envoyJSON(t, map[string]string{"NATS_URLS": "nats://one:4222, nats://two:4222"}); err != nil || !slices.Equal(cfg.Envoy.NatsURLs, []string{"nats://one:4222", "nats://two:4222"}) {
 				t.Errorf("set: %+v, %v; want the variable over envoy.json", cfg, err)
@@ -864,25 +938,10 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		},
 		"ENVOY_NATS_SOCKS5_PROXY": func(t *testing.T) {
 			// With the reach opted in, the refusal is the address check's: a URL is not host:port.
+			// The connect through a proxy the setting names is TestTheNATSSOCKS5ProxyCarriesTheConnect,
+			// whose ten seconds of the bus's tries run beside the package's other tests.
 			if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
 				t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
-			}
-			// The connect dials the proxy and hands it localNATS's address. This proxy refuses
-			// every request (connection refused), so the connect makes the bus's ten attempts a
-			// second apart, about ten seconds, and fails.
-			proxy := testsocks5.StartRefusing(t, 0x05)
-			if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": proxy.Addr}, localNATS); err == nil {
-				t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: a connect through a proxy that refuses it succeeded", proxy.Addr)
-			}
-			got := proxy.Requests()
-			if len(got) == 0 {
-				t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: the proxy received no request", proxy.Addr)
-			}
-			for _, request := range got {
-				if request != (testsocks5.Request{AddressType: 0x01, Address: "127.0.0.1:1"}) {
-					t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: the proxy received %+v, want every request for 127.0.0.1:1 as an IPv4 address (type 1)", proxy.Addr, got)
-					break
-				}
 			}
 		},
 		"ENVOY_NATS_REPLICAS": func(t *testing.T) {
@@ -1024,6 +1083,26 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				refusedWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}, `DISPATCH_SEARCH_FILL="`+value+`" (expected on or off)`)
 			}
 		},
+		"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
+			// A positive Go duration below the bound on a search statement, whitespace at either
+			// end ignored, handed to the router, which passes it to the API's dependencies
+			// (routes.BuildAppContext), as the DISPATCH_LEGION_STATUS_SCOPE case reads it. Unset or
+			// empty, it is 0, no hedge. Any other value refuses the boot, naming the variable and
+			// the value.
+			for value, want := range map[string]time.Duration{"": 0, " ": 0, "9s": 9 * time.Second, " 9s ": 9 * time.Second, "14.999s": 14999 * time.Millisecond, "1ms": time.Millisecond} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value})
+				if boot.SearchHedgeAfter != want {
+					t.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q: SearchHedgeAfter = %s, want %s", value, boot.SearchHedgeAfter, want)
+				}
+				if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchHedgeAfter != want {
+					t.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q: the router is handed SearchHedgeAfter = %s, want %s", value, options.SearchHedgeAfter, want)
+				}
+			}
+			for _, value := range []string{"0", "0s", "-9s", "15s", "1m", "9", "nine seconds"} {
+				refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value},
+					`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 15s`)
+			}
+		},
 		"ENVOY_URL": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.EnvoyURL != "http://127.0.0.1:9020" {
 				t.Errorf("unset: EnvoyURL = %q", boot.EnvoyURL)
@@ -1147,61 +1226,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, value := range []string{"Operator@example.com", "operator", "operator@", "@example.com", "operator@example.com,carol@example.com", "op erator@example.com"} {
 				refusedWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": value}, "DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email")
 			}
-			// Its reader is the boot's owner check (store.EnsureProjectOwners): over a project
-			// with no owner a process refuses to serve, naming
-			// the project and both repairs, until the setting names a full member, whom the boot
-			// then makes the project's owner.
-			t.Run("boot", func(t *testing.T) {
-				ctx := context.Background()
-				database := storetest.Open(t)
-				if _, err := database.Pool.Exec(ctx, `
-					insert into people (email, member_kind) values ('operator@example.com', 'full');
-					alter table projects disable trigger projects_owner_from_default;
-					insert into projects (key, name, default_assignee) values ('STRAY', 'Its default never signed in', 'gone@example.com');
-					alter table projects enable trigger projects_owner_from_default;
-				`); err != nil {
-					t.Fatalf("seed a project with no owner: %v", err)
-				}
-				refused := startDispatchProcess(t, database.Pool.Config().ConnString())
-				refused.WaitExit(t, "its start over a project with no owner")
-				output := refused.Output.String()
-				if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
-					t.Errorf("unset: Dispatch exited %d over a project with no owner, want 1:\n%s", code, output)
-				}
-				for _, named := range []string{"STRAY", "DISPATCH_PROJECT_OWNER_FALLBACK", "envoy-dispatch project-owner <KEY> <email>"} {
-					if !strings.Contains(output, named) {
-						t.Errorf("unset: Dispatch refused its start without naming %q:\n%s", named, output)
-					}
-				}
-				served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-					Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"},
-				})
-				served.waitHealthy(t)
-				var owner string
-				if err := database.Pool.QueryRow(ctx, `select owner from projects where key = 'STRAY'`).Scan(&owner); err != nil || owner != "operator@example.com" {
-					t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
-				}
-				// The grant is recorded as an operator's grant is: one project.access_changed of
-				// change owner on STRAY, by the fallback's system actor, and the server's record of
-				// it, naming no previous owner and the operator as the owner it left.
-				var appended, records int
-				var actor, payload, recordOwner string
-				if err := database.Pool.QueryRow(ctx, `
-					select count(*), coalesce(max(e.actor->>'kind') || ':' || max(e.actor->>'id'), '<none>'),
-						coalesce(max(e.payload::text), '<none>'), count(c.event_id),
-						coalesce(max(c.principal), '<none>') || '|' || coalesce(max(c.owner), '<none>')
-					from events e left join project_access_changes c on c.event_id = e.id
-					where e.project_key = 'STRAY' and e.type = 'project.access_changed'
-				`).Scan(&appended, &actor, &payload, &records, &recordOwner); err != nil {
-					t.Fatalf("read STRAY's access events: %v", err)
-				}
-				if appended != 1 || records != 1 || actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" ||
-					payload != `{"change": "owner", "project": "STRAY"}` || recordOwner != "|operator@example.com" {
-					t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
-						"system:DISPATCH_PROJECT_OWNER_FALLBACK and one record naming no previous owner and the operator",
-						appended, actor, payload, records, recordOwner)
-				}
-			})
+			// Its reader, the boot's owner check (store.EnsureProjectOwners), is
+			// TestTheOwnerFallbackGrantsAnOwnerAtBoot, whose two process boots run beside the
+			// package's other tests.
 		},
 		"DISPATCH_APP_CLIENT_ID": func(t *testing.T) {
 			if clientID, source, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env"}); err != nil || clientID != "Iv1.env" || source != "env" {
@@ -1291,49 +1318,58 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-			if boot := resolveWith(t, nil); boot.ReviewerAppID != "" {
-				t.Errorf("unset: ReviewerAppID = %q, want empty, which records no verdict check", boot.ReviewerAppID)
+			boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 05341243 "})
+			if boot.VerdictAppID != "5341243" {
+				t.Errorf("legacy VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
 			}
-			boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 5341243 "})
-			if boot.ReviewerAppID != "5341243" {
-				t.Errorf("ReviewerAppID = %q, want %q", boot.ReviewerAppID, "5341243")
-			}
+			var logged cmdtest.LockedBuffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-				refusedWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}, "DISPATCH_REVIEWER_APP_ID")
+				start := len(logged.String())
+				if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
+					t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
+				}
+				var warning struct {
+					Level   string `json:"level"`
+					Message string `json:"msg"`
+					Value   string `json:"value"`
+				}
+				if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value || !strings.Contains(warning.Message, "DISPATCH_REVIEWER_APP_ID") {
+					t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
+				}
 			}
-			// Its reader: the pass main starts, which compares a verdict check's app.id against
-			// this id. The pass this builds runs nothing, so the rate limits it would read make
-			// an empty database every database it needs, as the sweeper's own case above does.
+			// The former setting supplies the same verdict App ID as the current setting.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.ReviewerAppID, "", cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil)
+				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
-			if reconciler.ReviewerAppID != "5341243" {
-				t.Errorf("the pass's ReviewerAppID = %q, want %q", reconciler.ReviewerAppID, "5341243")
+			if reconciler.VerdictAppID != "5341243" {
+				t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341243")
 			}
 		},
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-				t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no App's suites out", boot.VerdictAppID)
+				t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no verdict App's suites out by name", boot.VerdictAppID)
 			}
 			if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
 				t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
 			}
-			boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 "})
+			boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 ", "DISPATCH_REVIEWER_APP_ID": "5341243"})
 			if boot.VerdictAppID != "5341240" {
 				t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
 			}
 			for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
 				refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 			}
+			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
 			// Its reader: the pass main starts, which leaves that App's suites out of the record.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, refs.Renames{}, nil)
+				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
@@ -1448,31 +1484,10 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					t.Errorf("the people store main builds read %#v, %v; want the token sealed under the earlier key", membership, err)
 				}
 			})
-			// Unset, with an empty signing-key file in the data dir, the boot exits 1 naming the
-			// file, before the people store would panic on the empty key set.
-			t.Run("an empty signing-key file", func(t *testing.T) {
-				database := storetest.Open(t)
-				home := t.TempDir()
-				keyFile := filepath.Join(home, ".local", "share", "dispatch", "signing-key")
-				if err := os.MkdirAll(filepath.Dir(keyFile), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(keyFile, nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{"HOME": home}})
-				process.WaitExit(t, "its start with an empty signing-key file")
-				output := process.Output.String()
-				if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
-					t.Errorf("the boot with an empty signing-key file exited %d, want 1:\n%s", code, output)
-				}
-				if !strings.Contains(output, `msg="dispatch: load signing key"`) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
-					t.Errorf("the boot with an empty signing-key file did not refuse it by name (%s):\n%s", keyFile, output)
-				}
-				if strings.Contains(output, "panic") {
-					t.Errorf("the boot with an empty signing-key file panicked:\n%s", output)
-				}
-			})
+			// The boot's refusal of an empty signing-key file, unset, is
+			// TestBootRefusesAnEmptySigningKeyFileWithoutPanicking, whose process boot runs beside
+			// the package's other tests.
+
 			// The key the router's sign-in seals the pool's refresh token under (main hands it to the
 			// people store): the row holds the sealed form, and past the hour the membership check
 			// opens it and renews the sign-in with the pool. A people store under another key, which
@@ -1813,6 +1828,40 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("web dist = %q, %v", dir, err)
 			}
 		},
+		"DISPATCH_API_V1_END": func(t *testing.T) {
+			// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
+			// ignored; unset or empty, /api/v1 has no end.
+			want := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.FixedZone("", 9*60*60))
+			boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": " 2027-01-01T09:00:00+09:00 "})
+			if _, offset := boot.APIV1End.Zone(); !boot.APIV1End.Equal(want) || offset != 9*60*60 {
+				t.Errorf("APIV1End = %v (offset %ds), want %v", boot.APIV1End, offset, want)
+			}
+			for _, unset := range []string{"", " "} {
+				if boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": unset}); !boot.APIV1End.IsZero() {
+					t.Errorf("DISPATCH_API_V1_END=%q: APIV1End = %v, want no end", unset, boot.APIV1End)
+				}
+			}
+			// A value time.RFC3339 does not read refuses the boot, a date alone and a time with no
+			// offset among them, rather than serve /api/v1 past an end the deployment set.
+			for _, invalid := range []string{"2027-01-01", "2027-01-01T00:00:00", "next year"} {
+				refusedWith(t, map[string]string{"DISPATCH_API_V1_END": invalid}, fmt.Sprintf("DISPATCH_API_V1_END=%q is not an RFC 3339 time", invalid))
+			}
+			// The router main serves holds the /api/v1 paths to it: with the end a day ahead an
+			// unknown path's 404 carries Sunset naming it, and with it a day back the path is 410.
+			unknownPathUnder := func(end time.Time) *httptest.ResponseRecorder {
+				boot := resolveWith(t, map[string]string{"DISPATCH_API_V1_END": end.Format(time.RFC3339)})
+				response := httptest.NewRecorder()
+				routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/no-such-route", nil))
+				return response
+			}
+			ahead := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+			if response := unknownPathUnder(ahead); response.Code != http.StatusNotFound || response.Header().Get("Sunset") != ahead.UTC().Format(http.TimeFormat) {
+				t.Errorf("the end a day ahead: GET /api/v1/no-such-route answered %d with Sunset %q, want 404 with %q", response.Code, response.Header().Get("Sunset"), ahead.UTC().Format(http.TimeFormat))
+			}
+			if response := unknownPathUnder(time.Now().Add(-24 * time.Hour)); response.Code != http.StatusGone || errorCode(response) != "API_V1_ENDED" {
+				t.Errorf("the end a day back: GET /api/v1/no-such-route answered %d %s, want 410 API_V1_ENDED", response.Code, response.Body.String())
+			}
+		},
 		"DISPATCH_FILE_STORE_BUCKET": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": " example-files-bucket "}); boot.FileStoreBucket != "example-files-bucket" {
 				t.Errorf("FileStoreBucket = %q, want the trimmed bucket name", boot.FileStoreBucket)
@@ -2092,6 +2141,15 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_RECONCILE_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required")
 		},
+		"DISPATCH_TEST_HOLD_DECISIONS_STEP": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}); !boot.HoldDecisionsStep {
+				t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=1: HoldDecisionsStep false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "true"}); boot.HoldDecisionsStep {
+				t.Error("DISPATCH_TEST_HOLD_DECISIONS_STEP=true: HoldDecisionsStep true, want only 1 to set it")
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
 		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.ArchitectureImportAtStart {
 				t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START unset: ArchitectureImportAtStart true")
@@ -2103,6 +2161,18 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=true: ArchitectureImportAtStart true, want only 1 to set it")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
+		"DISPATCH_TEST_CI_RECONCILE_AT_START": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.CIReconcileAtStart {
+				t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START unset: CIReconcileAtStart true")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_AT_START": "1"}); !boot.CIReconcileAtStart {
+				t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START=1: CIReconcileAtStart false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_AT_START": "true"}); boot.CIReconcileAtStart {
+				t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START=true: CIReconcileAtStart true, want only 1 to set it")
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_AT_START")
 		},
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.CIReconcileInterval != 0 {
@@ -2194,6 +2264,215 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": "500ms"}, "DISPATCH_TEST_HOOKS=1 required")
 		},
+		"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.SearchFillReadTimeout != 0 {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT unset: SearchFillReadTimeout = %v, want 0 (searchFillBounds' client deadline, four seconds past the statement timeout)", boot.SearchFillReadTimeout)
+			}
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_TEST_HOOKS":                    "1",
+				"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": stagedPastTheRun.String(),
+			})
+			if boot.SearchFillReadTimeout != stagedPastTheRun {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT: SearchFillReadTimeout = %v, want %v", boot.SearchFillReadTimeout, stagedPastTheRun)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected a positive Go duration)", invalid))
+			}
+			// The floor: a deadline that is not past the statement timeout the lock timeout gives
+			// (searchFillBounds) would end a read before Postgres's own timeouts could.
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "6s"},
+				`DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT="6s" (expected longer than 6s`)
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "500ms", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "1.5s"},
+				`DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT="1.5s" (expected longer than 1.5s`)
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "500ms", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "2s"}); boot.SearchFillReadTimeout != 2*time.Second {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=2s past a 1.5s statement timeout: SearchFillReadTimeout = %v, want 2s", boot.SearchFillReadTimeout)
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
+		"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CoverageFillTimeout != 0 {
+				t.Errorf("DISPATCH_TEST_COVERAGE_FILL_TIMEOUT unset: CoverageFillTimeout = %v, want 0 (embedqueue's own)", boot.CoverageFillTimeout)
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": "1s"})
+			if boot.CoverageFillTimeout != time.Second {
+				t.Errorf("DISPATCH_TEST_COVERAGE_FILL_TIMEOUT: CoverageFillTimeout = %v, want 1s", boot.CoverageFillTimeout)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_COVERAGE_FILL_TIMEOUT=%q (expected a positive Go duration)", invalid))
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
+		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF": func(t *testing.T) {
+			const name = "DISPATCH_TEST_COVERAGE_FILL_BACKOFF"
+			t.Run("unset", func(t *testing.T) {
+				if boot := resolveWith(t, nil); boot.CoverageFillBackoff != 0 {
+					t.Errorf("%s unset: CoverageFillBackoff = %v, want 0 (embedqueue's own)", name, boot.CoverageFillBackoff)
+				}
+			})
+			for _, want := range []time.Duration{100 * time.Millisecond, 10 * time.Second} {
+				t.Run(want.String(), func(t *testing.T) {
+					boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()})
+					if boot.CoverageFillBackoff != want {
+						t.Errorf("%s: CoverageFillBackoff = %v, want %v", name, boot.CoverageFillBackoff, want)
+					}
+				})
+			}
+			t.Run("without_hooks", func(t *testing.T) {
+				refusedWith(t, map[string]string{name: "100ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+			})
+			t.Run("above_maximum", func(t *testing.T) {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "11s"},
+					name+`="11s" (expected at most 10s`)
+			})
+			t.Run("nonpositive", func(t *testing.T) {
+				for _, invalid := range []string{"0s", "-1s"} {
+					refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+						fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+				}
+			})
+		},
+		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CoverageStatementTimeout != 0 {
+				t.Errorf("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT unset: CoverageStatementTimeout = %v, want 0 (embedqueue's 10 s)", boot.CoverageStatementTimeout)
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms"})
+			if boot.CoverageStatementTimeout != 200*time.Millisecond {
+				t.Errorf("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT: CoverageStatementTimeout = %v, want 200ms", boot.CoverageStatementTimeout)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT=%q (expected a positive Go duration)", invalid))
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
+		"DISPATCH_TEST_COVERAGE_FILL_FAILURES": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CoverageFillFailures != 0 {
+				t.Errorf("DISPATCH_TEST_COVERAGE_FILL_FAILURES unset: CoverageFillFailures = %d, want 0", boot.CoverageFillFailures)
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_COVERAGE_FILL_FAILURES": "2"})
+			if boot.CoverageFillFailures != 2 {
+				t.Errorf("DISPATCH_TEST_COVERAGE_FILL_FAILURES: CoverageFillFailures = %d, want 2", boot.CoverageFillFailures)
+			}
+			for _, invalid := range []string{"two", "-1", "0", "1.5"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_COVERAGE_FILL_FAILURES": invalid},
+					fmt.Sprintf("DISPATCH_TEST_COVERAGE_FILL_FAILURES=%q (expected a positive integer)", invalid))
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_COVERAGE_FILL_FAILURES": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
+		"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{})
+			if boot.SearchFillLockTimeout != 0 {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT unset: SearchFillLockTimeout = %v, want 0 (searchFillTableLockTimeout's five seconds)", boot.SearchFillLockTimeout)
+			}
+			if got, want := searchFillBounds(boot.SearchFillLockTimeout), (searchFillReadBounds{lock: 5 * time.Second, statement: 6 * time.Second, client: 10 * time.Second}); got != want {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT unset: the reads' bounds are %+v, want a deployment's %+v", got, want)
+			}
+			const quick = 500 * time.Millisecond
+			boot = resolveWith(t, map[string]string{
+				"DISPATCH_TEST_HOOKS":                    "1",
+				"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": quick.String(),
+			})
+			if got, want := searchFillBounds(boot.SearchFillLockTimeout), (searchFillReadBounds{lock: quick, statement: quick + time.Second, client: quick + 5*time.Second}); got != want {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%s: the reads' bounds are %+v, want %+v", quick, got, want)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": invalid},
+					fmt.Sprintf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected a positive Go duration)", invalid))
+			}
+			// The floor: a millisecond is taken, and anything shorter would reach Postgres as 0ms,
+			// no lock timeout at all.
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "1ms"}); boot.SearchFillLockTimeout != time.Millisecond {
+				t.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=1ms: SearchFillLockTimeout = %v, want 1ms", boot.SearchFillLockTimeout)
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "999us"},
+				`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT="999us" (expected at least 1ms`)
+			refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "500ms"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
+		"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": func(t *testing.T) {
+			const name = "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY"
+			if boot := resolveWith(t, nil); boot.SearchFillStandbyRetry != 0 {
+				t.Errorf("%s unset: SearchFillStandbyRetry = %v, want 0 (the default interval)", name, boot.SearchFillStandbyRetry)
+			}
+			for _, want := range []time.Duration{500 * time.Millisecond, 10 * time.Second} {
+				if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()}); boot.SearchFillStandbyRetry != want {
+					t.Errorf("%s=%s: SearchFillStandbyRetry = %v, want %v", name, want, boot.SearchFillStandbyRetry, want)
+				}
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+					fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "11s"},
+				name+`="11s" (expected at most 10s`)
+			refusedWith(t, map[string]string{name: "500ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		},
+		"DISPATCH_TEST_HTTP_DRAIN": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.HTTPDrain != 0 {
+				t.Errorf("DISPATCH_TEST_HTTP_DRAIN unset: HTTPDrain = %v, want 0 (httpDrainBeforeDocuments' eleven seconds)", boot.HTTPDrain)
+			}
+			const quick = 2 * time.Second
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": quick.String()}); boot.HTTPDrain != quick {
+				t.Errorf("DISPATCH_TEST_HTTP_DRAIN: HTTPDrain = %v, want %v", boot.HTTPDrain, quick)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": invalid},
+					fmt.Sprintf("DISPATCH_TEST_HTTP_DRAIN=%q (expected a positive Go duration)", invalid))
+			}
+			// The ceiling: a deployment's drain is taken, and anything longer would end the
+			// document service's budget past the outbox's wait (outboxStopBudget).
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": "11s"}); boot.HTTPDrain != 11*time.Second {
+				t.Errorf("DISPATCH_TEST_HTTP_DRAIN=11s: HTTPDrain = %v, want 11s", boot.HTTPDrain)
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HTTP_DRAIN": "11.001s"},
+				`DISPATCH_TEST_HTTP_DRAIN="11.001s" (expected at most 11s`)
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "2s"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
+		"DISPATCH_TEST_RATE_READING_BEFORE_RESET": func(t *testing.T) {
+			const name = "DISPATCH_TEST_RATE_READING_BEFORE_RESET"
+			if boot := resolveWith(t, nil); boot.RateReadingBeforeReset != 0 {
+				t.Errorf("%s unset: RateReadingBeforeReset = %v, want 0 (the default lead)", name, boot.RateReadingBeforeReset)
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "60s"}); boot.RateReadingBeforeReset != time.Minute {
+				t.Errorf("%s=60s: RateReadingBeforeReset = %v, want 60s", name, boot.RateReadingBeforeReset)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+					fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+			}
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"},
+				name+`="61s" (expected at most 1m0s`)
+			refusedWith(t, map[string]string{name: "60s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		},
+		"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": func(t *testing.T) {
+			const name = "DISPATCH_TEST_OIDC_DISCOVERY_RETRY"
+			t.Run("unset", func(t *testing.T) {
+				if boot := resolveWith(t, nil); boot.OIDCDiscoveryRetry != 0 {
+					t.Errorf("%s unset: OIDCDiscoveryRetry = %v, want 0 (the default waits)", name, boot.OIDCDiscoveryRetry)
+				}
+			})
+			t.Run("accepted", func(t *testing.T) {
+				for _, want := range []time.Duration{100 * time.Millisecond, time.Second} {
+					if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()}); boot.OIDCDiscoveryRetry != want {
+						t.Errorf("%s=%s: OIDCDiscoveryRetry = %v, want %v", name, want, boot.OIDCDiscoveryRetry, want)
+					}
+				}
+			})
+			t.Run("requires hooks", func(t *testing.T) {
+				refusedWith(t, map[string]string{name: "100ms"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+			})
+			t.Run("rejects above bound", func(t *testing.T) {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"},
+					name+`="2s" (expected at most 1s,`)
+			})
+			t.Run("rejects invalid", func(t *testing.T) {
+				for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+					refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+						fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+				}
+			})
+		},
 		"DISPATCH_TEST_ROSTER_UNCACHED": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_ROSTER_UNCACHED": "1"}); !boot.ListenerRosterUncached {
 				t.Error("DISPATCH_TEST_ROSTER_UNCACHED=1: ListenerRosterUncached false")
@@ -2248,6 +2527,33 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			if boot := resolveWith(t, map[string]string{}); boot.NewIssueSession != "" {
 				t.Errorf("unset: NewIssueSession = %q, want no conversation started", boot.NewIssueSession)
+			}
+		},
+		"DISPATCH_SPEC_ROOTS": func(t *testing.T) {
+			// The issue keys of the roots of The Spec, trimmed, and empty when nothing names one.
+			if boot := resolveWith(t, map[string]string{"DISPATCH_SPEC_ROOTS": " ACME-1 "}); boot.SpecRoots != "ACME-1" {
+				t.Errorf("SpecRoots = %q", boot.SpecRoots)
+			}
+			if boot := resolveWith(t, map[string]string{}); boot.SpecRoots != "" {
+				t.Errorf("unset: SpecRoots = %q, want no root named", boot.SpecRoots)
+			}
+			// Its readers: main builds the form of The Spec from it (api.NewSpecForm) before the boot's
+			// restoration, and each backfill command builds one for the service it writes through
+			// (gatedDocumentService), so a value that is no issue key refuses each of them.
+			documents := docs.New(docs.Deps{Events: events.NewBroker()})
+			t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+			refused := map[string]string{"DISPATCH_SPEC_ROOTS": "acme-1"}
+			if _, err := api.NewSpecForm(resolveWith(t, refused).SpecRoots, text.Origins{}, documents); err == nil || !strings.Contains(err.Error(), "DISPATCH_SPEC_ROOTS") {
+				t.Errorf("DISPATCH_SPEC_ROOTS=acme-1: build the form of The Spec = %v, want a refusal naming DISPATCH_SPEC_ROOTS", err)
+			}
+			refused["DATABASE_URL"] = storetest.Open(t).Pool.Config().ConnString()
+			refused["XDG_CONFIG_HOME"] = t.TempDir()
+			for _, backfill := range []string{"backfill-block-ids", "backfill-anchor-blocks"} {
+				var stdout, stderr bytes.Buffer
+				if code := runSubcommand(context.Background(), []string{backfill}, envGetter(refused), &stdout, &stderr); code != 1 ||
+					!strings.Contains(stdout.String(), backfill+": invalid DISPATCH_SPEC_ROOTS") {
+					t.Errorf("%s with DISPATCH_SPEC_ROOTS=acme-1: exit %d, stdout %q, want exit 1 and a refusal naming DISPATCH_SPEC_ROOTS", backfill, code, stdout.String())
+				}
 			}
 		},
 		"DISPATCH_LEGION_STATUS_SCOPE": func(t *testing.T) {
@@ -2336,35 +2642,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// Its reader: a process started with it takes a plan that puts parent, which its
-			// manifest stages for the next version, into a document that holds none. The same
-			// process started without it refuses that plan. A subprocess runs the shipped manifest
-			// alone, so this case writes the element that manifest stages now, and moves to the next
-			// staged element at each version that makes parent creatable; pmdoc's
-			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
-			t.Run("process", func(t *testing.T) {
-				plan, err := json.Marshal(map[string]string{
-					"name":    "plan.md",
-					"content": ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_task{#t1 parent=\"dispatch://ACME-1/artifact/plan-md#b-default\"}\nWrite it.\n:::\n",
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, run := range []struct {
-					env    map[string]string
-					status int
-				}{
-					{env: nil, status: http.StatusBadRequest},
-					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
-				} {
-					database := storetest.Open(t)
-					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
-					process.waitHealthy(t)
-					process.createProject(t, "ACME", "Acme")
-					key, _ := process.createIssueIn(t, "ACME", "A plan under its task", "Ship it.")
-					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), run.status)
-				}
-			})
+			// Its reader, a process that takes the documents putting the elements its manifest stages
+			// into a document that holds none, is TestAProcessCreatesAStagedElementOnlyWhenTold,
+			// whose two process boots run beside the package's other tests.
 		},
 	}
 	for _, row := range settings {
@@ -2378,6 +2658,184 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 	for name := range cases {
 		t.Errorf("a case for %s, which the settings table does not list", name)
+	}
+}
+
+// ENVOY_NATS_SOCKS5_PROXY reaches the bus's dial through the settings read alone: the connect dials
+// the proxy and hands it the NATS server's address. This proxy refuses every request (connection
+// refused), so the connect makes the bus's ten attempts a second apart, about ten seconds, and
+// fails; every request the proxy received is for 127.0.0.1:1 as an IPv4 address. It is the half of
+// TestEverySettingReachesItsReader's case for the setting that dials, through the same
+// natsConnect, apart so that it runs beside the other tests: it reads no process environment and
+// no log.
+func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
+	t.Parallel()
+	proxy := testsocks5.StartRefusing(t, 0x05)
+	values := map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": proxy.Addr}
+	if err := natsConnect(values, localNATS); err == nil {
+		t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: a connect through a proxy that refuses it succeeded", proxy.Addr)
+	}
+	got := proxy.Requests()
+	if len(got) == 0 {
+		t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: the proxy received no request", proxy.Addr)
+	}
+	for _, request := range got {
+		if request != (testsocks5.Request{AddressType: 0x01, Address: "127.0.0.1:1"}) {
+			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: the proxy received %+v, want every request for 127.0.0.1:1 as an IPv4 address (type 1)", proxy.Addr, got)
+			break
+		}
+	}
+}
+
+// TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a document that puts
+// a decision block, and a plan that puts plan_role, both of which its manifest stages for the next
+// version, into a document that holds none, unless DISPATCH_TEST_CREATE_STAGED=1. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart so
+// that it runs beside the other tests: it reads no process environment and no log.
+//
+// A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
+// manifest stages now that stand in a document by themselves: decision and plan_role, since a
+// reading sits in a decision or an ask and shaped is an attribute of an ask. It moves to the next
+// staged element at each version that makes decision or plan_role creatable. The hook on a made-up
+// element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest creates
+// plan_task's merges, so each process, with the setting or without it, takes a plan that puts
+// merges into a document that holds none.
+func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	staged := []struct{ element, name, content string }{
+		{"decision", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+		{"plan_role", "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
+	}
+	merges, err := json.Marshal(map[string]string{
+		"name":    "merges.md",
+		"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []struct {
+		env     map[string]string
+		status  int
+		refuses bool
+	}{
+		{env: nil, status: http.StatusBadRequest, refuses: true},
+		{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
+	} {
+		database := storetest.Open(t)
+		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
+		process.waitHealthy(t)
+		process.createProject(t, "ACME", "Acme")
+		key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
+		for _, document := range staged {
+			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+			var refused struct {
+				Error string `json:"error"`
+			}
+			refusal := ""
+			if run.refuses {
+				refusal = fmt.Sprintf("this Dispatch build reads typed block %q but cannot write it yet", document.element)
+			}
+			if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
+				t.Errorf("%v: the post of a document holding a %s block answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
+			}
+		}
+		planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
+		if planned.status != http.StatusCreated {
+			t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
+		}
+	}
+}
+
+// TestTheOwnerFallbackGrantsAnOwnerAtBoot checks that a process refuses to serve a project with
+// no owner, and that DISPATCH_PROJECT_OWNER_FALLBACK gives it an owner and records the grant.
+// It is the half of TestEverySettingReachesItsReader's case for that setting that starts
+// Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// environment and no log.
+func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into people (email, member_kind) values ('operator@example.com', 'full');
+		alter table projects disable trigger projects_owner_from_default;
+		insert into projects (key, name, default_assignee) values ('STRAY', 'Its default never signed in', 'gone@example.com');
+		alter table projects enable trigger projects_owner_from_default;
+	`); err != nil {
+		t.Fatalf("seed a project with no owner: %v", err)
+	}
+	refused := startDispatchProcess(t, database.Pool.Config().ConnString())
+	refused.WaitExit(t, "its start over a project with no owner")
+	output := refused.Output.String()
+	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Errorf("unset: Dispatch exited %d over a project with no owner, want 1:\n%s", code, output)
+	}
+	for _, named := range []string{"STRAY", "DISPATCH_PROJECT_OWNER_FALLBACK", "envoy-dispatch project-owner <KEY> <email>"} {
+		if !strings.Contains(output, named) {
+			t.Errorf("unset: Dispatch refused its start without naming %q:\n%s", named, output)
+		}
+	}
+	served := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": "operator@example.com"},
+	})
+	served.waitHealthy(t)
+	var owner string
+	if err := database.Pool.QueryRow(ctx, `select owner from projects where key = 'STRAY'`).Scan(&owner); err != nil || owner != "operator@example.com" {
+		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
+	}
+	// The grant is recorded as an operator's grant is: one project.access_changed of
+	// change owner on STRAY, by the fallback's system actor, and the server's record of
+	// it, naming no previous owner and the operator as the owner it left.
+	var appended, records int
+	var actor, payload, recordOwner string
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*), coalesce(max(e.actor->>'kind') || ':' || max(e.actor->>'id'), '<none>'),
+			coalesce(max(e.payload::text), '<none>'), count(c.event_id),
+			coalesce(max(c.principal), '<none>') || '|' || coalesce(max(c.owner), '<none>')
+		from events e left join project_access_changes c on c.event_id = e.id
+		where e.project_key = 'STRAY' and e.type = 'project.access_changed'
+	`).Scan(&appended, &actor, &payload, &records, &recordOwner); err != nil {
+		t.Fatalf("read STRAY's access events: %v", err)
+	}
+	if appended != 1 || records != 1 || actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" ||
+		payload != `{"change": "owner", "project": "STRAY"}` || recordOwner != "|operator@example.com" {
+		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
+			"system:DISPATCH_PROJECT_OWNER_FALLBACK and one record naming no previous owner and the operator",
+			appended, actor, payload, records, recordOwner)
+	}
+}
+
+// TestBootRefusesAnEmptySigningKeyFileWithoutPanicking checks that when DISPATCH_SIGNING_KEY
+// is unset and the signing-key file is empty, Dispatch exits 1 and names the file before the
+// people store would panic. It is the half of TestEverySettingReachesItsReader's case for that
+// setting that starts a Dispatch process, apart so that it runs beside the other tests:
+// it reads no process environment and no log.
+func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	home := t.TempDir()
+	keyFile := filepath.Join(home, ".local", "share", "dispatch", "signing-key")
+	if err := os.MkdirAll(filepath.Dir(keyFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{"HOME": home}})
+	process.WaitExit(t, "its start with an empty signing-key file")
+	output := process.Output.String()
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Errorf("the boot with an empty signing-key file exited %d, want 1:\n%s", code, output)
+	}
+	if !strings.Contains(output, `msg="dispatch: load signing key"`) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
+		t.Errorf("the boot with an empty signing-key file did not refuse it by name (%s):\n%s", keyFile, output)
+	}
+	if strings.Contains(output, "panic") {
+		t.Errorf("the boot with an empty signing-key file panicked:\n%s", output)
 	}
 }
 
@@ -2395,7 +2853,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		MaxDocConnections: 16,
 		TestHooksEnabled:  true,
 	}
-	got := documentDeps(boot, docs.Deps{})
+	got := documentDeps(boot, "", docs.Deps{})
 	for _, field := range []struct {
 		name      string
 		got, want any
@@ -2414,6 +2872,39 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	}
 }
 
+// The document service reads dashboard links at the origins the API reads them at: from one boot,
+// with a served and a former address, the origins documentDeps gives the service are the ones
+// api.NewDeps builds (Deps.Origins) from what main hands the router (appContextOptions), whatever
+// the server URL ends in, and both read `/issues/ABC-1` under a server URL ending in `//`, one `/`
+// or none as an issue, and so at the served and the former address.
+func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
+	t.Parallel()
+	boot := bootConfig{ServedOrigins: []string{"https://b.example.test"}, FormerOrigins: []string{"https://old.example.test"}}
+	documents := docs.New(docs.Deps{})
+	t.Cleanup(func() {
+		if err := documents.Shutdown(context.Background()); err != nil {
+			t.Errorf("shut the document service down: %v", err)
+		}
+	})
+	for _, serverURL := range []string{"https://dispatch.example", "https://dispatch.example/", "https://dispatch.example//"} {
+		options := appContextOptions(boot, routes.AppContextOptions{ServerURL: serverURL})
+		apiDeps, err := api.NewDeps(api.DepsInput{ServerURL: options.ServerURL, ServedOrigins: options.ServedOrigins, FormerOrigins: options.FormerOrigins, Docs: documents})
+		if err != nil {
+			t.Fatalf("api.NewDeps: %v", err)
+		}
+		docOrigins := documentDeps(boot, serverURL, docs.Deps{}).Origins
+		if !reflect.DeepEqual(docOrigins, apiDeps.Origins) {
+			t.Errorf("server URL %q: the document service reads links at %q and the API at %q, want one list", serverURL, docOrigins.Hosts(), apiDeps.Origins.Hosts())
+		}
+		for _, page := range []string{"https://dispatch.example/issues/ABC-1", "https://b.example.test/issues/ABC-1", "https://old.example.test/issues/ABC-1"} {
+			apiRead, documentRead := text.Extract(page, apiDeps.Origins), text.Extract(page, docOrigins)
+			if len(apiRead) != 1 || apiRead[0].Kind != "issue" || len(documentRead) != 1 || documentRead[0].Kind != "issue" {
+				t.Errorf("server URL %q: the API reads %s as %+v and the document service as %+v, want the issue in both", serverURL, page, apiRead, documentRead)
+			}
+		}
+	}
+}
+
 // documentCapReachesTheService hands name, one of the document service's caps, to the service
 // main builds (newDocumentService) through the settings read alone, and reads back the cap it
 // sets (capOf of docs.Service.RoomCapsForTest): unset, the service's own default of 1,000; set,
@@ -2422,7 +2913,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 	t.Helper()
 	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
 		boot := resolveWith(t, map[string]string{name: value})
-		documents := newDocumentService(boot, docs.Deps{})
+		documents, _ := newDocumentService(boot, "", docs.Deps{})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)

@@ -8,23 +8,28 @@ Each entry of PROGRAMS is (filter, project, why):
   filter   a filter of the changes job, the gate of the job whose typecheck this program is
   project  what `bunx tsc -p` takes: the directory holding the tsconfig.json the job's typecheck
            reads, or the project file itself where the job's step names another one
-  why      the step the pair stands for, read from that job's own steps and named with the file
-           that holds them — ci.yaml's job of that id keeps the gate and calls it — which the
-           failure message carries so the reader knows which typecheck holds the file
+  why      the step the pair stands for, read from the steps of the job that runs it and named
+           with the file that holds them — ci.yaml's job of the filter's gate keeps the gate and
+           calls that file, which holds the step in a job of the caller's id or in another job of
+           the same file — which the failure message carries so the reader knows which
+           typecheck holds the file
 
 The pairs are hand-kept and few; the files of each program are derived, which is the point. A
-job that typechecks a second project is a second entry (the dispatch-ui job typechecks the proof
-editor beside the dashboard, and the tooling-checks job the five script directories that are no
-workspace).
+job that typechecks a second project is a second entry (dispatch_ui's two programs, the
+dashboard's, which dispatch-ui-harness typechecks, and the proof editor's, which dispatch-ui
+typechecks, both jobs of the file ci.yaml's dispatch-ui calls; and the tooling-checks job's five
+script directories that are no workspace).
 """
 
 
 def at(job: str, step: str, held_by: str = "") -> str:
-    """A `why` naming a step of a ci.yaml job, in the file that holds it: ci.yaml's job of that
-    id keeps the gate and calls .github/workflows/ci-job-<id>.yaml, where the steps are, or, for
-    the half of a split job, the file of the other half, `held_by` (ci_job_reads.py's
-    SHARED_FILE). A job whose steps are in a file of another name writes its own `why`, as the
-    docs row does."""
+    """A `why` naming a step of `job`, in the file that holds it:
+    .github/workflows/ci-job-<id>.yaml, whose id is `held_by` where that is given and `job` where
+    it is not. ci.yaml's job of that id keeps the gate and calls the file. `held_by` names it for a
+    job whose steps are in a file of another job's id: a half of a split job (the job's
+    `.github/workflows/ci.yaml#uses:` names that file), or another job of a called file, as dispatch-ui-harness is of
+    ci-job-dispatch-ui.yaml. A job whose steps are in a file of another name writes its own `why`,
+    as the docs row does."""
     return f"ci-job-{held_by or job}.yaml's {job} job: {step}"
 
 
@@ -35,12 +40,14 @@ PROGRAMS = [
     # credential and Dispatch client, so the job that typechecks envoy-client typechecks it too.
     ("envoy_client", "packages/envoy/scripts/approve",
      at("envoy-client", "Typecheck approve-check's session (bunx tsc --noEmit -p ../envoy/scripts/approve)")),
+    ("envoy_go_build", "packages/envoy/internal/dispatch/pmdoc/gen",
+     at("envoy-go-build", "Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)")),
     ("broker_client", "packages/cipher-client", at("broker-client", "Typecheck the broker client")),
     ("pi_shared", "packages/pi-shared", at("pi-shared", "Typecheck pi-shared")),
     ("pi_envoy", "packages/pi-envoy", at("pi-envoy", "Typecheck pi-envoy")),
     ("pi_legion_build", "packages/pi-legion", at("pi-legion-build", "Typecheck pi-legion", "pi-legion")),
     ("claude_envoy", "packages/claude-envoy", at("claude-envoy", "Typecheck Claude Envoy plugin")),
-    ("dispatch_ui", "packages/dispatch", at("dispatch-ui", "Typecheck dispatch dashboard")),
+    ("dispatch_ui", "packages/dispatch", at("dispatch-ui-harness", "Typecheck dispatch dashboard", "dispatch-ui")),
     # The proof editor's and the docs site's steps run the same `bun run typecheck`, whose recipe
     # names a project file of its own rather than the directory's tsconfig.json.
     ("dispatch_ui", "packages/proof-editor/tsconfig.check.json",
@@ -58,7 +65,7 @@ PROGRAMS = [
     ("tooling_checks", "scripts/approval-eval",
      at("tooling-checks", "Typecheck the approval-eval statistics (bunx tsc --noEmit -p scripts/approval-eval)", "test")),
     ("tooling_checks", "scripts/e2e/lib",
-     at("tooling-checks", "Typecheck the plan ratings read test (bunx tsc --noEmit -p scripts/e2e/lib)", "test")),
+     at("tooling-checks", "Typecheck the e2e scripts and their tests (bunx tsc --noEmit -p scripts/e2e/lib)", "test")),
 ]
 
 # The entries a step runs with Bun rather than typechecks: what such a step loads is the entry's
@@ -120,13 +127,14 @@ LISTED = [
     # loads are its bundle's, which BUNDLES pairs with dispatch_two_builds_go, so the block is
     # the union of the two sets: a module only the command loads is one the suite loads too.
     # Its jobs' `Build contracts for dispatch e2e` step runs packages/contracts' `build:dispatch`,
-    # which bundles the five entries the dashboard imports: the four vite aliases (`packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-snippet"`,
-    # `packages/dispatch/web/vite.config.ts#"@legion/contracts/dispatch-tools"`, `packages/dispatch/web/vite.config.ts#"@legion/contracts/http-status"`
-    # and `packages/dispatch/web/vite.config.ts#"@legion/contracts"` alias the same four) and ./legion-api, whose types the
-    # SPA's sources import and whose `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` the e2e seed imports as a
-    # value, read from dist/legion-api.js by Playwright's Node run; the dashboard's tsc program compiles it, and so the build
-    # compiles nothing outside dispatch_ui's set. A change that breaks the package's full `build` fails the contracts
-    # job's own `Build contracts` step, whose filter takes the whole tree.
+    # which bundles the entries packages/dispatch imports
+    # (`packages/dispatch/web/vite.config.ts#alias` holds an entry for each of them but
+    # ./legion-api, whose types the SPA's sources import and whose
+    # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` the e2e seed imports as a
+    # value, read from dist/legion-api.js by Playwright's Node run); the dashboard's tsc program
+    # compiles every one of them, and so the build compiles nothing outside dispatch_ui's set. A
+    # change that breaks the package's full `build` fails the contracts job's own
+    # `Build contracts` step, whose filter takes the whole tree.
     ("dispatch_browser", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),
      "the browser suite runs the SPA built from packages/dispatch and the Playwright config and e2e helpers of "
      "packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, and its rows spawn "

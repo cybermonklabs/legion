@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The xid window rig (INFRA-636) measures how long a write transaction holds its transaction id
@@ -38,14 +40,18 @@ import (
 // poller never saw - a write phase that is one batch can hold its xid for less than a poll
 // interval - is judged from its statements alone; one that wrote nothing by either source holds
 // no xid to judge, and an operation none of whose transactions held one is a rig problem. Inside
-// the window the rig checks two things. Its shape, in every build: the window holds at most the
-// statements the measurement declared (XidShape), and nothing else. And, where the build judges
-// a window's time at all (XidJudgesGaps), D6 of the INFRA-636 plan: every statement-free gap is at
-// most its bound (XidGap.Bound), and the gaps together take no longer than the statements do and
-// the time their CPUs' device softirqs may hold. A gap's bound is XidMaxGap, widened, on a kernel
-// that charges interrupt time to the thread it lands on, by the time the device softirqs its CPU
-// ran may have put on its thread (XidGap.SoftirqHold); a window's gaps hold at most
-// XidSoftirqGapHold together for rule 2. Both widenings come from one measurement
+// the window the rig checks two things. Its shape reads no clock and holds in every build: the
+// window holds at most the statements the measurement declared (XidShape), and nothing else. The
+// tracer also opens the window on the transaction's own context the moment a statement's result
+// says it wrote, inline or in a batch (store.OpenXidWindow, until the transaction ends), so a
+// decorator of a collaborator can read off the context of a call that the call is inside it
+// (store.InXidWindow); no rig wraps a collaborator today. The second check holds where the build
+// judges a window's time at all (XidJudgesGaps), D6 of the INFRA-636 plan: every statement-free
+// gap is at most its bound (XidGap.Bound), and the gaps together take no longer than the
+// statements do and the time their CPUs' device softirqs may hold. A gap's bound is XidMaxGap,
+// widened, on a kernel that charges interrupt time to the thread it lands on, by the time the
+// device softirqs its CPU ran may have put on its thread (XidGap.SoftirqHold); a window's gaps
+// hold at most XidSoftirqGapHold together for rule 2. Both widenings come from one measurement
 // (xidwindow_softirq.go).
 //
 // A gap is judged by the time the code made in it (XidGap.Made), not by the time it took on the
@@ -75,6 +81,23 @@ import (
 // XidSoftirqGapHold of a gap's CPU time beside a counted device softirq is not counted against
 // the code (XidGap.SoftirqHold).
 //
+// What the clock-free check cannot see is Go work inside a window that runs no statement, and the
+// work after a write whose own result does not say it wrote. Where the build judges gaps, D6 holds
+// each of these to a gap's bound, as it holds any time of the code's in the window; the race build
+// sees none of them:
+//   - Go work of the transaction's own goroutine or of one it hands work to and waits for: document
+//     work, a sort, a diff, a JSON encode of a large value, a hash, or a wait on a lock or channel
+//     of this process, between two statements of the window;
+//   - a write whose command tag is SELECT - a writing CTE that ends in a select (refs/blocks.go's
+//     writeWindows), a writing function called through select - opens no window on the
+//     transaction's context (xidAssigned reads the tag), so store.InXidWindow answers false after
+//     it, before the transaction's next tagged write or its COMMIT. Such a write is not always
+//     its transaction's last statement: api/ask_snooze.go's snooze, a writing CTE that ends in a
+//     select, reads the ask and appends the snooze's event after it, and
+//     docs/conditional_edit_queue.go's admission, a deleting CTE that ends in a count, writes its
+//     own row after it. What runs in those spans today is their statements and the Go that builds
+//     them.
+//
 // Which transactions are judged is decided by context, not guessed from timing: the caller marks
 // the context its operation runs under (MarkXid) and the tracer marks every statement whose
 // context carries it. A transaction is the operation's when any statement of it is marked, and
@@ -82,6 +105,9 @@ import (
 // connection serves only its transaction's holder until it commits. Background work of the server
 // (settlement timers, the outbox, listeners) runs under contexts of its own, so it shares the pool
 // but never the verdict.
+//
+// A test that judges no window, only which statements a transaction ran and in which round trips,
+// records them with XidTracer.Record in place of a Measure.
 
 // XidMaxGap is the longest statement-free gap D6 allows the code to make inside an xid window
 // (XidGap.Made), in a build that judges a window's time at all (XidJudgesGaps), beside the time a
@@ -126,9 +152,10 @@ const XidFaultGap = 20 * time.Millisecond
 // plain (shape and gaps), on a runner nothing else loads; refs' runs plain in a unit leg of
 // envoy-go. envoy-go is among the slow suites the changes job holds back on
 // a pull request: it runs on a merge group (its first attempt only), on a manual dispatch, and on
-// a pull request only while it carries the `full-ci` or `lane:envoy_go` label, and only when its
+// a pull request only while it carries the `lane:envoy_go` label, and only when its
 // filter (envoy_go) selects the change. So the gap bound is judged in the merge queue before
-// every merge, not on every pull-request push.
+// every merge, not on every pull-request push. XidTracer.Record judges no gap, so it runs in either
+// build.
 func XidJudgesGaps() bool { return XidNoGapJudgment() == "" }
 
 // xidPollInterval is how often the poller reads pg_stat_activity: the plan's 0.5 ms. A poll's own
@@ -142,10 +169,13 @@ type xidMarkKey struct{}
 
 type xidSpanKey struct{}
 
-// MarkXid marks ctx as the operation an XidTracer.Measure judges: every statement run under it,
-// or under a context derived from it, is the operation's.
+// MarkXid marks ctx as the operation an XidTracer.Measure judges, or a Record records: every
+// statement run under it, or under a context derived from it, is the operation's. It also gives
+// ctx the pool's hold mark (store.WithTransactionTracking, a no-op on a context that has one, as
+// every request and every background entry point of production does), which is where the tracer
+// opens a transaction's xid window (store.OpenXidWindow).
 func MarkXid(ctx context.Context) context.Context {
-	return context.WithValue(ctx, xidMarkKey{}, true)
+	return context.WithValue(store.WithTransactionTracking(ctx), xidMarkKey{}, true)
 }
 
 func markedXid(ctx context.Context) bool {
@@ -199,12 +229,19 @@ func (c xidThreadClock) stamp() time.Time {
 }
 
 // XidTracer is a pgx QueryTracer, BatchTracer and CopyFromTracer that records the statements each
-// backend runs while Measure runs. Install it on a pool with Traced.
+// backend runs while Measure or Record runs. Install it on a pool with Traced. Whether either runs
+// or not, it opens each transaction's xid window on that transaction's context at the first
+// statement whose own result says it wrote (store.OpenXidWindow), which a rig's decorator of a
+// collaborator reads (store.InXidWindow).
 type XidTracer struct {
 	mu sync.Mutex
 	// recording is read at the start of every statement, before the statement's Start, so it is
 	// read without the mutex: a statement waiting on it would wait inside the gap before it.
 	recording atomic.Bool
+	// recordOnly is set while a Record runs (Record), and read at the start of every statement
+	// where recording is not set, so a statement begun while a Record runs never takes Measure's
+	// path: it is recorded off this process's clock alone (beginRecordOnly).
+	recordOnly atomic.Bool
 	// spans are the statements begun while the tracer records, in the order they began. A span is
 	// a statement of the trace once its end has filled it in (xidSpan.done).
 	spans []*xidSpan
@@ -236,7 +273,7 @@ func (h xidHeldThread) gapThread() int {
 	return h.thread
 }
 
-// NewXidTracer returns a tracer that records nothing until Measure starts it.
+// NewXidTracer returns a tracer that records nothing until Measure or Record starts it.
 func NewXidTracer() *XidTracer { return &XidTracer{} }
 
 // BlindPoller makes the next Measure's poller wait d before its first read of pg_stat_activity, so
@@ -249,9 +286,16 @@ func (x *XidTracer) BlindPoller(d time.Duration) {
 	x.blind = d
 }
 
+// xidSpan is one statement on its way through the tracer. recorded is whether a Measure or a
+// Record was recording when it began: only a recorded span is a statement of a capture, and one
+// begun outside a capture is kept only so its end can open its transaction's window (openWindow).
 type xidSpan struct {
 	statement XidStatement
 	sql       []string
+	recorded  bool
+	// bare is a span a Record began (beginRecordOnly): its Start and End are read off this
+	// process's clock alone, and no thread's clocks or softirq counts are read for it.
+	bare bool
 	// ends is true for a COMMIT or a ROLLBACK, whose end lets its transaction's goroutine go
 	// (unlockTransaction).
 	ends bool
@@ -268,10 +312,16 @@ type xidSpan struct {
 // which the gap's clocks read as the code's.
 func (x *XidTracer) begin(ctx context.Context, conn *pgx.Conn, sql string) context.Context {
 	if !x.recording.Load() {
-		if verb := xidVerb(sql); verb == "commit" || verb == "rollback" {
-			x.unlockTransaction(conn.PgConn().PID())
+		if x.recordOnly.Load() {
+			return x.beginRecordOnly(ctx, conn, sql)
 		}
-		return ctx
+		pid := conn.PgConn().PID()
+		if verb := xidVerb(sql); verb == "commit" || verb == "rollback" {
+			x.unlockTransaction(pid)
+		}
+		// A statement outside a measurement is no statement of one, and its span is kept only so
+		// its end can open its transaction's window (openWindow).
+		return context.WithValue(ctx, xidSpanKey{}, &xidSpan{statement: XidStatement{PID: pid, SQL: sql}})
 	}
 	started := readXidThreadClock()
 	start := started.stamp()
@@ -283,7 +333,7 @@ func (x *XidTracer) begin(ctx context.Context, conn *pgx.Conn, sql string) conte
 	if verb == "begin" && marked {
 		unheldMemory = x.lockTransaction(pid)
 	}
-	span := &xidSpan{ends: verb == "commit" || verb == "rollback", statement: XidStatement{
+	span := &xidSpan{recorded: true, ends: verb == "commit" || verb == "rollback", statement: XidStatement{
 		PID: pid, Start: start, SQL: sql, Marked: marked, started: started, startedIRQ: startedIRQ,
 		unheldMemory: unheldMemory,
 	}}
@@ -294,11 +344,31 @@ func (x *XidTracer) begin(ctx context.Context, conn *pgx.Conn, sql string) conte
 	return context.WithValue(ctx, xidSpanKey{}, span)
 }
 
+// beginRecordOnly opens the span of a statement a Record captures: its Start off this process's
+// clock, its backend, its SQL and whether its context is marked. It reads no thread's clocks or
+// softirq counts and never reaches lockTransaction, so a Record locks no thread, opens no thread
+// clock and holds no memory; its end reads nothing either (xidSpan.bare). A COMMIT or ROLLBACK
+// still lets go of a thread an earlier Measure locked for its transaction (unlockTransaction),
+// as a statement outside a capture does.
+func (x *XidTracer) beginRecordOnly(ctx context.Context, conn *pgx.Conn, sql string) context.Context {
+	verb := xidVerb(sql)
+	span := &xidSpan{recorded: true, bare: true, ends: verb == "commit" || verb == "rollback", statement: XidStatement{
+		PID: conn.PgConn().PID(), Start: time.Now(), SQL: sql, Marked: markedXid(ctx),
+	}}
+	x.mu.Lock()
+	x.spans = append(x.spans, span)
+	x.mu.Unlock()
+	return context.WithValue(ctx, xidSpanKey{}, span)
+}
+
 // end closes the span ctx carries with tag, the command tag the statement answered - the zero tag
-// for a batch, whose queries report their own (TraceBatchQuery). What the rig works out about the
-// statement - its batch's text, whether it wrote - is worked out before its End, inside it, as
+// for a batch, whose queries report their own (TraceBatchQuery) - and opens the transaction's
+// window when the statement wrote. What the rig works out about the statement - its batch's
+// text, whether it wrote, the window it opens - is worked out before its End, inside it, as
 // begin's work is after its Start; after End the rig only reads the thread's clocks and marks the
-// span done, so the gap that follows holds the code's work and not the rig's.
+// span done, so the gap that follows holds the code's work and not the rig's. A span begun outside
+// a capture (recorded false) ends at its window, and one a Record began (bare) takes its End off
+// this process's clock alone.
 func (x *XidTracer) end(ctx context.Context, tag pgconn.CommandTag) {
 	span, ok := ctx.Value(xidSpanKey{}).(*xidSpan)
 	if !ok {
@@ -308,9 +378,19 @@ func (x *XidTracer) end(ctx context.Context, tag pgconn.CommandTag) {
 		span.statement.SQL = strings.Join(span.sql, "; ")
 	}
 	span.statement.Wrote = span.statement.Wrote || xidAssigned(span.statement.SQL, tag)
-	span.statement.endedIRQ = readXidSoftirqs()
-	span.statement.ended = readXidThreadClock()
-	span.statement.End = span.statement.ended.stamp()
+	if span.statement.Wrote {
+		x.openWindow(ctx)
+	}
+	if !span.recorded {
+		return
+	}
+	if span.bare {
+		span.statement.End = time.Now()
+	} else {
+		span.statement.endedIRQ = readXidSoftirqs()
+		span.statement.ended = readXidThreadClock()
+		span.statement.End = span.statement.ended.stamp()
+	}
 	span.done.Store(true)
 	if span.ends {
 		x.unlockTransaction(span.statement.PID)
@@ -383,6 +463,15 @@ func (x *XidTracer) unlockTransaction(pid uint32) {
 	}
 }
 
+// openWindow opens the xid window of the transaction ctx's statement wrote in, the first time one
+// of its statements writes (store.OpenXidWindow). A context the pool cannot see opens nothing
+// (MarkXid gives every measured operation's context the pool's mark).
+func (x *XidTracer) openWindow(ctx context.Context) {
+	if !store.InXidWindow(ctx) {
+		store.OpenXidWindow(ctx)
+	}
+}
+
 // TraceQueryStart implements pgx.QueryTracer.
 func (x *XidTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	return x.begin(ctx, conn, data.SQL)
@@ -406,10 +495,12 @@ func (x *XidTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pg
 
 // TraceBatchQuery implements pgx.BatchTracer. A batch is one statement of the trace, and it wrote
 // when any query of it did: the first of them to write is what gave the transaction its xid, and
-// the batch's own start is when that query was sent.
+// the batch's own start is when that query was sent. The window opens as that query's result is
+// read, before any callback of the batch's later statements runs.
 func (x *XidTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	if span, ok := ctx.Value(xidSpanKey{}).(*xidSpan); ok && xidAssigned(data.SQL, data.CommandTag) {
 		span.statement.Wrote = true
+		x.openWindow(ctx)
 	}
 }
 
@@ -685,19 +776,11 @@ func xidAssigned(sql string, tag pgconn.CommandTag) bool {
 	return false
 }
 
-// analyzeXidWindows splits statements into the operation's transactions and judges their windows.
-// Where the build judges gaps, a window gap not read off its transaction's locked thread
-// (XidGap.Read) or off the execution trace (XidGap.Traced) is a rig problem, and so is such a
-// statement of a window that has a gap: rule 2 would weigh the gaps against that statement's time
-// on the clock, or with the runtime's wait inside it, both of which a loaded machine stretches. A
-// window whose transaction's BEGIN could not hold the process's memory (XidStatement.unheldMemory)
-// has its thread not held, so its gaps and statements are unread for that one reason: the window is
-// UNKNOWN, one problem naming it in place of theirs.
-func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading) *XidReport {
-	report := &XidReport{Duration: duration, Polls: len(polls)}
-	for i := 1; i < len(polls); i++ {
-		report.LongestPoll = max(report.LongestPoll, polls[i].sent.Sub(polls[i-1].sent))
-	}
+// xidTransactionsOf splits statements into the transactions their backends ran: each backend's
+// statements in the order they started, a transaction from each BEGIN through its COMMIT or
+// ROLLBACK, and one still open when the statements end as it stands. The transactions come in
+// the order their last statements ended.
+func xidTransactionsOf(statements []XidStatement) []XidTransaction {
 	byBackend := map[uint32][]XidStatement{}
 	for _, statement := range statements {
 		byBackend[statement.PID] = append(byBackend[statement.PID], statement)
@@ -734,7 +817,23 @@ func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time
 	slices.SortFunc(transactions, func(a, b XidTransaction) int {
 		return a.Statements[len(a.Statements)-1].End.Compare(b.Statements[len(b.Statements)-1].End)
 	})
-	for _, transaction := range transactions {
+	return transactions
+}
+
+// analyzeXidWindows splits statements into the operation's transactions (xidTransactionsOf) and
+// judges their windows. Where the build judges gaps, a window gap not read off its transaction's
+// locked thread (XidGap.Read) or off the execution trace (XidGap.Traced) is a rig problem, and so
+// is such a statement of a window that has a gap: rule 2 would weigh the gaps against that
+// statement's time on the clock, or with the runtime's wait inside it, both of which a loaded
+// machine stretches. A window whose transaction's BEGIN could not hold the process's memory
+// (XidStatement.unheldMemory) has its thread not held, so its gaps and statements are unread for
+// that one reason: the window is UNKNOWN, one problem naming it in place of theirs.
+func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time.Duration, reading *xidTraceReading) *XidReport {
+	report := &XidReport{Duration: duration, Polls: len(polls)}
+	for i := 1; i < len(polls); i++ {
+		report.LongestPoll = max(report.LongestPoll, polls[i].sent.Sub(polls[i-1].sent))
+	}
+	for _, transaction := range xidTransactionsOf(statements) {
 		if !slices.ContainsFunc(transaction.Statements, func(s XidStatement) bool { return s.Marked }) {
 			continue
 		}
@@ -923,6 +1022,7 @@ func (r *XidReport) problems() []string {
 // problem comes first, worded so a red run cannot be mistaken for a finding - unless a window
 // broke D6 too: then the violations follow the problems, and the run is not called free of a
 // finding about the code.
+// The window's shape is AssertXidWindows' to judge, against the shape the measurement declares.
 func (r *XidReport) Err() error {
 	var b strings.Builder
 	for _, window := range r.Windows {
@@ -991,7 +1091,7 @@ func AssertXidWindows(t testing.TB, report *XidReport, shape XidShape) {
 	}
 	for _, window := range report.Windows {
 		if len(window.Statements) > shape.Statements {
-			t.Errorf("XID WINDOW VIOLATION (INFRA-636 D6) %s\n  the transaction ran %d statements inside its xid window, want at most %d, %s: a read it runs there holds back every reader's snapshot\n%s",
+			t.Errorf("XID WINDOW VIOLATION (INFRA-636 window shape) %s\n  the transaction ran %d statements inside its xid window, want at most %d, %s: a read it runs there holds back every reader's snapshot\n%s",
 				window.Summary(), len(window.Statements), shape.Statements, shape.Want, window.Detail())
 		}
 	}

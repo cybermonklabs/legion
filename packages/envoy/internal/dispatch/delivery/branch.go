@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// branch.go owns every answer about whether one branch of one repository carries one commit,
-// and about whether the App can read the repository at all. One place holds the GitHub reads,
-// the branch_commits table and how long each answer is believed, so a change to any of the
-// three is a change here and nowhere else. Its one caller is the results read
-// (api/results_comparison.go), which picks the branch each check is measured against and keeps a
-// memo for the span of one request, and holds no policy of its own.
-
 // DefaultBranch is the branch argument that means "the repository's own default branch, which
 // delivery resolves": a caller holding no branch name of its own passes it, and CommitOnBranch
 // resolves the repository's own name through branchOf before it reads or writes anything under
@@ -53,12 +46,7 @@ const (
 	// "not on it" may place that commit elsewhere: a fault of Dispatch's or a hiccup of
 	// GitHub's must not make a reviewer refuse an approval.
 	BranchUnknown BranchAnswer = iota
-	// BranchCarries is the branch's history holding the commit: the commit is that branch's
-	// head, or an ancestor of it. It is the whole answer wherever it is given, and no branch
-	// after it is asked about.
 	BranchCarries
-	// BranchDoesNotCarry is the branch not holding the commit, read from GitHub or from the
-	// branch_commits row a read of GitHub left.
 	BranchDoesNotCarry
 	// BranchUnseen is the App not being able to see that branch of that repository at all:
 	// exactly cannotSeeRepository — GitHub's 403 or 404 to the compare read
@@ -78,8 +66,6 @@ const (
 	BranchUnseen
 )
 
-// String names the answer for a log line and a test's failure message, where the bare integer
-// of the underlying type would say nothing.
 func (a BranchAnswer) String() string {
 	switch a {
 	case BranchCarries:
@@ -93,8 +79,6 @@ func (a BranchAnswer) String() string {
 	}
 }
 
-// BranchCommit is what Dispatch last learned about one commit of one branch of one repository:
-// whether that branch's history carries it, and when that was read.
 type BranchCommit struct {
 	OnBranch  bool
 	CheckedAt time.Time
@@ -130,8 +114,6 @@ type Branches struct {
 	compares map[repoBranch]compareHold
 }
 
-// repoBranch is one repository and one branch of it: the pair a compare read is made about, and
-// the key the pairs no compare read could answer are held under.
 type repoBranch struct {
 	repo   string
 	branch string
@@ -358,9 +340,6 @@ func (c *Branches) ReadCommitOnBranch(
 	return c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now).answer
 }
 
-// branchRead is what readCommitOnBranch found: the answer, and where a compare read was answered,
-// the branch it asked about under its resolved name and GitHub's yes or no, which a writer's read
-// writes (asked).
 type branchRead struct {
 	answer   BranchAnswer
 	asked    bool
@@ -525,8 +504,6 @@ func (c *Branches) put(carry *BranchCarry, repo, branch string, now time.Time) s
 	return held.branch
 }
 
-// heldLocked is what a read finds of repo's default branch: what carry carries for it, where a
-// read-only read's carry holds anything, and else this process's entry. c.mu is held.
 func (c *Branches) heldLocked(carry *BranchCarry, repo string) (cachedBranch, bool) {
 	if carry != nil {
 		if held, found := carry.known[repo]; found {

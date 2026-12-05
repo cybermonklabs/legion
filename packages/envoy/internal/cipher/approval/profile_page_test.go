@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -25,7 +25,7 @@ import (
 // leaves one of them out fails that row alone.
 func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 	r := newRig(t)
-	local := r.machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+	local := r.machine.Secrets.(*memory.Store)
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
 		`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["acme", "ada"], "repositories": ["acme/site", "ada/lean", "ada/proofs"], "permissions": {"pull_requests": "write", "contents": "write", "metadata": "read"}}, "proxy": "github"}`,
@@ -65,13 +65,54 @@ func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 	}
 }
 
+// TestTheApprovalPagePrintsWhatAnAppProfileGrants: a profile whose github.value is app is the
+// App's own JSON Web Token, which has no account and no permission: through the proxy it reads
+// every GET and HEAD route under /app of the GitHub API host, for every installation of the App.
+// The page says that in place of the accounts, repositories, permissions and target of a scoped
+// token, none of which the token has, and a profile of the token value still prints those four.
+func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
+	const grants = "Grants the App's own JSON Web Token: GET and HEAD under /app on the GitHub API host, for every installation of the App"
+	scoped := []string{"GitHub accounts acme", "Repositories every repository the App's installations on these accounts reach", "Permissions metadata: read", "Target none: the whole profile above"}
+	for _, c := range []struct {
+		name, value  string
+		want, absent []string
+	}{
+		{"app", "app", []string{grants}, scoped},
+		{"the control: token", "token", scoped, []string{grants}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			local := r.machine.Secrets.(*memory.Store)
+			local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
+				`{"name": "GITHUB_VALUE", "source": "ADA_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "`+c.value+`"}, "proxy": "github"}`,
+			))
+			enrollmentID, key := r.benSession(t, "ben-box")
+			p := r.request(t, enrollmentID, key, "read the App", nil, "", "GITHUB_VALUE")
+			b := r.browser(t)
+			b.SignIn(t, p.recordID, person(ada))
+			block := pageText(t, recordBlock(t, b.Page(t, p.recordID).Body, p.recordID))
+			for _, want := range c.want {
+				if !strings.Contains(block, want) {
+					t.Errorf("the record's block of a %s profile does not print %q:\n%s", c.value, want, block)
+				}
+			}
+			for _, absent := range c.absent {
+				if strings.Contains(block, absent) {
+					t.Errorf("the record's block of a %s profile prints %q:\n%s", c.value, absent, block)
+				}
+			}
+		})
+	}
+}
+
 // TestTheApprovalPagePrintsAGoogleProfilesScopes: a record for a profile of a
 // google-service-account source prints the profile's google scopes, which are what its token is
 // minted for and so what an approval grants, rather than the wider scopes its source's tag names.
 // The source's rules make its owner its one requester, so ben owns it and decides it here.
 func TestTheApprovalPagePrintsAGoogleProfilesScopes(t *testing.T) {
 	r := newRig(t)
-	local := r.machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+	local := r.machine.Secrets.(*memory.Store)
 	source := policytest.TypeSecret("GCP_FLEET", ben, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform devstorage.read_only"
 	local.Put(source)
@@ -130,7 +171,7 @@ func TestTheApprovalPagePrintsTheHostsANarrowedProfileReaches(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t)
-			local := r.machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+			local := r.machine.Secrets.(*memory.Store)
 			local.Put(policytest.Narrowed(policytest.Proxied(policytest.Secret("ENTERPRISE_ADMIN", ada, policy.TierHuman, "enterprise-v1"), "github")))
 			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(`{"name": "ENTERPRISE_ADMIN", "allow": [`+c.allow+`]}`))
 			enrollmentID, key := r.benSession(t, "ben-box")
@@ -155,7 +196,7 @@ func TestTheApprovalPagePrintsTheHostsANarrowedProfileReaches(t *testing.T) {
 // as it is now, with its fingerprint, and that page's approval grants.
 func TestAnApprovalIsBoundToTheProfileItsPagePrinted(t *testing.T) {
 	r := newRig(t)
-	local := r.machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+	local := r.machine.Secrets.(*memory.Store)
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	read := policytest.ProfilesFile(`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}}`)
 	write := policytest.ProfilesFile(`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "write", "metadata": "read"}}}`)
@@ -198,7 +239,7 @@ func TestAnApprovalWhoseTargetARollTookOutIsARefusal(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	r := newRig(t)
-	local := r.machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+	local := r.machine.Secrets.(*memory.Store)
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	const block = `"permissions": {"contents": "read", "metadata": "read"}`
 	before := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "repositories": ["ada/lean", "ada/proofs"], ` + block + `}}`)
@@ -272,7 +313,7 @@ func TestARestrictedMembersApprovalOfAProfileIsRefusedBeforeAnyProfileCheck(t *t
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{}, nil)
 	access.Serve(dispatch)
 	r := newRig(t, func(s *rigSetup) { s.projects = access })
-	local := r.machine.Secrets.(secrets.AWS).Client.(*secrets.Local)
+	local := r.machine.Secrets.(*memory.Store)
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	read := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}}`)
 	write := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "write", "metadata": "read"}}}`)

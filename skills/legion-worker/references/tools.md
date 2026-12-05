@@ -1,6 +1,6 @@
 # Getting the tool your work needs
 
-Read it before you run a build or tests in your pod, read a shared database, reach for a tool the image may not carry, or measure Oh My Pi's binary, and when a test fails in your pod.
+Read it before you run a build or tests in your pod, reach for a tool the image may not carry, or measure Oh My Pi's binary, and when a test fails in your pod.
 
 ## What runs in your pod, and what runs on the pull request
 
@@ -12,7 +12,8 @@ Read it before you run a build or tests in your pod, read a shared database, rea
 
 - One volume at `/legion` holds the clone, every workspace, `$TMPDIR` and the caches, shared by the issue's roles. Your home and `/tmp` are on the node's small disk, whose limit evicts the pod. Read free space with `df -h /legion`.
 - A cache trimmer sweeps at 85 per cent used toward 70 (the defaults), oldest first. It deletes only `$TMPDIR/go-build<digits>` directories, `-a` and `-d` entries of `/legion/go/build`, directories directly under `/legion/scratch/cache` but `ms-playwright` and `legion-claude-code`, and directories directly under `/legion/scratch/bun/install/cache`. It skips anything open or changed in the last fifteen minutes, and deletes nothing a role put anywhere else.
-- `$TMPDIR` is yours to clean: nothing else deletes what you leave there, and it fills the volume for every role.
+- `$TMPDIR` is yours to clean while the pod lives: it fills the volume for every role.
+  A pod's release or replacement deletes all of `$TMPDIR`, unless the deployment keeps the volume, so keep nothing there that must outlive the pod.
 - Chain a command that enters a scratch directory with `&&`: after a failed `cd`, `;` runs the command where the shell last stood, often the shared workspace.
 
 ## The database your tests use
@@ -23,13 +24,9 @@ Read it before you run a build or tests in your pod, read a shared database, rea
 - Connection refused: the launcher runs `legion-testpg ensure` every 15 seconds, so wait and retry, and never start a second server. Still refused: report the error, the port and `tail -n 200 "$LEGION_TEST_PG_LOG"` as a fault of the pod. A connect with no `connection received` log line never reached the server: open fewer connections at once.
 - `LEGION_TEST_PG_DSN` unset, with `legion-testpg` on `PATH`: `export LEGION_TESTPG_DIR=$XDG_DATA_HOME/testpg LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'`, then `legion-testpg ensure`.
 
-## Reading a shared database
-
-Read a database outside your pod through the read-only login whose URL is in the file `SESSION_READER_DSN_FILE` names. Never read it through the session URL the file `OMP_SESSION_SQL_DSN_FILE` names. Put no URL on a command line, which any process of the pod can read: pipe its parts to psql as a service file, with the command in `skill://legion-worker/references/tools-steps.md#reading-a-shared-database`. Put no `COMMIT` in `<file>`, so the read stays in one read-only transaction: a session-wide setting stays on the pooled backend and fails the next client's writes. With no reader URL, report it as a fault of the deployment.
-
 ## What the image carries
 
-- `command -v psql redis-cli sqlite3 nc dig unzip yq legion-testpg` shows which your digest has. `yq` is mikefarah's v4, not Debian's Python `yq`.
+- `command -v psql redis-cli sqlite3 nc dig unzip xz bzip2 pigz zstd yq legion-testpg` shows which your digest has. `yq` is mikefarah's v4, not Debian's Python `yq`.
 - `command -v gcloud bq az mise tmux busybox` shows the cloud CLIs and rig tools. `gsutil` is not on `PATH`; `az` is a wrapper that defaults `REQUESTS_CA_BUNDLE` to Debian's roots; run `busybox <applet>`, and download nothing with `busybox wget`, which checks no certificate.
 
 ## A tool the image lacks
