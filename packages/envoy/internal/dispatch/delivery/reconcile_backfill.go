@@ -36,9 +36,11 @@ const createdAtBackfillStep = "backfill/created_at/" + string(DeliveryRunKindDep
 // began_at now and walks [through, began_at] in one-hour windows, oldest first, at most
 // backfillWindowsPerPass a pass; a window's runs are all stored before
 // through moves to its end, so a window a rate limit stops is listed again in full on the next
-// pass. It lists jobs only for a concluded run that has none stored and no jobs-unfetchable mark:
-// the regular step already lists every concluded run's jobs, and the backfill exists for the
-// columns, which the listing alone carries. Once through reaches began_at the step is finished
+// pass. It lists jobs only for a concluded run whose stored jobs may still be missing some (none
+// stored, or only those read while it ran) and that carries no jobs-unfetchable mark, the rule of
+// ListRunIDsSkippingJobs that the regular step reads too: the backfill exists for the columns,
+// which the listing alone carries, not for jobs a pass already stored. Its jobs reads are not
+// counted in the pass's jobs line (jobReads). Once through reaches began_at the step is finished
 // and lists nothing again.
 //
 // Every failure is logged and the pass resumes next time, never returned: runOnce's health state
@@ -109,7 +111,7 @@ func (r *Reconcile) backfillWindow(ctx context.Context, owner, repo, repoFull, w
 		return fmt.Errorf("list %s runs whose jobs the backfill skips: %w", kind, err)
 	}
 	for _, run := range runs {
-		if err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs); err != nil {
+		if err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs, nil); err != nil {
 			return fmt.Errorf("run %d: %w", run.RunID, err)
 		}
 	}

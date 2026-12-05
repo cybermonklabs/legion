@@ -512,7 +512,8 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 }
 
 // TestBackfillRunsLeavesTheRegularStepAlone: with the backfill finished, the regular runs/deploy
-// step lists from its own progress minus the overlap and lists every concluded run's jobs.
+// step lists from its own progress minus the overlap and lists the jobs of every concluded run
+// whose stored jobs may be missing some: those of runs 400 and 401 were read while each ran.
 func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -535,7 +536,8 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed}}, true); err != nil {
+		// The jobs read while the run ran: one job, not yet finished.
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", StartedAt: &now}}, false); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
@@ -546,7 +548,7 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 	if calls := fake.listingCalls(); len(calls) != 0 {
 		t.Fatalf("the finished backfill listed %v, want nothing", calls)
 	}
-	if err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now); err != nil {
+	if err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now, nil); err != nil {
 		t.Fatalf("reconcileWorkflow: %v", err)
 	}
 	calls := fake.listingCalls()
@@ -558,7 +560,7 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		t.Fatalf("the regular step listed from %v, want its own progress minus the overlap, %v", since, regularThrough.Add(-reconcileOverlap))
 	}
 	if got := fake.jobCalls(); !slices.Equal(slices.Sorted(slices.Values(got)), []int64{400, 401}) {
-		t.Fatalf("the regular step listed jobs for %v, want every concluded run, 400 and 401", got)
+		t.Fatalf("the regular step listed jobs for %v, want both concluded runs whose jobs were read while they ran, 400 and 401", got)
 	}
 }
 

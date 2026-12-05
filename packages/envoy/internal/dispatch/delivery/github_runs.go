@@ -235,8 +235,9 @@ func nonEmpty(s string) *string {
 //
 // visit is called once per window with that window's own upper bound and its runs, so the caller
 // can record how far it has imported after each one rather than only at the end: maxRuns bounds
-// how much work one window is, and so how much a failed pass redoes. Every completed run costs
-// its own jobs request, so a window is far more work than its listing pages alone.
+// how much work one window is, and so how much a failed pass redoes. Every completed run whose jobs
+// the caller has not stored (ListRunIDsSkippingJobs) costs its own jobs request, so a window read
+// for the first time is far more work than its listing pages alone.
 //
 // Each page asks for its own installation token (fetchWorkflowRunsPage), as every read of more
 // than one page does: readGitHubPage states the rule.

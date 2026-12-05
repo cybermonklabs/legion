@@ -909,58 +909,11 @@ func MarkRunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, 
 	return err
 }
 
-// RunJobsUnfetchable reports whether repo's run_id already carries a MarkRunJobsUnfetchable mark
-// from an earlier pass, so reconcileRun can skip re-listing jobs GitHub has already told this
-// installation are permanently gone, rather than repeating the same failing call on every further
-// pass within the reconcile overlap window.
-func RunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runID int64) (bool, error) {
-	var unfetchableAt *time.Time
-	err := pool.QueryRow(ctx, `
-		select jobs_unfetchable_at from delivery_runs where repo = $1 and run_id = $2
-	`, repo, runID).Scan(&unfetchableAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return false, err
-	}
-	return unfetchableAt != nil, nil
-}
-
-// ListUnfetchableRunIDs reads, among runIDs, which ones already carry a MarkRunJobsUnfetchable
-// mark, in one query -- reconcileWorkflow calls this once per pass for every completed run its
-// window found, instead of reconcileRun's own RunJobsUnfetchable point query running once per
-// completed run on every pass: the overwhelming majority of runs are never marked unfetchable,
-// the same bulk-then-loop shape ListPartialPullRequests already gives reconcilePartialPullRequests
-// and ListRunJobsForRuns and listEveryRunJobForRuns give the delivery reads of a window's runs.
-func ListUnfetchableRunIDs(ctx context.Context, pool *store.Pool, repo string, runIDs []int64) (map[int64]bool, error) {
-	unfetchable := make(map[int64]bool, len(runIDs))
-	if len(runIDs) == 0 {
-		return unfetchable, nil
-	}
-	rows, err := pool.Query(ctx, `
-		select run_id from delivery_runs
-		where repo = $1 and run_id = any($2) and jobs_unfetchable_at is not null
-	`, repo, runIDs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		unfetchable[id] = true
-	}
-	return unfetchable, rows.Err()
-}
-
-// ListRunIDsSkippingJobs reads, among runIDs, the runs whose jobs the backfill does not list, in
-// one query: a run carrying a MarkRunJobsUnfetchable mark, or one that already has a stored job
-// row read after it ended (jobs_complete). The regular step lists every concluded run's jobs; the
-// backfill exists for the run's own head_branch and event, so it lists jobs only for a run whose
-// stored jobs may still be missing some: none stored, or only those read while it ran.
+// ListRunIDsSkippingJobs reads, among runIDs, the runs whose jobs a pass does not list, in one
+// query: a run carrying a MarkRunJobsUnfetchable mark, or one that already has a stored job row
+// read after it ended (jobs_complete). Both the regular step (reconcileWorkflow) and the runs
+// backfill (backfillWindow) read it, once per window of runs, so each lists jobs only for a run
+// whose stored jobs may still be missing some: none stored, or only those read while it ran.
 func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, runIDs []int64) (map[int64]bool, error) {
 	skip := make(map[int64]bool, len(runIDs))
 	if len(runIDs) == 0 {
