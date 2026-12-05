@@ -128,8 +128,7 @@ const CONSTANT_LIST_TYPES = [
  * a thirteenth is added by passing that assertion rather than by being written here.
  *
  * The count holds `AccessGroupEventPayload` (`access_group.changed`) and
- * `MessageWithdrawnEventPayload` (`message.withdrawn`). Two changes each raised it from 72 by
- * one for their own payload, so a merge of the two keeps both raises, not one.
+ * `MessageWithdrawnEventPayload` (`message.withdrawn`).
  */
 const SCHEMA_DERIVATIONS = 74;
 
