@@ -13,9 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func createThreadComment(t testing.TB, handler http.Handler, issueKey string, input map[string]any, login string) model.Comment {
@@ -955,6 +957,107 @@ func TestEditCommentTwoSavesAtOneBaseRevisionWriteOnlyOne(t *testing.T) {
 	}
 	if stored := readThreadComment(t, handler, comment.ID); stored.Body != written {
 		t.Fatalf("the comment reads %q, want %q, the save that was written", stored.Body, written)
+	}
+}
+
+// A read with include=blocks answers the comment's body, its revision and its blocks from one
+// snapshot, so the revision an editor sends back as base_revision is the revision of the body it
+// edited. The test holds a save open across the read: a transaction that takes the comment's owner
+// lock, as every writer of a comment does, locks comment_block_state, and writes what an edit
+// writes of the body - the row at the new body, edited now, and the block index of that body
+// (refs.IndexItem), which moves the revision. The read is sent while the save is open: it reads
+// the comment as it stood, then waits on the lock at its blocks statement, and the save commits
+// while it waits (lockwaittest), so no clock decides where the save falls. Read on two snapshots,
+// the answer paired the body from before the save with the revision the save wrote, and the
+// editor's save at that revision was taken over the saved body it never read. Read on one, the
+// answer is the comment as a read before the save answers it, and the editor's save is refused
+// 409 COMMENT_CHANGED, the saved body standing.
+func TestCommentReadSnapshotPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "A read beside a save", "before")
+	const saved = "The saved words."
+	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The first words.\n\nThe second words."}, "alice")
+	path := "/api/v2/comments/" + comment.ID + "?include=blocks"
+	// describe is one answer of the read as one line, with the revision it gives.
+	describe := func(step string, response *httptest.ResponseRecorder) (string, int) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
+		}
+		read := decodeBody[struct {
+			Body     string            `json:"body"`
+			EditedAt *string           `json:"edited_at"`
+			Blocks   *model.ItemBlocks `json:"blocks"`
+		}](t, response)
+		if read.Blocks == nil || read.Blocks.Revision == nil {
+			t.Fatalf("%s: no blocks or no revision: %s", step, response.Body.String())
+		}
+		return fmt.Sprintf("body %q edited at %q; revision %d, indexed %v, item edited at %v; blocks %s",
+			read.Body, deref(read.EditedAt), *read.Blocks.Revision, read.Blocks.Indexed, read.Blocks.Item.EditedAt,
+			describeItemBlocks(read.Blocks.Blocks)), *read.Blocks.Revision
+	}
+	before, read := describe("the read before the save", dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+
+	ctx := context.Background()
+	save, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the save: %v", err)
+	}
+	defer func() { _ = save.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, save, store.IssueOwner(issue.Key)); err != nil {
+		t.Fatalf("take the comment's owner lock: %v", err)
+	}
+	if _, err := save.Exec(ctx, `lock table comment_block_state in access exclusive mode`); err != nil {
+		t.Fatalf("lock comment_block_state: %v", err)
+	}
+	var editedAt time.Time
+	if err := save.QueryRow(ctx, `update comments set body = $2, edited_at = now() where id = $1 returning edited_at`,
+		comment.ID, saved).Scan(&editedAt); err != nil {
+		t.Fatalf("write the saved body: %v", err)
+	}
+	if _, err := refs.IndexItem(ctx, save, refs.ItemComment, comment.ID, saved, testOrigins, editedAt, nil, nil); err != nil {
+		t.Fatalf("index the saved body: %v", err)
+	}
+
+	answered := startRead(t, handler, path)
+	var early *httptest.ResponseRecorder
+	testwait.Until(t, "the read's blocks statement to wait on comment_block_state, or the read to answer (the count waiting)", func() (int, bool) {
+		select {
+		case early = <-answered:
+			return 0, true
+		default:
+		}
+		var waiting int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
+		`, itemBlockRowsQueries[refs.ItemComment]).Scan(&waiting); err != nil {
+			t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+	if early != nil {
+		t.Fatalf("the read answered %d %s while the save held comment_block_state", early.Code, early.Body.String())
+	}
+	if err := save.Commit(ctx); err != nil {
+		t.Fatalf("commit the save: %v", err)
+	}
+	raced, racedRevision := describe("the read the save committed under", awaitAnswer(t, answered, "the read the save committed under"))
+	if raced != before {
+		t.Errorf("the read the save committed under answers\n\t%s\nwant the comment as the read before the save answered it, from one snapshot:\n\t%s", raced, before)
+	}
+
+	_, current := describe("the read after the save", dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"))
+	if current == read {
+		t.Fatalf("the save left the comment at revision %d, the one read before it, want it moved", read)
+	}
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID,
+		map[string]any{"body": "This tab's words.", "base_revision": racedRevision}, "alice")
+	requireCommentChanged(t, fmt.Sprintf("the editor's save at revision %d, the one the read answered", racedRevision),
+		response, apicode.Code.Name, current)
+	if stored := readThreadComment(t, handler, comment.ID); stored.Body != saved {
+		t.Fatalf("after the editor's save the comment reads %q, want the saved %q", stored.Body, saved)
 	}
 }
 

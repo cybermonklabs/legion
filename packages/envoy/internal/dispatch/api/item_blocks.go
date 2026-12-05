@@ -39,7 +39,7 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	if !ok {
 		return
 	}
-	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
+	answer, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, kind, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -47,20 +47,22 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// itemBlocks is comment or message id's blocks as the blocks routes answer them. A read never
-// indexes: an item owed an index, or whose index was made from another body than the one it
-// stores, answers Indexed false and no blocks, and the dashboard's editor then edits without
-// carrying block ids. Each block's text, From and To are the stored body's split
-// (itemblocks.Split), paired with the item's current block rows by position and identity hash:
-// the stored body is the one the index split, so its split holds each indexed block where the row
-// says. Were the parser to read the body otherwise since, the two disagree and the item reads as
-// not indexed, as an owed one does, until the reconciliation indexes it again.
-func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
-	stored, err := readItemBlockRows(ctx, s.deps.Store.Pool, kind, id)
+// itemBlocks is comment or message id's blocks as the blocks routes answer them, read through q:
+// the pool, or the transaction a comment's read reads the comment in (readCommentThreadWithBlocks),
+// so that its body and its blocks are of one snapshot. A read never indexes: an item owed an
+// index, or whose index was made from another body than the one it stores, answers Indexed false
+// and no blocks, and the dashboard's editor then edits without carrying block ids. Each block's
+// text, From and To are the stored body's split (itemblocks.Split), paired with the item's current
+// block rows by position and identity hash: the stored body is the one the index split, so its
+// split holds each indexed block where the row says. Were the parser to read the body otherwise
+// since, the two disagree and the item reads as not indexed, as an owed one does, until the
+// reconciliation indexes it again.
+func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
+	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}
-	item, found, err := refs.Node(ctx, s.deps.Store.Pool, who, string(kind), id, false)
+	item, found, err := refs.Node(ctx, q, who, string(kind), id, false)
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}
@@ -118,7 +120,7 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 			ChangedAt:       row.changedAt,
 		}
 	}
-	embedding, err := refs.BlockEmbeddingStates(ctx, s.deps.Store.Pool, kind.WindowKind(), kind.WindowOwnerKey(id))
+	embedding, err := refs.BlockEmbeddingStates(ctx, q, kind.WindowKind(), kind.WindowOwnerKey(id))
 	if err != nil {
 		return model.ItemBlocks{}, err
 	}
