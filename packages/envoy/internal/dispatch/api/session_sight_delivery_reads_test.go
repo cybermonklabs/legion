@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,19 +39,25 @@ const hiddenReadsSessions = `[` +
 // (createAgentInterrupt): stopSeen has acted in rlsOpen and is tied to rlsMember, a person on no
 // private project, so rlsMember and rlsOwner see it and read its conversation
 // (access.SessionContentClause), and a message sent to it alone is theirs to read; stopHidden has
-// acted in rlsHush, so rlsOwner sees it and rlsMember does not; and no store holds stopUnknown.
+// acted in rlsHush, so rlsOwner sees it and rlsMember does not; no store holds stopUnknown; and
+// stopStopper is rlsMember's own agent, the session his broker-issued token proves, which has
+// acted in no project and whose listener record names none, so while rlsHush is private only a
+// project it acts in shows it to a viewer but its own.
 const (
 	stopSeen    = "5f0c4e2a-7b1d-4c3e-9a6f-2d8b1e4c7a90"
 	stopHidden  = "a3e1b7c9-2f4d-4e6a-8b0c-1d9e7f5a3b26"
 	stopUnknown = "c7d2e9f1-4a6b-4c8d-9e0f-3b5a7c1d9e42"
+	stopStopper = "e4b8c2d6-1a3f-4b5c-8d7e-9f0a1b2c3d4e"
 )
 
-// stopSessions is hiddenReadsSessions with stopSeen and stopHidden live and taking btw and steer.
+// stopSessions is hiddenReadsSessions with stopSeen, stopHidden and stopStopper live and taking
+// btw and steer.
 const stopSessions = `[` +
 	`{"session_id":"` + sendsOutside + `","title":"Bob's agent","capabilities":["btw","steer"]},` +
 	`{"session_id":"` + sendsHidden + `","title":"` + hiddenTitle + `","capabilities":["btw"]},` +
 	`{"session_id":"` + stopSeen + `","title":"The open agent","capabilities":["btw","steer"]},` +
-	`{"session_id":"` + stopHidden + `","title":"The hushed agent","capabilities":["btw","steer"]}]`
+	`{"session_id":"` + stopHidden + `","title":"The hushed agent","capabilities":["btw","steer"]},` +
+	`{"session_id":"` + stopStopper + `","title":"Bob's stopping agent","capabilities":["btw","steer"]}]`
 
 // newHiddenReadsWorld is a sends world (newSendsWorld) in which rlsOwner, every row's writer, does
 // not see sendsHidden while rlsHush is private, which the row it serves proves through her agents
@@ -329,8 +336,12 @@ func noHiddenTitle(t *testing.T, what, body string) {
 // that does not exist, and sends the session no stop request (M13); a stop's withdrawal is stored
 // as the session made it, of messages its stopper need not author or see, while its answer names
 // only the messages he sees and answers one he does not see as an id no message holds, he reads
-// nothing of that one's withdrawal, and its sender reads it (M14); and a withdrawal the session
-// made reads as none, on its attempt and in the events (M15).
+// nothing of that one's withdrawal, and its sender reads it (M14); a stop through a broker-issued
+// token that proves the stopper's own session records that session as one that acted in the
+// project of a withdrawn message he sees and in no project of one he does not see, so his browser
+// still lists the session and stops it, as the live writer records the session's projects and once
+// they are filled again from the stored events (M14b); and a withdrawal the session made reads as
+// none, on its attempt and in the events (M15).
 func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	t.Run("M1_a_btw_mention_reads_as_a_missing_session", func(t *testing.T) {
@@ -975,6 +986,58 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		if receipts := w.receiptsRead(t, rlsOwner, rlsHush, "message.withdrawn", hushed); len(receipts) != 1 {
 			t.Errorf("rlsOwner reads %d message.withdrawn of her message %s on rlsHush's issue, want one", len(receipts), hushed)
 		}
+	})
+	t.Run("M14b_a_stop_through_a_broker_token_ties_its_session_to_no_project_its_stopper_does_not_see", func(t *testing.T) {
+		t.Parallel()
+		// rlsMember stops stopSeen's turn through a broker-issued token of his own that proves
+		// stopStopper, his agent, and the session withdraws rlsOwner's messages on rlsOpen's issue,
+		// which he sees, and on rlsHush's, which he does not. The withdrawal of the one he sees
+		// records stopStopper as a session that acted in rlsOpen; that of the one he does not see
+		// records it in no project, so his browser still lists stopStopper and stops it, both as the
+		// live writer left the session's projects and once the fill has filled them again from the
+		// stored events (access.FillSessionProjects), where every act is stored before the fill's
+		// line and so records its pair unless it names no session.
+		stream := agentstream.NewMemory()
+		stream.SetInterrupt(stopStopper, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+		w := newStopWorld(t, stream)
+		broker, caller := ciphertokentest.NewStubBroker(t), newBrokerCaller(t)
+		tokens := newRLSServer(t, w.database, rlsServerConfig{broker: broker, agentStream: stream})
+		const token = "a-broker-token-of-bobs-stopping-agent"
+		answer := personScopedTokenAnswer(caller.jkt)
+		answer.Session, answer.Person = stopStopper, rlsMember
+		broker.Says(token, answer)
+		open := w.messageTo(t, rlsOwner, rlsOpen, "session:"+stopSeen)
+		hushed := w.storedMessage(t, rlsHush, "session:"+stopSeen, stopSeen, "failed").ID
+		const turn = "turn-of-the-open-session"
+		answerStopped(t, stream, stopSeen, open, hushed)
+		stopped := tokens.serve(t, caller.presenting(t, http.MethodPost, "/api/v1/agents/"+stopSeen+"/interrupts", token, map[string]string{"turn_id": turn}))
+		if got, want := fmt.Sprintf("%d %s", stopped.Code, strings.TrimSpace(stopped.Body.String())),
+			fmt.Sprintf(`200 {"turn_id":%q,"outcome":"stopped","withdrawn":[%q]}`, turn, open); got != want {
+			t.Fatalf("rlsMember's stop through his broker-issued token answers\n  %s\nwant the message he sees withdrawn\n  %s", got, want)
+		}
+		tokens.awaitWork(t)
+		var withdrawn bool
+		if err := w.database.Pool.QueryRow(context.Background(), `
+			select withdrawn_at is not null from message_deliveries where message_id = $1::uuid and session_id = $2
+		`, hushed, stopSeen).Scan(&withdrawn); err != nil || !withdrawn {
+			t.Fatalf("the attempt of %s to %s is stored withdrawn %t (%v), want withdrawn: the row proves nothing", hushed, stopSeen, withdrawn, err)
+		}
+		untied := func(after string) {
+			t.Helper()
+			if pairs := actsPairs(t, w.database, stopStopper); pairs != rlsOpen {
+				t.Errorf("%s, session_projects records %q for %s, the session rlsMember's token proved, want %s alone", after, pairs, stopStopper, rlsOpen)
+			}
+			if !w.agentsListed(t, rlsMember, stopStopper) {
+				t.Errorf("%s, rlsMember's agents list leaves out %s, the session his token proved", after, stopStopper)
+			}
+			if answer := w.stopAnswer(t, rlsMember, "/api/v1", stopStopper, turn); !strings.HasPrefix(answer, "200 ") {
+				t.Errorf("%s, rlsMember's stop of %s, the session his token proved, answers %s, want 200", after, stopStopper, answer)
+			}
+		}
+		untied("after the stop")
+		w.exec(t, `delete from session_projects_filled`)
+		actsFill(t, w.database)
+		untied("once the session projects are filled again")
 	})
 	t.Run("M15_a_withdrawal_by_the_session_reads_as_none", func(t *testing.T) {
 		t.Parallel()

@@ -457,7 +457,7 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	})))
 
 	// The caller's own tokens, marks, reads, snoozes and Inbox, and its own conversation's
-	// message and broadcast.
+	// message, stop and broadcast.
 	both(http.MethodPost, "/me/agent-tokens", personScope(fromTour("POST /api/v2/me/agent-tokens")))
 	ownToken := func(body map[string]any) sessionActorWrite {
 		return personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
@@ -496,6 +496,15 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 		return actorRequest{body: map[string]any{"read_through": now()}}
 	})))
 	both(http.MethodPost, "/agents/{session_id}/messages", personScope(fromTour("POST /api/v2/agents/{session_id}/messages")))
+	// The stop of a turn of the session the tour stops, whose stop the tour's agent stream answers
+	// nothing_to_stop, tied to the phase's project as the message's recipient is to both, so each
+	// caller sees it and the stop passes the route's check of a hidden session to reach the stream.
+	stop := fromTour("POST /api/v2/agents/{session_id}/interrupts")
+	both(http.MethodPost, "/agents/{session_id}/interrupts", personScope(onSetup(func(t *testing.T, sweep *actorSweep, who string) actorRequest {
+		request := stop.setup(t, sweep, who)
+		sweep.tie(t, request.path["session_id"], sweep.project)
+		return request
+	})))
 	both(http.MethodPost, "/broadcasts", personScope(fromTour("POST /api/v2/broadcasts")))
 
 	// The credential routes, each relayed to the tour's secrets broker, which answers as its
