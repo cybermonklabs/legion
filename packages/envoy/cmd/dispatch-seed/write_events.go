@@ -262,14 +262,13 @@ const statusMoveOneIn = 3
 const statusMoveEvent = `e.type = 'issue.updated' and e.payload->'changed' @> '"status"'::jsonb`
 
 // issueUpdate is a filler event of the update turn (issueUpdateTurn) that planIssueUpdates writes
-// as an `issue.updated` of its issue: the field the write changes, `status` for a status move and
-// `rank` for a re-rank; the status the issue stands in once it is written, the one a move moves it
-// into; and ranksAfter, how many re-ranks of the issue come after it, which is how far the rank its
-// payload carries stands from the rank of the issue's row (rankBefore).
+// as an `issue.updated` of its issue: whether it is a re-rank, a write of the rank alone, rather
+// than a status move; the status the issue stands in once it is written, the one a move moves it
+// into; and the rank the issue stands at once it is written, which planIssueUpdates computes.
 type issueUpdate struct {
-	changed    string
-	status     string
-	ranksAfter int
+	rerank bool
+	status string
+	rank   string
 }
 
 // planIssueUpdates chooses the filler events of the update turn that record an update of their
@@ -291,12 +290,23 @@ type issueUpdate struct {
 // filler log does not carry. So an issue that stands in `done` takes no move.
 //
 // An issue in `backlog` or `icebox` is still edited there, as production's are: each event of
-// the turn after its newest move is a re-rank, a write of its rank alone. The backlog move read
-// stops at the move through events_backlog_moves, whose predicate holds no re-rank; read through
-// events_issue_state (asof.IssueStateTypes), which holds every `issue.updated`, it walks back over
-// the issue's re-ranks before it reaches the move. So the read's measurement without and with
-// that index (api's measureBacklogMoveAndMemberWalk) reads what the index saves. The re-ranks are
-// every event of the turn after the newest move, and take no draw.
+// the turn after its newest move is a re-rank, a write of its rank alone, and takes no draw. The
+// backlog move read stops at the move through events_backlog_moves, whose predicate holds no
+// re-rank; read through events_issue_state (asof.IssueStateTypes), which holds every
+// `issue.updated`, it walks back over the issue's re-ranks before it reaches the move. So the
+// read's measurement without and with that index (api's measureBacklogMoveAndMemberWalk) reads
+// what the index saves.
+//
+// Each update carries the rank it leaves its issue at, computed here by walking the issue's
+// re-ranks newest first. The newest re-rank leaves the issue at the rank its row holds
+// (issuePlan.Rank, which writeIssues writes), each re-rank before it at a key between the newer
+// one's and the key after the row's (rank.Between(row, "")), and every move at a key between the
+// oldest re-rank's and that key: so each re-rank moves the issue to a key nearer the row's, and
+// the moves of an issue with no re-rank leave it at its row's rank. The key after the row's is the
+// next issue's of the project where there is one, since planIssues draws each issue's rank after
+// the one before it. So every key lies at or after the row's rank and before the next issue's, no
+// two issues of a project hold one key at any point of the log, and the board orders them at each
+// point as it does now.
 func (r *seedRun) planIssueUpdates(events []eventRow) map[int]issueUpdate {
 	random := rand.New(rand.NewPCG(randomSeed+5, randomSeed^0xbf58476d1ce4e5b9))
 	planned := map[int]issueUpdate{}
@@ -331,6 +341,16 @@ func (r *seedRun) planIssueUpdates(events []eventRow) map[int]issueUpdate {
 		if len(chosen) > 0 && slices.Contains(model.IssueStatusesParked, status) {
 			reranks = updates[slices.Index(updates, chosen[len(chosen)-1])+1:]
 		}
+		// Walking the re-ranks newest first moves key one step nearer next at each, so past the
+		// oldest re-rank it is the rank the moves carry.
+		key := r.plan.issues[issue].Rank
+		if len(reranks) > 0 {
+			next := rank.Between(key, "")
+			for at := len(reranks) - 1; at >= 0; at-- {
+				planned[reranks[at]] = issueUpdate{rerank: true, status: status, rank: key}
+				key = rank.Between(key, next)
+			}
+		}
 		from := model.IssueStatusTriage
 		for at, update := range chosen {
 			into := status
@@ -345,11 +365,8 @@ func (r *seedRun) planIssueUpdates(events []eventRow) map[int]issueUpdate {
 				}
 				into = candidates[random.IntN(len(candidates))]
 			}
-			planned[update] = issueUpdate{changed: "status", status: into, ranksAfter: len(reranks)}
+			planned[update] = issueUpdate{status: into, rank: key}
 			from = into
-		}
-		for at, update := range reranks {
-			planned[update] = issueUpdate{changed: "rank", status: status, ranksAfter: len(reranks) - 1 - at}
 		}
 	}
 	return planned
@@ -428,41 +445,23 @@ var changedStatus, changedRank = []string{"status"}, []string{"rank"}
 
 // issueUpdatePayload is the payload of event, an update of its issue: the issue's payload
 // (issuePayloads) with the status the update leaves it in and the rank it leaves it at
-// (rankBefore), `changed` naming the field it changes, the event's time as the time the row was
-// last written, and the event's seq as the issue's last_seq, as the append fills it in
+// (planIssueUpdates), `changed` naming the field it changes, the event's time as the time the row
+// was last written, and the event's seq as the issue's last_seq, as the append fills it in
 // (model.IssueEventPayload.WithOwnerLastSeq). A status move carries an empty `thread_logins`, as
 // every status move that moves no assignee and closes or reopens nothing does, and a re-rank
 // carries none, as a write that moves neither the status nor the assignee (api/issue_patch.go).
 func issueUpdatePayload(payload model.IssueEventPayload, update issueUpdate, event eventRow) (string, error) {
-	payload.Status = update.status
-	payload.Rank = rankBefore(payload.Rank, update.ranksAfter)
+	payload.Status, payload.Rank = update.status, update.rank
 	payload.Changed = changedRank
-	if update.changed == "status" {
+	if !update.rerank {
 		payload.Changed, payload.ThreadLogins = changedStatus, []string{}
 	}
 	payload.UpdatedAt = event.createdAt
 	encoded, err := json.Marshal(payload.WithOwnerLastSeq(event.seq))
 	if err != nil {
-		return "", fmt.Errorf("encode the %s update of issue %s at seq %d: %w", update.changed, payload.Key, event.seq, err)
+		return "", fmt.Errorf("encode the %s update of issue %s at seq %d: %w", payload.Changed[0], payload.Key, event.seq, err)
 	}
 	return string(encoded), nil
-}
-
-// rankBefore is the rank an issue stood at steps re-ranks before its newest one, where its row
-// holds the rank row: each re-rank moved it to a key nearer the row's, and the newest to the row's
-// own. Every key lies between the row's rank and the key after it (rank.Between(row, "")), which
-// the next issue of the project holds where there is one, since planIssues draws each issue's rank
-// after the one before it. So no two issues of a project hold one key at any point of the log, and
-// the board orders them at each point as it does now.
-func rankBefore(row string, steps int) string {
-	if steps == 0 {
-		return row
-	}
-	next, key := rank.Between(row, ""), row
-	for range steps {
-		key = rank.Between(key, next)
-	}
-	return key
 }
 
 // fillerEvent is the type and the payload of the filler event at position, event in the plan. An
@@ -502,14 +501,14 @@ func fillerMessagePayload(position int) string {
 //
 // That choice, types the fill passes over rather than payloads that name seeded items, keeps what
 // the measured statements read of the log. Every event keeps the id, the owner, the seq, the actor
-// and the time the plan gives it, and every payload but those of the person's messages on a
-// document or a project and of the re-ranks keeps its few bytes, so the statements that read
-// events by owner and seq (the appends of the five write routes, the priorities read's newest
-// event), by actor and time (agentLastActivity) or in id order read the rows they read before. The
-// status moves are drawn as before. The answers read reads a person's words only
-// inside its window, the last 72 hours of the seed's span, where every filler event is a
-// project's (planEvents lays the owners out over the span: the issues first, then the documents,
-// then the projects, which take its last 4%), and the person's messages there stay
+// and the time the plan gives it, and every payload but those of the issues' updates (the status
+// moves and the re-ranks, which carry the issue whole) and of the person's messages on a document
+// or a project keeps its few bytes, so the statements that read events by owner and seq (the
+// appends of the five write routes, the priorities read's newest event), by actor and time
+// (agentLastActivity) or in id order read the rows they read before. The answers read reads a
+// person's words only inside its window, the last 72 hours of the seed's span, where every filler
+// event is a project's (planEvents lays the owners out over the span: the issues first, then the
+// documents, then the projects, which take its last 4%), and the person's messages there stay
 // `message.created`; what leaves its indexes (events_person_words_with_declines,
 // events_person_words_destinations) is the person's filler messages on issues, older than any
 // window the read reads. Payloads that named seeded items could not stand in the turns the log

@@ -1059,8 +1059,12 @@ func assertAnswersAndDeclinesNameTheirAsks(t *testing.T, database *store.Store) 
 // icebox is on an issue that stands elsewhere now. A re-rank comes only after the newest move of
 // an issue that stands in backlog or icebox, and at least one such issue holds one, so a read
 // through events_issue_state, which holds every `issue.updated`, walks entries above the move that
-// events_backlog_moves does not hold. The newest update of every issue leaves it in the status and
-// at the rank its row holds. Each payload decodes as the payload of the patch route's write
+// events_backlog_moves does not hold. Every re-rank leaves its issue at a rank at or after the one
+// its row holds and before the next issue's of its project in rank order, with no bound above the
+// project's last issue: issues.rank orders in byte order (collate "C"), which is the order
+// rank.Between draws keys in and Go compares strings in, so the board orders a project's issues
+// at each re-rank as it does now. The newest update of every issue leaves it in the status and at
+// the rank its row holds. Each payload decodes as the payload of the patch route's write
 // (model.IssueEventPayload), with no field the type does not know, names its issue and its own seq
 // as the issue's last_seq, and carries an empty `thread_logins` on a move and none on a re-rank,
 // as that route writes them.
@@ -1071,26 +1075,29 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 		seq          int
 		status, rank string
 	}
-	rows, err := database.Pool.Query(ctx, `select key, status, rank from issues`)
+	// next is the rank of the issue after each one in its project's rank order, empty for the last.
+	rows, err := database.Pool.Query(ctx, `
+		select key, status, rank, coalesce(lead(rank) over (partition by project_key order by rank), '')
+		from issues
+	`)
 	if err != nil {
 		t.Fatalf("read the issues: %v", err)
 	}
-	issues := map[string]state{}
+	issues, next := map[string]state{}, map[string]string{}
 	for rows.Next() {
-		var key string
+		var key, after string
 		var row state
-		if err := rows.Scan(&key, &row.status, &row.rank); err != nil {
+		if err := rows.Scan(&key, &row.status, &row.rank, &after); err != nil {
 			t.Fatalf("read the issues: %v", err)
 		}
-		issues[key] = row
+		issues[key], next[key] = row, after
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the issues: %v", err)
 	}
 
-	// moved is each issue's newest status move, last its newest update and reranked how many
-	// re-ranks it holds.
-	moved, last, reranked := map[string]state{}, map[string]state{}, map[string]int{}
+	// last is each issue's newest update and reranked how many re-ranks it holds.
+	last, reranked := map[string]state{}, map[string]int{}
 	var moves, reranks, backlogElsewhere int
 	rows, err = database.Pool.Query(ctx, `
 		select e.issue_key, e.seq, e.payload::text from events e
@@ -1136,7 +1143,6 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 			if slices.Contains(model.IssueStatusesParked, now.status) && !slices.Contains(model.IssueStatusesParked, issues[key].status) {
 				backlogElsewhere++
 			}
-			moved[key] = now
 		case slices.Equal(payload.Changed, []string{"rank"}):
 			reranks++
 			reranked[key]++
@@ -1146,6 +1152,9 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 			case now.rank == before.rank || now.status != before.status:
 				t.Errorf("the re-rank of %s at seq %d leaves it in %s at rank %q, after %s at rank %q",
 					key, seq, now.status, now.rank, before.status, before.rank)
+			case now.rank < issues[key].rank || next[key] != "" && now.rank >= next[key]:
+				t.Errorf("the re-rank of %s at seq %d leaves it at rank %q, not at or after its row's rank %q and before the next issue's, %q",
+					key, seq, now.rank, issues[key].rank, next[key])
 			case payload.ThreadLogins != nil:
 				t.Errorf("the re-rank of %s at seq %d carries thread_logins %#v, which a write of the rank alone does not", key, seq, payload.ThreadLogins)
 			}
@@ -1160,7 +1169,8 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 
 	var inBacklog, rerankedInBacklog int
 	for key, issue := range issues {
-		if newest, updated := last[key]; updated && (newest.status != issue.status || newest.rank != issue.rank) {
+		newest, updated := last[key]
+		if updated && (newest.status != issue.status || newest.rank != issue.rank) {
 			t.Errorf("%s stands in %s at rank %q, and its newest update, at seq %d, leaves it in %s at rank %q",
 				key, issue.status, issue.rank, newest.seq, newest.status, newest.rank)
 		}
@@ -1171,11 +1181,13 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 			continue
 		}
 		inBacklog++
-		switch move, hasMove := moved[key]; {
-		case !hasMove:
+		// No check of its own holds its newest move to the status it stands in, since the checks
+		// above do: its newest update leaves it in that status, and every update after that move is
+		// a re-rank, which keeps the status. Nor does one hold that an issue with an update has a
+		// move: a first update that is a re-rank fails above.
+		switch {
+		case !updated:
 			t.Errorf("%s stands in %s and has no status move", key, issue.status)
-		case move.status != issue.status:
-			t.Errorf("%s stands in %s, and its newest status move, at seq %d, is into %s", key, issue.status, move.seq, move.status)
 		case reranked[key] > 0:
 			rerankedInBacklog++
 		}
