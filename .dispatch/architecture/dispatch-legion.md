@@ -1,7 +1,7 @@
 ---
 title: Legion daemon state
 parent: dispatch-server
-depends_on: [contracts, envoy-listener, dispatch-auth, dispatch-delivery, dispatch-model, dispatch-store]
+depends_on: [contracts, envoy-listener, dispatch-auth, dispatch-delivery, dispatch-model, dispatch-refs, dispatch-store, dispatch-textversions]
 paths: [packages/envoy/internal/dispatch/legion]
 ---
 What Dispatch records of each Legion daemon's own state, so the Legion board and the Legion delivery metrics read Dispatch's tables rather than a daemon. A project's daemon is one `legion_settings` row (`store.go`), which `GET`, `PUT` and `DELETE /api/v2/projects/{key}/legion/daemon` and the deprecated `/api/v1/projects/{key}/legion/daemon` read and write (`api/settings_legion.go`): rows of the INFRA-979 tree (row files that state `OfINFRA979`, `api/routes_versions.go`), which keep their v1 shape and answer at `/api/v2` as at `/api/v1`, as the board's `GET /api/v2/projects/{key}/legion/board` does. The daemon publishes each change of what Dispatch observes as a state event on `notifications.legion.<token>.state`: one message for each transaction it committed, or consecutive messages split between events where a transaction's events pass 900 KB (`stateMessageBound` in `packages/daemon/internal/daemon/outbox.go`), its events in the daemon's own sequence (`legionStateMessage` in `packages/contracts`). Each message names the store its sequence is counted in (`stateId`, which the state route serves as `daemon.stateId`), and each message of a split transaction but the last carries `more: true`; `state_message.go` decodes a message.
