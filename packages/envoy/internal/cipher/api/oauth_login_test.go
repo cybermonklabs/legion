@@ -86,14 +86,41 @@ func (m *deviceMachine) login(t *testing.T) *oauth2.DeviceAuthResponse {
 	return da
 }
 
-// poll exchanges an approved device code for its tokens in one poll: the code is already approved,
-// so the first poll is the only one. x/oauth2 sends it once the interval has passed, a second on
-// its own ticker (DeviceAccessToken waits the interval before each poll), which no clock of
-// Envoy's reaches.
+// firstPollWait is how long x/oauth2 waits before its first device-code poll at the shortest
+// interval it takes, one second (da.Interval = 1): DeviceAccessToken bounds its polls by the
+// code's advertised expiry and sends its first only on the first tick of the interval, so a code
+// advertised to live no longer than that tick failed every poll, as a real client's would. redeem
+// sends its one request without waiting the tick, and holds it to the same deadline
+// (da.Expiry.Add(-firstPollWait)), so such a code still fails.
+const firstPollWait = time.Second
+
+// redeem sends one device-code token request for da on the machine's own *http.Client (its DPoP
+// transport, and an edge machine's throughBalancer) to its config's token URL, a replica's or the
+// edge's where at or newEdgeMachine moved it, and answers what the broker said. It sends nothing
+// past the code's advertised expiry less firstPollWait, and answers an error naming that expiry
+// once it has passed.
+func (m *deviceMachine) redeem(t *testing.T, da *oauth2.DeviceAuthResponse) (*oauth2.Token, error) {
+	t.Helper()
+	ctx := context.WithValue(testwait.Context(t), oauth2.HTTPClient, m.ctx.Value(oauth2.HTTPClient))
+	if !da.Expiry.IsZero() {
+		deadline := da.Expiry.Add(-firstPollWait)
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("no device token request sent: the code is advertised to expire at %s, less than %s from now, before x/oauth2's first poll",
+				da.Expiry.Format(time.RFC3339Nano), firstPollWait)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	return ciphertest.RedeemDeviceCode(ctx, m.config, da)
+}
+
+// poll exchanges an approved device code for its tokens in one request (redeem): every caller
+// decides the code before it polls, so the broker's first answer is its last, and a poll that
+// waited for x/oauth2's ticker would only wait.
 func (m *deviceMachine) poll(t *testing.T, da *oauth2.DeviceAuthResponse) *oauth2.Token {
 	t.Helper()
-	da.Interval = 1
-	tok, err := m.config.DeviceAccessToken(m.ctx, da)
+	tok, err := m.redeem(t, da)
 	if err != nil {
 		t.Fatalf("device token: %v", err)
 	}
@@ -222,6 +249,16 @@ func TestADeviceLoginIsApprovedThroughDispatchsRoutesAndIssuesACredential(t *tes
 	if approved.CredentialID == nil {
 		t.Fatalf("approve = %s, want a credential id", body)
 	}
+	// The stored expiry moved a minute off the one the approval stamped, so a token answering an
+	// expiry its redemption computed anew, rather than the stored one, fails below even when the
+	// redemption comes within the approval's second.
+	moved, err := rig.Store.Pool.Exec(testwait.Context(t), `update launcher_credentials set expires_at = expires_at - interval '1 minute' where id = $1`, *approved.CredentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := moved.RowsAffected(); n != 1 {
+		t.Fatalf("moving credential %s's expiry a minute earlier updated %d rows, want 1", *approved.CredentialID, n)
+	}
 
 	tok := m.poll(t, da)
 	if tok.AccessToken == "" || tok.RefreshToken == "" {
@@ -321,10 +358,17 @@ func TestADeviceLoginsKeyMustBeItsRequestObjects(t *testing.T) {
 }
 
 func TestARefreshMovesTheCredentialsExpiry(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`at.Sub(expires).Abs() > time.Second`).
+	t.Parallel()
 	rig := ciphertest.NewRig(t)
-	m, tok, credentialID := approvedLogin(t, rig)
 	ctx := context.Background()
+	// The login's credential made an hour before its approval, so its issuance and its refresh
+	// stand an hour apart rather than within one second: launcher_credentials_approver_unchanged
+	// refuses an update of created_at once the row is in, so the row takes it from the column's
+	// default, here on this test's own database.
+	if _, err := rig.Store.Pool.Exec(ctx, `alter table launcher_credentials alter column created_at set default now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	m, tok, credentialID := approvedLogin(t, rig)
 	// An earlier expiry than a fresh refresh would give, so the move is visible.
 	if _, err := rig.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() + interval '1 day' where id=$1`, credentialID); err != nil {
 		t.Fatal(err)
@@ -544,8 +588,7 @@ func TestADeviceCodeOfARevokedLoginIsRefused(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("revoke = %d: %s", status, body)
 	}
-	da.Interval = 1 // x/oauth2's own poll interval, as in poll above
-	_, err := m.config.DeviceAccessToken(m.ctx, da)
+	_, err := m.redeem(t, da)
 	if code, _ := oauthErrorCode(t, err); code != "invalid_grant" {
 		t.Fatalf("poll of a revoked login = %s, want invalid_grant", code)
 	}
@@ -562,8 +605,7 @@ func TestADeniedDeviceLoginIsAccessDenied(t *testing.T) {
 	m := newDeviceMachine(t, rig)
 	da := m.login(t)
 	rig.DecideMachineLogin(t, da.UserCode, false)
-	da.Interval = 1 // x/oauth2's own poll interval, as in poll above
-	_, err := m.config.DeviceAccessToken(m.ctx, da)
+	_, err := m.redeem(t, da)
 	if code, _ := oauthErrorCode(t, err); code != "access_denied" {
 		t.Fatalf("poll of a denied login = %s, want access_denied", code)
 	}
