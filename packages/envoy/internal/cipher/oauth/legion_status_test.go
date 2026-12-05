@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -190,25 +191,24 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 		if _, err := f.provider.RegisterPodSession(context.Background(), registrar, otherProjectAccount, "pod-uid-otherp", "legion-daemon:OTHERP", "", 0); !errors.Is(err, exchange.ErrSessionInvalid) {
 			t.Errorf("the registration of %s's pod for legion-daemon:OTHERP = %v, want exchange.ErrSessionInvalid", otherProjectAccount, err)
 		}
-		before := f.count(t, "oauth_access_tokens")
-		for _, c := range []struct {
-			name  string
-			trade func(key *ecdsa.PrivateKey) (int, map[string]any)
+		// Each trade's subject is minted first: a machine login's subject is itself an access token
+		// (devBoxToken), which the count below must not take for one the refused trades minted.
+		podKey, devKey, boxKey := newKey(t), newKey(t), newKey(t)
+		trades := []struct {
+			name string
+			form url.Values
+			key  *ecdsa.PrivateKey
 		}{
-			{name: "a pod of an account of OTHERP fixing no session, naming legion-daemon:OTHERP", trade: func(key *ecdsa.PrivateKey) (int, map[string]any) {
-				return f.exchange(t, exchangeForm(f.podTokenOf(t, otherProjectAccount, "pod-uid-otherp"), oauthwire.SubjectTokenTypeKubernetes, "legion-daemon:OTHERP"), key)
-			}},
-			{name: "a machine login's trade, naming legion-daemon:DEV", trade: func(key *ecdsa.PrivateKey) (int, map[string]any) {
-				return f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "legion-daemon:DEV"), key)
-			}},
-			{name: "a person's sign-in trade, naming legion-daemon:BOX", trade: func(key *ecdsa.PrivateKey) (int, map[string]any) {
-				return f.exchange(t, signInForm(
-					f.personToken(t, person, deviceAudience, true, signInDomain),
-					f.machineToken(t, signInMachine, machineAudience, true),
-					"legion-daemon:BOX"), key)
-			}},
-		} {
-			status, body := c.trade(newKey(t))
+			{"a pod of an account of OTHERP fixing no session, naming legion-daemon:OTHERP",
+				exchangeForm(f.podTokenOf(t, otherProjectAccount, "pod-uid-otherp"), oauthwire.SubjectTokenTypeKubernetes, "legion-daemon:OTHERP"), podKey},
+			{"a machine login's trade, naming legion-daemon:DEV",
+				exchangeForm(f.devBoxToken(t, devKey, person), oauthwire.SubjectTokenTypeAccessToken, "legion-daemon:DEV"), devKey},
+			{"a person's sign-in trade, naming legion-daemon:BOX",
+				signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), "legion-daemon:BOX"), boxKey},
+		}
+		before := f.count(t, "oauth_access_tokens")
+		for _, c := range trades {
+			status, body := f.exchange(t, c.form, c.key)
 			description, _ := body["error_description"].(string)
 			if status != http.StatusBadRequest || body["error"] != "invalid_request" || !strings.Contains(description, exchange.DaemonSessionRule) || body["access_token"] != nil {
 				t.Errorf("%s = %d %v, want 400 invalid_request saying %q and no access token", c.name, status, body, exchange.DaemonSessionRule)

@@ -102,7 +102,7 @@ func listenerBrokerConfig(envoyURL string) config.Config {
 func callListener(t *testing.T, cfg config.Config, credential listenerCredential) {
 	t.Helper()
 	ctx := context.Background()
-	if err := credential.publisher(cfg.EnvoyURL).Publish(ctx, notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
+	if _, err := credential.publisher(cfg.EnvoyURL).Publish(ctx, notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
 		t.Fatalf("the outbox's publish: %v", err)
 	}
 	if _, _, err := roleHolderLookup(cfg.EnvoyURL, credential)(ctx, "legion-example-controller"); err != nil {
@@ -280,7 +280,8 @@ func TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive(t *testing.T
 			}
 			publisher := credentials.listener.publisher(listener.URL)
 			publish := func() error {
-				return publisher.Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1")
+				_, err := publisher.Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1")
+				return err
 			}
 			if err := publish(); err == nil {
 				t.Fatal("the publish the listener answered 401 succeeded")
@@ -348,7 +349,7 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
-	if err := credentials.listener.publisher(listener.URL).Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
+	if _, err := credentials.listener.publisher(listener.URL).Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 	// The boot reads the controller role first under the same token (listenerCredentialOf); the
@@ -433,7 +434,7 @@ func TestNoEnvoyBearerIsHandedOutWithoutTheKey(t *testing.T) {
 			if slices.Contains(names, "ENVOY_TOKEN") != tc.bearer || held != tc.bearer {
 				t.Fatalf("every launch carries the launch secrets %v (read %d), want ENVOY_TOKEN among them: %v", names, len(secrets), tc.bearer)
 			}
-			if err := checkOperatorConfig(cfg, lookup); err != nil {
+			if _, err := checkOperatorConfig(cfg, lookup); err != nil {
 				t.Fatalf("checkOperatorConfig: %v", err)
 			}
 			// The runtime is built from the same configuration: it hands no launch the bearer, and
