@@ -221,7 +221,7 @@ func (a *Admission) carryGateTo(ctx context.Context, tx pgx.Tx, root record.Issu
 				return fmt.Errorf("carry gate to %s: %w", root.Key, err)
 			}
 		}
-		if err := a.store.BaselineTold(ctx, tx, root.Key, record.AudienceArchitect, root.Key, a.now()); err != nil {
+		if err := a.store.BaselineTold(ctx, tx, root.Key, root.Key, a.now()); err != nil {
 			return fmt.Errorf("take the baseline of %s's architect: %w", root.Key, err)
 		}
 		// The carry binds root's steps to the old root's documents, so it moves the pairs of a root

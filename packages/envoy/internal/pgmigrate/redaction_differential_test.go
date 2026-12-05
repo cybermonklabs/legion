@@ -821,7 +821,7 @@ func TestRedactionAgainstServerOutcomes(t *testing.T) {
 		// so that the test's own time holds no round trip: CREATE DATABASE … STRATEGY FILE_COPY
 		// checkpoints the server twice, which a server other tests write to can take seconds
 		// over.
-		url := testdb.DatabaseOn(t, server, "pgmigrate_redaction")
+		url := testdb.DatabaseOn(t, server, "", "pgmigrate_redaction")
 		inParallel(t, "chunks", len(chunks), func(t *testing.T, chunk int) {
 			chunks[chunk] = askChunk(t, url, settings, parts[chunk])
 		})

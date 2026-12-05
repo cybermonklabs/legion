@@ -57,6 +57,22 @@ const awaitingChildren: LegionIssueResponse = {
   state: { ...another.state, phase: "awaiting_children" },
 };
 
+/** `step`, a step of a role the deployment defines, which may stand at any place of the plan, so
+ *  it marks no step of the track. No captured body holds it, so this one is the captured `another`
+ *  with only its phase changed, as `awaitingChildren` is. */
+const atDeploymentStep: LegionIssueResponse = {
+  ...another,
+  state: { ...another.state, phase: "step" },
+};
+
+/** `verifying`, the phase a merged issue waits in while its close is pending. No captured body
+ *  holds it, so this one is the captured `another` with only its phase changed, as
+ *  `awaiting_children` above is (`fixtures/README.md`). */
+const verifying: LegionIssueResponse = {
+  ...another,
+  state: { ...another.state, phase: "verifying" },
+};
+
 const PHASE_TABLE: readonly PhaseRow[] = [
   {
     body: planning,
@@ -94,6 +110,13 @@ const PHASE_TABLE: readonly PhaseRow[] = [
     track: { marked: "merging" },
   },
   {
+    body: verifying,
+    configured: true,
+    phase: "verifying",
+    row: "verifying",
+    track: { marked: "merging", words: PHASE_WORDS.verifying },
+  },
+  {
     body: another,
     configured: true,
     phase: "unknown_state",
@@ -107,6 +130,13 @@ const PHASE_TABLE: readonly PhaseRow[] = [
     row: "awaiting_children",
     // R3's step and words as written, not through the page's list.
     track: { marked: "admitted", words: "Waiting on children" },
+  },
+  {
+    body: atDeploymentStep,
+    configured: true,
+    phase: "step",
+    row: "step",
+    track: { words: PHASE_WORDS.step },
   },
   ...EACH_STEP,
   { body: done, configured: true, phase: "done", row: "done", track: undefined },

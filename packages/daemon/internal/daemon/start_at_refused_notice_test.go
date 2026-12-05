@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// startAtRefusedClaim and startAtRefusedTask are the implementer of LEGION-208 and its first task of
-// the next change, whose start the shim refused.
+// startAtRefusedClaim and startAtRefusedTask are the implementer of LEGION-208 and its task of the
+// next change, written before the change's start at the branch ran, whose start the shim refused.
 var (
 	startAtRefusedClaim = supervise.Claim{Token: "legion-LEGION-208-implementer", Issue: "LEGION-208", Role: claim.RoleImplementer}
 	startAtRefusedTask  = supervise.Delivery{ID: "outbox:7", Phase: phase.Implementing, Generation: 3, Entry: 2,

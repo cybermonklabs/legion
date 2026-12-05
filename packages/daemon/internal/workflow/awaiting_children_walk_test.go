@@ -22,9 +22,9 @@ func waitsOnItsChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, words ...
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, words...)
-	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	waiting := issueOf(t, pool, engine, root.Key)
 	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
 		t.Fatalf("%s after the implementer's completion stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
@@ -88,6 +88,74 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 		if !strings.Contains(reviewers[0].Task, want) {
 			t.Fatalf("the reviewer's task %q does not say %q", reviewers[0].Task, want)
 		}
+	}
+}
+
+// A held start comes back to the place of its phase on the walk, and the walk's line may hold
+// none: the start is kept apart from the plan's rows (record.ChildrenWait). LEGION-208 waits
+// holding the start of planning on the plan `implementer reviewer`, whose line holds no planning.
+// The return refuses to move its task with the error that names the phase its line does not hold
+// (noPlaceOfStart); it does not read the miss as the place of a task at no act.
+func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := cwSeedWaiting(t, pool, cwParent, phase.Planning)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+
+	err := tryInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		return engine.ReturnFromChildren(ctx, tx, *issue)
+	})
+	const want = "move task a of LEGION-208 to planning: its line [implementing reviewing retro merging] holds no such phase"
+	if err == nil || err.Error() != want {
+		t.Fatalf("the return of %s holding planning on `implementer reviewer` = %v, want the error %q", root.Key, err, want)
+	}
+}
+
+// A held reviewing that comes back on an open pull request returns to the first step of the walk
+// after the implementer's (record.ReturnStep), and on the plan `implementer checker reviewer` that
+// step is the checker's, a role the deployment defines, which runs as step. The return moves the
+// task from the place of the held reviewing, step 3, to step 2, starts the checker there once, on
+// the return's own task, and clears the handoff the checker reported for its last round, as a
+// transition into its step clears it. Nobody else is started, and the architect is told nothing:
+// the parent waits on no sign_off. The fault is a role read from the phase alone (RoleFor), which
+// names none at step, so nothing would start and the architect would be told the walk holds no
+// step after the implementer's.
+func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: deploymentChecker, Claim: "checker-claim", HandoffCommit: "head", Verdict: "pass", Summary: "All clear."})
+
+	returnsFromChildren(t, pool, engine, cwParent)
+
+	assertWalksAt(t, pool, engine, cwParent, phase.Step, stepPlace(2))
+	if got := issueOf(t, pool, engine, cwParent).WorkerAt(phase.Step); got != deploymentChecker {
+		t.Fatalf("the running role after the return = %q, want the checker", got)
+	}
+	starts := roleStartsOf(t, pool, cwParent, deploymentChecker)
+	if len(starts) != 1 || starts[0].Phase != phase.Step {
+		t.Fatalf("the checker's starts = %+v, want one, of step", starts)
+	}
+	if want := cwParent + " goes back from awaiting_children now that no Dispatch child of it is open, and starts step in place of the start of reviewing it held"; !strings.Contains(starts[0].Task, want) {
+		t.Fatalf("the checker's task %q does not say %q", starts[0].Task, want)
+	}
+	if row := roleRowOf(t, pool, engine, cwParent, deploymentChecker); row.HandoffCommit != "" || row.Verdict != "" || row.Summary != "" {
+		t.Fatalf("the checker's phases row = %+v, want the handoff of its last round cleared", row)
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+		if others := roleStartsOf(t, pool, cwParent, role); len(others) != 0 {
+			t.Fatalf("the return started the %s %+v, want nobody but the checker", role, others)
+		}
+	}
+	if told := noticesOfKind(t, pool, cwParent, AwaitingChildrenNoticeKind); len(told) != 0 {
+		t.Fatalf("the awaiting-children notices = %+v, want none: the return started the step's worker", told)
 	}
 }
 

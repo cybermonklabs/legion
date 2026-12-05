@@ -35,8 +35,6 @@ import { dispatchStackEnabled } from "../../test/dispatch-stack";
 // placeholder alone, that the token the broker mints is the token Dispatch serves, and that the
 // command a CI job runs writes the result Dispatch keeps, through the airlock and no other way.
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
 /** The CLI entry a row runs, as a CI job's shell reaches it: this checkout's own `dispatch`. */
@@ -963,6 +961,9 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
       status: said.includes("407 Proxy Authentication Required"),
       nothingSent: said.includes("nothing was sent to Dispatch"),
+      // The command prints the status and the airlock's own code of the refusal at the CONNECT,
+      // which a program reads in place of the words.
+      printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
       stored: (await live.results(at)).length,
       refusals: refusals.map((record) => ({
         status: record.status,
@@ -980,6 +981,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       tunnelRefused: true,
       status: true,
       nothingSent: true,
+      printedCode: true,
       stored: 1,
       refusals: [
         {

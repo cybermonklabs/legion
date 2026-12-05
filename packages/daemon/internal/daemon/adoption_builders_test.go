@@ -15,11 +15,11 @@ package daemon
 //
 // So each builder is pinned where it writes its row. In every case the daemon's own builder writes
 // the row, through the fact the daemon applies or the pass it runs, and the real outbox executes
-// that row against machines wired as the daemon wires its supervisor (adoptingAsTheDaemonDoes): an
-// App identity per role, and the daemon's own answer to which claim of an issue is in a turn. An
-// adoption is the fake runtime's record of it, attributed to the claim its locator names. The pod
-// update round's asks are pinned beside the fleet round
-// (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
+// that row against machines given the daemon's App identity per role and its answer to which claim
+// of an issue is in a turn, but not its background read, since these agents send no activity
+// report (adoptingWithNoBackgroundRead). An adoption is the fake runtime's record of it,
+// attributed to the claim its locator names. The pod update round's asks are pinned beside the
+// fleet round (TestPodUpdateTheRoundsAsksAdoptNothingWhileTheImplementerIsInATurn).
 
 import (
 	"context"
@@ -65,9 +65,10 @@ const (
 // store, the workflow engine and admission as the handlers every fact is applied through, the
 // outbox runner, and a supervisor whose claim store is the daemon's own, so the workflow reads each
 // claim and its pending task from Postgres where a live daemon leaves them. The supervisor is wired
-// as daemon.go wires it: the App identity and the turn answer (adoptingAsTheDaemonDoes), the phase
-// check (Deps.PhaseHolds), the root architect's two answers (Deps.RootHears, Deps.RootTask), and
-// the ready and failure facts each claim's machine reports (workflowRuntime.terminal).
+// as daemon.go wires it but for the background read: the App identity and the turn answer
+// (adoptingWithNoBackgroundRead), the phase check (Deps.PhaseHolds), the root architect's two
+// answers (Deps.RootHears, Deps.RootTask), and the ready and failure facts each claim's machine
+// reports (workflowRuntime.terminal).
 type adoptionRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -105,7 +106,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	sup.deps.PhaseHolds = answers.phaseHolds
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	adoptingAsTheDaemonDoes(sup)
+	adoptingWithNoBackgroundRead(sup)
 	sup.OnDurableState(answers.terminal)
 	return &adoptionRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,

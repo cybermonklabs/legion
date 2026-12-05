@@ -186,6 +186,11 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 				token := string(wakeToken(t, claim.RoleImplementer))
 				return intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: wakeAt, Report: "report-role"}, token
 			}},
+		{name: "a followed-topic wake before the release records the claim", kind: pods.WakeFollowedTopic,
+			fact: func(*testing.T) (intake.ListenerWake, string) {
+				const topic = "notifications.team.review"
+				return intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer", Topic: topic, At: wakeAt, Report: "report-followed"}, topic
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -200,6 +205,9 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			var later *intake.RetryLater
 			if !errors.As(err, &later) || later.After != 30*time.Second {
 				t.Fatalf("applying the wake during the release = %v, want a retry after 30s: the wake finds no released claim yet, and dropping it leaves the pod released", err)
+			}
+			if !strings.Contains(later.Error(), "the "+tc.kind+" wake for "+name+" finds") {
+				t.Fatalf("retry = %v, want it to name the %s wake and its detail %q", later, tc.kind, name)
 			}
 			if processedEvent(t, rig.pool, "wake") {
 				t.Fatal("the retried wake is recorded as applied, want it unrecorded so its redelivery applies")

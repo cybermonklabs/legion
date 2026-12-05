@@ -70,6 +70,7 @@ func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecord
 // end while it is ahead (R3.1, R3.4); with the end unset it carries no Sunset, and an unknown path
 // still answers /api/v1's own NOT_FOUND. A /api/v2 answer carries none of the three.
 func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
+	t.Parallel()
 	if !apiV1DeprecatedAt.Equal(apiV1DeprecatedAt.UTC().Truncate(24 * time.Hour)) {
 		t.Fatalf("apiV1DeprecatedAt = %v, want 00:00Z of a day (decision 10)", apiV1DeprecatedAt)
 	}
@@ -112,6 +113,7 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 // INVALID_QUERY, and a person's write is 403 RESULTS_SCOPE_REQUIRED, since only a CI job's
 // results token writes a result. Neither reaches a store.
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
+	t.Parallel()
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	now := testAPIV1End.Add(-24 * time.Hour)
 	handler := apiV1EndRouter(t, testAPIV1End, &now)
@@ -145,6 +147,7 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 // while the end is ahead, Sunset (R3.1, R3.4). The query's NUL is refused before any credential is
 // read, so the write needs no store.
 func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
+	t.Parallel()
 	now := testAPIV1End.Add(-24 * time.Hour)
 	handler := apiV1EndRouter(t, testAPIV1End, &now)
 	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/issues/CORE-1/comments?q=%00", bytes.NewReader(make([]byte, 2<<20)))
@@ -166,6 +169,7 @@ func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *tes
 // The router reads its clock on each request, so the router that served /api/v1 a moment before
 // the instant answers 410 at it, with no restart, while /api/v2 still serves.
 func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
+	t.Parallel()
 	now := testAPIV1End.Add(-time.Nanosecond)
 	handler := apiV1EndRouter(t, testAPIV1End, &now)
 	if before := serveAt(handler, http.MethodGet, "/api/v1/schema/blocks"); before.Code != http.StatusOK {
@@ -194,6 +198,8 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 // that would have served it, or unmatched for a path no route answers and for a method its route
 // does not serve, as the no-route answer's line names them.
 func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
+	// captureAccessLog).
 	now := testAPIV1End.Add(24 * time.Hour)
 	handler := apiV1EndRouter(t, testAPIV1End, &now)
 	for _, request := range []struct{ method, path, route string }{

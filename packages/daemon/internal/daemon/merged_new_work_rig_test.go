@@ -493,9 +493,9 @@ func newMNWCountedDispatch(base, token string) *mnwCountedDispatch {
 	return &mnwCountedDispatch{Client: dispatch.New(base, dispatch.BearerTransport(token, nil)), reads: map[string]int{}}
 }
 
-func (d *mnwCountedDispatch) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *mnwCountedDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.count("issue")
-	return d.Client.GetIssue(ctx, key)
+	return d.Client.IssueRow(ctx, key)
 }
 
 func (d *mnwCountedDispatch) IssueResults(ctx context.Context, key string) (dispatch.IssueResults, error) {

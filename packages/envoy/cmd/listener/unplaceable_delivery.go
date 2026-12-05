@@ -248,7 +248,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	err := storeAgentWake(cfg.client, cfg.logger, sessionID)
+	err := storeAgentWake(cfg.clk(), cfg.client, cfg.logger, sessionID)
 	if err == nil {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,

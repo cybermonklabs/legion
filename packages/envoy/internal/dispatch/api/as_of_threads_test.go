@@ -249,6 +249,7 @@ func askObjects(doc any) map[string][]postAt {
 // thread, a comment on a project document, and an issue message sent to a live session that a
 // person quoted in a reply, each edited before the cut so its history holds an entry then.
 func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
+	t.Parallel()
 	const project = "ASOD"
 	world, takeCut := newAsOfThreadWorld(t, project)
 	handler := world.handler
@@ -270,7 +271,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "A message its author withdraws later, corrected: narwhal."}, "alice")
 	quote := world.message(t, map[string]any{"body": "Bob answers the message.", "in_reply_to": message}, "bob").ID
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 	for _, id := range []string{reply, askReply, remark} {
 		asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice")
 	}
@@ -376,6 +377,7 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 // after the cut reads at the cut, on every message route, with the text of the first edit and
 // that edit's time, and its history at the cut holds the one body that edit replaced.
 func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOE")
 	// Two paragraphs, each under the block limit, together past what an event carries whole.
 	paragraph := strings.Repeat("harbour ", 2500)
@@ -389,7 +391,7 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 		t.Fatalf("the edit before the cut answers no edited_at: %+v", edited)
 	}
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "The draft as edited after the cut."}, "alice")
 	world.settle(t)
 
@@ -434,6 +436,7 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 // migration, with no history row), and edited again after the cut holds no entry at the cut, and
 // reads at the cut with the body of the older build's edit.
 func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOH")
 	handler := world.handler
 	database := world.served.deps.Store
@@ -458,7 +461,7 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	doomed := world.comment(t, map[string]any{"body": "The comment its author deletes later."})
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+doomed, map[string]any{"body": "The comment its author deletes later, edited."}, "alice")
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The comment as edited after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "The message as edited after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+doomed, nil, "alice")
@@ -473,6 +476,9 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 		}
 		return bodies
 	}
+	// A time later than every row, all written above: the database compares ?before= with the
+	// times its own clock stamped on the rows, so the later time is taken from that clock.
+	later := databaseClock(t, database).Add(time.Minute)
 	for _, row := range []struct {
 		what, target  string
 		present, then []any
@@ -499,7 +505,7 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 			}
 			// A page before a time later than every row holds the same entries: ?before= pages
 			// within the entries at the cut.
-			paged, _ := world.readAt(t, row.target+"?"+url.Values{"before": {time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)}}.Encode(), cut)
+			paged, _ := world.readAt(t, row.target+"?"+url.Values{"before": {later.Format(time.RFC3339Nano)}}.Encode(), cut)
 			if got := bodies(paged); !slices.Equal(got, row.then) {
 				t.Errorf("the page before a later time at the cut is %v, want %v", got, row.then)
 			}
@@ -519,14 +525,17 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 // turn), not the session's reply after the cut. Snoozes keep no history, so the snooze is left
 // out and named absent.
 func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOI")
 	handler := world.handler
 	asks := "/api/v1/issues/" + world.issue + "/asks"
 	answered := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, asks,
 		map[string]any{"question": "Which cut does the inbox read?"})).ID
 	world.comment(t, map[string]any{"body": "Let me look at the cut first.", "ask_id": answered})
+	// The snooze's end is taken from the database's clock: the snooze route refuses an end that is
+	// not after the database's now().
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+answered+"/snooze",
-		map[string]any{"snoozed_until": time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
+		map[string]any{"snoozed_until": databaseClock(t, world.served.deps.Store).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	world.settle(t)
 	waitingOn := func(doc any) map[string]any {
 		turns := map[string]any{}
@@ -541,7 +550,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 		t.Fatalf("the ask's waiting_on is %v after the person's reply, want agent", turn)
 	}
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 	asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/comments",
 		map[string]any{"body": "The cut is the database's clock.", "ask_id": answered})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"text": "Read it at the cut."}, "alice")
@@ -580,6 +589,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 // is a reply in an open ask's thread, so the ask's read, the issue's ask list with its threads and
 // the inbox leave it out of the thread too.
 func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOT")
 	database := world.served.deps.Store
 	long := func(word string) string {
@@ -594,7 +604,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	comment := world.comment(t, map[string]any{"body": long("gannet"), "ask_id": ask})
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": long("puffin")}, "alice")
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "Cut short after the cut: cormorant."}, "alice")
 	world.settle(t)
 	// As an older build wrote it: the edits kept no body, and the history began after them.
@@ -645,6 +655,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 // open ask's thread, so the ask's read, the issue's ask list with its threads and the inbox leave
 // out the same members of it.
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOS")
 	database := world.served.deps.Store
 	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
@@ -737,6 +748,7 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 // after the cut, and a since later than now, which the present read refuses as a time in the
 // future. Under a token that carries a cut, pi-envoy's own poll so gets an empty answer, not 400.
 func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOP")
 	send := func(body string) model.Message {
 		t.Helper()
@@ -744,7 +756,10 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 	}
 	send("Sent before the cut.")
 	cut := takeCut()
-	time.Sleep(1100 * time.Millisecond)
+	// The message sent next is stamped with the now() of its transaction, so once the database's
+	// clock is past a millisecond after the cut, the since a millisecond before that stamp is
+	// after the cut.
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time().Add(time.Millisecond))
 	after := send("Sent after the cut.")
 	world.settle(t)
 
@@ -753,6 +768,9 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 	if !afterTheCut.After(cut.Time()) {
 		t.Fatalf("the message after the cut was made at %s, not after the cut %s", after.CreatedAt, cut)
 	}
+	// The present poll takes its now from Go's clock and refuses a since after it, so Go's clock
+	// passes the since before the polls.
+	awaitGoClockPast(t, "the present poll", afterTheCut)
 	listed := func(doc any) []any {
 		items, _ := doc.(map[string]any)["items"].([]any)
 		ids := []any{}
@@ -797,6 +815,7 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 // cut reaches the answer through the tree; a read with none gives no tree and names none. The
 // block's node and id are the reply's own, and are given.
 func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOB")
 	handler := world.handler
 	edited := world.comment(t, map[string]any{"body": "Alpha.\n\nBeta."})
@@ -815,7 +834,7 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 	onKeptAsk := world.comment(t, map[string]any{"body": "Thursday works.", "ask_id": keptAsk, "reply_to_block": "b2"})
 	world.settle(t)
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, world.served.deps.Store, cut.Time())
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+edited, map[string]any{"body": "Alpha.\n\nBeta, rewritten after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": "One.\n\nTwo, rewritten after the cut."}, "alice")
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{"Monday"}}, "alice")
@@ -889,6 +908,7 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 // after the cut reads its block removed with no text, as the post reads deleted at the cut
 // (decision 14), and the answer names none of the three absent.
 func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOX")
 	handler, database := world.handler, world.served.deps.Store
 	ctx := context.Background()
@@ -937,7 +957,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 		then[read.target] = world.readNow(t, read.target)
 	}
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	for _, post := range posts {
 		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.key+` = $1::uuid`, post.id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("owe %s %s its block index: %s, %v", post.kind, post.id, tag, err)
@@ -1014,6 +1034,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 // tree. The present read gives each ask's parts (requireAskPartsNow). No write changed a wording
 // with no event, so each ask's read gives its wording.
 func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOK")
 	handler := world.handler
 	issue := "/api/v1/issues/" + world.issue
@@ -1049,7 +1070,6 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 		requireAskPartsNow(t, handler, id)
 	}
 	cut := takeCut()
-	time.Sleep(5 * time.Millisecond)
 
 	// requireParts holds object, an ask at place in an answer at the cut whose
 	// Dispatch-As-Of-Absent names absent, to the rule: none of its parts, each named absent.
@@ -1118,6 +1138,7 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 // of a typed block only, so no record gives the place of this paragraph at the cut. The read
 // leaves anchor_block out and names it absent (reason E).
 func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOA")
 	handler := world.handler
 	issue := asOfIssue(t, handler, map[string]any{
@@ -1159,6 +1180,7 @@ func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
 // and names the three absent (reason L): the ask's read, the issue's ask list with its threads and
 // the inbox.
 func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOR")
 	route := "session:" + asOfListenerSession
 	asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/issues/"+world.issue, map[string]any{"route": route}, "alice")
@@ -1206,6 +1228,7 @@ func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 // inbox at the cut leaves approval.documents out and names it absent (reason B), as the ask's own
 // read does, rather than give the empty list of documents.
 func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOV")
 	database := world.served.deps.Store
 	spec := asOfIssue(t, world.handler, map[string]any{
@@ -1264,6 +1287,7 @@ func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 // as of the cut, where it gives human now: the issue read, for its open ask and for its spec's
 // approval, the issue's asks, the ask's own read, open asks and the inbox.
 func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) {
+	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOM")
 	database := world.served.deps.Store
 	issue := asOfIssue(t, world.handler, map[string]any{
@@ -1363,12 +1387,13 @@ func turnsAre(turns map[string]string, want string) bool {
 // conversation, so that reply is stored as the rule reads it, a message of that session in the
 // thread.
 func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
+	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")
 	if first := reply("On it."); first.Code != http.StatusCreated {
 		t.Fatalf("s1's reply: status=%d body=%s", first.Code, first.Body.String())
 	}
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	later := postAgentMessage(t, handler, "s1", map[string]any{"body": "Written after the cut.", "delivery": "aside"}, "alice")
 	if later.Code != http.StatusCreated {
 		t.Fatalf("a direct message after the cut: status=%d body=%s", later.Code, later.Body.String())

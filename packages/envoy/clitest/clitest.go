@@ -86,9 +86,12 @@
 // completion: one subtest for each of bash, zsh, fish and powershell, named for the shell.
 // `bin completion <shell>` exits 0 and prints more than nothing on standard output, and the shell
 // reads that output without running it: `bash -n`, `zsh -n` and `fish --no-execute` on a file
-// holding it. bash must be on PATH, and its absence fails the check. zsh and fish are read only
-// where they are on PATH, and their absence is logged; no reader is run for powershell. Each check
-// is needed: `bash -n` reads an empty script as a valid one.
+// holding it. The reader gets the environment and the directory a run gets and, on a Unix system,
+// a process group of its own, as a run does: what it printed is read once that group has ended,
+// and a process of the group still running at the bound fails the check. bash must be on PATH,
+// and its absence fails the check. zsh and fish are read only where they are on PATH, and their
+// absence is logged; no reader is run for powershell. Each check is needed: `bash -n` reads an
+// empty script as a valid one.
 //
 // complete: `bin __complete` with one empty argument lists on standard output, one name a line
 // before its tab, every top-level command of Case.Commands and none of Case.Hidden, and `bin
@@ -372,7 +375,9 @@ func (h *harness) completion(t *testing.T) {
 }
 
 // readScript has shell read the script r printed without running it, where the package
-// documentation says it must or may.
+// documentation says it must or may. The shell runs as a run of the binary does (run): on a Unix
+// system it is a process group of its own, whose end readScript waits for before it reads what
+// the shell printed.
 func (h *harness) readScript(t *testing.T, shell string, r result) {
 	t.Helper()
 	flag, ok := syntaxCheck[shell]
@@ -392,19 +397,25 @@ func (h *harness) readScript(t *testing.T, shell string, r result) {
 	if err := os.WriteFile(script, []byte(r.stdout), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := h.newStreamFile()
+	out, err := h.newStreamFile()
 	defer out.drop()
-	if out.err != nil {
-		t.Fatalf("no file for the output of %s %s could be made: %v", shell, flag, out.err)
+	if err != nil {
+		t.Fatalf("no file for the output of %s %s could be made: %v", shell, flag, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
 	cmd := h.command(ctx, reader, flag, script)
+	inOwnGroup(cmd)
 	cmd.Stdout, cmd.Stderr = out.file, out.file
 	err = cmd.Run()
+	exited := ctx.Err() == nil
+	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
 	said, readErr := out.read()
 	if readErr != nil {
 		t.Fatalf("the output of %s %s could not be read: %v", shell, flag, readErr)
+	}
+	if exited && !groupEnded {
+		t.Errorf("%s %s exited on the output of %s, but a process it started was still running %s after it began\n%s", shell, flag, r.argv, runTimeout, said)
 	}
 	if err != nil {
 		t.Errorf("%s %s refuses the output of %s: %v\n%s", shell, flag, r.argv, err, said)
@@ -520,10 +531,11 @@ func (r result) crashed() bool { return crashLine.MatchString(r.stdout + "\n" + 
 
 func (h *harness) run(args ...string) result {
 	r := result{argv: h.display(args)}
-	stdout, stderr := h.newStreamFile(), h.newStreamFile()
+	stdout, errStdout := h.newStreamFile()
 	defer stdout.drop()
+	stderr, errStderr := h.newStreamFile()
 	defer stderr.drop()
-	if err := errors.Join(stdout.err, stderr.err); err != nil {
+	if err := errors.Join(errStdout, errStderr); err != nil {
 		r.failed = fmt.Sprintf("no file for its output could be made: %v: UNKNOWN", err)
 		return r
 	}
@@ -536,18 +548,19 @@ func (h *harness) run(args ...string) result {
 	err := cmd.Run()
 	exited := ctx.Err() == nil
 	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
-	// Every process that could write the output has ended, or was killed, by now.
-	var errStdout, errStderr error
+	// On a Unix system, every process that could write the output has ended, or was killed, by
+	// now; elsewhere, what a process left behind writes after the binary's exit is not read.
 	r.stdout, errStdout = stdout.read()
 	r.stderr, errStderr = stderr.read()
+	readErr := errors.Join(errStdout, errStderr)
 	var exit *exec.ExitError
 	switch {
 	case !exited:
 		r.failed = fmt.Sprintf("did not exit within %s", runTimeout)
 	case !groupEnded:
 		r.failed = fmt.Sprintf("exited, but a process it started was still running %s after the run began", runTimeout)
-	case errStdout != nil || errStderr != nil:
-		r.failed = fmt.Sprintf("its output could not be read: %v: UNKNOWN", errors.Join(errStdout, errStderr))
+	case readErr != nil:
+		r.failed = fmt.Sprintf("its output could not be read: %v: UNKNOWN", readErr)
 	case err == nil:
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
 		r.code = exit.ExitCode()
@@ -575,17 +588,16 @@ func (h *harness) command(ctx context.Context, path string, args ...string) *exe
 }
 
 // streamFile is a file of its own, in the directory of the test's own that the harness keeps for
-// output (harness.outputs), that a run writes one of its streams to (command), or err, why there
-// is none. The test's end removes that directory, so a file a run never dropped goes with it.
+// output (harness.outputs), that a run writes one of its streams to (command). The test's end
+// removes that directory, so a file a run never dropped goes with it.
 type streamFile struct {
 	file *os.File
-	err  error
 }
 
 // newStreamFile is a new, empty streamFile.
-func (h *harness) newStreamFile() streamFile {
+func (h *harness) newStreamFile() (streamFile, error) {
 	file, err := os.CreateTemp(h.outputs, "clitest-output-")
-	return streamFile{file: file, err: err}
+	return streamFile{file: file}, err
 }
 
 // read is what the run wrote to the file. Read it once every process of the run has ended, so

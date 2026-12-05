@@ -15,8 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -35,7 +36,7 @@ import (
 // Which protocol each measurement is under, and why:
 //
 //   - The two backlink counts are protocol 1 pairs. The release before this change counts over
-//     the whole graph_edges view (docstest holds that read as ViewBacklinkCountSQL, with the arm
+//     the whole graph_edges view (refstest holds that read as ViewBacklinkCountSQL, with the arm
 //     over a counted item's own current blocks), and that text runs on this release's schema, so
 //     one database holds both sides.
 //     The before side is read with ask_followers_session_id present, the index migration
@@ -154,7 +155,7 @@ func TestStatementTimings(t *testing.T) {
 	}
 	issueIDs := []string{subjects.Issue}
 	runner.Pair(t, "refs.BacklinkCounts over an issue",
-		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
+		benchtime.Statement{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
 		benchtime.Statement{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}})
 
 	// The ask page's count: every ask of one issue at once, each ask's own clarification thread
@@ -168,7 +169,7 @@ func TestStatementTimings(t *testing.T) {
 		t.Fatal("backlinkArms declares no arm for an ask, so the ask page's count has no statement")
 	}
 	runner.Pair(t, "refs.BacklinkCounts over an issue's asks",
-		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL("graph_edges", "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}},
+		benchtime.Statement{SQL: refstest.ViewBacklinkCountSQL("graph_edges", "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}},
 		benchtime.Statement{SQL: askCount, Args: []any{askIDs, nodeKinds, VisibilityArg(model.Actor{}), AskBacklinkExclusions}})
 
 	// The edges pairs' subjects, each with the count it was chosen by.
@@ -888,11 +889,17 @@ const probeFixtureAnalyze = `analyze projects, issues, artifacts, refs, block_re
 // to the measurement database, never the runner's, which is for reading (benchtime.Runner.Conn):
 // it first removes what an interrupted run left, commits the fixture in one transaction, analyzes
 // the tables it wrote, and holds them to the rows round 12 wrote. t.Cleanup removes it
-// (removeProbeFixture) and then analyzes the tables again (probeFixtureAnalyze).
+// (removeProbeFixture) and then analyzes the tables again (probeFixtureAnalyze). The connection
+// carries the session settings of every Dispatch connection (store.ConnConfig), as the runner's
+// does.
 func writeProbeFixture(t *testing.T) probeFixture {
 	t.Helper()
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, os.Getenv(benchtime.DatabaseURLEnv))
+	config, err := store.ConnConfig(os.Getenv(benchtime.DatabaseURLEnv))
+	if err != nil {
+		t.Fatalf("read %s: %v", benchtime.DatabaseURLEnv, err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("connect to write the probe fixture: %v", err)
 	}

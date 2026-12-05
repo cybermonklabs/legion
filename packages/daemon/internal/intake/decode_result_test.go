@@ -18,6 +18,7 @@ import (
 // catch-up reads. A result event that names no result or no check still wakes its issue, with
 // what it could not read named.
 func TestAResultEventIsAFactOfItsIssue(t *testing.T) {
+	t.Parallel()
 	tester := map[string]any{"kind": "session", "id": "session-tester"}
 	person := map[string]any{"kind": "user", "id": "alice"}
 	attribution := map[string]any{"kind": "system", "id": "delivery-attribution"}

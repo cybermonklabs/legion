@@ -10,7 +10,7 @@ import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, parseIssuePath } from "../refs/routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { KEY_REPORTS } from "./page-structure";
 import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";

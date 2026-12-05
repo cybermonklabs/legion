@@ -14,6 +14,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // plannerClaim and implementerClaim are two role claims of one issue, as the Legion daemon's
@@ -88,7 +92,7 @@ func TestAnEnrollmentRecordsTheOwnerItsCallerProved(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
 	launcher := r.login(t, launcherAccount, "pod-uid-daemon")
-	machineSubject := exchange.MachineSubject(exchange.GoogleIdentity{Account: machineAccountEmail}, "tp-machine")
+	machineSubject := google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine")
 	machine := machineCredentialFor(t, r.svc, machineSubject, "tp-machine")
 	person := mintCredential(t, r.svc, str("ada@example.com"), nil, "devbox")
 
@@ -101,7 +105,7 @@ func TestAnEnrollmentRecordsTheOwnerItsCallerProved(t *testing.T) {
 	unclaimedSlot.SessionID, unclaimedSlot.Slot, unclaimedSlot.Thumbprint = str("unclaimed-slot-session"), "planner-g1", unclaimed.Thumbprint+"-planner-g1"
 	// A pod's grants follow the pair of its account and the account its launcher's login proved
 	// (carryPrincipal), whatever owner it records.
-	podCarry := exchange.PodLaunchPrincipal(workerPodAccount, exchange.AccountPrincipal(launcherAccount))
+	podCarry := exchange.LaunchedBy(kubernetes.Principal(workerPodAccount), kubernetes.Principal(launcherAccount))
 
 	for _, c := range []struct {
 		name      string
@@ -639,7 +643,7 @@ func TestAnotherDaemonOfTheServiceStatingTheClaimTakesNothing(t *testing.T) {
 func TestAMachinesGrantStaysWithItsSession(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
-	subject := exchange.MachineSubject(exchange.GoogleIdentity{Account: machineAccountEmail}, "tp-machine")
+	subject := google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine")
 	machine := machineCredentialFor(t, r.svc, subject, "tp-machine")
 	session := func(name, runtime string) Enrollment {
 		t.Helper()
@@ -745,7 +749,7 @@ func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testi
 	if err != nil {
 		t.Fatalf("the paired account's pod of the claim under %s = %v, want it enrolled: it takes the name its pair holds", name, err)
 	}
-	if got, want := sessionNameHolder(t, r.svc, name), exchange.AccountPrincipal(pairedWorkerPodAccount); got != want {
+	if got, want := sessionNameHolder(t, r.svc, name), kubernetes.Principal(pairedWorkerPodAccount); got != want {
 		t.Fatalf("the name %s is held by %q, want the paired account %q", name, got, want)
 	}
 	for what, grant := range map[string]uuid.UUID{"the same name's": sameNameGrant, "the other name's": otherNamedGrant} {
@@ -779,5 +783,71 @@ func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testi
 	slices.SortFunc(want, func(a, b adoption) int { return strings.Compare(a.From.String(), b.From.String()) })
 	if got := adoptionsOf(t, r.svc, next.ID); !slices.Equal(got, want) {
 		t.Fatalf("the next pod's enrollment.adopted rows are %+v, want %+v: the same name's pod by the session rule, the other name's by the claim rule, and none for the live pod", got, want)
+	}
+}
+
+// TestAnEndOfAPodWaitsForAReleaseHoldingItsGrant: a release writes its grant.used row in a
+// transaction that holds the grant's row for share and then reads that the grant and its
+// enrollment are still live (requests.Machine's auditGrantUsed). It locks no enrollment row, so a
+// pod in the middle of a release is still one a claim's end can hand to (handOver). So an end of a
+// pod holding a grant takes that grant's row before it writes, and waits for a release in its last
+// check to commit: no value leaves after the end of its pod committed. The end that leaves the row
+// dormant, with no live pod of the claim, waits so; and the end that hands what the row holds to
+// the claim's live pod waits so before it moves it. A transaction holding the grant's row for
+// share, as the release's last check holds it, stands in for the release; each end is the
+// daemon's launcher revoke.
+func TestAnEndOfAPodWaitsForAReleaseHoldingItsGrant(t *testing.T) {
+	ctx := context.Background()
+	for _, handOver := range []bool{false, true} {
+		name := "the end that leaves the row dormant"
+		if handOver {
+			name = "the end that hands the row's grant to the claim's live pod"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newPodRig(t)
+			launcher := r.login(t, launcherAccount, "pod-uid-daemon")
+			first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
+			grant := insertLiveGrant(t, r.svc, first.ID)
+			var next Enrollment
+			if handOver {
+				next = claimPod(t, r, launcher, plannerClaim, "planner-session-2", "pod-uid-b")
+			}
+			release, err := r.svc.Store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the release's transaction: %v", err)
+			}
+			t.Cleanup(func() { _ = release.Rollback(context.Background()) })
+			if _, err := release.Exec(ctx, `select 1 from grants where id=$1 for share`, grant); err != nil {
+				t.Fatalf("hold grant %s for share, as a release's last check does: %v", grant, err)
+			}
+			ended := make(chan error, 1)
+			go func() { ended <- r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher") }()
+			pid := release.Conn().PgConn().PID()
+			var early error
+			waited := testwait.Until(t, "the end to wait behind the release, or answer", func() (bool, bool) {
+				select {
+				case early = <-ended:
+					return false, true
+				default:
+				}
+				return true, len(storetest.LockWaitersBehind(t, r.svc.Store.Pool, pid)) > 0
+			})
+			if !waited {
+				t.Fatalf("the end answered %v while a release held its grant's row; want it to wait for that release to commit", early)
+			}
+			if err := release.Commit(ctx); err != nil {
+				t.Fatalf("commit the release: %v", err)
+			}
+			if err := testwait.Receive(t, "the end to answer once the release committed", ended); err != nil {
+				t.Fatalf("Revoke: %v", err)
+			}
+			if handOver {
+				if holder := grantHolder(t, r.svc, grant); holder != next.ID {
+					t.Fatalf("grant %s hangs off %s after pod A ended, want pod B's %s", grant, holder, next.ID)
+				}
+			} else if left := readCarryState(t, r.svc, first.ID); !left.Dormant || left.LiveGrants != 1 {
+				t.Fatalf("pod A is %+v after its end, want it dormant holding its grant", left)
+			}
+		})
 	}
 }

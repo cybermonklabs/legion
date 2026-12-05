@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Dispatch's display tree of a comment, message, broadcast or reply body no longer shows an HTML
+  comment, such as the `<!-- legion: … -->` footer an agent appends: the server reads a body in a
+  third display mode, `DisplayBody` (the latest reading, with every HTML comment in its raw HTML
+  dropped, as the dashboard drops it when it parses a body itself), and stores it under that mode.
+  The `snippet_tree` of a comment or message search hit is read in the same mode; its `snippet`
+  field is unchanged. For a caller that sends `Dispatch-Trees: 1`, every other cut of a comment's
+  or a message's text is read in the same mode too: a Referenced-by excerpt's `text_tree`, a
+  reference-graph node's and its pin's `text_tree`, the `name_tree` of an issue's references (v1
+  and v2), a reference target's block `text_tree`, a reply's `reply_block.text_tree`, an ambiguous
+  id's candidate `first_line_tree`, and an Inbox row's `subject_tree` (an Agent row's read as a
+  comment's). A document and its past versions keep an HTML comment as a node, as before, and so
+  does a document hit's `snippet_tree`. The display tree version is 6, so every stored tree is
+  read again by the background fill, which also gives every stored body its body-mode tree.
+time: 2026-11-29T16:53:34Z
+custom:
+    Issue: body-html-comments

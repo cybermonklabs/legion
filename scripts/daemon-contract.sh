@@ -50,13 +50,10 @@ greatest() {
     die "${released} of $1 is no JSON list of integers in strictly ascending order"
 }
 
-# count_fixtures: counts the paths read on standard input, one a line, whose names are entry
-# fixtures'.
 count_fixtures() {
   awk '{ sub(/^.*\//, "") } /^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_.+[.]json$/ { n++ } END { print n + 0 }'
 }
 
-# constant <where>: the number of the `const DaemonAPIVersion = <n>` line read on standard input.
 constant() {
   local n
   n=$(sed -En 's/^const DaemonAPIVersion = ([0-9]+)$/\1/p')

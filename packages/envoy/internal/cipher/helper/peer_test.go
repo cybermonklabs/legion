@@ -188,8 +188,9 @@ func TestPinnedPeerReportsExit(t *testing.T) {
 	if got := peer.PID(); got != child.Process.Pid {
 		t.Fatalf("pinned pid %d, want %d", got, child.Process.Pid)
 	}
+	stop := make(chan struct{})
 	exited := make(chan bool, 1)
-	go func() { exited <- peer.WaitExit(nil) }()
+	go func() { exited <- peer.WaitExit(stop) }()
 	_ = child.Process.Kill()
 	_ = child.Wait()
 	if ok := testwait.Receive(t, "WaitExit to observe the exit", exited); !ok {

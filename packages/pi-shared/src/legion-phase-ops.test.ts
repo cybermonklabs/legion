@@ -269,6 +269,7 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       return_to: { type: "integer", minimum: 1 },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
+      task: { type: "string" },
       round: { type: "string" },
       defect: { type: "string" },
       head: { type: "string" },
@@ -321,8 +322,8 @@ test("the description sets the host's texts before and after handoff_complete's 
 });
 
 // The daemon refuses a completion behind its phase entry HANDOFF_STALE_ENTRY and ends that refusal
-// with an instruction of its own (`staleEntryInstruction` in
-// packages/daemon/internal/api/handoff.go), and the tool composes the same instruction into its
+// with an instruction of its own (`StaleEntryInstruction` in
+// packages/daemon/internal/intake/facts.go), and the tool composes the same instruction into its
 // description, so a worker reads one instruction in its tool and in the refusal. The daemon's
 // golden test (`packages/daemon/internal/api`, TestStaleEntryInstructionGolden) writes its code and
 // its constant to `stale-entry.json`: this case holds the tool's constant to the daemon's, and the
@@ -718,6 +719,65 @@ test("a tester's fail sends return_to as returnTo", async () => {
   });
   await executePhaseOp(ops, { op: "handoff_complete", summary: "Red.", verdict: "fail" });
   expect(posted.at(-1)).not.toHaveProperty("returnTo");
+});
+
+// The owner-acts-task contract entry: a move back may name the task of the issue's plan it is of,
+// `task`, which goes on the wire as the daemon's own `task`: an architect's names the task it
+// returns from accepting where two or more tasks stand there, and a phase worker's may name the
+// task of its own step. A move that names none sends none, and a blank one is refused before any
+// request.
+test("request_backward_move sends the task it names as task", async () => {
+  const architect = runtime({ ...implementer, role: "architect" });
+  await expect(
+    executePhaseOp(architect.ops, {
+      op: "request_backward_move",
+      issue: "LEGION-208",
+      to: "implementing",
+      reason: "Task b's change misses its spec.",
+      task: "b",
+    })
+  ).resolves.toEqual({});
+  expect(architect.routes).toEqual(["/legion/v1/grants", "/legion/v1/phase/backward"]);
+  expect(architect.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "implementing",
+    reason: "Task b's change misses its spec.",
+    issue: "LEGION-208",
+    task: "b",
+  });
+  const worker = runtime();
+  await executePhaseOp(worker.ops, {
+    op: "request_backward_move",
+    to: "implementing",
+    reason: "Red.",
+    task: " a ",
+  });
+  expect(worker.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "implementing",
+    reason: "Red.",
+    task: "a",
+  });
+  await executePhaseOp(worker.ops, {
+    op: "request_backward_move",
+    to: "implementing",
+    reason: "Red.",
+  });
+  expect(worker.posted.at(-1)).not.toHaveProperty("task");
+  const sent = worker.routes.length;
+  for (const task of [" ", 7]) {
+    await expect(
+      executePhaseOp(worker.ops, {
+        op: "request_backward_move",
+        to: "implementing",
+        reason: "r",
+        task,
+      })
+    ).rejects.toThrow(
+      "request_backward_move's task must be the non-blank id of a task of the issue's plan"
+    );
+  }
+  expect(worker.routes).toHaveLength(sent);
 });
 
 // The description is where the tester reads what its fail may carry and what the daemon refuses:
@@ -1251,9 +1311,20 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
 
 // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), so the
 // tool refuses it first, as it refuses a wake there: the agent that meant a report is told so,
-// and no record is read and no grant minted for a call the daemon would refuse.
+// and no record is read and no grant minted for a call the daemon would refuse. The daemon answers
+// the look id before it refuses a pending verdict (TESTER_VERDICT_REQUIRED), a return_to without
+// the verdict fail (RETURN_TO_NEEDS_FAIL) or a wake (CHECK_WAKE_UNEXPECTED) (answerCompletion in
+// the daemon's internal/api/handoff.go), and so does the tool: a call that gives a look id beside
+// any of them is refused for its look id.
 test("look_id is a check report's: a completion giving one without check_opened_at is refused before any request", async () => {
-  for (const verdict of [{ verdict: "pass" }, { verdict: "fail" }, {}]) {
+  for (const verdict of [
+    { verdict: "pass" },
+    { verdict: "fail" },
+    {},
+    { verdict: "pending" },
+    { wake_at: NEXT_LOOK },
+    { verdict: "pending", return_to: 1 },
+  ]) {
     const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
     await expect(
       executePhaseOp(ops, {

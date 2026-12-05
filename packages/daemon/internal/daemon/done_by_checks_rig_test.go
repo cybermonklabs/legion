@@ -171,7 +171,7 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		}, http.StatusOK, nil)
 		t.Logf("Dispatch reads GitHub at %s: delivery settings saved for %s", standIn.url, liveRepo)
 	}
-	made := make([]createdIssue, len(options.issues))
+	made := make([]madeIssue, len(options.issues))
 	for place, issue := range options.issues {
 		made[place] = r.makeIssue(issue)
 	}
@@ -230,14 +230,20 @@ func (r *doneByChecksRig) registerController() {
 	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", r.controllerSession, registered.ClaimToken)
 }
 
-// makeIssue makes issue in Dispatch, with its documents, its Verification document, and its status
-// and the legion label. The documents are written before the status, so the sequence the daemon is
-// seeded with (createdIssue.LastSeq) is past their events. It adds the issue to the run's issues
-// and answers it as Dispatch made it.
-func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) createdIssue {
+// madeIssue is an issue of the run as Dispatch made it (makeIssue), with the id of its spec, which
+// the person approved and which the seed opens its gate on (stepRecordsRig.seed).
+type madeIssue struct {
+	createdIssue
+	spec string
+}
+
+// makeIssue makes issue in Dispatch with its spec, which the person approves (approvedIssue), its
+// documents, its Verification document, and its status and the legion label. The documents are
+// written before the status, so the sequence the daemon is seeded with (createdIssue.LastSeq) is
+// past their events. It adds the issue to the run's issues and answers it as Dispatch made it.
+func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 	r.t.Helper()
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": issue.title}, http.StatusCreated, &created)
+	created, spec := r.approvedIssue(issue.title)
 	r.documents(created.Key, issue)
 	status := "in_progress"
 	if issue.reviewing {
@@ -245,7 +251,7 @@ func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) createdIssue {
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number})
-	return created
+	return madeIssue{createdIssue: created, spec: spec}
 }
 
 // documents writes the documents issue names on key in Dispatch as the run's person, in the order
@@ -273,13 +279,13 @@ func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
 // of the release before, and its reviewer's launch is one that release began and never recorded,
 // which the boot relaunches as it relaunches the architect's: the boot starts no role of a phase
 // the record already stands in. Every other root stands at admitted.
-func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created createdIssue) {
+func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIssue) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	pull := stepRecordsPullRequest(r.key, issue.number)
 	pull.HeadSHA = issue.head
-	r.seed(created.Rank, created.LastSeq)
+	r.seed(created.Rank, created.LastSeq, created.spec)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if issue.reviewing {
 			seeded, err := r.records.Issue(ctx, tx, r.key)
@@ -602,7 +608,9 @@ func (r *doneByChecksRig) record(verdict, commit string) string {
 }
 
 // recordCheck records verdict of check, a check of the walk's issue, at commit through Dispatch's
-// results route, as the tester's session with the agent bearer, and answers the result's id.
+// results route, as the tester's session with the agent bearer, and answers the result's id. Each
+// result states its negative control, since Dispatch refuses a pass of a before_merge check that
+// states none (NEGATIVE_CONTROL_REQUIRED) and takes one on every other result.
 func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	t := r.t
 	t.Helper()
@@ -613,6 +621,7 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check, "role": "tester",
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
+		"negative_control": "a widget built broken fails go test ./internal/widgets/",
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("record a %s of %s at %s = %d %s, want 201", verdict, check, commit, status, answer)
@@ -945,7 +954,7 @@ func (read doneByChecksRead) String() string {
 // mainMergeCommit is the merge_commit block's branch basis of main names, "" for none.
 func mainMergeCommit(block dispatch.CheckBlock) string {
 	for _, basis := range block.ComparedWith {
-		if basis.Kind == dispatch.BasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) {
+		if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) {
 			return basis.MergeCommit
 		}
 	}
@@ -1324,7 +1333,7 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 // reads Dispatch's answer: yes, with main's merge_commit M. Then a fail at C1, a later commit of
 // main that holds M, and the answer: no, for reason fail, naming the fail, at C1. Dispatch reads
 // GitHub at the rig's stand-in, and the log names each request the stand-in was sent. When the
-// issue closes is no part of it: the daemon of main closes it at its merge.
+// issue closes is no part of it: this test stops at Dispatch's own check answer and attribution.
 func TestTheDoneByChecksRigDrivesAnIssueToItsMerge(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRig(t)

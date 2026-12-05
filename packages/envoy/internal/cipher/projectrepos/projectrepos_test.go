@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // standIn serves PRIV, whose issues resolve to acme/pub and acme/two, and EMPTY, whose issues
@@ -160,22 +162,53 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientGivesUpAfterTwoSeconds: a Dispatch that stalls is given 2 s, and
-// then the read is an error, never a list.
+// TestProjectRepositoriesClientGivesUpAfterTwoSeconds: a Dispatch that never answers is given
+// Timeout, 2 s from the read's start, and then the read is dispatchread.ErrNoAnswer, never a list.
+// The read arms its timeout on the client's clock, a fake here, at exactly Timeout on from the
+// fake's start; it has not returned while the fake stands at its start, and it returns once the
+// fake has moved Timeout on. The stand-in holds each request until the request's own context ends
+// and keeps no timer, so nothing but the read's timeout ends the read.
 func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 	if projectrepos.Timeout != 2*time.Second {
 		t.Fatalf("Timeout = %s, want 2s", projectrepos.Timeout)
 	}
-	server := standIn(t)
-	server.SetStall(3 * time.Second)
-	start := time.Now()
-	got, err := clientOf(server).Repositories(t.Context(), "PRIV")
-	elapsed := time.Since(start)
-	if err == nil || got != nil {
-		t.Fatalf("Repositories(PRIV) from a Dispatch stalling 3 s = %q, %v; want an error and no list", got, err)
+	arrived := make(chan struct{}, 1)
+	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		case <-r.Context().Done():
+			return
+		}
+		<-r.Context().Done()
+	}))
+	// Close alone stops it (docs/testing.md, "A fake HTTP server whose client gives up on
+	// requests"): its handler reads no body and fails the test on nothing. Close waits for the
+	// handler, which returns once the read hangs up; the read runs under t.Context(), which ends
+	// before the cleanups run, so a test that failed before the read ended does not hold Close.
+	t.Cleanup(stalled.Close)
+	start := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	client := projectrepos.NewOn(fake, stalled.URL, projectaccesstest.StaticAccount("token"), nil)
+	type read struct {
+		got []string
+		err error
 	}
-	if elapsed < projectrepos.Timeout || elapsed > projectrepos.Timeout+time.Second {
-		t.Fatalf("the read gave up after %s, want about %s", elapsed, projectrepos.Timeout)
+	done := make(chan read, 1)
+	go func() {
+		got, err := client.Repositories(t.Context(), "PRIV")
+		done <- read{got, err}
+	}()
+	testwait.Receive(t, "the read's request at the Dispatch that never answers", arrived)
+	fake.AwaitArmedAt(t, "the read's timeout", start.Add(projectrepos.Timeout))
+	select {
+	case r := <-done:
+		t.Fatalf("Repositories(PRIV) returned %q, %v before the fake clock reached the read's timeout", r.got, r.err)
+	default:
+	}
+	fake.Advance(projectrepos.Timeout)
+	r := testwait.Receive(t, "the read, once the fake clock reached its timeout", done)
+	if r.got != nil || !errors.Is(r.err, dispatchread.ErrNoAnswer) {
+		t.Fatalf("Repositories(PRIV) from a Dispatch that never answers = %q, %v; want dispatchread.ErrNoAnswer and no list", r.got, r.err)
 	}
 }
 

@@ -22,21 +22,22 @@ const v1OnlyRoutesList = "testdata/v1-only-routes.txt"
 // header says what it holds).
 const v1AwaitingV2List = "testdata/v1-awaiting-v2-routes.txt"
 
-// v2RouteBound is R2's bound: the /api/v2 routes that answer the 184 rows of c8a44f97 the parent
-// maps number at most 137.
+// v2RouteBound is R2's bound: the 184 rows of c8a44f97 mapped to /api/v2 name at most 137 distinct
+// /api/v2 routes.
 const v2RouteBound = 137
 
-// c8a44f97Rows is how many rows of c8a44f97's routes.txt the parent maps.
+// c8a44f97Rows is how many rows of c8a44f97's routes.txt are mapped to /api/v2: all but the five
+// marked OfINFRA979, which both versions serve.
 const c8a44f97Rows = 184
 
-// v1RowsMainRemoved names each of those rows a pull request merged into main took out of /api/v1
-// after c8a44f97, by "<METHOD> <path>": no route file declares any of them, the frozen list holds
-// none of them, and the rows of c8a44f97 the route files declare are c8a44f97Rows less these. A row main removes is
-// named here at the forward merge that brings the removal, so a removal no line names fails the
-// count.
-var v1RowsMainRemoved = map[string]string{
-	"PUT /api/v1/settings/repo-projects/{owner}/{repo}":    "#4457, Dispatch writes no repository mapping",
-	"DELETE /api/v1/settings/repo-projects/{owner}/{repo}": "#4457, Dispatch writes no repository mapping",
+// v1RowsMainRemoved counts the rows of c8a44f97 that main removed from /api/v1, by change.
+// The change that removes a row of c8a44f97 from /api/v1 adds its count here, without keeping the
+// removed path in the test.
+// TestAV1OnlyRowOutsideTheFrozenListFails rejects a route file without a list entry and a list
+// entry without a route file. Restoring a removed row in both makes the count too high.
+var v1RowsMainRemoved = map[string]int{
+	"#4457": 2, // Dispatch writes no repository mapping.
+	"#6497": 1, // Dispatch reads no repository mapping.
 }
 
 // readV1OnlyRoutes reads the frozen list: by "<METHOD> <path>", whether the row is one other work
@@ -170,13 +171,13 @@ func awaitingV2Mismatches(rows []routeDecl, awaiting []string) []string {
 
 // TestAwaitingV2RoutesMatchTheAwaitingList: the routes /api/v1 alone serves that name no
 // Successor are exactly the routes the awaiting list holds (testdata/v1-awaiting-v2-routes.txt):
-// the post-freeze /api/v1 routes that await their /api/v2 route (item 2 of
-// dispatch://INFRA-4071/comment/42979845-8100-4685-96b7-062c1094cc45). Each is on the frozen list
-// too, as a row other work added, and the list is sorted by path and then method. A synthetic
+// the post-freeze /api/v1 routes that await their /api/v2 route. Each is on the frozen list too,
+// as a row other work added, and the list is sorted by path and then method. A synthetic
 // /api/v1 row that names no Successor and is not on the list is refused, and so is a line of the
 // list that matches no successor-less /api/v1 row: one no route file declares, or one whose route
 // file names a Successor.
 func TestAwaitingV2RoutesMatchTheAwaitingList(t *testing.T) {
+	t.Parallel()
 	awaiting := readAwaitingV2Routes(t)
 	rows := v1Declarations()
 	madeUp := routeDecl{Method: http.MethodGet, Pattern: "/api/v1/widgets", Auth: authAny, Description: "A made-up route /api/v1 alone serves."}
@@ -229,9 +230,9 @@ func TestAwaitingV2RoutesMatchTheAwaitingList(t *testing.T) {
 }
 
 // handlerResolvedSuccessors are the rows whose successor's path needs a value the v1 request does
-// not carry, which the v1 handler resolves while it answers (decision 9 of the plan of
-// dispatch://INFRA-4071): rows 6, 17, 89, 91, 92, 161, 164 and 165 of the route map, which need
-// an artifact id or an issue key, and row 178, which answers one link per project it lists.
+// not carry, which the v1 handler resolves while it answers: rows 6, 17, 89, 91, 92, 161, 164 and
+// 165 of the route map, which need an artifact id or an issue key, and row 178, which answers one
+// link per project it lists.
 var handlerResolvedSuccessors = map[string]string{
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "id",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":                 "key",
@@ -255,15 +256,17 @@ func wildcardsOf(pattern string) []string {
 	return names
 }
 
-// TestEveryV1RowNamesItsV2Route holds the map the table records (R2, c-map): every row /api/v1
-// alone serves names the /api/v2 route that answers it, or its deletion with the route that
-// answers for it, but a post-freeze row the awaiting list holds, which names none and links GET
-// /api/v2 until its route lands (TestAwaitingV2RoutesMatchTheAwaitingList); the INFRA-979 tree's
-// rows are served in both versions instead; every value the successor's path needs is one the v1
-// request or its handler gives; the rows of c8a44f97 name at most 137 distinct /api/v2 routes,
-// which a table that names 138 fails; and every successor is a route /api/v2 serves, GET /api/v2
-// for an awaiting row (successors-are-mounted).
+// TestEveryV1RowNamesItsV2Route holds the map the table records of each v1 row to its /api/v2
+// route (R2): every row /api/v1 alone serves names the /api/v2 route that answers it, or its
+// deletion with the route that answers for it, but a post-freeze row the awaiting list holds,
+// which names none and links GET /api/v2 until its route lands
+// (TestAwaitingV2RoutesMatchTheAwaitingList); the rows marked OfINFRA979 are served in both
+// versions instead; every value the successor's path needs is one the v1 request or its handler
+// gives; the rows of c8a44f97 name at most 137 distinct /api/v2 routes, which a table that names
+// 138 fails; and every successor is a route /api/v2 serves, GET /api/v2 for an awaiting row
+// (successors-are-mounted).
 func TestEveryV1RowNamesItsV2Route(t *testing.T) {
+	t.Parallel()
 	served := &server{}
 	rows := v1Declarations()
 	routes := served.routes()
@@ -361,22 +364,13 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 		t.Logf("routes /api/v1 serves: %d; routes /api/v2 serves: %d", len(servedAt(apiV1, routes)), len(servedAt(apiV2, routes)))
 		t.Logf("distinct /api/v2 routes the %d rows of c8a44f97 name: %d (R2's bound: %d); the routes every v1 row that names one names: %d",
 			ofC8a44f97, len(successorsOfC8a44f97(rows, frozen)), v2RouteBound, len(every))
-		// The parent maps c8a44f97Rows rows of c8a44f97, and main took the ones v1RowsMainRemoved
-		// names out of /api/v1: no route file and no line of the frozen list holds them, and every
-		// other row of c8a44f97 is still a route file.
-		for _, row := range rows {
-			if why, removed := v1RowsMainRemoved[row.Method+" "+row.Pattern]; removed {
-				t.Errorf("a route file declares %s %s, which main removed from /api/v1 (%s)", row.Method, row.Pattern, why)
-			}
+		removed := 0
+		for _, count := range v1RowsMainRemoved {
+			removed += count
 		}
-		for name, why := range v1RowsMainRemoved {
-			if _, listed := frozen[name]; listed {
-				t.Errorf("%s lists %s, which main removed from /api/v1 (%s)", v1OnlyRoutesList, name, why)
-			}
-		}
-		if want := c8a44f97Rows - len(v1RowsMainRemoved); ofC8a44f97 != want {
-			t.Errorf("the route files declare %d rows of c8a44f97, and the parent maps %d, less the %d main removed (v1RowsMainRemoved): %d",
-				ofC8a44f97, c8a44f97Rows, len(v1RowsMainRemoved), want)
+		if want := c8a44f97Rows - removed; ofC8a44f97 != want {
+			t.Errorf("the route files declare %d rows of c8a44f97, and %d are mapped to /api/v2, less the %d main removed (v1RowsMainRemoved): %d",
+				ofC8a44f97, c8a44f97Rows, removed, want)
 		}
 		if err := successorBoundFault(rows, frozen); err != nil {
 			t.Error(err)
@@ -432,11 +426,13 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 	})
 }
 
-// TestAV1OnlyRowOutsideTheFrozenListFails: a row /api/v1 alone serves is one of c8a44f97's, or one
-// other work added before /api/v2's change merged, which the frozen list holds (R2, c-map). A row
-// added after it is a routeRow, which both versions serve; a made-up route file the list does not hold
-// fails the check whatever successor it names, and so does a line of the list that is no row.
+// TestAV1OnlyRowOutsideTheFrozenListFails holds that the v1 rows and the frozen list agree: a row
+// /api/v1 alone serves is one of c8a44f97's, or one other work added before /api/v2's change
+// merged, which the frozen list holds (R2). A row added after it is a routeRow, which both
+// versions serve; a made-up route file the list does not hold fails the check whatever successor
+// it names, and so does a line of the list that is no row.
 func TestAV1OnlyRowOutsideTheFrozenListFails(t *testing.T) {
+	t.Parallel()
 	frozen := readV1OnlyRoutes(t)
 	rows := v1Declarations()
 	if outside := v1OnlyRowsOutside(rows, frozen); len(outside) > 0 {
@@ -479,6 +475,7 @@ func madeUpRow() routeRow {
 // names onlyV2, as a row that answers for /api/v1 routes which keep their own answer does, is served at
 // /api/v2 alone. Each mount carries the row's columns.
 func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
+	t.Parallel()
 	mounts := func(row routeRow) []string {
 		var got []string
 		for _, route := range mountRow(row) {
@@ -505,6 +502,7 @@ func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 // column is missing refuses to mount where a v1 row's missing side-map entry does (register): a
 // write with no write class, a route with no shape, an id wildcard with no id facts.
 func TestARowMissingAColumnRefusesToMount(t *testing.T) {
+	t.Parallel()
 	served := &server{}
 	write := madeUpRow()
 	write.Method, write.Pattern = http.MethodPost, "/widgets/{id}/paints"
@@ -541,8 +539,7 @@ func TestARowMissingAColumnRefusesToMount(t *testing.T) {
 }
 
 // conditionCodeConflicts names every /api/v2 route that declares a refusal condition with another
-// code than a route before it declared it with: one condition is one code across the table
-// (decision 4 of the plan of dispatch://INFRA-4071).
+// code than a route before it declared it with: one condition is one code across the table.
 func conditionCodeConflicts(routes []apiRoute) []string {
 	declared := map[apicode.Condition]apicode.Code{}
 	declaredBy := map[apicode.Condition]string{}
@@ -570,6 +567,7 @@ func conditionCodeConflicts(routes []apiRoute) []string {
 // declared with two codes, so a client reads one code for one fault whichever route it calls; a
 // scratch row that declares a second code for a condition another row declares fails it.
 func TestOneConditionOneCode(t *testing.T) {
+	t.Parallel()
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 	declared := 0
 	for _, route := range servedAt(apiV2, routes) {

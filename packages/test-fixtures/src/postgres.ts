@@ -9,14 +9,10 @@ import { SQL } from "bun";
 // the Dispatch stack of packages/envoy-client is given. A suite that takes its database from here
 // reads neither variable itself.
 
-/** The environment variables that may name the test server. */
 export type ServerVariable = "LEGION_TEST_PG_DSN" | "DISPATCH_TEST_DATABASE_URL";
 
-/** A database made for one caller on the test server. */
 export interface OwnDatabase {
-  /** Its name: the caller's prefix, an underscore and 32 random hex digits. */
   readonly name: string;
-  /** The server's URL with this database as its path, which a client or a child process opens. */
   readonly url: string;
   /**
    * Drops the database with force, so a connection a client or a child left open does not keep
@@ -25,7 +21,6 @@ export interface OwnDatabase {
   drop(): Promise<void>;
 }
 
-/** Whether `variable` names a test server, for a suite that runs only where one is. */
 export function available(variable: ServerVariable = "LEGION_TEST_PG_DSN"): boolean {
   const server = process.env[variable];
   return server !== undefined && server !== "";
@@ -78,7 +73,6 @@ export async function ownDatabase(
   };
 }
 
-/** Runs one statement on the server's own database, over a connection of its own. */
 async function onServer(server: string, statement: string): Promise<void> {
   const admin = new SQL(server);
   try {

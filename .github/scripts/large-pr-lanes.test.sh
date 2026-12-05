@@ -142,7 +142,7 @@ run_label
 check "labels it" "$(is "$(writes)" "added ")"
 
 echo "case: a large pull request that carries the label already"
-reset; event 300 1 1 full-ci LARGE-PR
+reset; event 300 1 1 priority LARGE-PR
 run_label
 check "exits 0" "$(is "$status" 0)"
 check "writes nothing, reading the label without regard to case as GitHub does" "$(is "$(call_count)" 0)"
@@ -191,9 +191,6 @@ run_label
 check "fails the step" "$(is "$status" 1)"
 check "says what it reads" "$(contains "$out" 'large-pr-lanes.sh label reads a pull_request event')"
 
-# reads_of <run> <answer>...: the answers of successive reads of that run's jobs, each a list of
-# rows name|status|conclusion|attempt separated by `;`, written as the JSON GitHub answers.
-# reads <answer>...: the same for this run, 41.
 reads_of() {
   local run=$1 n=0 answer row name status conclusion attempt
   shift
@@ -219,8 +216,6 @@ many_jobs() {
   local i
   for ((i = 1; i <= $1; i++)); do printf 'approval / job %s|completed|success|1;' "$i"; done
 }
-# head_runs <run>[=<path>]...: the runs at the head, as the runs route lists them; a run's path
-# is large-pr-lanes.yaml's unless one is given.
 head_runs() {
   local spec
   for spec in "$@"; do
@@ -261,6 +256,23 @@ reads_of 40 "ci-ok|in_progress|-|1;approval / changes|in_progress|-|1"
 run_lead
 check "follows it" "$(is "$(output)" "run=false ")"
 check "says so" "$(contains "$out" '^run 40, an approval-time run at abc, is open or passed: this approval follows it')"
+
+echo "case: lead could not sort the earlier approval-time runs"
+reset
+head_runs 40
+reads_of 40 "ci-ok|in_progress|-|1"
+printf '#!/usr/bin/env bash\nexit 42\n' > "$work/bin/sort"
+chmod +x "$work/bin/sort"
+run_lead
+check "fails without run=true or run=false (got $status|$(output))" "$(is "$status|$(output)" '2|')"
+check "names the run list it could not sort" "$(contains "$out" 'could not sort the approval-time runs at abc')"
+check "gives the rerun remedy" "$(contains "$out" 'gh run rerun 41 --failed')"
+check "does not blame GitHub for the sort failure" "$(is "$(contains "$out" 'GitHub refused the runs')" false)"
+reads "approval|completed|skipped|1"
+run_hold
+rm "$work/bin/sort"
+check "hold also fails rather than retrying an unsorted list" "$(is "$status" 2)"
+check "hold gives the rerun remedy too" "$(contains "$out" 'gh run rerun 41 --failed')"
 
 echo "case: lead with an earlier run that passed, after one that failed"
 reset
@@ -307,7 +319,7 @@ run_lead
 check "runs the suites rather than follow nothing" "$(is "$(output)" "run=true ")"
 check "and warns" "$(contains "$out" '::warning::GitHub refused the approval-time runs at abc')"
 check "with the remedy, naming this run and that the earlier ones it could not read come first" \
-  "$(contains "$out" 'first each earlier one whose ci-ok failed (GitHub refused the runs at this head, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
+  "$(contains "$out" 'first each earlier one whose ci-ok failed (the runs at this head could not be read or sorted, so they are not named here), then gh run rerun 41 --failed (this run), and then each later one')"
 
 self='ci-ok|in_progress|-|1'
 lead_done='lead|completed|success|1'
@@ -472,7 +484,6 @@ check "and the order to re-run in: the run it followed, then this one" \
   "$(contains "$out" "whose ci-ok failed: gh run rerun 40 --failed; gh run rerun 41 --failed (this run)")"
 
 echo "case: the caller is skipped, and the run it follows followed a run that failed"
-# 37 ran the suites and failed; 38 followed 37 and was still open when this run chose it.
 reset
 head_runs 37 38
 reads_of 37 "ci-ok|completed|failure|1"

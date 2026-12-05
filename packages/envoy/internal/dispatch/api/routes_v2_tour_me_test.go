@@ -398,6 +398,7 @@ func (tour *routeTour) threadVersion(t *testing.T, root string) int64 {
 // above the stored one is 409 STATE_STALE carrying the stored mark and changes nothing; and GET
 // /api/v2/me/marks lists a mark under its kind and its id alone.
 func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	alice := tourPerson("alice")
 	patch, get := tour.requireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}"), tour.requireMounted(t, http.MethodGet, "/me/marks/{kind}/{id}")
@@ -470,6 +471,7 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 // write can see - answers that refusal and leaves its first item, an issue's pin, as it was, with
 // no event appended for it; the same request with a second item the database takes writes both.
 func TestV2BulkMarksWriteAllOrNothing(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	alice := tourPerson("alice")
 	bulk, get := tour.requireMounted(t, http.MethodPatch, "/me/marks"), tour.requireMounted(t, http.MethodGet, "/me/marks/{kind}/{id}")
@@ -536,6 +538,7 @@ func TestV2BulkMarksWriteAllOrNothing(t *testing.T) {
 // two (writeMarksIn), where each taking the first of its rows and waiting for the one the other
 // took first would end one of them in a deadlock Postgres breaks with a 500.
 func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	bulk := tour.requireMounted(t, http.MethodPatch, "/me/marks")
 	issues := []string{tour.issue(t).Key, tour.issue(t).Key}
@@ -575,6 +578,7 @@ func TestV2BulkMarksOfOnePersonAtOnceBothLand(t *testing.T) {
 // bulk write and the conversation state, and lets the mark-all and the dismissal, which the
 // Inbox's lock order already orders, run beside each other.
 func TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand(t *testing.T) {
+	t.Parallel()
 	// A server whose session s1 is live, so each Agent thread's message reaches it and its replies
 	// come back, as seedInboxRead builds one.
 	live := true

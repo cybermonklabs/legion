@@ -92,6 +92,7 @@ func (tour *routeTour) publishRoleHolders(t *testing.T, issue tourIssue, holders
 // holds the issue's row, which a write's lock would wait on. A publication that moves one role
 // to another session is a change, and stores it.
 func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"})
 	issue := tour.issue(t)
@@ -140,6 +141,7 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 // another transaction holds the issue's owner lock, which a write takes before it reads the set
 // (store.LockOwnerAndRead).
 func TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"})
 	issue := tour.issue(t)

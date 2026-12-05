@@ -21,11 +21,9 @@ interface BundledPackage {
   license: string | null;
   source: string | null;
   files: { name: string; text: string }[];
-  /** The SPDX License List's standard text of each declared license, for a package that ships none. */
   standardTexts: { id: string; text: string }[];
 }
 
-/** The installed package root a module path sits in, or null for a path outside node_modules. */
 function installedRootOf(modulePath: string): string | null {
   const at = modulePath.lastIndexOf(NODE_MODULES);
   if (at < 0) return null;
@@ -82,18 +80,11 @@ const PackageLicense = z.object({
   homepage: z.string().optional().catch(undefined),
 });
 
-/** Every license an SPDX expression names. */
 function licenseLeaves(expression: parseSpdxExpression.Info): parseSpdxExpression.LicenseInfo[] {
   if ("license" in expression) return [expression];
   return [...licenseLeaves(expression.left), ...licenseLeaves(expression.right)];
 }
 
-/**
- * The SPDX License List's standard text for every leaf of a parsed license expression, required
- * when the package ships no license file of its own: a `LicenseRef-`/`DocumentRef-` leaf, or any
- * id the list doesn't carry, or one with an exception (`WITH`), still leaves nothing to ship, so
- * it throws, naming the package.
- */
 function standardTextsFor(
   expression: parseSpdxExpression.Info,
   license: string,
@@ -254,7 +245,6 @@ export function viteRuntimeGeneratedCode(viteRoot: string): GeneratedCode {
   return { id: /^\0vite\//, packages: [viteRoot] };
 }
 
-/** What `viteBundleInputs` reads from a Vite build: its plugin context and its output bundle. */
 interface ViteBuild {
   getModuleIds(): Iterable<string>;
   /** Absent from Rolldown, Vite 8's bundler. */
@@ -318,7 +308,6 @@ export async function viteBundleInputs(
   for (const input of [...inputs].filter((path) => path.endsWith(".css"))) {
     const resolveFrom = createRequire(input).resolve;
     for (const [, specifier] of (await readFile(input, "utf8")).matchAll(TAILWIND_JS_DIRECTIVE)) {
-      // The pattern's one group matches whenever the pattern does.
       inputs.add(resolveFrom(specifier as string));
     }
   }

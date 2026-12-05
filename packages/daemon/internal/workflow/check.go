@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
 // CheckLookBound bounds every look of a production check: a check_look row due this long after
@@ -119,6 +120,19 @@ func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
 		return issue.Merge
 	}
 	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo}
+}
+
+// carriedMerge is the merge a check reads where carrier is the merged pull request whose merge
+// carries issue's change into a base that is not another issue's branch, the default branch or a
+// base of the project's own (stackedCheckPath.carrier): the issue's own merge (mergeOf) where
+// carrier is the issue's own pull request, which merged into such a base, and carrier's merge
+// where a later merge of a base the issue merged into carried it there.
+func carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
+	if carrier.Issue == issue.Key {
+		return mergeOf(issue, carrier)
+	}
+	return record.Merge{Number: carrier.Number, Head: carrier.HeadSHA, SHA: carrier.MergeSHA, Base: carrier.Base, Repo: carrier.Repo,
+		MergedAt: carrier.MergedAt}
 }
 
 // checksMerge says whether check is the check of merge: the same pull request of the same
@@ -323,7 +337,8 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Report pass once each check above has a result that passes at its commit. " +
 		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result. " +
 		"A fail starts the next change of this issue, so send it to no controller. " +
-		"A defect outside this issue still goes as skill://legion-worker/references/findings.md says.")
+		"A defect outside this issue still goes as skill://legion-worker/references/findings.md says. " +
+		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
 	if last {
 		text.WriteString(" Report pending for a requirement still unobserved, with no result recorded. " +
 			"This last look's pending carries no wake_at and closes the check as not run. " +
@@ -379,16 +394,18 @@ func wokenBy(cause, detail string) string {
 	}
 }
 
-// boundText is the check's bound as the bound's look is told it: whole days or hours as such, any
-// other duration as Go prints it.
+// boundText is the check's bound as the bound's look is told it, in the words a sentence says it
+// in, since an agent reads the look's task: one day as "1 day", any other whole number of days as
+// "<n> days", and every other bound through timewords.Words ("36 hours", "60 minutes", "90
+// minutes"), since production_check_hours takes a decimal number of hours.
 func boundText(bound time.Duration) string {
 	switch {
+	case bound == 24*time.Hour:
+		return "1 day"
 	case bound > 0 && bound%(24*time.Hour) == 0:
 		return fmt.Sprintf("%d days", bound/(24*time.Hour))
-	case bound > 0 && bound%time.Hour == 0:
-		return fmt.Sprintf("%d hours", bound/time.Hour)
 	default:
-		return bound.String()
+		return timewords.Words(bound)
 	}
 }
 
@@ -672,11 +689,12 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 // the check as not run. Every other look names when the check is next looked at (nameWake: the
 // clamped wake the record already carries, with reason as what wakes it), which is the one thing
 // that starts the look after this one — nothing else reads production any more. An issue whose
-// work runs again (record.RunsAgain: a next change, a root reopened inside its linger, whose own
-// roles work it now, or a done child set back to todo, ReenterChild) writes that row and suspends
-// nobody: the check waits, its wake row defers itself while the run holds the issue
-// (checkWakeDue), and the check closes with the run's next merge (closeEarlierCheck), at the run's
-// leave with no merge (leave), or at its bound (checkBound).
+// work runs again (record.RunsAgain: a root reopened inside its linger, whose own roles work it
+// now, or a done child set back to todo, ReenterChild) writes that row and suspends nobody: the
+// check waits, its wake row defers itself while the run holds the issue (checkWakeDue), and the
+// check closes with the run's next merge (closeEarlierCheck), at the run's leave with no merge
+// (leave), or at its bound (checkBound). A next change's start closes the open check as not run
+// (StartNextChange), so no look waits for a next change.
 // The claim of the check's role is then suspended, its session kept. Where the check's role is also
 // the agent of the issue's open retro after its close (retroHoldsRole), its claim is the retro's
 // and is not suspended; the suspension waits while that claim holds the pod. Where the issue is

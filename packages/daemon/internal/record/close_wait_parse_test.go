@@ -90,7 +90,7 @@ func TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites(t *testing.T) {
 			name: "every section the parser passes over, beside the ones it reads",
 			wait: StoredWait{Entered: since,
 				Checks:       []WaitCheck{{ID: "c-widgets", When: "after_merge", Answer: "no_result", Reason: "- request 3, since", Since: at}},
-				Production:   &WaitProduction{State: "open", Generation: 2, Merge: "4f1c2e9", NextLookAt: &later, Since: at},
+				Production:   &WaitProduction{State: "open", Generation: 2, MergeSHA: "4f1c2e9", NextLookAt: &later, Since: at},
 				Beneath:      []WaitIssue{{Key: "ACME-91", Status: "in_progress", Since: at}},
 				OpenChildren: []WaitIssue{{Key: "ACME-92", Status: "todo", Since: at}},
 				Defects:      []WaitReason{defect},

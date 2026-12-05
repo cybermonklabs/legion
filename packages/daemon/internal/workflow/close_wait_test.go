@@ -242,7 +242,7 @@ func (r *waitRig) seedDefect(issue, text string) int64 {
 // holds at merge, with Dispatch's answer and reason. A fail names its deciding result at merge.
 func check(id, merge, answer, reason string) dispatch.CheckBlock {
 	block := dispatch.CheckBlock{BlockID: id, ArtifactID: waitDocument, When: dispatch.CheckAfterMerge,
-		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.BasisBranch, Branch: "main", MergeCommit: merge}},
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: merge}},
 		PassStands:   dispatch.PassStands{Answer: answer, Reason: reason}}
 	if reason == dispatch.PassStandsReasonFail {
 		block.PassStands.Results, block.PassStands.Commit = []string{"result-" + id}, merge

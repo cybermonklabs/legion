@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -743,8 +745,8 @@ func messageDeliveryReceipt(
 		})
 }
 
-// completeMessageDelivery is the settle transaction of a targeted delivery: it records what the
-// send did and appends the message.delivery receipt, holding no listener call.
+// completeMessageDelivery records what a targeted delivery did and appends its message.delivery
+// receipt.
 func (s *server) completeMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -758,7 +760,7 @@ func (s *server) completeMessageDelivery(
 		MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
 		SessionID: pending.resolved.attemptSessionID, State: state, Duplicate: outcome.duplicate, Error: failure,
 	}, pending.resolved.title)
-	return settleDeliveryAttempt(ctx, s, receipt,
+	return s.settleMessageDelivery(ctx, message, actor, pending, receipt,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
 				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7
@@ -768,6 +770,25 @@ func (s *server) completeMessageDelivery(
 			))
 			return settled, err
 		},
+		// The session this attempt reached, in the transaction that records that it did and
+		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
+		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
+		// from this moment, a pending or failed one reached nobody and writes nothing.
+		func(b *store.WriteBatch, settled model.MessageDelivery) error {
+			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
+		},
+	)
+}
+
+// settleMessageDelivery reads the actual attempt if settle is nil or did not write the row.
+// It then appends only the receipt still owed for a reply under this sender's claim.
+func (s *server) settleMessageDelivery(
+	ctx context.Context, message model.Message, actor model.Actor, pending pendingMessageDelivery,
+	receipt model.Event,
+	settle func(context.Context, pgx.Tx) (model.MessageDelivery, error),
+	stated func(*store.WriteBatch, model.MessageDelivery) error,
+) (model.MessageDelivery, error) {
+	return settleDeliveryAttempt(ctx, s, receipt, settle,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, bool, *string, error) {
 			var mine bool
 			answered, err := scanMessageDelivery(tx.QueryRow(ctx, `
@@ -779,13 +800,7 @@ func (s *server) completeMessageDelivery(
 		func(answered model.MessageDelivery) model.Event {
 			return messageDeliveryReceipt(message, actor, answered, pending.resolved.title)
 		},
-		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
-		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
-		// from this moment, a pending or failed one reached nobody and writes nothing.
-		func(b *store.WriteBatch, settled model.MessageDelivery) error {
-			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
-		},
+		stated,
 	)
 }
 
@@ -832,7 +847,12 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // (queueForUnknownSession) while this sender still holds the attempt, so every sender of a
 // targeted message queues it alike: the request, a keyed repeat, a broadcast's copy, a Retry and
 // the delivery sweep. The queued copy is a send too, so the sender re-checks its claim
-// immediately before it (holdMessageDeliveryClaim), as it does before every try.
+// immediately before it (holdMessageDeliveryClaim), as it does before every try. A publish cut
+// off by the exit deadline leaves the pinned attempt pending for the sweep. A last try the
+// listener refused for a role no session holds live, keeping nothing (sendOutcome.roleNotKept),
+// leaves the attempt pending and unclaimed for the delivery sweep to send again
+// (awaitRoleHolder) while it opened less than roleHolderWait ago, and is answered as it stands,
+// pending; past that wait it settles with the listener's reason as any refusal does.
 func (s *server) deliverMessageResuming(
 	ctx context.Context,
 	message model.Message,
@@ -899,6 +919,15 @@ func (s *server) deliverMessageResuming(
 	if err != nil {
 		return model.MessageDelivery{}, err
 	}
+	if held && outcome.roleNotKept {
+		waiting, ok, err := s.awaitRoleHolder(ctx, message, pending)
+		if err != nil {
+			return model.MessageDelivery{}, err
+		}
+		if ok {
+			return waiting, nil
+		}
+	}
 	if held && s.mayQueueForUnknownSession(message, pending, connectedOnly, outcome.failure) {
 		// The last try was a listener call with nothing held, and a delete that committed during it
 		// settled the attempt and moved its claim (queueDeletedPostSettlement); a copy published
@@ -911,7 +940,21 @@ func (s *server) deliverMessageResuming(
 			return model.MessageDelivery{}, err
 		}
 		if held {
-			outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
+			var cutoff error
+			outcome, cutoff = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
+			if cutoff != nil {
+				waiting, released, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
+				if err != nil || released {
+					return waiting, err
+				}
+				// The row changed while the publish was in flight. Read it under the receipt's
+				// owner lock, without attempting to settle it using the publish result.
+				receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
+					MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
+					SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
+				}, pending.resolved.title)
+				return s.settleMessageDelivery(ctx, message, actor, pending, receipt, nil, nil)
+			}
 		}
 	}
 	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)
@@ -971,6 +1014,59 @@ func (s *server) holdMessageDeliveryClaim(
 		return pending, false, err
 	}
 	return next, true, nil
+}
+
+// roleHolderWait bounds retries after a refused send to a role with no live holder. It uses
+// the same hour as a kept role copy, from the attempt's creation rather than a stream write.
+const roleHolderWait = bus.KeptRoleWindow
+
+// awaitRoleHolder keeps an attempt pending whose last try the listener refused because the role
+// the message is for has no live holder and no Legion daemon took it, and the send named no source
+// session, so nothing was kept (dispatchenvoy.ErrRoleNotKept, sendOutcome.roleNotKept). The
+// listener raised the role's wake report with that answer, and a released pod that the wake brings
+// back claims the role again; the delivery sweep then sends the attempt again
+// (owedMessageAttempt), about once a minute, the maintenance loop's interval
+// (MaintenanceSweepInterval), and its send reaches the new holder through the listener's kept lane
+// as any send whose role moved does. One statement, scoped to the claim this sender holds, gives
+// that claim up, so the sweep and a person's Retry both find the attempt free to send at once, and
+// does so only while the attempt opened less than roleHolderWait ago, by Postgres's clock as every
+// delivery predicate reads it. It answers the attempt as it now stands and ok; and ok = false when
+// the wait has passed or the claim is no longer this sender's, so the caller settles the attempt
+// with the listener's reason, or reads what settled it.
+func (s *server) awaitRoleHolder(
+	ctx context.Context, message model.Message, pending pendingMessageDelivery,
+) (model.MessageDelivery, bool, error) {
+	return s.releaseMessageDeliveryClaim(ctx, message, pending, roleHolderWait)
+}
+
+// releaseMessageDeliveryClaim gives up only the claim this sender holds on a pending attempt.
+// maxAge bounds the role-holder wait; zero leaves age to the sweep's own predicate. If the
+// claim or age no longer matches, it returns released=false and no error.
+func (s *server) releaseMessageDeliveryClaim(
+	ctx context.Context, message model.Message, pending pendingMessageDelivery, maxAge time.Duration,
+) (model.MessageDelivery, bool, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.MessageDelivery{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	waiting, err := scanMessageDelivery(tx.QueryRow(ctx, `
+		update message_deliveries set claimed_at = null
+		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
+		  and ($4::float8 = 0 or created_at > now() - make_interval(secs => $4))
+		returning `+messageDeliveryColumns,
+		message.ID, pending.attempt, pending.claimedAt, maxAge.Seconds(),
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.MessageDelivery{}, false, nil
+	}
+	if err != nil {
+		return model.MessageDelivery{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.MessageDelivery{}, false, err
+	}
+	return waiting, true, nil
 }
 
 // messageReplyInput is the body of POST /api/v1/messages/{id}/reply and of POST
@@ -1386,7 +1482,7 @@ func followUpRequested(r *http.Request) (bool, error) {
 // node (planMessageReply). A follow-up names no block, and its thread and issue are the first
 // reply's, so the plan's serves both rows the route can insert. Nothing of the body and nothing
 // of the reply's own row is read here, so this write holds the transaction id for its own
-// statements alone (INFRA-636).
+// statements alone, which the xid window tests count.
 func (s *server) insertSessionReply(
 	ctx context.Context, tx pgx.Tx, parent model.Message, actor model.Actor, plan messageReplyPlan,
 ) (model.Message, model.Event, error) {
@@ -1452,7 +1548,7 @@ func (s *server) insertSessionReply(
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in
 // scan order.
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
 
 // scanMessageDelivery decodes one messageDeliveryColumns row; extra receives any columns
 // selected after them.
@@ -1462,7 +1558,7 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 	fields := []any{
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
-		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs,
+		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WithdrawnAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err

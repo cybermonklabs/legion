@@ -3,6 +3,7 @@ import { SHELL_COMMAND_REPORT_SEPARATOR } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
+import { MOVED_SESSION_REASON } from "@legion/pi-shared/dispatch-user-turn";
 import { procmgr } from "@oh-my-pi/pi-utils";
 
 /**
@@ -419,13 +420,6 @@ export function shellCommandReport(line: string, result: ShellCommandResult): st
   return parts.join(SHELL_COMMAND_REPORT_SEPARATOR);
 }
 
-/** Why nothing was done for a person's message: the session it named is not the one open here,
- *  because a `/new`, a `/resume`, or a move the host made with no event for it put the host on
- *  another conversation. Every text that stops for this ends with this sentence - the two
- *  reports below and the delivery path's own refusal (`MOVED_SESSION_REFUSAL` in
- *  `extensions/envoy.ts`, built from this) - so the words a person reads exist once. */
-export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
-
 /** The report with one sentence more, for a command whose session is not the one open here by
  *  the time it ends: the agent of that session was handed no copy (the `sessionOpen` guard in
  *  `runShellCommandTurn`), so the person reading the reply, and the live view of the session
@@ -445,8 +439,7 @@ export function shellCommandMessage(report: string): string {
 }
 
 /** The answer a `!` nothing ran for: the person's line as they sent it, the separator, and the
- *  one sentence saying why nothing ran. The three refusals below are this text and a reason, so
- *  the shape a refusal has is written here alone. */
+ *  one sentence saying why nothing ran. */
 function shellCommandRefusal(line: string, why: string): string {
   return `${line}${SHELL_COMMAND_REPORT_SEPARATOR}The command was not run: ${why}`;
 }
@@ -471,3 +464,6 @@ export function shellCommandShutdownReport(line: string): string {
 export function shellCommandMovedReport(line: string): string {
   return shellCommandRefusal(line, MOVED_SESSION_REASON);
 }
+
+export const SHELL_COMMAND_LATE_REPLY =
+  "The command was not run: it did not return to this session before the 60-second deadline.";

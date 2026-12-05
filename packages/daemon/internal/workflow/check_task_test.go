@@ -60,6 +60,26 @@ func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 	}
 }
 
+// A look's bound reaches its agent as a sentence says it: production_check_hours takes a decimal
+// number of hours, so one hour and 90 minutes reach the task as well as whole days.
+func TestBoundTextSaysTheBoundAsASentenceDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		bound time.Duration
+		want  string
+	}{
+		{14 * 24 * time.Hour, "14 days"},
+		{24 * time.Hour, "1 day"},
+		{36 * time.Hour, "36 hours"},
+		{time.Hour, "60 minutes"},
+		{90 * time.Minute, "90 minutes"},
+	} {
+		if got := boundText(tc.bound); got != tc.want {
+			t.Errorf("boundText(%s) = %q, want %q", tc.bound, got, tc.want)
+		}
+	}
+}
+
 // checkTaskWakes are the four wakes a look can have, each written as its own caller writes it:
 // the merge that opened the check (openCheck, the merge commit as the detail), the wake the
 // checking agent named on a pending report (checkReported, the report's summary), the retry of a
@@ -189,6 +209,7 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 		for _, want := range []string{
 			"A fail starts the next change of this issue, so send it to no controller.",
 			"A defect outside this issue still goes as skill://legion-worker/references/findings.md says.",
+			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
 			if !strings.Contains(task, want) {
 				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)

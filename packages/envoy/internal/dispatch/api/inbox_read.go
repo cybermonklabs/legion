@@ -410,7 +410,7 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 	// The cutoff is checked as every read mark here is checked - RFC3339, and no further ahead of
 	// the server clock than a minute - and then carried on as the caller's own text, which the
 	// statements cast.
-	if _, err := parseAgentStateCutoff("read_through", input.ReadThrough); err != nil {
+	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

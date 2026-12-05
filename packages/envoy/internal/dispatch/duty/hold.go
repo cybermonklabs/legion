@@ -139,9 +139,7 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
 			name, opts.TTL, opts.Renew, opts.Margin)
 	}
-	if opts.Clock == nil {
-		opts.Clock = clock.Real()
-	}
+	opts.Clock = orReal(opts.Clock)
 	sent := opts.Clock.Now()
 	tag, err := db.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds())
 	if err != nil {

@@ -1,6 +1,5 @@
 import { afterAll, afterEach } from "bun:test";
 
-/** Puts every captured name back to the value it held when it was captured. */
 export type EnvironmentRestore = () => void;
 
 /**

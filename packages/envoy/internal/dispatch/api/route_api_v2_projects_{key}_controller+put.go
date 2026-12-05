@@ -1,0 +1,33 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Auth: authAny,
+		Description: "Publish a Legion controller by sending its ID in session, or publish null to revoke it. " +
+			"Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). " +
+			"The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. " +
+			"A missing or invalid daemon revision, or a missing or invalid session, is 400 INVALID_PROJECT. " +
+			"Other credentials that may write this project may clear the session with null. Dispatch ignores any revision they send. " +
+			"The response gives the current session (or null) and written_at (the time it last changed, or null if it never changed). " +
+			"Revision is the highest accepted daemon revision, or null before the first publication. " +
+			"A lower revision or a different session at the same revision deliberately returns 200 with the current record and changes nothing. " +
+			"At the same revision, only the same daemon intent can restore a session after a manual clear. " +
+			"A session change records its time and appends a quiet project.controller_changed event.",
+		Handler:   s.putProjectController,
+		Body:      requestBody{Kind: bodyJSON, Type: projectControllerInput{}},
+		Shape:     routeShape{Status: http.StatusOK, Response: projectControllerRecord{}},
+		Scope:     scopeProject,
+		ProjectOf: projectPathProject,
+		Resource:  "controller", Kind: kindSingleton,
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, actingSessionMismatchRefusal,
+			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
+		},
+	}
+})

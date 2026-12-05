@@ -2,12 +2,13 @@
 // NATS (`notifications.github.>`), for live updates between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
-// that fails here is logged and the message is still acked, because the reconcile that runs
-// every five minutes is the actual catch-up mechanism ("a missed event appears by the next
-// five-minute reconcile", LEGION-567). The one failure that mechanism does not cover is a pull
-// request's head row that was never written, which no pass can offer because the passes read
-// the rows that exist: that envelope is handed back to NATS for a bounded number of
-// redeliveries instead (ErrHeadNotStored, Intake.deliver, headWriteMaxDeliveries). The intake also
+// that fails here is logged and the message is still acked, because the reconcile that runs every
+// five minutes catches the delivery timeline up. A pull request's head row is not caught up that
+// way: the head pass reads only the rows a write left unread (UpsertPullRequestHead lists those
+// writes), so a missed `pull_request` event reaches the row at that pull request's next event
+// (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
+// handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
+// Intake.deliver, headWriteMaxDeliveries). The intake also
 // hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
 // that fails is logged and the message acked too, and that five-minute pass is its catch-up.
@@ -29,9 +30,11 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -57,6 +60,9 @@ type Intake struct {
 	pool   *store.Pool
 	github *githubapp.Client
 	events *events.Broker
+	// windowRepos is the merge window's repositories, whose envelopes route also records for the
+	// window (recordWindowFields); StartIntakes sets it, and empty records none.
+	windowRepos []string
 	// pushes is what a push of a branch is handed to (handlePushEnvelope): the architecture
 	// importer in the server, which StartIntakes sets. nil hands pushes nowhere. A field, and not
 	// a parameter of newIntake, so a test that needs pushes sets it on the intake it builds.
@@ -67,6 +73,10 @@ type Intake struct {
 	// attributor attributes each pull request an envelope reports and keys its head row, by the
 	// rename pairs the process read at boot.
 	attributor *Attributor
+	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
+	// handed to (readCIResultsRun): newIntake builds it on the intake's pool, its App client and
+	// the attributor's rename pairs.
+	ciResults *CIResults
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
 	heldDurable
@@ -77,8 +87,12 @@ type Intake struct {
 // settings, and attributing each pull request by attributor, timed by tuning (intakeTuning):
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
-	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, intakeKey, in.deliver)
+	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github, attributor.renames)}
+	// The key reads the window's repositories when each message arrives: StartIntakes sets them
+	// once the intake is built, before any message can arrive.
+	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		return intakeKey(msg, in.windowRepos)
+	}, in.deliver)
 	return in
 }
 
@@ -124,12 +138,15 @@ type PushImports interface {
 // is lost.
 //
 // The PR-checks workflow path is live-reachable only for a fork-originated pull request: Envoy's
-// own webhook normalizer (internal/contracts/normalize.go, untouched by this package) drops a
+// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) drops a
 // workflow_run envelope whose pull_requests array is non-empty, which GitHub populates for a
 // same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
 // runs never arrive here at all; the five-minute reconcile is the only path that ever records
 // them. Routed rather than ignored because it is the only live-update path for the fork case,
-// which does reach it.
+// which does reach it. The normalizer relays a run of either CI-results workflow
+// (contracts.CIResultsPath, contracts.CIResultsPushPath) whatever pull requests it names, so each
+// such run arrives here, and route hands a completed one to the reader of CI-results runs
+// (readCIResultsRun).
 func (in *Intake) Run(ctx context.Context) {
 	select {
 	case <-in.settings.Read():
@@ -141,25 +158,33 @@ func (in *Intake) Run(ctx context.Context) {
 
 // route dispatches one envelope payload by its kind field: a pull request to
 // handlePullRequestEnvelope, a workflow run to routeWorkflowEnvelope, a push to
-// handlePushEnvelope, any other kind nowhere. It is the whole filter: the durable is handed every
-// GitHub notification on the bus (githubIntakeSubject), CI settlements and comments among them,
-// and an envelope with no payload, which a NATS user granted the lane can still put there (the
-// listener's publish route refuses GitHub's lane by name). The payload is decoded once, into its
-// fields. An empty payload, or one of a kind route
-// does not handle, is discarded before any GitHub call or write, whatever its other fields hold (a
-// CI settlement's hold arrays, cistore.Summary); only a pull request's, a workflow run's or a
-// push's string fields are read, as the flat string map its handler takes (flatPayload), and every
-// other member is skipped. settings is what the settings cache holds when the envelope arrives,
-// nil while no delivery_settings row is saved: a pull request is handed to its handler either
-// way, since its head row reads no setting, and a workflow run is the delivery timeline's alone,
-// so with no settings it is discarded before any GitHub call (routeWorkflowEnvelope). handled
-// reports whether the kind is one route hands to a handler of the delivery timeline, whatever
-// that handler then decides, so deliver records the event's time for a pull request that was not
-// merged or another repository's run as well; with no settings it is false, since the event
-// freshness is a column of the delivery_settings row (RecordEventAt). A push is no delivery fact:
-// route hands it to its handler and answers it not handled, with the handler's error, so it
-// records no issue.deployed and does not move the Delivery page's event freshness. A payload that
-// is not a JSON object, and a kind that is not a string, are errMalformedPayload.
+// handlePushEnvelope, and no other kind to a handler of the delivery timeline. It is the whole
+// filter: the durable is handed every GitHub notification on the bus (githubIntakeSubject), CI
+// settlements and comments among them, and an envelope with no payload, which a NATS user granted
+// the lane can still put there (the listener's publish route refuses GitHub's lane by name). The
+// payload is decoded once, into its fields, which the handler and the merge window share. An
+// empty payload is discarded before any GitHub call or write; the handlers read only a payload's
+// string fields, as the flat string map they take (flatPayload). settings is what the settings
+// cache holds when the envelope arrives, nil while no delivery_settings row is saved: a pull
+// request is handed to its handler either way, since its head row reads no setting, and so is a
+// completed CI-results run of a repository a project defaults to, which the reader of CI-results
+// runs reads by no setting; every other workflow run is the delivery timeline's alone, so with no
+// settings it is discarded before any GitHub call (routeWorkflowEnvelope). handled reports whether
+// the kind is one route hands to a handler of the delivery timeline, whatever that handler then
+// decides, so deliver records the event's time for a pull request that was not merged or another
+// repository's run as well; with no settings it is false, since the event freshness is a column
+// of the delivery_settings row (RecordEventAt). A push is no delivery fact: route hands it to its
+// handler and answers it not handled, with the handler's error, so it records no issue.deployed and
+// does not move the Delivery page's event freshness. A payload that is not a JSON object, and a
+// kind that is not a string, are errMalformedPayload.
+//
+// Every envelope is then handed to the merge window (recordWindowFields), which records a pull
+// request's, a push's, a review's, a checks settlement's and a merge group's facts for its
+// repositories (windowRepos) and ignores every other kind and repository. It comes after the
+// handler, so the head row the window reads is this event's. None of its facts is a delivery
+// fact, so a review, a settlement and a merge group are answered not handled. A window write that
+// fails is logged and changes neither answer, so the envelope's delivery facts and freshness stand
+// and the window's reconcile repairs the facts within five minutes.
 //
 // An envelope whose handler stored a fact the issue.deployed rule reads (a pull request's row, a
 // run, its jobs) ends with recordDeployed, whether or not the handler then failed: a run written
@@ -179,6 +204,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 			return false, fmt.Errorf("%w: kind: %w", errMalformedPayload, err)
 		}
 	}
+	payload := flatPayload(fields)
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
 	switch kind {
 	case "pr":
@@ -186,23 +212,37 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
-		return false, in.handlePushEnvelope(ctx, flatPayload(fields))
+		err = in.handlePushEnvelope(ctx, payload)
+	case "review", "checks", "merge_group":
 	default:
 		return false, nil
 	}
-	wrote, err := handle(ctx, settings, flatPayload(fields))
-	if wrote {
-		in.recordDeployed(ctx, *settings)
+	if handle != nil {
+		var wrote bool
+		wrote, err = handle(ctx, settings, payload)
+		if wrote {
+			in.recordDeployed(ctx, *settings)
+		}
+		handled = settings != nil
 	}
-	return settings != nil, err
+	if len(in.windowRepos) != 0 {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
+			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
+				"kind", kind, "error", windowErr)
+		}
+	}
+	return handled, err
 }
 
-// handlePushEnvelope hands a push of a branch to the importer (PushImports): the payload's repo,
-// and its ref without `refs/heads/`. A push of any other ref, a tag's above all, is handed nowhere,
-// and so is every push where no importer is wired (in.pushes is nil). It reads no setting and
-// writes nothing of the delivery timeline, and the importer's failure is its answer, which deliver
-// logs before it acknowledges the envelope: the importer's five-minute pass imports the source
-// all the same.
+// handlePushEnvelope takes a push of a branch: it leaves unread each open head row whose close or
+// merge the push says may never have reached Dispatch (Attributor.LeaveClosedHeadsUnread), and
+// hands the push to the importer (PushImports): the payload's repo, and its ref without
+// `refs/heads/`. A push of any other ref, a tag's above all, is handed nowhere, and the importer
+// is skipped where none is wired (in.pushes is nil). It reads no setting and writes nothing of the
+// delivery timeline. A failure of the head rows' write is logged and costs the push nothing more:
+// the row then waits for the pull request's next event (ListStalePullRequestHeads). The importer's
+// failure is its answer, which deliver logs before it acknowledges the envelope: the importer's
+// five-minute pass imports the source all the same.
 //
 // ctx is the message's own context (deliver), which derives from the delivery's handling context,
 // made from context.Background (heldDurable.subscribe), and nothing between holds a connection of
@@ -210,7 +250,18 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 // second connection (store.ErrNestedAcquire).
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
-	if !isBranch || in.pushes == nil {
+	if !isBranch {
+		return nil
+	}
+	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, payload["repo"], branch, payload["after"], payload["head_subject"])
+	switch {
+	case err != nil:
+		in.tuning.log.Warn("dispatch delivery: a push's lost-close check wrote nothing", "repo", payload["repo"], "branch", branch, "error", err)
+	case left > 0:
+		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
+			"repo", payload["repo"], "branch", branch, "heads", left)
+	}
+	if in.pushes == nil {
 		return nil
 	}
 	return in.pushes.Pushed(ctx, payload["repo"], branch)
@@ -233,12 +284,18 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 	}
 }
 
-// routeWorkflowEnvelope hands a workflow run to handleWorkflowEnvelope as the run kind its file is
-// configured as. The runs this slice records are the deploy repository's own: another repository's
-// run of a file with the same path is not one of them, and routing it would fetch a run this slice
-// never stores. A run of a file neither setting names is not fetched either, and with no settings
-// (nil) no run is.
+// routeWorkflowEnvelope hands the reader of CI-results runs (readCIResultsRun), which reads no
+// delivery setting, a completed run of either CI-results workflow of a repository a project
+// defaults to, and hands every other workflow run to handleWorkflowEnvelope as the run kind its
+// file is configured as. The runs the delivery timeline records are the deploy repository's own:
+// another repository's run of a file with the same path is not one of them, and routing it would
+// fetch a run this slice never stores. A run of a file neither setting names is not fetched
+// either, and with no settings (nil) no run is. A CI-results run writes no fact of the delivery
+// timeline, so it ends with no deployed pass.
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
+	if taken, err := in.readCIResultsRun(ctx, payload); taken {
+		return false, err
+	}
 	if settings == nil || payload["repo"] != settings.DeployRepo {
 		return false, nil
 	}
@@ -253,6 +310,57 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	default:
 		return false, nil
 	}
+}
+
+// readCIResultsRun reads the run a workflow envelope names with the reader of CI-results runs
+// (CIResults.Read) where the envelope is one of a run of contracts.CIResultsPath or
+// contracts.CIResultsPushPath (contracts.IsCIResultsPath), with the action completed, of a
+// repository a project defaults to, as the reader tests it (specresults.DefaultRepositoryProjects),
+// and answers whether it was one. Any other envelope, a requested or in_progress one among them, is
+// not one, and routeWorkflowEnvelope routes it as it routes every other workflow run.
+//
+// The envelope names the run and the attempt alone: the reader reads every fact it records from
+// GitHub, so an envelope a bearer forged can have Dispatch read a run, and never record one GitHub
+// does not hold. The run is read for the first of the projects by key, and the read refuses a run of
+// a repository two projects default to, naming them. A read that is pending, an attempt GitHub has
+// not completed or names no such attempt of yet, a read that failed, and an envelope whose run_id
+// or run_attempt is malformed are answered as an error, which deliver logs at WARN
+// (`process event`) and acknowledges, as it does a failed read of a deploy run: the CI reconcile
+// pass lists every completed run no read is recorded of and reads it. A recorded and a refused read
+// are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
+// number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
+// int, which is 32 bits wide on a 32-bit platform.
+func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]string) (bool, error) {
+	if payload["action"] != "completed" || !contracts.IsCIResultsPath(payload["path"]) {
+		return false, nil
+	}
+	repository := payload["repo"]
+	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, in.attributor.renames, repository)
+	if err != nil {
+		return true, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
+	}
+	if len(projects) == 0 {
+		return false, nil
+	}
+	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
+	if err != nil {
+		return true, fmt.Errorf("CI-results workflow envelope of %s: malformed run_id %q: %w", repository, payload["run_id"], err)
+	}
+	attempt, err := strconv.ParseInt(payload["run_attempt"], 10, 32)
+	if err != nil {
+		return true, fmt.Errorf("CI-results workflow envelope of %s run %d: malformed run_attempt %q: %w", repository, runID, payload["run_attempt"], err)
+	}
+	read, err := in.ciResults.Read(ctx, projects[0], specresults.RunKey{Repository: repository, RunID: runID, Attempt: attempt})
+	switch {
+	case err != nil:
+		return true, err
+	case read.Outcome == CIRunPending:
+		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
+	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
+		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
+			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)
+	}
+	return true, nil
 }
 
 // errMalformedPayload is an envelope payload route cannot read: not a JSON object, or a kind that
@@ -282,17 +390,22 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 //
 // One subject rather than the set this once carried -- the wildcard pull-request subject
 // notifications.github.*.*.pr.* beside one notifications.github.<owner>.<repo>.workflow.<file>.>
-// per configured workflow file, through FilterSubjects -- because nats-server 2.10.29, the server
-// these tests ran before v2.15.1, does not hand that set's workflow messages over. Measured there
-// on one stream holding five pull-request and twelve workflow-run messages
-// (TestWhichFilterShapeDeliversAWorkflowSubject): a durable carrying the set reported all of them
-// in NumPending, then delivered the five pull requests and none of the runs, by pull fetch or push
-// subscription alike, in either order, while each filter alone delivered its own messages. A
-// withheld message was silent -- the consumer reported it pending and never errored -- which is
-// why the durable an earlier release left recorded no workflow run. v2.15.1 hands that set's
-// workflow messages over, as the same test now measures, so the one subject is no longer the only
-// shape that works; it stays because it is the simplest, and because the filter then does not
-// depend on the settings row, so a settings change needs no rebind.
+// per configured workflow file, through FilterSubjects -- because a nats-server below v2.15 does
+// not hand that set's workflow messages over. Measured on 2.10.29, on one stream holding five
+// pull-request and twelve workflow-run messages: a durable carrying the set reports all of them in
+// NumPending, then delivers the five pull requests and none of the runs, by pull fetch or push
+// subscription alike. Each filter alone delivers its own messages, and so do two workflow filters
+// together, or a concrete pull-request subject beside the workflow filter; only the wildcard
+// pull-request filter beside it withholds the workflow messages, in either order. A withheld
+// message is silent -- the consumer reports it pending and never errors -- so this takes the one
+// shape that delivers everything and filters in the handler. It also means the filter no longer
+// depends on the settings row, so a settings change needs no rebind.
+//
+// nats-server v2.15.1, the server the Go tests link from the release that requires v2.15.0 or
+// later, hands every one of those shapes every message, the whole old set included
+// (TestWhichFilterShapeDeliversAWorkflowSubject, which measures the table on the linked server).
+// The one subject stays: it is what a hub below v2.15 needs, it costs nothing on one at or above
+// it, and the durables this release replaces were created against the older servers.
 const githubIntakeSubject = "notifications.github.>"
 
 // intakeMessageTimeout bounds how long one envelope's own handling may take -- its GitHub calls
@@ -397,9 +510,10 @@ func consumerGenerationMetadata() map[string]string {
 //
 // The other message it does not acknowledge, for as many deliveries as the bound below allows,
 // is one whose pull request's head row could not be stored at all (ErrHeadNotStored,
-// handlePullRequestEnvelope): no reconcile pass catches that up, because the passes read the
-// rows that exist (ListStalePullRequestHeads), so an acknowledged envelope loses that pull
-// request's head for good and with it every `before_merge` result measured against it. It is
+// handlePullRequestEnvelope): no reconcile pass catches that up, because the passes read only the
+// rows a write left unread (ListStalePullRequestHeads), so an acknowledged envelope loses that
+// pull request's head, or the move of it, until its next event, and with it every `before_merge`
+// result measured against it. It is
 // handed back with a delay (intakeDelivery.handBackOwn), and handed back now rather than at the
 // stop: this message wants redelivering to this same process, which still holds the durable's
 // hold and still routes that key to the one goroutine it is on. The delay is what keeps a
@@ -565,8 +679,8 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
 // check result is measured against that head. A head write that could not be made at all is
 // the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
-// repairs a head row that was never stored, since the reconcile's passes read the rows that
-// exist, and both statements behind that write are `on conflict … do update`, so the
+// repairs a head row that write did not reach, since the reconcile's passes read only the rows a
+// write left unread, and both statements behind that write are `on conflict … do update`, so the
 // redelivery writes the same pair. That covers the write itself and the read of Postgres before
 // it, the attribution; the repository's canonical name is no read.
 // One other failure of it is logged here and the merge handling goes on from it: a repository
@@ -762,9 +876,6 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, jobs, JobsComplete(jobs))
 }
 
-// commitMessagePayload is one element of GET /repos/{owner}/{repo}/pulls/{number}/commits,
-// limited to the message field fetchCommitMessages reads (distinct from github_prs.go's
-// commitPayload, which reads the same endpoint's dates instead).
 type commitMessagePayload struct {
 	Commit struct {
 		Message string `json:"message"`

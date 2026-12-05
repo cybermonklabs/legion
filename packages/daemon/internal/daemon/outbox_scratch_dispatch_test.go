@@ -200,7 +200,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
-	before, err := client.GetIssue(context.Background(), issue)
+	before, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	if len(bodies) != 0 {
 		t.Fatalf("Dispatch messages = %#v, want the refused reason on no issue", bodies)
 	}
-	after, err := client.GetIssue(context.Background(), issue)
+	after, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue after the run: %v", err)
 	}
@@ -252,19 +252,19 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 
 // The daemon's Dispatch client names itself to a real Dispatch: the access-log line of its call
 // carries the User-Agent `legion-daemon/(devel)`, which a build no release stamps (this test
-// binary) sends, and the /api/v1 path the client still calls.
+// binary) sends, and the /api/v2 path of the issue's row, which the client reads one issue on.
 func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	t.Parallel()
 	served := &syncBuffer{}
 	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
 	issue := createScratchDispatchIssue(t, d.base)
-	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).GetIssue(context.Background(), issue); err != nil {
+	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).IssueRow(context.Background(), issue); err != nil {
 		t.Fatalf("read %s through the daemon's client: %v", issue, err)
 	}
 
 	// Dispatch writes the line once its handler has returned, which can be just after the answer
 	// reached the client.
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	var line string
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
 		line = accessLogLine(served.String(), http.MethodGet, path)
@@ -330,31 +330,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 
 	holders := func() []dispatch.RoleHolder {
 		t.Helper()
-		request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil)
-		if err != nil {
-			t.Fatalf("build the role-holder read: %v", err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		response, err := pollClient.Do(request)
-		if err != nil {
-			t.Fatalf("read the role holders of %s: %v", issue, err)
-		}
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(response.Body)
-			t.Fatalf("read the role holders of %s = %s %s", issue, response.Status, body)
-		}
-		var read struct {
-			Issue   string                `json:"issue"`
-			Holders []dispatch.RoleHolder `json:"holders"`
-		}
-		if err := json.NewDecoder(response.Body).Decode(&read); err != nil {
-			t.Fatalf("decode the role holders of %s: %v", issue, err)
-		}
-		if read.Issue != issue {
-			t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
-		}
-		return read.Holders
+		return scratchRoleHolders(t, baseURL, token, issue)
 	}
 	run := func() {
 		t.Helper()
@@ -404,6 +380,27 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	}
 }
 
+// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, read
+// with the agent token token.
+func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
+	t.Helper()
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))
+	if status != http.StatusOK {
+		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
+	}
+	var read struct {
+		Issue   string                `json:"issue"`
+		Holders []dispatch.RoleHolder `json:"holders"`
+	}
+	if err := json.Unmarshal(body, &read); err != nil {
+		t.Fatalf("decode the role holders of %s %s: %v", issue, body, err)
+	}
+	if read.Issue != issue {
+		t.Fatalf("the read answered issue %q, want %s", read.Issue, issue)
+	}
+	return read.Holders
+}
+
 // A result's stored role is the one its session holds in the set the daemon last published, and a
 // session whose claim ended records with no role once the daemon publishes the end. Against a real
 // Dispatch built from this tree: the issue's Verification document holds one check, a ready tester
@@ -438,12 +435,15 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 		}
 	}
 	// recordPass records a pass of k1 on the issue as session ses-tester through the results route,
-	// naming no role, and answers the role Dispatch stored and the pull-request body line.
+	// naming no role and stating a negative control, since Dispatch refuses a pass of a before_merge
+	// check, as k1 is, that states none. It answers the role Dispatch stored and the pull-request
+	// body line.
 	recordPass := func(when string) (string, string) {
 		t.Helper()
 		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
 			"check": "k1", "verdict": "pass", "commit": "1111111111111111111111111111111111111111",
-			"actor": map[string]string{"kind": "session", "id": "ses-tester"},
+			"negative_control": "Break it and watch it fail.",
+			"actor":            map[string]string{"kind": "session", "id": "ses-tester"},
 		}, bearing(token))
 		if status != http.StatusCreated {
 			t.Fatalf("%s: record a pass as ses-tester = %d: %s", when, status, answer)
@@ -556,11 +556,6 @@ type scratchDispatchOptions struct {
 	root string
 	// log, when set, receives the server's output as well.
 	log io.Writer
-	// createStaged runs the server with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1, so
-	// it creates each element its block schema stages for the next version: a write of a plan whose
-	// task blocks name their parent is taken, which a release that only reads parent refuses where
-	// the document the write starts from holds no parent yet.
-	createStaged bool
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
 	// otherwise runs with, so a caller adds one the scratch server does not set or replaces one
 	// it does (os/exec keeps the last value of a name): DISPATCH_SERVER_URL naming an origin the
@@ -591,9 +586,7 @@ type scratchDispatch struct {
 	token    string
 	home     string
 	log      io.Writer
-	// createStaged is scratchDispatchOptions.createStaged, kept so a restart runs the same server.
-	createStaged bool
-	env          []string
+	env      []string
 	// socket is the port's own socket, made at the first start (ownPort).
 	socket  *os.File
 	port    int
@@ -624,7 +617,7 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t: t, binary: testbuild.EnvoyBinary(t, "./cmd/dispatch"), dir: filepath.Join(root, "packages", "envoy"),
 		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
 		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log, createStaged: options.createStaged, env: options.env, github: options.github,
+		log: options.log, env: options.env, github: options.github,
 	}
 	if d.github != "" {
 		d.env = append([]string{
@@ -706,9 +699,6 @@ func (d *scratchDispatch) start() {
 		"DISPATCH_WEB_DIST="+d.webDist,
 		"HOME="+d.home,
 	)
-	if d.createStaged {
-		command.Env = append(command.Env, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
 	command.Env = append(command.Env, d.env...)
 	command.ExtraFiles = []*os.File{d.socket}
 	output := &syncBuffer{}
@@ -863,7 +853,10 @@ func (d *scratchDispatch) stop() {
 	}
 }
 
-func createScratchDispatchIssue(t *testing.T, baseURL string) string {
+// createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
+// root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
+// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write.
+func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
 	client := &http.Client{Timeout: 10 * time.Second}
 	request := func(path string, body any) *http.Response {
@@ -890,7 +883,11 @@ func createScratchDispatchIssue(t *testing.T, baseURL string) string {
 		t.Fatalf("create scratch project = %s", project.Status)
 	}
 	project.Body.Close()
-	issue := request("/api/v1/issues", map[string]string{"project": "LEGION", "title": "Crash-safe outbox message"})
+	fields := map[string]any{"project": "LEGION", "title": "Crash-safe outbox message"}
+	if len(labels) > 0 {
+		fields["labels"] = labels
+	}
+	issue := request("/api/v1/issues", fields)
 	defer issue.Body.Close()
 	if issue.StatusCode != http.StatusCreated {
 		t.Fatalf("create scratch issue = %s", issue.Status)

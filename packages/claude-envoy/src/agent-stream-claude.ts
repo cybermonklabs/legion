@@ -108,7 +108,6 @@ interface ObservedEffort {
 
 export interface ClaudeAgentStreamDeps {
   readonly publisher: AgentStreamPublisher
-  /** The clock a step's timestamp is allocated from, and every other message is stamped with. */
   readonly now: () => number
   /**
    * Whether this session is a Legion pane rather than a terminal one. A pane is seeded with one
@@ -233,7 +232,6 @@ function roleOf(message: ModAppendMessage): "assistant" | "user" {
  *  (`packages/daemon/internal/claudebridge/bridge.go:210-213`), which names the pane. */
 const PANE_SEEDED_COMMAND = "/rename"
 
-/** Whether a line is the command a pane is seeded with, with or without the title it names. */
 function isPaneSeededRename(line: string): boolean {
   return line === PANE_SEEDED_COMMAND || line.startsWith(`${PANE_SEEDED_COMMAND} `)
 }
@@ -265,8 +263,6 @@ function callArguments(args: string): unknown {
 function listedModels(rows: readonly ModConfigRow[]): string[] {
   const row = rows.find((candidate) => candidate.key === "model")
   const options = row?.options ?? []
-  // A nameless option is no reference a pick could send back, and `modelReference` is the rule
-  // for what a `provider/id` is.
   return options.flatMap((option) => modelReference(CLAUDE_PROVIDER, option) ?? [])
 }
 
@@ -301,14 +297,12 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   const { isPane, publisher, now } = deps
   /** The timestamp each `(turnId, index)` step was first seen at, which is its ring slot. */
   const stepAt = new Map<string, number>()
-  /** The last timestamp handed to a step, so the next one is strictly past it. */
   let allocated = 0
   let observed: ObservedEffort | undefined
   /** The effort the last pick put in force, which is the effort the mod puts on every later
    *  request that names an effort of its own, until a step disagrees or another pick changes it. */
   let picked: ModEffort | undefined
 
-  /** The timestamp this step keeps for every snapshot of it. */
   const timestampFor = (turnId: string, index: number): number => {
     const key = `${turnId}\u0000${index}`
     const kept = stepAt.get(key)
@@ -323,7 +317,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     subject: string,
     message: ClaudeStreamMessage,
     streaming: boolean,
-    /** The Dispatch message this row delivered, where it is one. */
     dispatchMessageId?: string,
   ): void => {
     publisher.record(subject, message, streaming, dispatchMessageId)
@@ -544,8 +537,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
                 ? null
                 : { level: String(observed.effort), levels: CLAUDE_EFFORT_LEVELS }
               : { level: null, levels: CLAUDE_EFFORT_LEVELS },
-        // Absent when the session has no model selected, which is `modelReference`'s own answer
-        // for a name that is empty (`AgentStreamSettingsReported.model`).
         ...(reference === undefined ? {} : { model: reference }),
       }
     },

@@ -26,8 +26,9 @@ type slowWriteInput struct {
 // The count is of runs that entered the hook's delay branch, not of the time they waited there: a
 // hook that stored a zero delay instead of deleting the disarmed route would still enter the
 // branch, and a zero timer fires at once, so a record of time waited would read zero and let that
-// pass. A record of entries reads one and does not. The time waited is kept because it is worth
-// printing when such an assertion fails, but nothing is judged by it.
+// pass. A record of entries reads one and does not. The test
+// TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath compares the time waited with the armed delay
+// on the server's clock.
 type slowWriteRecord struct {
 	runs   atomic.Int64 // runs that entered the hook's delay branch
 	waited atomic.Int64 // what they waited there altogether, in nanoseconds
@@ -96,10 +97,11 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 func (s *server) waitSlowWrite(ctx context.Context, route string, delay time.Duration) bool {
 	held, _ := s.slowWriteRuns.LoadOrStore(route, &slowWriteRecord{})
 	record := held.(*slowWriteRecord)
-	entered := time.Now()
-	waited := waitFor(ctx, delay)
+	clock := s.clock()
+	entered := clock.Now()
+	waited := clock.Sleep(ctx, delay) == nil
 	record.runs.Add(1)
-	record.waited.Add(int64(time.Since(entered)))
+	record.waited.Add(int64(clock.Now().Sub(entered)))
 	return waited
 }
 
