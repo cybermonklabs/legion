@@ -91,6 +91,7 @@ func TestConnectedRefusalDecidesOnlyOnAVersionItRead(t *testing.T) {
 // a closed connection again (cmd/listener natsConnectionError), which it can only do when the
 // error carries nats.go's own; the bare text it carried before ended the start.
 func TestAClosedConnectionIsAnsweredWithNATSClosedConnectionError(t *testing.T) {
+	t.Parallel()
 	_, err := connectedVersion(context.Background(), closedConn{})
 	if !errors.Is(err, nats.ErrConnectionClosed) || !strings.Contains(err.Error(), "closed and not connected") {
 		t.Fatalf("connectedVersion of a closed connection = %v, want an error that says it is closed and wraps nats.ErrConnectionClosed", err)

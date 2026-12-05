@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -102,8 +103,8 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	// The deployment's shared token holds no scope at all, so it acts for nobody.
 	scopeless := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of a scopeless caller?")
 	refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+scopeless+"/decline", declineBody(&note))
-	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != codeScopeRequired {
-		t.Fatalf("a decline by the shared token: status=%d body=%s, want 403 %s", refused.Code, refused.Body.String(), codeScopeRequired)
+	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != apicode.OAuthScopeRequired.V1Name() {
+		t.Fatalf("a decline by the shared token: status=%d body=%s, want 403 %s", refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 	requireAskState(t, database, "after the shared token's decline", scopeless, "open")
 
@@ -169,9 +170,9 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 
 		refused := rig.serve(caller.presenting(t, http.MethodPost,
 			"/api/v1/asks/"+fixture.ask+"/decline", token, map[string]any{"note": "Not mine to say."}))
-		if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != codeScopeRequired {
+		if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != apicode.OAuthScopeRequired.V1Name() {
 			t.Fatalf("a decline by a project-scoped token: status=%d body=%s, want 403 %s",
-				refused.Code, refused.Body.String(), codeScopeRequired)
+				refused.Code, refused.Body.String(), apicode.OAuthScopeRequired.V1Name())
 		}
 		requireAskState(t, rig.database, "after the project-scoped token's decline", fixture.ask, "open")
 	})
@@ -289,18 +290,27 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		t.Fatalf("the ask the bound refused has %d ask.resolved events, want none", resolved[overTheBound])
 	}
 
-	// A declined ask whose question is a document's decision block leaves that block closed, as
-	// every other resolution leaves it. It runs on a server whose documents settle fast enough
-	// to watch.
+	// A declined ask whose question is a document's ask block leaves that block closed, as
+	// every other resolution leaves it: the asks member of the document's text, as an agent reads
+	// it, shows the block resolved, read from the ask's node, and the decline writes one version,
+	// which changes only the server-owned attributes of the ask's block: `state` (R3). It runs on
+	// a server whose documents settle fast enough to watch.
 	t.Run("a declined block ask reads resolved in its document", func(t *testing.T) {
-		handler, _ := blockAskHandler(t)
+		handler, database := blockAskHandler(t)
 		issue, askID := seedBlockAsk(t, handler, "Declined block", "decision", transportAsk, "Which transport?")
+		awaitSettled(t, database, issue.PrimaryArtifactID)
+		before := documentVersions(t, handler, issue.PrimaryArtifactID)
 		if declined := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/decline",
 			map[string]any{"note": "Whoever builds it decides."}, "alice"); declined.Code != http.StatusOK {
 			t.Fatalf("decline a block ask: status=%d body=%s", declined.Code, declined.Body.String())
 		}
-		awaitDocumentText(t, handler, issue.PrimaryArtifactID, `the block reading state="resolved"`,
-			contains(`#decision urgency="high" multiple="false" state="resolved"`), nil)
+		awaitTextShows(t, handler, issue.PrimaryArtifactID, `the block reading state="resolved"`,
+			contains(`#decision state="resolved"`), nil)
+		// The decline writes one version, the block's kept state (R3): state="resolved" and nothing more.
+		latest := requireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, before[len(before)-1].Number, 1)
+		if stored := versionMarkdown(t, handler, issue.PrimaryArtifactID, latest); !strings.Contains(stored, ` state="resolved"}`) {
+			t.Fatalf("the decline's version = %s, want the block's opener showing it resolved", stored)
+		}
 	})
 }
 

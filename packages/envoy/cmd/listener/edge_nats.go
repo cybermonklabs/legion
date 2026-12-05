@@ -4,11 +4,11 @@ package main
 // grant (natsgrant.Edge) and asks the server for nothing that grant leaves out: every connection
 // names its inboxes under its machine's prefix, the main client reads the stream and never
 // creates or changes it, and the start opens no role lane, opens no delivery lease (its grant
-// holds no listener state bucket, so it delivers as a listener without a lease does) and publishes
-// no Legion wake report. Its delivery handlers keep no role message and hand no kept lane over,
-// and publish a delivery exception only on a lane the grant holds (edgeGrant). main builds the
-// edgeGrant once, when ENVOY_EDGE_PROJECTS names a project, and every part of the listener that
-// differs at the edge branches on it being set.
+// holds no listener state bucket, so it delivers as a listener without a lease does), publishes no
+// Legion wake report and runs no task relay (startTaskRelay). Its delivery handlers keep no role
+// message and hand no kept lane over, and publish a delivery exception only on a lane the grant
+// holds (edgeGrant). main builds the edgeGrant once, when ENVOY_EDGE_PROJECTS names a project, and
+// every part of the listener that differs at the edge branches on it being set.
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -45,19 +46,19 @@ import (
 // one or the grant's (bus.ErrPublishDenied), are waited out until start's bound; any other error
 // of the read ends the try at once. connectListener then judges the try's error: a credential
 // still refused at the bound ends the start, and a stream the server does not hold, a read the
-// grant refuses past the bound and a read that did not answer are tried again by the start rule.
-// A try that failed closed its client, which stops everything it ran. Its grant creates and raises
-// no bucket's stream either, so each bucket is found at its open (bus.EnsureKeyValue), and a
-// bucket the server lacks, or holds at fewer copies than ENVOY_NATS_REPLICAS, is refused naming
-// the create or raise the server refused, and the open tried again by the start rule; no keeper
-// raises a bucket after.
+// grant refuses past the bound and a read that did not answer (edgeStreamRead, on the start's
+// clock) are tried again by the start rule. A try that failed closed its client, which stops
+// everything it ran. Its grant creates and raises no bucket's stream either, so each bucket is
+// found at its open (bus.EnsureKeyValue), and a bucket the server lacks, or holds at fewer copies
+// than ENVOY_NATS_REPLICAS, is refused naming the create or raise the server refused, and the open
+// tried again by the start rule; no keeper raises a bucket after.
 func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {
 		return bus.ConnectOwningStream(cfg.NATSURLs, append(append(listenerStreamOptions(cfg), name), start.options()...)...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error {
-		if err := edgeStreamPresent(client, edgeStreamRead); err != nil {
+		if err := edgeStreamPresent(client, start.clock, edgeStreamRead); err != nil {
 			return edgeStreamReadFailed{err}
 		}
 		return nil
@@ -76,7 +77,9 @@ type edgeStreamReadFailed struct{ err error }
 func (e edgeStreamReadFailed) Error() string { return e.err.Error() }
 func (e edgeStreamReadFailed) Unwrap() error { return e.err }
 
-// edgeStreamRead bounds an edge listener's read of the stream at its start.
+// edgeStreamRead bounds an edge listener's read of the stream at its start, on the start's clock
+// (natsStart.clock): the process's in main, and in a test of the start the held fake it moves
+// (heldStart), so the read's deadline costs the test no wall time.
 const edgeStreamRead = 10 * time.Second
 
 // errEdgeStreamMissing is the error of an edge listener's read of the stream at its start when the
@@ -90,19 +93,23 @@ var errEdgeStreamMissing = fmt.Errorf("edge mode: the server holds no %s stream,
 // read's error and the wait before the next try.
 const edgeStreamMissingLine = "notification stream not held by the NATS server, and an edge listener may not create it; retrying until a shared listener or Dispatch creates it"
 
-// edgeStreamPresent reads the stream's info within timeout and answers nil when the server holds
-// it, and errEdgeStreamMissing when it holds none. A read that failed otherwise is refused naming
-// the stream and the connection's last error, which is the server's refusal when the grant did not
-// let the listener read the answer: a subscription to its own inboxes refused names the inbox
-// prefix there. That error wraps both, so the start's wait (bus.WithStartCheck) finds a refusal of
-// the credential in either: the read's own refusal (bus.ErrPublishDenied), or an authorization
-// violation the connection met while the read waited, as when the server took the edge's user
-// away, which reaches the read only as the connection's last error beside a closed connection or a
-// timeout. connectListener finds them there too: the grant's refusal (bus.ErrPublishDenied,
-// nats.ErrPermissionViolation), and a read that did not answer (natsConnectionError), which it
-// tries again, and a credential still refused (startCredentialRefused), which ends the start.
-func edgeStreamPresent(client *bus.Client, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+// edgeStreamPresent reads the stream's info within timeout on c and answers nil when the server
+// holds it, and errEdgeStreamMissing when it holds none. A read that failed otherwise is refused
+// naming the stream and the connection's last error, which is the server's refusal when the grant
+// did not let the listener read the answer: a subscription to its own inboxes refused names the
+// inbox prefix there. That error wraps both, so the start's wait (bus.WithStartCheck) finds a
+// refusal of the credential in either: the read's own refusal (bus.ErrPublishDenied), or an
+// authorization violation the connection met while the read waited, as when the server took the
+// edge's user away, which reaches the read only as the connection's last error beside a closed
+// connection or a timeout. connectListener finds them there too: the grant's refusal
+// (bus.ErrPublishDenied, nats.ErrPermissionViolation), and a read that did not answer
+// (natsConnectionError), which it tries again, and a credential still refused
+// (startCredentialRefused), which ends the start. The read's deadline is armed on c, the start's
+// clock, and shown to nats.go as one it can read (clock.WithShownTimeout): on the process's clock
+// it is the deadline itself, and on a test's fake, which keeps its own to itself, one that bounds
+// nothing, so the read ends where the test moves the fake.
+func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Duration) error {
+	ctx, cancel := clock.WithShownTimeout(c, context.Background(), timeout)
 	defer cancel()
 	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
 	switch {

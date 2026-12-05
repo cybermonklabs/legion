@@ -280,9 +280,9 @@ func TestASessionDeletedDuringTheReadStaysGone(t *testing.T) {
 
 // delayingKV is a session bucket handle whose next write or Get of a key a test delays goes to the
 // bucket at once and answers only once the test opens its gate, so the answer arrives after
-// whatever the test does in between. A registration is written by compare-and-set (Create or
-// Update, SessionRegistry.write), and a Put is what a test outside the registry makes, so all
-// three take the write gate.
+// whatever the test does in between. A registration is written by compare-and-set, an Update at
+// the revision it read (SessionRegistry.writeEntryAt), and a Put is what a test outside the
+// registry makes. Create takes the write gate too, so every write call does.
 type delayingKV struct {
 	natsgo.KeyValue
 	mu         sync.Mutex

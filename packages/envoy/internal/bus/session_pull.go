@@ -75,11 +75,12 @@ const (
 // message and no heartbeat, for twice sessionPullHeartbeat.
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
 
-// ErrSessionPullReconnected ends a pull (SessionPull.Next) whose connection reconnected: the
-// server drops a pull request with the connection it was sent on, and the pull would hear nothing
-// on the new one, so it ends as soon as the client reports a connection event
-// (Client.ConnectionChanged) rather than after the twice sessionPullHeartbeat of silence that
-// would otherwise find it.
+// ErrSessionPullReconnected ends a pull (SessionPull.Next) whose request a connection event of the
+// client (Client.ConnectionChanged) lost: a reconnect in place, a close, or a connection dialled
+// to replace a closed one (connWatch.lostRequest). The server drops a pull request with the
+// connection it was sent on, so the pull would hear nothing more for it. A disconnect alone ends
+// no pull: the pull ends at the reconnect that follows, or with ErrSessionPullStalled once it has
+// heard nothing for twice sessionPullHeartbeat.
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost when its connection reconnected")
 
 // SessionPull is a pull of one session consumer's messages, which arrive in stream order, except
@@ -109,8 +110,9 @@ type SessionPull struct {
 	remaining int
 	// heartbeat is the pull requests' idle heartbeat (sessionPullHeartbeat).
 	heartbeat time.Duration
-	// clock is what heard is read on and the stall timed by (take): SessionConsumers.pullClock, or
-	// the real clock where that is nil.
+	// clock is what heard is read on, the stall timed by (take) and the minute of the line for a
+	// dropped message read on (drop): SessionConsumers.pullClock, or the real clock where that is
+	// nil.
 	clock clock.Clock
 	// wake holds a token once receive has queued a message for Next.
 	wake chan struct{}
@@ -128,7 +130,7 @@ type SessionPull struct {
 	// heard is when the server last sent anything on the inbox, or the pull last sent a request,
 	// on clock.
 	heard time.Time
-	// droppedLoggedAt is when receive last wrote its line for a message it dropped, and
+	// droppedLoggedAt is when receive last wrote its line for a message it dropped, on clock, and
 	// droppedHeld how many it has dropped since without one (sessionPullDroppedLogEvery).
 	droppedLoggedAt time.Time
 	droppedHeld     int
@@ -218,11 +220,11 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 }
 
 // drop counts a message receive will not queue and writes its WARN line: the first, then at most
-// one every sessionPullDroppedLogEvery, each saying how many it held back since the line before,
-// since whoever publishes into the inbox can do so as fast as it likes. A dropped message is not
-// the server's, so it does not mark the pull heard.
+// one every sessionPullDroppedLogEvery on the pull's clock, each saying how many it held back since
+// the line before, since whoever publishes into the inbox can do so as fast as it likes. A dropped
+// message is not the server's, so it does not mark the pull heard.
 func (p *SessionPull) drop(msg *nats.Msg) {
-	now := time.Now()
+	now := p.clock.Now()
 	p.mu.Lock()
 	logLine := p.droppedLoggedAt.IsZero() || now.Sub(p.droppedLoggedAt) >= sessionPullDroppedLogEvery
 	held := p.droppedHeld
@@ -392,6 +394,21 @@ func (p *SessionPull) Stop() {
 
 // sessionPullStopFlush bounds Stop's wait for the server to confirm a pull's unsubscribe.
 const sessionPullStopFlush = 2 * time.Second
+
+// Connected reports whether the connection the pull's requests go out on is connected now. A
+// caller asks before it detaches the pull (Detach): while nats.go reconnects that connection it
+// sends no unsubscribe and keeps the subscription, which the reconnect subscribes again on the new
+// connection, so a detach then takes no interest away at the server and finishes only once the
+// connection is back, failing when that takes longer than sessionPullDrainWait.
+func (p *SessionPull) Connected() bool { return p.watch.conn.IsConnected() }
+
+// WaitConnected waits within ctx for the connection the pull's requests go out on while nats.go
+// reconnects it, as a request on the client waits (Client.ensureConnWithContext), and reports
+// whether that connection is connected once the wait ends: false when ctx ended first, and for a
+// connection that was closed, which the client replaces and which never comes back.
+func (p *SessionPull) WaitConnected(ctx context.Context) bool {
+	return p.watch.client.ensureConnWithContext(ctx) == nil && p.Connected()
+}
 
 // Detach takes the pull's interest away without answering anything: the server's next attempt to
 // deliver on the pull request still standing for this pull finds no interest and drops that

@@ -27,7 +27,7 @@ function marksOnly(node: Node | null, child: Node): node is HTMLElement {
 }
 
 /** The marks of an anchor a pass has made its own: a reference's anchor, which the reference pass
- *  has emptied for the portal that draws into it (`collectReferenceAnchors`), a picture's, which
+ *  has readied for the portal that draws into it (`collectReferenceAnchors`), a picture's, which
  *  the picture's portal draws into (`collectPictureAnchors`), and the row's own reference, whose
  *  words the row's pass renames (`linkRowReferences`). */
 const OWNED = "[data-dispatch-ref], [data-dispatch-picture], [data-row-reference]";
@@ -39,12 +39,13 @@ const OWNED = "[data-dispatch-ref], [data-dispatch-picture], [data-row-reference
  * `data-dispatch-href` first (Proof draws a `dispatch://` reference `href=""` with its address
  * there), else `href` (`RefLink`'s `addressOf`), and reads exactly the anchors whose address is a
  * `dispatch://` one or one that `referenceRouteFromHref` or `nodeRouteFromHref` resolves against
- * this origin; which of the two it asks rests on the anchor's words, which a join changes, so
- * this asks both. It rewrites each such address, or makes the anchor its words where it names
- * nothing, and empties the anchor for a portal that draws into it. `DrawnText` runs the join both
- * after that pass (`onRendered`) and from a layout effect that can run before it, so a joined
- * anchor of that kind would take an anchor the pass needs, or has filled, off the page. Every
- * other anchor - another site's, a scheme of no site such as `mailto:`, a page of this dashboard
+ * the page's origins (`dispatchOrigins`: each address whoami names, or the page's own alone); which
+ * of the two it asks rests on the anchor's words, which a join changes, so this asks both. It
+ * rewrites each such address, or makes the anchor its words where it names nothing, and readies
+ * the anchor for a portal that draws into it. `DrawnText` runs the join both after that pass
+ * (`onRendered`) and from a layout effect that can run before it, so a joined anchor of that kind
+ * would take an anchor the pass needs, or has filled, off the page. Every other anchor - another
+ * site's, a scheme of no site such as `mailto:`, a page of this dashboard at any of its origins
  * that names no node such as `/settings`, an in-page `#x` - the painter draws whole and no pass
  * rewrites, so it joins.
  */
@@ -54,8 +55,8 @@ function joinable(anchor: HTMLAnchorElement): boolean {
   const address = anchor.getAttribute("data-dispatch-href") ?? href;
   return (
     !address.startsWith("dispatch://") &&
-    referenceRouteFromHref(address, window.location.origin) === undefined &&
-    nodeRouteFromHref(address, window.location.origin) === undefined
+    referenceRouteFromHref(address) === undefined &&
+    nodeRouteFromHref(address) === undefined
   );
 }
 
@@ -89,20 +90,21 @@ function linkOf(node: Node | null): HTMLAnchorElement | null {
 }
 
 /**
- * Joins each link a painted text draws as several anchors into one (decision 407). The display
- * schema ranks `link` innermost (emphasis 0, strong 1, inlineCode 2, link 3), so the serializer
- * closes the anchor around a marked run of its words and opens it again after it:
- * `[the **HTTP** rule](https://example.com/x)` draws `<a>the </a><strong><a>HTTP</a></strong><a>
- * rule</a>`, three stops of the row's `f` key and three links read aloud for one. Anchors with the
- * same attributes that stand side by side, with nothing between them but the mark elements around
- * each, are one link: the first anchor takes the words of every other, each marked run keeping
- * its mark inside it, and the others go. Two links to one address with any words between them
- * stay two, and so do two whose attributes differ (`sameAttributes`). A join can leave a mark
- * around one anchor only, which a pass that has gone by it never joins to its neighbours, so this
- * passes over the anchors until a pass joins nothing. Each paint draws the anchors anew, so the
- * row's pass calls this after each paint and from a layout effect, each time before it links what
- * the words cite (`RowText.tsx`). An anchor the reference pass reads never joins (`joinable`),
- * however far that pass has got.
+ * Joins each link a painted text draws as several anchors into one: one link drawn
+ * as three would be three stops of the row's `f` key and three links read aloud. Proof's schema
+ * ranks `link` first, so the painter draws a link whose words hold a mark as one anchor, each mark
+ * inside it - `[the **HTTP** rule](https://example.com/x)` as `<a>the <strong>HTTP</strong>
+ * rule</a>` - and the join finds nothing to join for it. It stays as a guard for any anchors drawn
+ * side by side with the same attributes.
+ * Anchors with the same attributes that stand side by side, with nothing between them but
+ * the mark elements around each, are one link: the first anchor takes the words of every other,
+ * each marked run keeping its mark inside it, and the others go. Two links to one address with
+ * any words between them stay two, and so do two whose attributes differ (`sameAttributes`). A
+ * join can leave a mark around one anchor only, which a pass that has gone by it never joins to
+ * its neighbours, so this passes over the anchors until a pass joins nothing. Each paint draws the
+ * anchors anew, so the row's pass calls this after each paint and from a layout effect, each time
+ * before it links what the words cite (`RowText.tsx`). An anchor the reference pass reads never
+ * joins (`joinable`), however far that pass has got.
  */
 export function joinSplitLinks(element: Element): void {
   while (joinPass(element)) {

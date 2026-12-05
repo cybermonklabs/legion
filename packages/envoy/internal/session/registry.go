@@ -917,8 +917,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an
 // entry it read keeps that entry's Projects only where the entry names sessionID already: one
 // naming no key may be another session's record the server copied under this one, and this write
-// would bind its projects to sessionID (cmd/listener's roleSetHandler). An entry naming no machine
-// is refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
+// would bind its projects to sessionID. A role claim's refresh, which writes back the record it
+// reads, writes through PutClearingGap, which keeps that rule. An entry naming no machine is
+// refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) error {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
@@ -1002,9 +1003,9 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 }
 
 // cachedEntry is sessionID's live cached registration and the revision the copy's fence holds for
-// it, read through a handle of epoch. An entry past its deadline reads as absent, as every read
-// reports it (Get), and so does one whose revision belongs to another epoch, so the write reads the
-// bucket and writes at the revision it finds there.
+// it, read through a handle of epoch. An entry past its deadline reads as absent, as Get, Refresh
+// and RefreshFromLeader report it, and so does one whose revision belongs to another epoch, so the
+// write reads the bucket and writes at the revision it finds there.
 func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEntry, uint64, bool) {
 	now := r.now()
 	r.mu.RLock()
@@ -1023,14 +1024,19 @@ func (r *SessionRegistry) cachedEntry(epoch uint64, sessionID string) (SessionEn
 // readStored reads sessionID's registration from the bucket, within ctx (readLatest, from the
 // bucket stream's leader where fromLeader asks it), and applies it to the cache as a delivered
 // record is applied (kvwatch.Copy.Apply: the read answers only a stored value, never a delete
-// marker). revision is the revision of the key's newest entry: the stored value's, a delete or
-// purge marker's when that is the newest entry, and 0 when the key holds no entry at all. write
-// reads for a write and writes at that revision, so it lands only over what this read found. A
-// value that does not decode as sessionID's registration (DecodeEntry: one that is no JSON, and one
-// naming another key the server copied under this one) is found false, as the cache, which evicts
-// it, sees no registration either, and so is a put the server wrote, which only the leader's read
-// tells apart (readLatest): write replaces either at its revision, carrying no mark and no field of
-// it.
+// marker). revision is the revision the read reports for the key's newest entry: the stored
+// value's, a delete or purge marker's when that is the newest entry, and 0 when the key holds no
+// entry at all. write reads for a write and writes at that revision, so it lands only over what
+// this read found. A direct get reports a value or a marker the server copied under the key at its
+// source's sequence, from the Nats-Sequence header the copy carries first, so the bucket refuses
+// the write at it, and write's next pass reads the leader, which reports the sequence a message is
+// stored at (bus.KeyValue.NewestFromLeader). A value that does not decode as sessionID's
+// registration (DecodeEntry, which refuses, among others, a value that is no JSON, one naming
+// another key the server copied under this one, and one naming this key but no machine, no
+// registration time or no projects, as the server's copy of the session's own interest row does)
+// is found false, as the cache, which evicts it, sees no registration either, and so is a put the
+// server wrote, which only the leader's read tells apart (readLatest): write replaces either at
+// the sequence it is stored at, carrying no mark and no field of it.
 func (r *SessionRegistry) readStored(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, fromLeader bool) (SessionEntry, uint64, bool, error) {
 	read, err := readLatest(ctx, kv, sessionID, fromLeader)
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -1079,8 +1085,9 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 }
 
 // writeEntryAt is the one write of sessionID's entry every write of it sends (write,
-// PutClearingGap, rewriteStoredEntry): entry, with the keys of the registration it was read from that this build
-// does not know (encodeSessionEntry), written as an Update at revision, the revision of the key's
+// PutClearingGap, rewriteStoredEntry): entry, with the keys this build does not know that its
+// caller put in it (SessionEntry.unknown, encodeSessionEntry), each caller deciding which keys of
+// the record it read it keeps, written as an Update at revision, the revision of the key's
 // newest entry its caller read, and never as a create (write says why), waiting no longer than ctx
 // (bus.BoundedOn), and put in the copy through epoch once it lands (kvwatch.Copy.Put), so a write
 // made through a handle on a bucket since recreated is dropped rather than fencing out the new
@@ -1427,18 +1434,20 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 // nats.go fails no request its connection drops, so a leader read lost with its connection ends
 // at the loss, with bus.ErrRequestLostWithConnection, rather than holding its caller until ctx ends.
 //
-// It is the read for the callers that cannot afford a stale answer, because they take something
-// away from the session on a miss or decide a write on the record: the listener's delete of a
-// session's JetStream consumer, which re-reads this bucket under the session's lock and deletes
-// only where the session is gone from it; the interest and role claim reapers' test of a session
-// the cache does not hold (cmd/listener's sessionMayBeLive); a soft role claim's reads of the
-// holder it would take the role from (roleSupersessionVerdict); the claim route's read of its
-// claimant (POST /v1/roles/set), which decides the claim's write; and the registration view of GET
-// /v1/registry/<session_id> (bucketSessionEntry), whose caller names the instance id it reads in
-// the delete that follows. A copy behind the leader would answer "not found" for a live session,
-// or an instance id it has replaced, and a live session would lose its consumer, interest or role,
-// a claimant be refused, or a stop be kept as another instance's. Every other caller asks Refresh,
-// which costs the server less: a direct get is answered by any copy near enough to current.
+// It is the read for the callers that cannot afford a stale answer, which act on a miss: they take
+// something away from the session, or pass it over, on the strength of the session having no
+// record at all. A caller that only answers or waits on a session asks Refresh instead.
+//
+// A copy that has not applied a relaunch's registration, or the registration of a session that
+// took a role a moment ago, would answer that read "not found", and a caller acting on that miss
+// would act on a live session as if it were gone.
+//
+// The reads of a registration for its client instance id, which an entry a copy has not caught up
+// with can lack or carry stale, ask here too: the claimant's own registration when a claim is set
+// and the registration view of a session whose caller names that id in the delete that follows.
+//
+// Every other caller asks Refresh, which costs the server less: a direct get is answered by any
+// copy that is near enough to current, where this read is one more thing for the leader to do.
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })

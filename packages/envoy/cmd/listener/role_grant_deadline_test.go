@@ -15,6 +15,7 @@ import (
 // One handover's grant probe gets no answer. A second caller that loses its receive term must
 // return without waiting for the first handover's context to end.
 func TestATakeoverGrantWaiterStopsWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {

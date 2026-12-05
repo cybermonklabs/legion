@@ -12,32 +12,59 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// stateClock is the registry's clock for the tests below: the real time moved on by what the test
-// advanced it, so the creation times the server stamps and the registry's own time agree until a
-// test moves a session past a window without waiting it out.
+// stateClock is a session registry's clock in tests. A clock given an instant (at) holds it
+// until the test advances it: the rows of this file, of the other files that use
+// stalledSessionsRig, and of session_consumer_reap_test.go seed it from JetStream's stream
+// creation time (streamCreatedClock), and the registry stamps each registration's UpdatedAt from
+// this same clock, to the millisecond, so advancing it ages a stored entry by exactly the test's
+// advance and no verdict depends on wall time passing. A zero stateClock is the wall clock moved
+// on by what the test advanced, as the rigs of other files still use it: the role takeover rigs,
+// legacy_record_test.go, role_window_unchanged_test.go and session_consumer_sweep_test.go.
 type stateClock struct {
 	mu     sync.Mutex
+	at     time.Time
 	offset time.Duration
 }
 
 func (c *stateClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.at.IsZero() {
+		return c.at
+	}
 	return time.Now().Add(c.offset)
 }
 
 func (c *stateClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.at.IsZero() {
+		c.at = c.at.Add(d)
+		return
+	}
 	c.offset += d
+}
+
+// streamCreatedClock is a stateClock held at the stream's creation time, truncated to the
+// millisecond that UpdatedAt keeps.
+func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
+	t.Helper()
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read JetStream's creation time for the stream: %v", err)
+	}
+	return &stateClock{at: stream.Created.Truncate(time.Millisecond)}
 }
 
 // stalledSessionsRig opens the two registries and the clock these tests cross the session windows
@@ -63,7 +90,7 @@ func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock)
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	now := &stateClock{}
+	now := streamCreatedClock(t, client)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionTTL(time.Hour),
@@ -155,7 +182,7 @@ func TestTheRegistryRouteAnswersAStalledSessionOnlyWhenAsked(t *testing.T) {
 	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
 	}
-	if refusal.Error != "no live session ses_stalled" {
+	if refusal.Error != contracts.NoLiveSession+" ses_stalled" {
 		t.Fatalf("the refusal reads %q, want the kept prefix and nothing after it", refusal.Error)
 	}
 	if refusal.State != session.Unresponsive || refusal.LastSeen != stalledAt {
@@ -226,7 +253,7 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 	// A live window of zero, so the claim's own renewal keeps nothing: what must keep it here
 	// is the holder, which is unresponsive rather than gone.
 	sweep, err := d.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool {
-		return roleHolderMayBeLive(logger, d.sessions, sessionID)
+		return roleHolderMayBeLive(logger, clock.Real(), d.sessions, sessionID)
 	}, live, 0)
 	if err != nil || sweep.Reaped != 0 {
 		t.Fatalf("the role reaper released %+v, %v; want none while the holder is only unresponsive", sweep, err)
@@ -281,7 +308,7 @@ func TestASendIsStoredForAStalledSessionAndRefusedForAGoneOne(t *testing.T) {
 	if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
 	}
-	if refusal.Error != "no live session "+sessionID {
+	if refusal.Error != contracts.NoLiveSession+" "+sessionID {
 		t.Fatalf("the refusal reads %q, want the kept prefix naming the session", refusal.Error)
 	}
 	if refusal.State != session.Gone || refusal.LastSeen != registeredAt {
@@ -311,7 +338,7 @@ func TestARefusalThatCannotNameTheLastRegistrationSaysSo(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
 	}
-	if !strings.HasPrefix(refusal.Error, "no live session "+sessionID) {
+	if !strings.HasPrefix(refusal.Error, contracts.NoLiveSession+" "+sessionID) {
 		t.Fatalf("the refusal reads %q, want the kept prefix naming the session", refusal.Error)
 	}
 	if refusal.LastSeen != 0 {
@@ -352,9 +379,7 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 	if _, err := bus.SetKeyValueMaxAge(t.Context(), d.client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
 		t.Fatalf("another process raising the bucket's maximum age: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	d.sessions.ReapSessions(ctx, session.SessionReaper{})
+	d.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{})
 	if got, want := maxAge(), (90 * time.Minute).String(); got != want {
 		t.Fatalf("session_max_age after one pass = %s, want the %s another process set", got, want)
 	}

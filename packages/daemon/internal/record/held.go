@@ -71,15 +71,16 @@ const (
 	// step to return to (HoldTaskStopped), and that keeps no slot where it stands: one held from
 	// accepting, retro or merging (KeepsSlot). No issue holds it, so heldBy is empty. A later
 	// version of the plan from its owner that changes the stopped task, or a person's todo on the
-	// root, ends the hold (workflow's restartTask and waitForFirstStep). A task stopped at a step keeps
-	// that step's slot and stands in the active set, so one that keeps its slot and holds none is
-	// a gap and reads unclassified. It stands beside children_before_retro, for the same reasons;
-	// the two are never true of one issue, since an issue holds one hold reason.
+	// root, ends the hold (workflow's startAtFirstStep and waitForFirstStep). A task stopped at a
+	// step keeps that step's slot and stands in the active set, so one that keeps its slot and holds
+	// none is a gap and reads unclassified. It stands beside children_before_retro, for the same
+	// reasons; the two are never true of one issue, since an issue holds one hold reason.
 	HeldTaskStopped HeldReason = "task_stopped"
 	// HeldAtWork is the ladder's `!KeepsSlot(issue)` for an issue not standing in held: an issue
 	// that keeps none of the cap's slots where it stands, whose workers run as they did and which
-	// no other issue holds. KeepsSlot is InWorkflow and a phase that keeps a slot
-	// (PhaseKeepsSlot, over StandsAt), and HeldList keeps only InWorkflow candidates, so the
+	// no other issue holds. KeepsSlot is asked of the rule the ladder's facts carry
+	// (LineFacts.KeepsSlot): under the daemon's own it is InWorkflow and a phase that keeps a slot
+	// (SlotRule.PhaseKeepsSlot, over StandsAt), and HeldList keeps only InWorkflow candidates, so the
 	// issues that read this word are the ones in accepting, retro or merging (InSlotlessPhase), whose
 	// sign-off, retro and merge run on no slot at all. An issue held from one of those
 	// phases keeps no slot either, but its hold stopped its work, so it does not read this word:
@@ -379,11 +380,12 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// The two holds an owner's plan makes stand here, below every word above, each of which holds
 	// the issue whatever its own hold is, and above at_work and unclassified (each word's doc says
 	// why). A stopped task that keeps its slot is not one of them: it stands in the active set, and
-	// one that holds no slot row there is the gap unclassified reports.
+	// one that holds no slot row there is the gap unclassified reports. Whether it keeps one is
+	// asked of the rule the facts carry (LineFacts.KeepsSlot), as at_work's clause below asks it.
 	switch {
 	case HeldForChildren(issue):
 		return HeldChildrenBeforeRetro, retroHeldBy(issue, facts.Facts)
-	case HeldFor(issue, HoldTaskStopped) && !KeepsSlot(issue):
+	case HeldFor(issue, HoldTaskStopped) && !facts.Facts.KeepsSlot(issue):
 		return HeldTaskStopped, nil
 	}
 	// The issue must not stand in held. Since dispatch://INFRA-2560 a hold from accepting, retro or
@@ -391,8 +393,9 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// issue, and its sentence — that the issue's workers run as they did — is false for an issue
 	// whose hold stopped its work. Such an issue reads the word of its hold above where it has one,
 	// and falls to unclassified where it has none. The stalled-tree measure is unmoved: none of
-	// these four words silences a tree (admit's silencedTree says why).
-	if !KeepsSlot(issue) && issue.Phase != phase.Held {
+	// these four words silences a tree (admit's silencedTree says why). The phases are the rule's
+	// the facts carry (LineFacts.KeepsSlot), the rule the line itself was built under.
+	if !facts.Facts.KeepsSlot(issue) && issue.Phase != phase.Held {
 		return HeldAtWork, nil
 	}
 	return HeldUnclassified, nil

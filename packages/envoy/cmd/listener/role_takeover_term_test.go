@@ -111,7 +111,8 @@ func TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead(t
 
 			ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
 			defer cancel()
-			passed, _, err := runTakeoverPass(ctx, harness.config, stored)
+			result, err := runTakeoverPass(ctx, harness.config, stored)
+			passed := result.record
 			if writes == 0 {
 				t.Fatal("the pass wrote no record, so nothing came between its read and its write")
 			}

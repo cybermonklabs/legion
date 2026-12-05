@@ -13,7 +13,6 @@ import path from "node:path";
 
 /** Upper-case letters only, so every run of the random part holds one and no run reads as a word. */
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-/** How many random letters follow the prefix. */
 const RANDOM_LENGTH = 24;
 
 /**
@@ -50,34 +49,24 @@ const SECRET_KEY = /^[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|CAPABILITY|API_KEY)
 /** A camel-case name that names a secret. */
 const SECRET_NAME =
   /^(?:(?:token|secret|password|capability|apiKey)$|.*(?:Token|Secret|Password|Capability|ApiKey)$)/;
-/** A key, in any case, that names a secret (`access_token`, `clientSecret`, `"token"`). */
 const SECRET_FIELD = /(?:secret|token|password|capability|api_?key)$/i;
 
-/** A quoted or template literal, captured whole. */
 const LITERAL = String.raw`("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\`(?:[^\`\\]|\\.)*\`)`;
 
-/** A call's first argument up to its own comma: commas inside one level of parentheses, such as
- *  `path.join(dir, "LEGION_BOOT_TOKEN")`'s, are its own. */
 const FIRST_ARGUMENT = String.raw`((?:[^,()]|\([^()]*\))*)`;
 
 /** The places a test hands the clients a secret: each pattern, and the test its first group (a
  *  name) must pass, where it has one. Its last group is the literal. */
 const SINKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
-  // A secret file: written with mode 0o600.
   [
     new RegExp(String.raw`writeFile(?:Sync)?\(.*?,\s*${LITERAL}\s*,\s*\{[^}]*mode:\s*0o600`, "g"),
     undefined,
   ],
-  // A token or secret file, written with any mode, by `writeFile` or `Bun.write`: the path names
-  // it (`tokenFile`, `path.join(dir, "LEGION_BOOT_TOKEN")`, `secretFile`).
   [
     new RegExp(String.raw`(?:writeFile(?:Sync)?|Bun\.write)\(${FIRST_ARGUMENT},\s*${LITERAL}`, "g"),
     /[Tt]oken|[Ss]ecret|[Cc]apability|[Pp]assword|TOKEN|SECRET|CAPABILITY|PASSWORD/,
   ],
-  // An environment variable, an assignment or a constant whose name is upper case, written as a
-  // key, a name or a bracketed name (`process.env["DISPATCH_TOKEN"] = …`).
   [new RegExp(String.raw`\b([A-Z][A-Z0-9_]*)["']?\]?\s*[:=]\s*${LITERAL}`, "g"), SECRET_KEY],
-  // A variable whose name is camel case.
   [
     new RegExp(
       String.raw`\b(?:const|let)\s+([a-z][A-Za-z0-9]*)\s*(?::\s*[A-Za-z]+\s*)?=\s*${LITERAL}`,
@@ -85,7 +74,6 @@ const SINKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
     ),
     SECRET_NAME,
   ],
-  // A plain bearer.
   [new RegExp(String.raw`bearerCredential\(\s*${LITERAL}`, "g"), undefined],
   // A daemon's registration secret or a boot token, as a stand-in answers or sends them, a
   // config's token (an `envoy.json`'s `token`, or a `!` command whose output is the token), and a
@@ -130,7 +118,6 @@ function commandOutput(command: string): string[] {
 function mayBeHeld(literal: string): boolean {
   const body = literal.slice(1, -1);
   if (body.startsWith("sha256:")) return false;
-  // A `!` command, and a script written for a command to run, are held as what they print.
   if (body.startsWith("!") || body.startsWith("#!")) {
     return commandOutput(body).some(
       (output) => !output.startsWith("${") && output.length >= SHORTEST_HELD
@@ -154,7 +141,6 @@ function mayBeHeld(literal: string): boolean {
 const SOURCE = /\.[cm]?[jt]sx?$/;
 /** A test file, by its name. */
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
-/** A directory of stand-ins and rigs, by its own name under the package's root. */
 const RIG_DIRECTORY = /^(?:tests?|__tests__|scripts|e2e)$/;
 
 /** Every source file under `root` that holds tests or their fixtures: a test file, or any source
@@ -195,7 +181,6 @@ function testSources(root: string, dir: string = root): string[] {
 export function wordBuiltFixtureSecrets(root: string): string[] {
   const files = testSources(root);
   if (files.length === 0) throw new Error(`no test source under ${root}: the check read nothing`);
-  // One entry per site, however many sinks match it.
   const found = new Set<string>();
   for (const file of files) {
     const lines = readFileSync(file, "utf8").split("\n");

@@ -94,15 +94,15 @@ func publishToTheDeadHolder(t *testing.T, client *bus.Client, machineID, data st
 	return deliveredLast(t, client, bus.ListenerDurable(machineID))
 }
 
-// awaitDurable waits until consumer's durable, read through client every durableStatePoll, holds
-// what held asks of it. The wait ends on that state, bounded only by the test binary's deadline
-// (testwait.UntilPolling), as awaitDurableState's does: the state follows a push, a NAK or an
-// unsubscribe the server takes in its own time, which a loaded machine delays without anything
-// being wrong, so a fixed span (5 s, before) failed rows whose server answered late. A read that
-// fails is read again. Its failure names what it waited for and what the last read held.
+// awaitDurable waits until consumer's durable, read through client, holds what held asks of it.
+// The wait ends on that state, through the shared wait with no bound of its own (testwait.Until),
+// as awaitDurableState's does: the state follows a push, a NAK or an unsubscribe the server takes
+// in its own time, which a loaded machine delays without anything being wrong, so a fixed span
+// (5 s, before) failed rows whose server answered late. A read that fails is read again. Its
+// failure names what it waited for and what the last read held.
 func awaitDurable(t *testing.T, client *bus.Client, consumer, what string, held func(*natsgo.ConsumerInfo) bool) {
 	t.Helper()
-	testwait.UntilPolling(t, durableStatePoll, what, func() (string, bool) {
+	testwait.Until(t, what, func() (string, bool) {
 		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
 		if err != nil {
 			return fmt.Sprintf("read the durable %s: %v", consumer, err), false
@@ -158,8 +158,8 @@ func (rig *receiverRig) unsettledCount() int {
 // one reached the new holder, and is still delivered first. The hold ends as soon as it has every
 // outstanding message, well before its cap, and the record then says the new holder subscribed
 // beside a stale binding and is no longer unsettled.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStreamOrder(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-expired"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -213,8 +213,8 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 // A term that must settle with nothing outstanding ends its hold at its first read of the durable,
 // and delivers what is published then at once. The expired record it took carried stale_binding;
 // finding the durable not push-bound, the new holder clears it.
-// It must not run in parallel: the hold must end in 500 ms and the message come within 1 s.
 func TestASettleHoldWithNothingOutstandingEndsAtOnce(t *testing.T) {
+	// Not parallel: the hold must end in 500 ms and the message come within 1 s.
 	uri := testnats.URL(t)
 	const machineID = "box-expired-idle"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef","stale_binding":true}`)
@@ -242,8 +242,8 @@ func TestASettleHoldWithNothingOutstandingEndsAtOnce(t *testing.T) {
 // The settle hold ends at its cap even while a message is still outstanding, then delivers what it
 // holds; the outstanding message follows when it comes back. In production the cap is one of the
 // durable's ack waits and a second, 7 s.
-// It must not run in parallel: the held message must arrive within 2 s of the hold's 2 s cap.
 func TestASettleHoldEndsAtItsCap(t *testing.T) {
+	// Not parallel: the held message must arrive within 2 s of the hold's 2 s cap.
 	if got := productionReceiveConfig().settleCap; got != 7*time.Second {
 		t.Fatalf("the production settle cap is %s, want 7s: a %s ack wait and a second", got, consumerAckWait)
 	}
@@ -291,8 +291,8 @@ func TestASettleHoldEndsAtItsCap(t *testing.T) {
 // counted from the subscribe: one ack wait and a second, after a take-over over an expired record
 // or from a released one that says it must settle. A message NAKed for a retry a minute later stays
 // outstanding past that cap, so the hold runs to its end and then delivers what it holds.
-// It must not run in parallel: each row's first message must come within 700 ms of its cap.
 func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testing.T) {
+	// Not parallel: each row's first message must come within 700 ms of its cap.
 	for _, row := range []struct {
 		name, machineID, record string
 		how                     leaseAcquisition
@@ -348,8 +348,8 @@ func TestASettleHoldsCapIsWhatThePreviousHolderCanStillHaveOutstanding(t *testin
 // at once beside the binding and settles, delivering a message the binding had before a newer one.
 // It marks the record stale_binding for a binding it did not wait out. A released record with
 // neither flag still counts a binding as a pre-lease build's, and waits it out.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	for _, row := range []struct {
 		name, machineID, record string
 		settle                  bool
@@ -411,8 +411,8 @@ func TestAReleasedRecordUnsettledOrWithAStaleBindingSettlesBesideTheBinding(t *t
 // unsettled and carrying stale_binding, so the next holder settles in its turn: beside the binding
 // it holds the handed-back messages until the message the binding had comes back, and delivers
 // all three in the order they were published.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-in-hold"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -469,8 +469,8 @@ func TestAGracefulStopDuringASettleHoldHandsTheHoldOn(t *testing.T) {
 // and not stale_binding, since it found no binding beside its own. The next holder settles in its
 // turn, for the 7 s cap, and delivers that message before the newer one the stopped pod handed
 // back.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAGracefulStopDuringAnAckWaitHoldHandsTheHoldOn(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-in-ack-wait-hold"
 	putLeaseRecord(t, uri, machineID, `{"holder":"pod-dead","boot":"0123456789abcdef"}`)
@@ -531,8 +531,8 @@ func TestAGracefulStopDuringAnAckWaitHoldHandsTheHoldOn(t *testing.T) {
 // time: the hand-back's delay outlasts the drain that follows it (handBackDrainWait). The repeat
 // rule of handBackLocked, a NAK again for a message already handed back (naks > 0, up to
 // handBackNaksMax), is the linger case of dispatch://INFRA-6344, and this row does not reach it.
-// It must not run in parallel: the message, due 2.3 s after the stop, must come within 6 s of it.
 func TestAStoppingPodHandsARepeatBackAgain(t *testing.T) {
+	// Not parallel: the message, due 2.3 s after the stop, must come within 6 s of it.
 	uri := testnats.URL(t)
 	const machineID = "box-repeat"
 	inHand := make(chan struct{}, 1)

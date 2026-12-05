@@ -24,17 +24,20 @@
  * file is written again, and the contracts' `check:go` fails until the copy is.
  */
 import type { Artifact, DocumentRole, IssueDetails } from "../../api/types";
+import { addressPath } from "../../lib/page-address";
 import { issueDocuments } from "../issue/issue-documents";
 import {
-  buildDispatchReference,
   buildProjectPath,
-  buildReferencePath,
-  CONVERSATION_REFERENCE_SEGMENT,
   ISSUE_DOCUMENT_SEGMENTS,
   ISSUE_TABS,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
+} from "./page-routes";
+import {
+  buildDispatchReference,
+  buildReferencePath,
+  CONVERSATION_REFERENCE_SEGMENT,
   referencedArtifact,
   referenceRouteFromHref,
 } from "./routes";
@@ -102,7 +105,7 @@ function template(page: string, slug: string): string {
 
 /** The reference the dashboard reads the page of href as. */
 function referenceOf(href: string): string {
-  const route = referenceRouteFromHref(href, origin);
+  const route = referenceRouteFromHref(href, [origin]);
   if (route === undefined) {
     throw new Error(`the dashboard reads ${href} as no reference`);
   }
@@ -113,7 +116,7 @@ function referenceOf(href: string): string {
 export function renderDashboardPages(): string {
   const tabs = ISSUE_TABS.flatMap((tab) => {
     const href = `/issues/${key}/${tab}`;
-    const route = referenceRouteFromHref(href, origin);
+    const route = referenceRouteFromHref(href, [origin]);
     // A tab whose page names nothing in text - Dashboard's, a page of the web alone, which the
     // route table opens as its tab and reads as no reference (`parseIssuePath`, `pageRoutes`) -
     // has no reference for a reader to take, so the file names it nowhere.
@@ -162,7 +165,7 @@ export function renderDashboardPages(): string {
     })),
     ...ISSUE_DOCUMENT_SEGMENTS.flatMap((segment) => [
       `/issues/${key}/${segment}/notes-md`,
-      `/issues/${key}/${segment}/notes-md?v=2`,
+      addressPath(`/issues/${key}/${segment}/notes-md`, new URLSearchParams({ v: "2" })),
     ]).map((href) => ({ href, ref: referenceOf(href) })),
   ];
   const file = {

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"path"
@@ -77,7 +76,10 @@ func (s *Service) takePreload(room string) (persistence.LoadResult, admissionRen
 
 // documentSchemaCloseCode closes a document websocket whose room is outside the Proof schema
 // (DOCUMENT_SCHEMA_CLOSE_CODE in packages/contracts), which the dashboard reads as the document's
-// repair state rather than as a dropped connection to retry.
+// repair state rather than as a dropped connection to retry: it drops its copy of the document and
+// reads the document again before it reconnects. It also closes a browser that hands back the
+// history a rebuild of its document replaced (refuseRetiredClients), which needs exactly that: a
+// fresh copy of the rebuilt document.
 const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
 
 // documentNewerContentCloseCode closes a document websocket whose room holds an element this
@@ -93,30 +95,41 @@ const documentNewerContentCloseCode = contracts.DocumentNewerContentCloseCode
 
 // refuseOutsideSchema completes the upgrade only to close it with documentSchemaCloseCode before
 // anything of the document is sent: a browser reads a close code, never the status of a refused
-// upgrade.
-func refuseOutsideSchema(w http.ResponseWriter, r *http.Request, room string, cause error) {
-	slog.Warn("dispatch: refuse a document socket outside Proof schema; a replacement from markdown repairs it", "room", room, "error", cause)
-	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason)
+// upgrade. The refusal is logged to the service's logger (s.log).
+func (s *Service) refuseOutsideSchema(w http.ResponseWriter, r *http.Request, room string, cause error) {
+	s.log().Warn("dispatch: refuse a document socket outside Proof schema; a replacement from markdown repairs it", "room", room, "error", cause)
+	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // refuseNewerContent completes the upgrade only to close it with documentNewerContentCloseCode
-// before anything of the document is sent.
-func refuseNewerContent(w http.ResponseWriter, r *http.Request, room string, cause error) {
-	slog.Warn("dispatch: refuse a document socket holding an element this build cannot read; the provider reconnects", "room", room, "error", cause)
-	closeRefusedSocket(w, r, documentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason)
+// before anything of the document is sent, and logs the refusal to the service's logger (s.log).
+func (s *Service) refuseNewerContent(w http.ResponseWriter, r *http.Request, room string, cause error) {
+	s.log().Warn("dispatch: refuse a document socket holding an element this build cannot read; the provider reconnects", "room", room, "error", cause)
+	closeRefusedSocket(w, r, documentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, s.srv.CloseFrameTimeout)
 }
+
+// refusedCloseTimeout is how long a refused socket's close, and the read of the client's close in
+// reply, may take where the service's close-frame span is ygo's default (Deps.CloseFrameDeadline
+// left zero, as production leaves it).
+const refusedCloseTimeout = time.Second
 
 // closeRefusedSocket completes the upgrade only to close it with code and reason. The zero
 // upgrader keeps the same-origin rule ygo's own upgrade applies with no AllowedOrigins
-// configured.
-func closeRefusedSocket(w http.ResponseWriter, r *http.Request, code int, reason string) {
+// configured. closeWithin, the service's srv.CloseFrameTimeout, bounds the close frame's write
+// and the read of the client's close in reply, read as ygo reads that field for its own close:
+// zero or less, production's, is refusedCloseTimeout, and any other span ends both that long
+// after the upgrade, so a test that hands its give-up gets its close however slow the machine.
+func closeRefusedSocket(w http.ResponseWriter, r *http.Request, code int, reason string, closeWithin time.Duration) {
 	var upgrader gws.Upgrader
 	connection, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return // the upgrader has answered the request
 	}
 	defer connection.Close()
-	deadline := time.Now().Add(time.Second)
+	if closeWithin <= 0 {
+		closeWithin = refusedCloseTimeout
+	}
+	deadline := time.Now().Add(closeWithin)
 	if err := connection.WriteControl(gws.CloseMessage, gws.FormatCloseMessage(code, reason), deadline); err != nil {
 		return
 	}
@@ -156,10 +169,11 @@ func (s *Service) holdDocumentSocket(close context.CancelCauseFunc) (release fun
 // came after its admission read the document against the installed schema and before the socket
 // was held where the switch closes it (ServeHTTP), so the switch's own close missed it. It is the
 // close the switch gives the sockets it holds, so the browser reads it the one way it reads that
-// code: it admits the document again, against the schema installed now.
-func refuseSwitchedAdmission(w http.ResponseWriter, r *http.Request, room string) {
-	slog.Info("dispatch: close a document socket whose admission a schema switch overtook; the provider reconnects", "room", room)
-	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason)
+// code: it admits the document again, against the schema installed now. The close is logged to
+// the service's logger (s.log).
+func (s *Service) refuseSwitchedAdmission(w http.ResponseWriter, r *http.Request, room string) {
+	s.log().Info("dispatch: close a document socket whose admission a schema switch overtook; the provider reconnects", "room", room)
+	closeRefusedSocket(w, r, documentSchemaCloseCode, contracts.DocumentSchemaCloseReason, s.srv.CloseFrameTimeout)
 }
 
 // CloseDocumentSockets closes every document socket this process holds, with the close code the
@@ -189,7 +203,7 @@ func (s *Service) CloseDocumentSockets() int {
 		closed++
 		return true
 	})
-	slog.Info("dispatch: closed the document sockets of a schema this process no longer serves",
+	s.log().Info("dispatch: closed the document sockets of a schema this process no longer serves",
 		"sockets", closed, "reason", reason)
 	return closed
 }
@@ -310,11 +324,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switches := s.schemaSwitches.Load()
 	withdraw, documentSince, err := s.admitDocument(ctx, room)
 	if errors.Is(err, ErrDocNewerContent) {
-		refuseNewerContent(w, r, room, err)
+		s.refuseNewerContent(w, r, room, err)
 		return
 	}
 	if errors.Is(err, ErrDocOutsideSchema) {
-		refuseOutsideSchema(w, r, room, err)
+		s.refuseOutsideSchema(w, r, room, err)
 		return
 	}
 	if err != nil {
@@ -336,12 +350,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// process may no longer serve, and its close ran before this socket was held, or ran while
 	// it was being held: either way this socket is closed here, before ygo sends any of it.
 	if s.schemaSwitches.Load() != switches {
-		refuseSwitchedAdmission(w, r, room)
+		s.refuseSwitchedAdmission(w, r, room)
 		return
 	}
 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
 	// frames (awareness_limit.go).
-	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room}, r.WithContext(ctx))
+	s.srv.ServeHTTP(&awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger}, r.WithContext(ctx))
 }
 
 // ProcessHeader names, on every answer to a document socket's request and on its upgrade above
@@ -510,7 +524,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	room := socketRoom(r)
 	fleet, err := readSchemaFleet(r.Context(), s.queryFrom(r.Context()))
 	if err != nil {
-		slog.Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
+		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
 		return websocket.ConnectionConfig{}, false
 	}
 	state := s.lockState(room)

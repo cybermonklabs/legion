@@ -16,8 +16,8 @@ import (
 // JetStream publish to the session's key, so nothing stores it, and then cuts the link: nats.go
 // fails no request its connection drops, so without the connection watch the write waited out its
 // whole context and the registration answered 503 after it.
-// It must not run in parallel: the write must fail within 500 ms of the reconnect it times.
 func TestARegistrationWriteLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
+	// Not parallel: the write must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_write_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
 	client, err := bus.Connect([]string{relay.URL()})
@@ -44,15 +44,14 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheReconnect(t *testing.T
 
 // A registration write that lost to another write reads the entry again from the bucket stream's
 // leader (session's readLatest, a stream message get), and that read, whose request reached the
-// socket and died with it, fails with bus.ErrRequestLostWithConnection at the reconnect, as the
-// direct get it replaced on that path does, rather than holding the registration for its whole
-// budget for an answer nothing will send. The registry's copy is held at its own write by stopping
-// its watch, and another write of the entry lands behind it, so the registration's first write
-// loses and its next read is the leader's. The relay drops that read's request and then cuts the
-// link. Control: with the leader read made without bus.BoundedOn (readLatest before this row), it
-// waits out the call's context and the row fails.
-// It must not run in parallel: the leader read must fail within 500 ms of the reconnect it times.
+// socket and died with it, fails with bus.ErrRequestLostWithConnection at the reconnect, rather
+// than holding the registration for its whole budget for an answer nothing will send. The
+// registry's copy is held at its own write by stopping its watch, and another write of the entry
+// lands behind it, so the registration's first write loses and its next read is the leader's. The
+// relay drops that read's request and then cuts the link. Control: with readLatest's leader read
+// made without bus.BoundedOn, it waits out the call's context and the row fails.
 func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
+	// Not parallel: the leader read must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_registration_leader_read_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
 	client, err := bus.Connect([]string{relay.URL()})
@@ -94,10 +93,9 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheReconnect(t
 // bus.ErrRequestLostWithConnection at the reconnect, as the registration's leader read above does,
 // rather than holding its caller for its whole budget for an answer nothing will send. The relay
 // drops that read's stream message get and then cuts the link. Control: with the leader read made
-// without bus.BoundedOn (RefreshFromLeader before this row), it waits out the call's context and
-// the row fails.
-// It must not run in parallel: the refresh must fail within 500 ms of the reconnect it times.
+// without bus.BoundedOn, it waits out the call's context and the row fails.
 func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
+	// Not parallel: the refresh must fail within 500 ms of the reconnect it times.
 	const sessionID = "ses_refresh_leader_read_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
 	client, err := bus.Connect([]string{relay.URL()})

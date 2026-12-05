@@ -19,7 +19,6 @@ function highlightDecorations(state: EditorState): DecorationSet {
   return source;
 }
 
-/** The text of each element the editor draws with `className`, in document order. */
 function drawn(view: EditorView, className: string): string[] {
   return Array.from(
     view.dom.querySelectorAll(`.${className}`),
@@ -27,8 +26,6 @@ function drawn(view: EditorView, className: string): string[] {
   );
 }
 
-/** A collaborator types `text` at the end of the document's block at `index`: another Y.Doc that
- *  holds `ydoc`'s state makes the edit, and its update reaches `ydoc` as the network delivers one. */
 function typeAsCollaborator(ydoc: Y.Doc, index: number, text: string): void {
   const collaborator = new Y.Doc();
   Y.applyUpdate(collaborator, Y.encodeStateAsUpdate(ydoc));
@@ -164,7 +161,6 @@ test("an active or pulsed block is drawn on that block alone, through typing bef
   });
 });
 
-/** The `title` of each element the editor draws with `className`, in document order. */
 function drawnTitles(view: EditorView, className: string): (string | null)[] {
   return Array.from(view.dom.querySelectorAll(`.${className}`), (element) =>
     element.getAttribute("title")
@@ -191,13 +187,11 @@ test("block marks draw each block's classes and title, through typing, until rep
         "A decision changed after it.",
         "A decision changed after it.",
       ]);
-      // The marks are presentation: the document holds no class and no title of them.
       expect(JSON.stringify(view.state.doc.toJSON())).not.toContain("stale-mark");
 
       view.dispatch(view.state.tr.insertText("new ", 1));
       expect(drawn(view, "stale-mark")).toEqual(["new First paragraph", "Second paragraph"]);
 
-      // Active and marked at once: both classes on the one block.
       handle.setActiveBlocks([second]);
       expect(drawn(view, "dispatch-block-active")).toEqual(["Second paragraph"]);
       expect(drawn(view, "changed-mark")).toEqual(["Second paragraph"]);
@@ -270,8 +264,6 @@ test("a pulsed mark stays pulsed until the latest focus's duration ends", async 
     const firstEnd = heldPulseEnd(() => handle.focusMark(mark.id));
     expect(drawn(view, "dispatch-mark-pulse")).toEqual(["quick brown"]);
 
-    // The reader focuses the mark again before the first pulse ends: the first pulse's timer
-    // leaves the second pulse drawn.
     const secondEnd = heldPulseEnd(() => handle.focusMark(mark.id));
     firstEnd();
     expect(drawn(view, "dispatch-mark-pulse")).toEqual(["quick brown"]);

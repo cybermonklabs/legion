@@ -1,8 +1,10 @@
 package textcheck
 
 // This test reads the roll forward's header through migrations.WayBack, whose embed is in the
-// go list closure of the text-check run, as the row above says, so the guide is its one row.
+// go list closure of the text-check run, as the row above says, so the guide and the rollback
+// files are its rows.
 //ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheStepRecordsMigrationsEntriesLinkTheirWayBack and TestTheStepRecordsWayBackIsOneTextInTheRollForwardAndTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheStepRecordsMigrationsEntriesLinkTheirWayBack and TestTheStepRecordsWayBackIsOneTextInTheRollForwardAndTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
 
 import (
 	"fmt"
@@ -57,15 +59,18 @@ func TestTheStepRecordsWayBackIsOneTextInTheRollForwardAndTheGuide(t *testing.T)
 // checks hold its names alone (phase_entry_migrations_doc_test.go), so an entry that kept its name
 // and lost the link, or linked another rollback's section, and a heading renamed under its links,
 // would pass them and leave an operator who rolls back below this release with the phase entry's
-// block alone. Each is held where a reader follows it (entryLinkIn, sectionHeadingIn).
+// block alone. Each is held where a reader follows it: the section on the one page that holds it
+// (sectionPage), found once so that a heading renamed is reported once, and each entry's link to
+// that page (entryLinkTo).
 func TestTheStepRecordsMigrationsEntriesLinkTheirWayBack(t *testing.T) {
-	guide := shippedText(t, wayBackGuide)
-	if err := sectionHeadingIn(guide, stepRecordsWayBackSection); err != nil {
-		t.Errorf("%s's section %v: the entries of the release's migrations link it by its anchor, #%s, "+
+	pages := shippedPages(t)
+	section, err := sectionPage(pages, stepRecordsWayBackSection)
+	if err != nil {
+		t.Fatalf("%s's section %v: the entries of the release's migrations link it by its anchor, #%s, "+
 			"so the heading and those links change together", wayBackGuide, err, sectionAnchor(stepRecordsWayBackSection))
 	}
 	for _, migration := range migrationNames(t, stepRecordsMigrations...) {
-		if err := entryLinkIn(guide, migration, stepRecordsWayBackSection); err != nil {
+		if err := entryLinkTo(pages, section, migration, stepRecordsWayBackSection); err != nil {
 			t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
 				"a rollback to a release before %s takes that section's steps with the phase entry's block",
 				wayBackGuide, phaseEntryMigration, err, stepRecordsWayBackSection,

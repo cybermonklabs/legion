@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // holdsText reports whether v, as encoding/json writes it, holds text. It is the one search the
@@ -363,9 +364,9 @@ func TestAPathTwoReadersResolveApartIsRefused(t *testing.T) {
 				forwarded = append(forwarded, target)
 				return false
 			})
-			request, err := http.NewRequest(http.MethodGet, "https://"+boundHost+row.target, nil)
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://"+boundHost+row.target, nil)
 			if row.literal {
-				request, err = http.NewRequest(http.MethodGet, "https://"+boundHost+"/", nil)
+				request, err = http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://"+boundHost+"/", nil)
 				if err == nil {
 					request.URL.Opaque = row.target
 				}

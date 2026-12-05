@@ -50,7 +50,6 @@ await test("one character into a 10,000-block document reads only what it change
   const doc = schema.nodes.doc.create(null, paragraphs);
   assert(doc.childCount === BLOCKS, `expected ${BLOCKS} blocks, built ${doc.childCount}`);
 
-  // Every block is identified, so the edit below must stamp nothing: minting is a failure.
   setBlockIdGenerator(() => {
     throw new Error("the edit stamped a block; the document was meant to be fully identified");
   });

@@ -15,6 +15,7 @@ import (
 // is not, though errors.Is still finds the refusal there (AuthorizationRefused). A wrapper around
 // either form is judged by the error it wraps, and an error that wraps several by its first.
 func TestFinalTryRefusedJudgesTheErrorTheConnectEndedOn(t *testing.T) {
+	t.Parallel()
 	refusal := fmt.Errorf("dial: %w", nats.ErrAuthorization)
 	atBound := credentialWaitEnded(3*time.Minute, refusal)
 	lastOther := withLastRefusal(nats.ErrMaxConnectionsExceeded, refusal)
@@ -49,6 +50,7 @@ func TestFinalTryRefusedJudgesTheErrorTheConnectEndedOn(t *testing.T) {
 // around the one that names it is judged by the error it carries, and the text keeps the refusal
 // for the line that logs it.
 func TestLastTryErrorIsTheErrorTheLastTryEndedWith(t *testing.T) {
+	t.Parallel()
 	refusal := fmt.Errorf("read: %w: %w", ErrPublishDenied, nats.ErrPermissionViolation)
 	last := fmt.Errorf("dial: %w", nats.ErrNkeysNotSupported)
 	named := withLastRefusal(last, refusal)

@@ -1,0 +1,16 @@
+# A copy of the statement docs/kubernetes.md gives under "Rolling back below the release whose
+# owner does a step": the content of the fenced block that holds `delete from outbox where kind =
+# 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';`, in
+# the guide's own bytes and none of the prose around it. No migration header carries that block,
+# since no migration of the earlier release clears those rows, so the guide is where an operator
+# reads it and this file is its copy.
+#
+# This package's owner_acceptance_way_back_test.go runs this copy over queued rows of two projects
+# and reads what it leaves. It reads no text outside its package, so an edit to the guide alone
+# does not start every Go lane. So this file is changed only when that block changes, in the same
+# commit as the guide.
+#
+# The lines that open with # are this header, the one blank line under them ends it, and every
+# line after that blank line is the block's own bytes, to the end of the file.
+
+delete from outbox where kind = 'notice' and payload->>'kind' = 'owner-step' and split_part(issue, '-', 1) = '<PROJECT>';

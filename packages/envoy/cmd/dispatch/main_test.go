@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,17 +24,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -46,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -601,6 +609,7 @@ func TestResolveBootConfigRefusesAgentSecretsURLWithoutNamingItsCredential(t *te
 // query: a made-up token as the user name, as a password, in the query, after an "@" past the host,
 // and in the fragment. Each is refused now by the setting alone, before anything connects.
 func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t *testing.T) {
+	t.Parallel()
 	const token = "madeUpBrokerToken0123"
 	for name, row := range map[string]struct{ brokerURL, want string }{
 		"a token as the user name": {"http://" + token + "@127.0.0.1:1", "DISPATCH_AGENT_SECRETS_URL cannot be read: it holds a user name or a password, which the broker's URL has none of"},
@@ -633,6 +642,7 @@ func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t
 // where net/url finds an opaque part and no user) prints in none: ENVOY_URL and the embeddings and
 // chat endpoints. Each still names its setting.
 func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
+	t.Parallel()
 	const secret = "madeUpEndpointSecret0123"
 	at := "@"
 	_, envoyErr := resolveBootConfig(envGetter(map[string]string{
@@ -662,6 +672,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 // client's 503 and 502, the GitHub App client's 502) and, for the GitHub base, the GitHub read
 // record /healthz serves. A made-up token stands in each.
 func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
+	t.Parallel()
 	const token = "madeUpURLToken0123"
 	at := "@"
 	shapes := map[string]struct{ value, refusal string }{
@@ -707,6 +718,7 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 // setting alone before it opens the database or connects to NATS: the DATABASE_URL here names a
 // database that does not exist, which the run never reaches. A made-up token stands in the base.
 func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
+	t.Parallel()
 	const token = "madeUpGitHubToken0123"
 	at := "@"
 	for name, base := range map[string]string{
@@ -737,6 +749,7 @@ func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
 // named through pgdsn.ConnectError, never by pgx's text, which quotes the DSN. Each password is
 // made up and built from parts.
 func TestDevSignInRefusesADatabaseURLPrintingNoPartOfItsPassword(t *testing.T) {
+	t.Parallel()
 	at := "@"
 	for name, row := range map[string]struct{ dsn, want string }{
 		"a password holding an @": {"postgres://dispatch:madeuphead0123" + at + "zqtail0123" + at + "127.0.0.1:5432/dispatch",
@@ -779,18 +792,22 @@ func TestResolveBootConfigRequiresTheAccountTokenFileWhenAgentSecretsURLSet(t *t
 }
 
 // TestDispatchReadsItsProofOrigins: DISPATCH_PROOF_ORIGINS adds origins a broker token's proof may
-// name to DISPATCH_SERVER_URL's, and they reach the verifier main builds: brokerTokenVerifier, from
-// resolveBootConfig and the server URL loadEnvoyConfig reads. A value of production's shape, which
-// lists DISPATCH_SERVER_URL's origin again beside the in-cluster one, starts Dispatch with the two:
-// a proof signed for either is accepted, and one for an origin neither setting names is refused.
-// Unset, DISPATCH_SERVER_URL's origin is the only one. An entry with a path, and one with another
-// scheme, each refuse the start naming it.
+// name to DISPATCH_SERVER_URL's, and so does DISPATCH_SERVED_ORIGINS, after them, and they reach
+// the verifier main builds: brokerTokenVerifier, from resolveBootConfig and the server URL
+// loadEnvoyConfig reads. A value of production's shape, which lists DISPATCH_SERVER_URL's origin
+// again beside the in-cluster one, starts Dispatch with the two: a proof signed for either is
+// accepted, and one for an origin neither setting names is refused. A served address is accepted
+// too, under any Host, and a former address (DISPATCH_FORMER_ORIGINS) is refused as an origin no
+// setting names is (c-l-served 4). Unset, DISPATCH_SERVER_URL's origin is the only one. An entry
+// with a path, and one with another scheme, each refuse the start naming it.
 func TestDispatchReadsItsProofOrigins(t *testing.T) {
 	t.Parallel()
 	const (
 		public    = "https://dispatch.example"
 		inCluster = "http://dispatch.internal.example:8766"
 		elsewhere = "https://dispatch.elsewhere.example"
+		served    = "https://b.example.test"
+		former    = "https://old.example.test"
 		route     = "/api/v1/whoami"
 		token     = "a-session-token-the-broker-issued"
 	)
@@ -828,7 +845,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build the broker token verifier: %v", err)
 		}
-		return proofOrigins(serverURL, boot.ProofOrigins), verifier
+		return proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins), verifier
 	}
 	verify := func(t *testing.T, verifier *ciphertoken.Verifier, origin string) error {
 		t.Helper()
@@ -848,6 +865,42 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		}
 		if err := verify(t, verifier, elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) {
 			t.Errorf("a proof for %s, which no setting names, answered %v, want ErrProofInvalid", elsewhere, err)
+		}
+	})
+
+	t.Run("a served address and a former one", func(t *testing.T) {
+		origins, verifier := start(t, map[string]string{
+			"DISPATCH_PROOF_ORIGINS":  inCluster + "," + served,
+			"DISPATCH_SERVED_ORIGINS": served,
+			"DISPATCH_FORMER_ORIGINS": former,
+		})
+		if !slices.Equal(origins, []string{public, inCluster, served}) {
+			t.Fatalf("the verifier's origins are %q, want %q, %q and the served %q, each once", origins, public, inCluster, served)
+		}
+		for _, origin := range []string{public, inCluster, served} {
+			if err := verify(t, verifier, origin); err != nil {
+				t.Errorf("a proof for %s was refused: %v", origin, err)
+			}
+		}
+		atAnotherHost := caller.Signed(t, http.MethodGet, served+route, token)
+		atAnotherHost.Host = "dispatch.internal.example:8766"
+		if _, err := verifier.Verify(t.Context(), atAnotherHost); err != nil {
+			t.Errorf("a proof for the served %s, sent under the in-cluster Host, was refused: %v", served, err)
+		}
+		for _, origin := range []string{former, elsewhere} {
+			if err := verify(t, verifier, origin); !errors.Is(err, ciphertoken.ErrProofInvalid) {
+				t.Errorf("a proof for %s, a former address or one no setting names, answered %v, want ErrProofInvalid", origin, err)
+			}
+		}
+	})
+
+	t.Run("a served address alone", func(t *testing.T) {
+		origins, verifier := start(t, map[string]string{"DISPATCH_SERVED_ORIGINS": served})
+		if !slices.Equal(origins, []string{public, served}) {
+			t.Fatalf("the verifier's origins are %q, want %q and the served %q", origins, public, served)
+		}
+		if err := verify(t, verifier, served); err != nil {
+			t.Errorf("a proof for the served %s, with no DISPATCH_PROOF_ORIGINS, was refused: %v", served, err)
 		}
 	})
 
@@ -1299,7 +1352,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		handler http.Handler
 		stop    func()
 	}
-	start := func(database *store.Store) *process {
+	start := func(database *store.Store, stoodBy func()) *process {
 		t.Helper()
 		client, err := bus.ConnectOwningStream([]string{url})
 		if err != nil {
@@ -1312,6 +1365,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		}
 		publisher := outbox.New(outbox.Deps{
 			Store: &store.Store{Pool: pool}, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+			StoodBy: stoodBy,
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
@@ -1338,16 +1392,15 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		return publishing
 	}
 
-	first := start(database)
-	deadline := time.Now().Add(10 * time.Second)
-	for !probe(first) {
-		if time.Now().After(deadline) {
-			t.Fatal("healthz never reported the only outbox publishing")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	second := start(storetest.SecondProcess(t, database))
-	time.Sleep(time.Second)
+	first := start(database, nil)
+	testwait.Until(t, "healthz to report the only outbox publishing", func() (bool, bool) {
+		publishing := probe(first)
+		return publishing, publishing
+	})
+
+	stoodBy := make(chan struct{})
+	second := start(storetest.SecondProcess(t, database), sync.OnceFunc(func() { close(stoodBy) }))
+	testwait.Receive(t, "the second outbox to try the publisher hold and find it held", stoodBy)
 	if probe(second) || !probe(first) {
 		t.Fatalf("outbox_publisher: first %t, second %t, want only the first, which holds the publisher hold", probe(first), probe(second))
 	}
@@ -1356,13 +1409,12 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	if probe(first) {
 		t.Fatal("healthz reported a stopped outbox publishing")
 	}
-	deadline = time.Now().Add(10 * time.Second)
-	for !probe(second) {
-		if time.Now().After(deadline) {
-			t.Fatal("healthz never reported the standby publishing once the holder stopped")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// TestOneProcessPublishesTheOutboxAtATime (multiprocess) checks the take-over bound.
+	// Here only the publishing state after the hand-off decides the result.
+	testwait.Until(t, "healthz to report the standby publishing once the holder stops", func() (bool, bool) {
+		publishing := probe(second)
+		return publishing, publishing
+	})
 }
 
 // /healthz says this build judges a write's Idempotency-Key (INFRA-258), which the deploy check
@@ -1373,7 +1425,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 	t.Parallel()
 	closed := storetest.Open(t)
-	closed.Pool.Close()
+	testwait.Returns(t, "every connection of the closed database's pool to come back, so the pool closes", closed.Pool.Close)
 	for name, probe := range map[string]struct {
 		database *store.Store
 		status   int
@@ -1484,7 +1536,8 @@ func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	var blackholed atomic.Bool
 	dsn.Host = blackholePostgres(t, dsn.Host, &blackholed)
@@ -1547,7 +1600,8 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	var blackholed atomic.Bool
 	dsn.Host = blackholePostgres(t, dsn.Host, &blackholed)
@@ -1586,22 +1640,14 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 // client waiting on a reply waits for as long as its own deadline allows.
 func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) string {
 	t.Helper()
-	return proxyPostgres(t, upstream, blackholed, 0)
+	return listenPostgresProxy(t, func(client net.Conn) {
+		proxyPostgresConnection(client, upstream, blackholed)
+	})
 }
 
-// slowPostgres puts a proxy in front of upstream and returns its address. Every connection
-// through it reaches upstream dialDelay late and is then forwarded whole, and nothing is ever
-// black-holed: the only thing the proxy adds is that wait. It is how a test makes a process pay
-// for a cold dial what a loaded database charges for one, which a caller already holding a
-// connection pays nothing of.
-func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration) string {
-	t.Helper()
-	return proxyPostgres(t, upstream, &atomic.Bool{}, dialDelay)
-}
-
-// proxyPostgres is the listener both proxies above are: it accepts for as long as the test runs
-// and hands each connection to proxyPostgresConnection on their terms.
-func proxyPostgres(t *testing.T, upstream string, blackholed *atomic.Bool, dialDelay time.Duration) string {
+// listenPostgresProxy listens on a loopback TCP port and returns its address. It serves each
+// accepted connection in its own goroutine and closes the listener when the test ends.
+func listenPostgresProxy(t *testing.T, serve func(client net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1614,23 +1660,163 @@ func proxyPostgres(t *testing.T, upstream string, blackholed *atomic.Bool, dialD
 			if err != nil {
 				return
 			}
-			go proxyPostgresConnection(client, upstream, blackholed, dialDelay)
+			go serve(client)
 		}
 	}()
 	return listener.Addr().String()
 }
 
+// slowPostgresDials counts the upstream dials the proxy makes with and without a delay, and the
+// SSLRequests it rejects because they hide the startup message that names the connection's pool.
+type slowPostgresDials struct {
+	delayed     atomic.Int64
+	undelayed   atomic.Int64
+	sslRequests atomic.Int64
+}
+
+// slowPostgres puts a proxy in front of upstream and returns its address and dial counts. It
+// reads each connection's first message (slowPostgresFirstMessage) and rejects SSLRequest.
+// With delayEveryDial it delays every startup and CancelRequest it forwards by dialDelay.
+// Otherwise it delays only startups naming dispatch-health and forwards the rest at once. Nothing
+// is ever black-holed. The proxy is how a test makes a process pay for a cold dial what a loaded
+// database charges for one.
+func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration, delayEveryDial bool) (string, *slowPostgresDials) {
+	t.Helper()
+	dials := new(slowPostgresDials)
+	address := listenPostgresProxy(t, func(client net.Conn) {
+		slowPostgresConnection(client, upstream, dialDelay, delayEveryDial, dials)
+	})
+	return address, dials
+}
+
+// maxPostgresFirstMessage is the longest first message the proxy reads: Postgres refuses a startup
+// packet over 10,000 bytes past its four-byte length field.
+const maxPostgresFirstMessage = 4 + 10_000
+
+// slowPostgresConnection reads the client's first message whole, with no deadline of its own,
+// and acts on slowPostgresFirstMessage's answer. It holds a delayed dial with testwait.Pause
+// before dialing upstream, so the proxy answers late on purpose. It records an SSLRequest and
+// closes that connection. When it forwards a connection, it sends the bytes it read upstream
+// and pumps both ways.
+func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
+	defer client.Close()
+	var length [4]byte
+	if _, err := io.ReadFull(client, length[:]); err != nil {
+		return
+	}
+	size := binary.BigEndian.Uint32(length[:])
+	if size < 8 || size > maxPostgresFirstMessage {
+		return
+	}
+	first := make([]byte, size)
+	copy(first, length[:])
+	if _, err := io.ReadFull(client, first[4:]); err != nil {
+		return
+	}
+	switch action := slowPostgresFirstMessage(first); action {
+	case postgresForward, postgresDelay:
+		if delayEveryDial || action == postgresDelay {
+			testwait.Pause(dialDelay)
+			dials.delayed.Add(1)
+		} else {
+			dials.undelayed.Add(1)
+		}
+	case postgresRejectSSL:
+		dials.sslRequests.Add(1)
+		return
+	default:
+		return
+	}
+	server, err := net.Dial("tcp", upstream)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	if _, err := server.Write(first); err != nil {
+		return
+	}
+	go func() {
+		_, _ = io.Copy(client, server)
+		_ = client.Close()
+	}()
+	_, _ = io.Copy(server, client)
+}
+
+// postgresFirstAction is what slowPostgres does with a connection, by its first message.
+type postgresFirstAction string
+
+const (
+	postgresForward   postgresFirstAction = "forward"
+	postgresDelay     postgresFirstAction = "delay"
+	postgresRejectSSL postgresFirstAction = "reject SSLRequest"
+	postgresInvalid   postgresFirstAction = "invalid first message"
+)
+
+// slowPostgresFirstMessage uses pgproto3 to decode a complete first message and selects the
+// proxy's action.
+func slowPostgresFirstMessage(message []byte) postgresFirstAction {
+	if len(message) < 8 || len(message) > maxPostgresFirstMessage ||
+		binary.BigEndian.Uint32(message[:4]) != uint32(len(message)) {
+		return postgresInvalid
+	}
+	startup, err := pgproto3.NewBackend(bytes.NewReader(message), nil).ReceiveStartupMessage()
+	if err != nil {
+		return postgresInvalid
+	}
+	switch startup := startup.(type) {
+	case *pgproto3.StartupMessage:
+		if startup.Parameters["application_name"] == "dispatch-health" {
+			return postgresDelay
+		}
+		return postgresForward
+	case *pgproto3.SSLRequest:
+		return postgresRejectSSL
+	case *pgproto3.CancelRequest:
+		return postgresForward
+	default:
+		return postgresInvalid
+	}
+}
+
+// slowPostgresFirstMessage returns postgresDelay for the health pool's startup and
+// postgresForward for another application's startup or a CancelRequest. It returns
+// postgresRejectSSL for an SSLRequest.
+// The fixtures come from pgx v5.13.0 through a recording proxy (INFRA-6336's plan, "The fixtures of
+// the slow proxy"). The other application's message is the health message with dispatch-health
+// replaced by dispatch and its length field rewritten. Dispatch's shared pool sets no
+// application_name of its own.
+func TestTheSlowPostgresProxyReadsEachFirstMessagePgxWrites(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, wire string
+		want       postgresFirstAction
+	}{
+		{"health startup", "00000050000300006461746162617365006c6567696f6e5f74657374006170706c69636174696f6e5f6e616d650064697370617463682d6865616c74680075736572006c6567696f6e5f746573740000", postgresDelay},
+		{"another application's startup", "00000049000300006461746162617365006c6567696f6e5f74657374006170706c69636174696f6e5f6e616d650064697370617463680075736572006c6567696f6e5f746573740000", postgresForward},
+		{"SSLRequest", "0000000804d2162f", postgresRejectSSL},
+		{"CancelRequest", "0000001004d2162e000044ddd66b8be0", postgresForward},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			message, err := hex.DecodeString(tt.wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slowPostgresFirstMessage(message); got != tt.want {
+				t.Fatalf("slowPostgresFirstMessage = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // proxyPostgresConnection completes the client's handshake even while the link is black-holed,
-// and waits dialDelay out, before it dials upstream, which is what a dropped SYN-ACK path and a
-// slow database both leave a client holding: a connected socket nobody is answering on. The
-// kernel completes that handshake on the listening socket, so neither wait is a connection the
-// client sees refused; each is the answer taking its time.
-func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool, dialDelay time.Duration) {
+// before it dials upstream, which is what a dropped SYN-ACK path leaves a client holding: a
+// connected socket nobody is answering on. The kernel completes that handshake on the listening
+// socket, so the wait is not a connection the client sees refused; it is the answer taking its time.
+func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
 	defer client.Close()
 	for blackholed.Load() {
 		time.Sleep(20 * time.Millisecond)
 	}
-	time.Sleep(dialDelay)
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1696,9 +1882,9 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 var dispatchTestParallelism = 8
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
-// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism); go
-// test parses its flags inside m.Run, so a -parallel on the command line still wins. Only TestMain
-// makes a server of a copy a test starts: in a build of these tests without it, such a copy runs
+// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds before
+// running the tests. Only TestMain makes a server of a copy a test starts: without it, such a copy runs
 // the tests, each of which starts copies that run them again. dispatchCopy refuses to start a copy
 // in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
 // build by name.
@@ -1712,7 +1898,21 @@ func TestMain(m *testing.M) {
 			panic("set this package's default -parallel: " + err.Error())
 		}
 	}
-	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))
+	flag.Parse()
+	os.Exit(cmdtest.Run(func() int {
+		wait := startDispatchEarlyBuilds()
+		code := storetest.Main(m)
+		wait()
+		if dir := newerBuildOverlay.dir; dir != "" {
+			if err := os.RemoveAll(dir); err != nil {
+				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		return code
+	}))
 }
 
 // dispatchCopy is the path of this test binary, which a memory test runs as its Dispatch server
@@ -1810,14 +2010,14 @@ func TestWriteAnchorBlockBackfillReport(t *testing.T) {
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	if code := rebuildRefs(context.Background(), "postgres://unused", "  ", &output); code != 1 {
+	if code := rebuildRefs(context.Background(), "postgres://unused", "  ", text.Origins{}, &output); code != 1 {
 		t.Fatalf("rebuild-refs without server URL exited %d, want 1", code)
 	}
 	if !strings.Contains(output.String(), "dispatch.server_url is required") {
 		t.Fatalf("rebuild-refs refusal = %q", output.String())
 	}
 	output.Reset()
-	if code := rebuildRefs(context.Background(), "", "https://dispatch.example", &output); code != 1 || !strings.Contains(output.String(), "DATABASE_URL is required") {
+	if code := rebuildRefs(context.Background(), "", "https://dispatch.example", text.NewOrigins("https://dispatch.example"), &output); code != 1 || !strings.Contains(output.String(), "DATABASE_URL is required") {
 		t.Fatalf("rebuild-refs without DATABASE_URL: code=%d output=%q", code, output.String())
 	}
 }
@@ -2029,6 +2229,7 @@ func TestResolveBootConfigDevSignInRequiresCookieIdentity(t *testing.T) {
 // header as a person: any other name is refused, naming the one it reads, and every spelling of
 // that one is accepted.
 func TestResolveBootConfigHeaderIdentityReadsItsOwnHeaderAlone(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"Authorization", "Cookie", "Proxy-Authorization", "X-Forwarded-User"} {
 		_, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY": "header:" + name})))
 		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "header:X-Dispatch-User") {
@@ -2396,8 +2597,10 @@ func rowHoldsBytes(t *testing.T, database *store.Store, number int) bool {
 	return held
 }
 
-// runBackfillFiles runs envoy-dispatch backfill-files with args against database and bucket, and
-// returns its exit code and what it wrote to stdout and stderr.
+// runBackfillFiles runs envoy-dispatch backfill-files with args against database and bucket
+// through runSubcommand, as the command line does, so its store comes from files.Open and the
+// process's AWS settings (filestest.ServeS3). It returns its exit code and what it wrote to stdout
+// and stderr.
 func runBackfillFiles(t *testing.T, database *store.Store, bucket string, args ...string) (int, string) {
 	t.Helper()
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString(), "DISPATCH_FILE_STORE_BUCKET": bucket})
@@ -2406,52 +2609,78 @@ func runBackfillFiles(t *testing.T, database *store.Store, bucket string, args .
 	return code, stdout.String() + stderr.String()
 }
 
+// runBackfillFilesWithS3 runs backfillFiles with args against database and bucket, its store
+// opened on fake's configuration for any bucket name, so a bucket fake does not hold reaches fake
+// too. That opener sets and needs no environment variable, which lets a caller run in parallel;
+// runBackfillFiles keeps the runSubcommand route. It returns the exit code and what it wrote.
+func runBackfillFilesWithS3(database *store.Store, fake *filestest.S3, bucket string, args ...string) (int, string) {
+	openStore := func(_ context.Context, setting string) (files.Store, error) {
+		return files.NewS3FromConfig(fake.Config(), setting), nil
+	}
+	var out bytes.Buffer
+	code := backfillFiles(context.Background(), args, database.Pool.Config().ConnString(), bucket, openStore, &out)
+	return code, out.String()
+}
+
+// The backfill-files row passes its arguments to backfillFiles. Without them, this call exits 1
+// with "DISPATCH_FILE_STORE_BUCKET is required" rather than refusing the two flags.
+func TestTheBackfillFilesSubcommandPassesItsFlagsOn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var stdout, stderr bytes.Buffer
+	code := runSubcommand(ctx, []string{"backfill-files", "--verify-only", "--restore"}, envGetter(nil), &stdout, &stderr)
+	const want = "backfill-files: --verify-only and --restore cannot both be set\n"
+	if code != 2 || stdout.String() != want {
+		t.Fatalf("backfill-files --verify-only --restore: exit %d, stdout %q, stderr %q; want exit 2 and stdout %q", code, stdout.String(), stderr.String(), want)
+	}
+}
+
 // envoy-dispatch backfill-files moves every file row's bytes into the bucket and exits 0, and
 // exits 1 when it stops short; --verify-only exits 0 while every moved file reads back and 1 once
 // one does not. Those exit codes are what an operator's script reads before it trusts that the
 // rows' bytes are safe to have cleared.
 func TestBackfillFilesExitsNonZeroUntilEveryFileReadsBackFromTheBucket(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process.
+	t.Parallel()
 	database := storetest.Open(t)
 	const bucket = "example-files-bucket"
-	fake := filestest.ServeS3(t, bucket)
+	fake := filestest.NewS3Server(t, bucket)
 	body := seedBackfillFile(t, database)
 	key := files.Key(files.SHA256(body))
 
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-everything"); code != 2 {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-everything"); code != 2 {
 		t.Fatalf("backfill-files --verify-everything: exit %d, want 2:\n%s", code, out)
 	}
 	// A bucket that does not answer stops the run before any row is touched.
-	if code, out := runBackfillFiles(t, database, "example-missing-bucket"); code != 1 || !strings.Contains(out, "not reachable") || !rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, "example-missing-bucket"); code != 1 || !strings.Contains(out, "not reachable") || !rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files against a missing bucket: exit %d, row holds bytes %t, want exit 1 with the row untouched:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 
-	if code, out := runBackfillFiles(t, database, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files: exit %d, row holds bytes %t, want exit 0 with the row cleared:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 	if _, stored, held := fake.Object(key); !held || !bytes.Equal(stored, body) {
 		t.Fatalf("the bucket holds %d bytes under %s (held %t), want the file", len(stored), key, held)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-only"); code != 0 || !strings.Contains(out, "verified=1 bytes=0 failed=0") {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-only"); code != 0 || !strings.Contains(out, "verified=1 bytes=0 failed=0") {
 		t.Fatalf("backfill-files --verify-only: exit %d, want 0 with the one file verified:\n%s", code, out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-only", "--restore"); code != 2 {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-only", "--restore"); code != 2 {
 		t.Fatalf("backfill-files --verify-only --restore: exit %d, want 2:\n%s", code, out)
 	}
 
 	// The rollback writes the bytes back from the bucket; a backfill moves them out again.
-	if code, out := runBackfillFiles(t, database, bucket, "--restore"); code != 0 || !strings.Contains(out, "restored=1") || !rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--restore"); code != 0 || !strings.Contains(out, "restored=1") || !rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files --restore: exit %d, row holds bytes %t, want exit 0 with the row filled:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files after a restore: exit %d, row holds bytes %t, want exit 0 with the row cleared again:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 
 	fake.DeleteObject(key)
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-only"); code != 1 || !strings.Contains(out, "failed=1") {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-only"); code != 1 || !strings.Contains(out, "failed=1") {
 		t.Fatalf("backfill-files --verify-only with the object gone: exit %d, want 1 naming the failure:\n%s", code, out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--restore"); code != 1 || !strings.Contains(out, "FAILED version") || rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--restore"); code != 1 || !strings.Contains(out, "FAILED version") || rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files --restore with the object gone: exit %d, row holds bytes %t, want exit 1 with the row left empty:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 
@@ -2459,7 +2688,7 @@ func TestBackfillFilesExitsNonZeroUntilEveryFileReadsBackFromTheBucket(t *testin
 	// and every other row still moved.
 	addBackfillVersion(t, database, 2, []byte("other bytes"), files.SHA256(body))
 	addBackfillVersion(t, database, 3, []byte("sound bytes"), files.SHA256([]byte("sound bytes")))
-	if code, out := runBackfillFiles(t, database, bucket); code != 1 || !strings.Contains(out, "FAILED version") || !rowHoldsBytes(t, database, 2) || rowHoldsBytes(t, database, 3) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket); code != 1 || !strings.Contains(out, "FAILED version") || !rowHoldsBytes(t, database, 2) || rowHoldsBytes(t, database, 3) {
 		t.Fatalf("backfill-files over a row it cannot move: exit %d, corrupt row holds bytes %t, sound row holds bytes %t, want exit 1 with the corrupt row untouched and the sound row moved:\n%s", code, rowHoldsBytes(t, database, 2), rowHoldsBytes(t, database, 3), out)
 	}
 }
@@ -2470,42 +2699,44 @@ func TestBackfillFilesExitsNonZeroUntilEveryFileReadsBackFromTheBucket(t *testin
 // fleet columns, which registers no file_store. --verify-only and --restore, which take no bytes
 // out of a row, still run. Once those rows lapse, the backfill moves the row.
 func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process.
+	t.Parallel()
 	database := storetest.Open(t)
 	const bucket = "example-files-bucket"
-	filestest.ServeS3(t, bucket)
+	fake := filestest.NewS3Server(t, bucket)
 	ctx := context.Background()
 	seedBackfillFile(t, database)
 	var bucketless, older string
 	// The bucketless process is this build's, started without DISPATCH_FILE_STORE_BUCKET, so its
-	// row names this build's owner lock protocol; the older one's, like its build, names none.
+	// row names this build's owner lock protocol (processes.Register).
 	if err := database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol)
-		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1) returning instance::text`, store.OwnerLockProtocol).Scan(&bucketless); err != nil {
+		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1) returning instance::text`,
+		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
+	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
 	if err := database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, commit, signing_keys) values (gen_random_uuid(), 'older0commit', '{fingerprint}')
 		returning instance::text`).Scan(&older); err != nil {
 		t.Fatalf("add a server process of a build that predates the fleet columns: %v", err)
 	}
 
-	code, out := runBackfillFiles(t, database, bucket)
+	code, out := runBackfillFilesWithS3(database, fake, bucket)
 	if code != 1 || !rowHoldsBytes(t, database, 1) || !strings.Contains(out, bucketless) || !strings.Contains(out, older) {
 		t.Fatalf("backfill-files beside live processes without a bucket: exit %d, row holds bytes %t, want exit 1 naming %s and %s with the row untouched:\n%s",
 			code, rowHoldsBytes(t, database, 1), bucketless, older, out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-only"); code != 0 {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-only"); code != 0 {
 		t.Fatalf("backfill-files --verify-only beside them: exit %d, want 0:\n%s", code, out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--restore"); code != 0 {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--restore"); code != 0 {
 		t.Fatalf("backfill-files --restore beside them: exit %d, want 0:\n%s", code, out)
 	}
 
 	if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() - interval '1 hour'`); err != nil {
 		t.Fatalf("let the processes lapse: %v", err)
 	}
-	if code, out := runBackfillFiles(t, database, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files once they lapsed: exit %d, row holds bytes %t, want exit 0 with the row cleared:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 }
@@ -2694,12 +2925,6 @@ func writeKeywordFillComments(t *testing.T, database *store.Store, count int) []
 	return ids
 }
 
-// keywordFillDeferredWatch is how long a process booted with DISPATCH_SEARCH_FILL=off is watched,
-// from its admission to the registry of live server processes, for a keyword fill that started
-// anyway: longer than the 10 s a standby waits between its tries for the hold, where a fill that
-// started takes the hold the moment its process serves and writes the waiting events' rows.
-const keywordFillDeferredWatch = 15 * time.Second
-
 // keywordFillTablesEmpty is the end of the deferral line of a process booted with
 // DISPATCH_SEARCH_FILL=off on a database where neither table the keyword fill writes holds a row
 // (searchFillTableRows).
@@ -2707,27 +2932,33 @@ const keywordFillTablesEmpty = "search_text_versions_rows=none search_text_versi
 
 // DISPATCH_SEARCH_FILL decides whether a serving process starts the keyword fill. Booted with it
 // off, a process that the registry of live server processes admitted, and so serves, logs once
-// that the fill is deferred, saying that neither table the fill writes holds a row, and for
-// keywordFillDeferredWatch takes no hold of the fill's and writes no row and no cursor row, though
-// 50 events wait for their rows and 50 more are written while it serves. Booted with it on, on a
-// database of its own holding the same events, a process takes the hold, writes every event's row
-// and the cursor row, and logs no deferral; the same read that finds none of them in the off row
-// counts each of them there.
+// that the fill is deferred, saying that neither table the fill writes holds a row, and for three
+// standby retries (DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, shortened so that a fill that started
+// anyway and was refused the hold at first has tried again twice) takes no hold of the fill's and
+// writes no row and no cursor row, though 50 events wait for their rows and 50 more are written
+// while it serves. Booted with it on, on a database of its own holding the same events, a process
+// takes the hold, writes every event's row and the cursor row, and logs no deferral; the same read
+// that finds none of them in the off row counts each of them there.
 func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 	t.Parallel()
 	t.Run("off", func(t *testing.T) {
+		t.Parallel()
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		writeKeywordFillComments(t, database, 50)
-		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "off"}})
+		// Half a second gives a retry time to reach Postgres without making the three-retry watch long.
+		const standbyRetry = 500 * time.Millisecond
+		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
+			"DISPATCH_SEARCH_FILL":                    "off",
+			"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": standbyRetry.String(),
+		}})
 		process.waitHealthy(t)
 		awaitRegistryAdmission(t, database, process)
 		writeKeywordFillComments(t, database, 50)
-		admitted := time.Now()
-		for time.Since(admitted) < keywordFillDeferredWatch {
-			requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v after the process was admitted", time.Since(admitted).Round(time.Millisecond)))
-			time.Sleep(250 * time.Millisecond)
-		}
+		testwait.Span(t, 3*standbyRetry, "No test state can show that the fill never started. "+
+			"The child process is outside synctest. The off path writes nothing after its deferral "+
+			"line that a later action could read. A fill that starts anyway tries for the hold "+
+			"immediately and retries within one standby interval.")
 		requireNoKeywordFillWrite(t, database, "at the end of the watch")
 		if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 {
 			t.Fatalf("the process logged the deferral %d times; want once:\n%s", len(lines), process.Output.String())
@@ -2742,12 +2973,13 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		}
 	})
 	t.Run("on", func(t *testing.T) {
+		t.Parallel()
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		before := writeKeywordFillComments(t, database, 50)
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "on"}})
 		process.waitHealthy(t)
-		process.waitForLog(t, 30*time.Second, keywordFillTookLine)
+		process.awaitLog(t, keywordFillTookLine)
 		after := writeKeywordFillComments(t, database, 50)
 		textversionstest.AwaitRowsUntil(t, database, append(before, after...), nil)
 		if writes := readKeywordFillWrites(t, database); writes.holds == 0 || writes.rows == 0 || writes.cursors == 0 {
@@ -2764,11 +2996,14 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 // table makes its field some and leaves the cursor's none, and the cursor's row alone does the
 // reverse. A table the read cannot read, here the keyword table dropped, makes its field unknown
 // with the read's error, and the cursor's field still reads. The steps run in order on one
-// database, each on what the one before left.
+// database, each on what the one before left. The client's deadline of each read is on a fake
+// clock the row never moves, so no clock ends a read here and the shared wait's end
+// (testwait.Context) bounds one that hangs.
 func TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	unmoved := clocktest.New(time.Now())
 	for _, step := range []struct {
 		name       string
 		statements []string
@@ -2791,7 +3026,7 @@ func TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow(t *testing.T) {
 				t.Fatalf("%s: %s: %v", step.name, statement, err)
 			}
 		}
-		if got := deferralFields(searchFillTableRows(ctx, database.Pool, searchFillBounds(0))); got != step.want {
+		if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, unmoved, searchFillBounds(0))); got != step.want {
 			t.Errorf("%s: the deferral's fields are\n  %s\nwant\n  %s", step.name, got, step.want)
 		}
 	}
@@ -2832,22 +3067,27 @@ const quickSearchFillLockTimeout = 500 * time.Millisecond
 var quickSearchFill = searchFillBounds(quickSearchFillLockTimeout)
 
 // quickSearchFillEnv is the environment of a process booted with the keyword fill off and
-// quickSearchFill's bounds.
+// quickSearchFill's lock and statement timeouts, with the client's deadline on each read of its
+// deferral line staged past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own
+// timeouts end those reads however slowly a loaded machine dials.
 var quickSearchFillEnv = map[string]string{
 	"DISPATCH_SEARCH_FILL":                   "off",
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": quickSearchFillLockTimeout.String(),
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": stagedPastTheRun.String(),
 }
 
 // A lock on a table the keyword fill writes ends the read at the server, and the boot goes on.
 // Another connection holds ACCESS EXCLUSIVE on search_text_versions_fill in a transaction it keeps
 // open for the whole test. searchFillTableRows then gives the cursor's table unknown with
 // Postgres's own lock timeout (55P03) and the keyword table still none, and a read of the cursor's
-// table alone ends with 55P03 before the client's deadline could end it; once it returned, no
-// backend of the database waits for a lock on the cursor's table, though the lock is still held.
-// A process booted with DISPATCH_SEARCH_FILL=off under the same lock logs the same fields once,
-// then serves: it answers its health check and the registry of live server processes admits it,
-// and still no backend waits for the lock. Every read here, the process's included, runs at
-// quickSearchFill's bounds.
+// table alone ends with 55P03 under a lock timeout shorter than the client's deadline; once it
+// returned, no backend of the database waits for a lock on the cursor's table, though the lock is
+// still held. A process booted with DISPATCH_SEARCH_FILL=off under the same lock logs the same
+// fields once, then serves: it answers its health check and the registry of live server processes
+// admits it, and still no backend waits for the lock. Every read here, the process's included,
+// runs at quickSearchFill's lock and statement timeouts. The client's deadline of each read here
+// is on a fake clock the row never moves, and the process's is staged past the run
+// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read.
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2862,10 +3102,10 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	}
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)`
 
-	if got := deferralFields(searchFillTableRows(ctx, database.Pool, quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", quickSearchFill)
+	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
 	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
@@ -2882,10 +3122,13 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 // Postgres's statement timeout, and the boot goes on. search_text_versions_fill is replaced with a
 // view whose select sleeps 30 s, past the client's deadline. searchFillTableRows then gives that
 // table unknown with Postgres's own statement timeout (57014) and the keyword table still none,
-// and a read of that table alone ends with 57014 before the client's deadline could end it. A
-// process booted with DISPATCH_SEARCH_FILL=off on that database logs the same fields once, then
-// serves: it answers its health check and the registry of live server processes admits it. Every
-// read here, the process's included, runs at quickSearchFill's bounds.
+// and a read of that table alone ends with 57014 under a statement timeout shorter than the
+// client's deadline. A process booted with DISPATCH_SEARCH_FILL=off on that database logs the same
+// fields once, then serves: it answers its health check and the registry of live server processes
+// admits it. Every read here, the process's included, runs at quickSearchFill's lock and statement
+// timeouts. The client's deadline of each read here is on a fake clock the row never moves, and
+// the process's is staged past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only
+// Postgres's own timeout can end a read.
 func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2899,10 +3142,10 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 		}
 	}
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE 57014)`
-	if got := deferralFields(searchFillTableRows(ctx, database.Pool, quickSearchFill)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
 		t.Errorf("with a read that runs on, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "57014", quickSearchFill)
+	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
 
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
@@ -2914,22 +3157,59 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 }
 
 // requireTheServerEndsTheRead reads table alone at bounds, as searchFillTableRows reads each table,
-// and fails the test unless Postgres itself ended the read: an error of the SQLSTATE code, before
-// bounds' client deadline could end it. It judges the server's end of the read by its error, not
-// by a time that a slow box or a slow dial would stretch.
-func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, code string, bounds searchFillReadBounds) {
+// on a store of the database's own that traces the read (readBounds), and fails the test unless
+// Postgres itself ends the read. The client's deadline is on a fake clock the row never moves, so
+// nothing but the server or the shared wait's end (testwait.Context) can end the read here; two
+// facts say that the server's bound comes first wherever the client's deadline runs. The setting of
+// that timeout (lock_timeout, statement_timeout) the read runs under, read in the read's own session
+// as the read begins, is set and shorter than bounds' client deadline. And the read ends with an
+// error of the SQLSTATE code whose message cancels the statement due to that timeout (lock timeout,
+// statement timeout): a cancel from the client is one Postgres reports as due to user request, or
+// the context's own error, and fails it.
+func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
-	started := time.Now()
-	_, err := searchFillTableHoldsRow(context.Background(), database.Pool, table, bounds)
-	took := time.Since(started)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != code {
-		t.Errorf("the read of %s ended after %v with %v; want Postgres's own error %s", table, took.Round(time.Millisecond), err, code)
+	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
+	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, clocktest.New(time.Now()), table, bounds)
+	switch {
+	case !traced.seen:
+		t.Errorf("the read of %s never sent %q; want the read searchFillTableHoldsRow sends", table, traced.read)
+	case traced.err != nil:
+		t.Errorf("read %s in the session of the read of %s: %v", traced.setting, table, traced.err)
+	case traced.bound <= 0 || traced.bound >= bounds.client:
+		t.Errorf("the read of %s ran under %s = %q; want a bound above 0 and shorter than the client's deadline, %v, so that the server ends the read first",
+			table, traced.setting, traced.value, bounds.client)
 	}
-	if took >= bounds.client {
-		t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), bounds.client)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != code || !strings.Contains(pgErr.Message, "due to "+timeout) {
+		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
 	}
 }
+
+// readBounds is a query tracer (storetest.TracedStore) that, as the statement read begins, reads
+// the setting it names in that statement's own session, on its connection and inside its
+// transaction: current_setting's text in value, and as a duration in bound. seen says the read
+// began, and err is the error of the setting's read. The tracer runs on the goroutine that sends
+// the statement.
+type readBounds struct {
+	read, setting string
+	seen          bool
+	value         string
+	bound         time.Duration
+	err           error
+}
+
+func (b *readBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if b.seen || data.SQL != b.read {
+		return ctx
+	}
+	b.seen = true
+	var seconds float64
+	b.err = conn.QueryRow(ctx, `select current_setting($1), extract(epoch from current_setting($1)::interval)::float8`, b.setting).Scan(&b.value, &seconds)
+	b.bound = time.Duration(seconds * float64(time.Second))
+	return ctx
+}
+
+func (b *readBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // requireNoKeywordFillCursorLockWait fails the test when a backend of the database waits for a
 // lock on search_text_versions_fill. when says at which moment the test reads it.
@@ -2958,18 +3238,16 @@ func deferralFields(fields []any) string {
 	return strings.Join(pairs, " ")
 }
 
-// awaitRegistryAdmission waits up to 30 s for the registry of live server processes to hold a row,
-// which on a database no other process serves is the process's own: once it is admitted, the
-// process serves, and a keyword fill it started takes its hold.
+// awaitRegistryAdmission waits, through the shared wait, for the registry of live server processes
+// to hold a row, which on a database no other process serves is the process's own: once it is
+// admitted, the process serves, and a keyword fill it started takes its hold.
 func awaitRegistryAdmission(t *testing.T, database *store.Store, process *dispatchProcess) {
 	t.Helper()
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+	testwait.Until(t, "the registry of live server processes to admit the process", func() (fmt.Stringer, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
 			t.Fatalf("read the registry of live server processes: %v", err)
 		}
-		return rows > 0
-	}) {
-		t.Fatalf("the registry of live server processes admitted no process within 30 s:\n%s", process.Output.String())
-	}
+		return process.Output, rows > 0
+	})
 }

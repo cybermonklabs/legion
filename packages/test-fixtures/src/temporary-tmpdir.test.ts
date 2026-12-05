@@ -14,7 +14,6 @@ afterAll(() => {
   else process.env["TMPDIR"] = runnerTmpdir;
 });
 
-/** The root the describe made, which the test after the describe finds removed. */
 let suiteRoot = "";
 
 describe("temporaryTmpdir, called where TMPDIR has no value", () => {

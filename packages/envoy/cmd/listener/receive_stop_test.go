@@ -20,8 +20,8 @@ import (
 // and unsettled, and drains its subscription: the standby takes the lease at its next poll,
 // settles, and delivers the stopped pod's messages in the order they were published once the
 // hand-back delay has run, with no ack wait.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-handover"
 	inHand := make(chan context.Context, 1)

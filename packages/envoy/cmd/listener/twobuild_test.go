@@ -160,6 +160,9 @@ func tbRequireEachOnce(t *testing.T, publisher *mpPublisher, serving *mpNATSSess
 // The subject only the other build adds has no session here: a session following it is
 // TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures's.
 func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
+	// Not parallel: each holder must renew the delivery lease inside leaseTTL (5 s) until the row
+	// stops it, and every message must reach its session within 30 s of the last publish
+	// (tbRequireEachOnce).
 	plain := cmdtest.Build(t, "envoy-listener")
 
 	t.Run("a build with a stream subject more", func(t *testing.T) {
@@ -224,6 +227,8 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // messages rather than copy them, so a build that subscribed beside the binding doubles no
 // message here. tbRequireEachOnce catches any message missing or doubled.
 func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *testing.T) {
+	// Not parallel: this build's pod must take over within 60 s of the old pod's SIGTERM, and every
+	// message must reach its session within 30 s of the last publish (tbRequireEachOnce).
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
 	if old == "" {
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no listener built from the commit production's dispatch-listener image was built from")
@@ -293,6 +298,9 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 // never reached the session. The filter now carries every followed topic a consumer can filter
 // on, whatever any stream's subjects capture (sessionConsumerFilter, bus.CanFilterOn).
 func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *testing.T) {
+	// Not parallel: the session must take the message within mpGracefulBound (10 s) of its publish,
+	// pod-a active and pod-b standby throughout, which a renewal of pod-a's lease later than
+	// leaseTTL (5 s) ends.
 	const (
 		sessionID = "ses_tb_newer_subject"
 		topic     = "notifications.twobuild.mp-newer-subject"
@@ -448,6 +456,9 @@ func tbPublishThrough(t *testing.T, pod *mpPod, sessionID, topic, event string) 
 // keeps the consumer's position, and the server moves a pulling consumer past a message its filter
 // does not match, so the message on the topic was skipped and never reached the session.
 func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefreshWindow(t *testing.T) {
+	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
+	// tbSubjectsRefresh (a minute) from its connect, and the message within mpGracefulBound (10 s)
+	// of its publish.
 	const (
 		sessionID = "ses_tb_roll_window_relay"
 		topic     = "notifications.twobuild.mp-roll-window-relay"
@@ -497,6 +508,9 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 // connect, with a warning naming it, so the session's row never held it and no message on it
 // reached the session.
 func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
+	// Not parallel: the registration and the receipt must come inside pod-a's refresh window,
+	// tbSubjectsRefresh (a minute) from its connect, and the message within mpGracefulBound (10 s)
+	// of its publish.
 	const (
 		sessionID = "ses_tb_roll_window_register"
 		topic     = "notifications.twobuild.mp-roll-window-register"
@@ -551,6 +565,9 @@ func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindo
 // subjects by then (internal/bus's TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects is that
 // judgement's row).
 func TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
+	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
+	// tbSubjectsRefresh (a minute) from its connect, and the message within mpGracefulBound (10 s)
+	// of its publish.
 	const (
 		sessionID = "ses_tb_roll_window_publish"
 		topic     = "notifications.twobuild.mp-roll-window-publish"

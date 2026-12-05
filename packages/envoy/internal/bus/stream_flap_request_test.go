@@ -31,6 +31,7 @@ import (
 // front of the test server: after the first outage it lets the reconnect through and closes the
 // connection when the client's first $JS.API.STREAM request reaches it, unanswered.
 func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	proxy := newFlapProxy(t, strings.TrimPrefix(uri, "nats://"))
 	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, WithName(t.Name()))

@@ -19,7 +19,8 @@ import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {
@@ -2148,7 +2149,7 @@ test("a suggestion compose that offers a draft when its issue closes stays with 
   }
 });
 
-test("Margin links an orphaned ask to its original document version", async () => {
+async function orphanedAskHref(id: string): Promise<string> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -2162,6 +2163,7 @@ test("Margin links an orphaned ask to its original document version", async () =
       quote: "Review",
       version: 1,
     },
+    id,
   };
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], [orphanedAsk]);
@@ -2180,12 +2182,26 @@ test("Margin links an orphaned ask to its original document version", async () =
   );
 
   try {
-    const link = await screen.findByRole("link", { name: "View original text" });
-    expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/spec?v=1&ask=ask-1");
+    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "View original text" });
+    return link.href;
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
+}
+
+test("Margin links an orphaned ask to its original document version", async () => {
+  const url = new URL(await orphanedAskHref("ask-1"));
+  expect(`${url.pathname}${url.search}${url.hash}`).toBe(
+    "/issues/CORE-1/artifacts/spec?v=1&ask=ask-1"
+  );
+});
+
+test("View original keeps an ask id that holds an ampersand or a number sign whole", async () => {
+  const id = "a&b#c?d e";
+  const { searchParams } = new URL(await orphanedAskHref(id));
+  expect(searchParams.get("v")).toBe("1");
+  expect(searchParams.get("ask")).toBe(id);
 });
 
 test("the desktop margin takes no width on a route that has no margin", async () => {
@@ -2364,7 +2380,7 @@ test("margin keeps an ask draft through parent, width, and viewport layout updat
       addListener: () => {},
       dispatchEvent: () => true,
       get matches() {
-        return query === "(max-width: 1279px)" && compact;
+        return query === COMPACT_VIEWPORT_QUERY && compact;
       },
       media: query,
       onchange: null,

@@ -1,6 +1,8 @@
 // The leader-answered reads of one key of a KV bucket, beside their test, each read so because a
 // copy behind the leader, which a direct get may reach, would answer it wrongly, and because only
-// the leader's answer carries the headers the stream stored a message with:
+// the leader's answer reports every message at the sequence it is stored at and carries no header
+// but those it is stored with (a direct get adds the server's own after them, and nats.go reads the
+// first Nats-Sequence, which a message the server copied under the key carries from its source):
 // KeyValue.GetFromLeader, whose callers decide a delete or a release on the strength of a key
 // being absent (session.SessionRegistry.RefreshFromLeader, for the delete of a session's consumer
 // and the interest and role claim reapers, and internal/session's readForStop, for a conditional
@@ -23,8 +25,13 @@
 // and the revision it writes at, its first pass included, before any write was lost
 // (SessionRegistry.PutClearingGap, SetRepositoryGap, ClearRepositoryGap and RenewWithin), and for
 // SessionRegistry.StoredByWriter, whose callers decide whether the edge listener shows a session,
-// sends to it or names it as a role's holder (cmd/listener's project_scope.go). The read of a key's
-// newest message they all make (newestMessage) is GetLatest's marker read too.
+// sends to it or names it as a role's holder (cmd/listener's project_scope.go). Each of them makes
+// one stream message get of the key's newest message (leaderMessage), and GetLatest's marker read
+// reads the key's newest message too (newestMessage). KeyValue.GetRevisionFromLeader, which reads
+// one revision of a key, makes its stream message get through leaderMessage as well, read from the
+// leader because a listener's grant holds no direct get by sequence; its one caller,
+// internal/cistore's Store.storedAt, reads a CI record whole at the revision a row of it was made
+// from.
 //
 // Three deletes are decided from a copy - a store's cache, fed by its watcher of the bucket, or
 // the list of chunk markers that watcher delivered - and not from the leader, and no
@@ -41,8 +48,10 @@
 //     skipped with a WARN).
 //   - A known-session write's delete of the chunks of the record it replaces (session's
 //     KnownSessions.writeWithin, through kvchunk.Write), whose layout is this listener's copy of
-//     that record. The record itself is last-writer-wins, a plain Put that no compare-and-swap
-//     fences (main's #4325). Every generation is unique to one write, which names its chunks by a
+//     that record. The record's head is written only at the revision the write read (kv.Update
+//     at the registration's admission revision or at the revision a leader read answered, or
+//     kv.Create for a key that holds nothing), and that revision fences the head alone, not this
+//     delete. Every generation is unique to one write, which names its chunks by a
 //     crypto/rand generation of its own. This listener's copy saw the head whose chunks it deletes
 //     before this write's own head landed, so that head comes earlier in the bucket than this
 //     write's head, and no later write names that generation again; the delete is made only once
@@ -82,6 +91,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // kvOperationHeader is the header nats.go marks a KV delete or a KV purge marker with, and
@@ -109,11 +120,11 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 
 // newestMessage is key's newest message in the bucket's stream, the one GetLastMsg sent with opts
 // answers for the key's subject `$KV.<bucket>.<key>`, and whether it is a delete or purge marker:
-// the read NewestFromLeader and GetLatest's marker read (newestMarker) both make. It goes out on
-// the legacy JetStream context of the connection this handle reads the bucket's stream through;
-// building one sends nothing, so each read builds its own rather than keep one on the handle. Its
-// read names a refusal while nats.go reconnects (namedRequests). A subject that holds no message
-// answers nats.ErrMsgNotFound, and every other error is nats.go's own, which each caller names.
+// the read GetLatest's marker read (newestMarker) makes. It goes out on the legacy JetStream
+// context of the connection this handle reads the bucket's stream through; building one sends
+// nothing, so each read builds its own rather than keep one on the handle. Its read names a
+// refusal while nats.go reconnects (namedRequests). A subject that holds no message answers
+// nats.ErrMsgNotFound, and every other error is nats.go's own, which its caller names.
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, bool, error) {
 	js, err := JetStreamOn(kv.streams.Conn())
 	if err != nil {
@@ -127,12 +138,14 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 	return message, kvOperation(message.Header) != nats.KeyValuePut, nil
 }
 
-// leaderEntry is a key's newest message, read from the bucket's own stream (NewestFromLeader), as
-// the nats.KeyValueEntry Get answers for that key: the bucket, the key, the value, the stream
-// sequence that is the key's revision, the time the stream stored it, and whether it is a put, a
-// delete marker or a purge marker. Its Delta is 0, which is what nats.go's own entry answers for a
-// read of one key (kv.go:676-682, whose kve carries no delta either). header is the headers the
-// stream stores with the message, read by isServerWritten.
+// leaderEntry is one message of a key, read from the bucket's own stream, as the nats.KeyValueEntry
+// Get or GetRevision answers for that key: the bucket, the key, the value, the stream sequence that
+// is the key's revision, the time the stream stored it, and whether it is a put, a delete marker or
+// a purge marker. entryOf builds it for NewestFromLeader (the key's newest message) and for
+// GetRevisionFromLeader (its message at one revision); streamMessageReads.read builds it too, with
+// no operation or header set. Its Delta is 0, which is what nats.go's own entry answers for a read
+// of one key (kv.go:676-682, whose kve carries no delta either). header is the headers the stream
+// stores with the message where entryOf builds it, read by isServerWritten.
 type leaderEntry struct {
 	bucket   string
 	key      string
@@ -203,8 +216,11 @@ const (
 // LeaderEntry is a key's newest message read from the bucket's stream leader (ReadFromLeader),
 // classified: its kind, the sequence it is stored at (Revision, 0 for an absent key, the true
 // stored sequence otherwise and never a copied one), and the value of a writer's put (nil for every
-// other kind). It is the one reading every caller that decides a delete, or the revision a write is
-// fenced on, shares, so a new kind of server-written message is classified in one place.
+// other kind). It is the reading every caller of ReadFromLeader that decides a delete, or the
+// revision a write is fenced on, shares. GetLatestFromLeader, the leader read of internal/session's
+// registration writes, builds none: it answers a LatestEntry, with a put the server wrote as Entry
+// nil beside nats.ErrKeyNotFound at the revision that put is stored at. Both judge a put by
+// isServerWritten, so a new kind of server-written message is classified in one place.
 type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64
@@ -270,7 +286,8 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 //
 // ctx bounds the whole read, the one request it sends included. A ctx carrying no deadline is
 // bounded by RequestTimeout, the bound every other read of a bucket's stream through this handle
-// takes (ReadStreamState), so no caller waits on this read for good.
+// takes (ReadStreamState), on the clock of the client that owns the handle's connection
+// (WithClock), so no caller waits on this read for good.
 func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	entry, err := kv.NewestFromLeader(ctx, key)
 	if err != nil {
@@ -303,13 +320,53 @@ func (kv KeyValue) GetLatestFromLeader(ctx context.Context, key string) (LatestE
 	return LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
 }
 
+// LeaderRevisionReads is a bucket handle that answers a read of one revision from the stream's
+// leader itself (GetRevisionFromLeader), as LeaderReads is for the newest message: the fault seam
+// for a test's wrapper of a handle. No nats.go handle implements it.
+type LeaderRevisionReads interface {
+	RevisionFromLeader(ctx context.Context, key string, revision uint64) (nats.KeyValueEntry, error)
+}
+
+// GetRevisionFromLeader reads key at revision as GetRevision reads it, with GetFromLeader's one
+// difference: the leader of the bucket's stream answers it, with the stream message get by
+// sequence, `$JS.API.STREAM.MSG.GET.KV_<bucket>` asking for `{"seq":revision}`, where GetRevision
+// is a direct get by sequence, `$JS.API.DIRECT.GET.KV_<bucket>` with no key token, which no grant
+// of a listener holds (natsgrant's KVWrite holds `$JS.API.DIRECT.GET.KV_<bucket>.>` and the stream
+// message get). The leader holds every write the bucket took, so nats.ErrKeyNotFound means only
+// that the bucket holds no put of key at revision: a later write of the key replaced it, a delete
+// or purge marker stands there, or the stream removed it. A message at revision that is another
+// key's is nats.ErrKeyNotFound too, as GetRevision answers. Refusals, errors and ctx are
+// GetFromLeader's.
+func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revision uint64) (nats.KeyValueEntry, error) {
+	if err := kv.RefusesRead(key); err != nil {
+		return nil, err
+	}
+	if reads, ok := kv.legacy.(LeaderRevisionReads); ok {
+		return reads.RevisionFromLeader(ctx, key, revision)
+	}
+	message, err := kv.leaderMessage(ctx, key, revision, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return js.GetMsg(stream, revision, opt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if message.Subject != "$KV."+kv.Bucket()+"."+key {
+		return nil, nats.ErrKeyNotFound
+	}
+	entry := kv.entryOf(key, message)
+	if entry.op != nats.KeyValuePut {
+		return nil, nats.ErrKeyNotFound
+	}
+	return entry, nil
+}
+
 // LeaderReads is a bucket handle that answers a read from the stream's leader itself, in place of
 // the stream: the fault seam for a test whose wrapper of a handle (NewKeyValue, KeyValue.Legacy)
 // plants a fault in every read of the bucket, the leader's included. NewestFromLeader, and so
-// GetFromLeader and ReadFromLeader, asks a handle that implements it after its own refusals and
-// sends nothing to the stream. No nats.go handle implements it, so every production read goes to
-// the stream's leader, and a wrapper that does not implement it leaves the leader's reads to the
-// stream, as a copy that is behind leaves them.
+// GetFromLeader, ReadFromLeader and GetLatestFromLeader, asks a handle that implements it after its
+// own refusals and sends nothing to the stream. No nats.go handle implements it, so every
+// production read goes to the stream's leader, and a wrapper that does not implement it leaves the
+// leader's reads to the stream, as a copy that is behind leaves them.
 type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
@@ -334,31 +391,67 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
+	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return kv.entryOf(key, message), nil
+}
+
+// leaderMessage sends one stream message get of the bucket's stream, which its leader alone
+// answers, through get, and answers the message: the read's bound (ctx, or RequestTimeout where
+// ctx carries no deadline), its refusal (refusedAfter) and its errors are the same for every read
+// from the leader. An error names key, and the revision read where revision is not 0, which reads
+// the key's newest message; the name is formatted only on that path. A stream that holds no such
+// message is nats.ErrKeyNotFound.
+func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64, get func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
+	named := func(err error) error {
+		if revision == 0 {
+			return fmt.Errorf("read key %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
+		}
+		return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, kv.Bucket(), revision, err)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, RequestTimeout)
 		defer cancel()
 	}
-	bucket := kv.Bucket()
+	stream := "KV_" + kv.Bucket()
+	// The legacy JetStream context of the connection this handle reads the bucket's stream
+	// through: building one sends nothing, so each read this function sends builds its own here
+	// rather than keep one on the handle, as GetLatest's marker read builds its own
+	// (newestMessage). Its read names a refusal while nats.go reconnects (namedRequests).
+	js, err := JetStreamOn(kv.streams.Conn())
+	if err != nil {
+		return nil, named(err)
+	}
 	// A read the grant refuses draws no answer; the record names the refusal after the read's own
 	// wait (refusedAfter), which costs a read the leader answers nothing.
-	message, err := refusedAfter(kv.owner, func() []string { return []string{jsAPI("STREAM.MSG.GET", "KV_"+bucket)} }, func() (*nats.RawStreamMsg, error) {
-		message, _, err := kv.newestMessage(key, nats.Context(ctx))
-		return message, err
+	message, err := refusedAfter(kv.owner, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func() (*nats.RawStreamMsg, error) {
+		return get(js, stream, nats.Context(ctx))
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nats.ErrKeyNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read key %s of KV bucket %s from its stream's leader: %w", key, bucket, err)
+		return nil, named(err)
 	}
+	return message, nil
+}
+
+// entryOf is message, a message of key on the bucket's stream, as the entry a read from the leader
+// answers: a put, or the delete or purge marker its operation header names, at the sequence the
+// stream stores it at.
+func (kv KeyValue) entryOf(key string, message *nats.RawStreamMsg) leaderEntry {
 	return leaderEntry{
-		bucket:   bucket,
+		bucket:   kv.Bucket(),
 		key:      key,
 		value:    message.Data,
 		revision: message.Sequence,
 		created:  message.Time,
 		op:       kvOperation(message.Header),
 		header:   message.Header,
-	}, nil
+	}
 }

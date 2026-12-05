@@ -82,6 +82,12 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The registrations' replaced session", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(replacesContract)"),
 	}},
+	// The watched-workflows entry's row of shapeAnswer (contract_20261127193422_watched-workflows.go),
+	// which takes `watchedWorkflows` off the controller's registration; the Design's table predates
+	// the entry.
+	{row: "The controller registration's watched workflows", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(watchedWorkflowsContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),
@@ -182,8 +188,12 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/controller.go", "server.registerController", "req.PluginContract != DaemonAPIVersion()"),
 		comparedIn("internal/api/controller.go", "server.refuseIfStaleController", "stored.PluginContract == DaemonAPIVersion()"),
 	}},
-	{row: "The idle rule", compares: []comparisonSite{
-		comparedIn("internal/workflow/idle.go", "IdleRelease", "c.PluginContract != contract"),
+	// A claim of a role the deployment defines that registers from a plugin below
+	// deploymentRolesContract's entry, where no relaunch can move it onto a newer plugin, is refused
+	// before its machine records it, since the answer's role is read with an enumeration of
+	// Legion's six there (TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt).
+	{row: "A deployment role's registration", compares: []comparisonSite{
+		comparedIn("internal/api/claims.go", "server.refusedDeploymentRole", "pluginContract >= first"),
 	}},
 }
 

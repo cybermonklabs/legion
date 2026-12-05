@@ -34,8 +34,8 @@ const receiverLockHeldFor = 2 * time.Second
 // which read nats.Conn.Status, and took the receiver's lock, so the lease loop stalled for as
 // long as each dial hung: its renewals lapsed instead of its release landing, and a standby took
 // the expired record seconds later.
-// It must not run in parallel: each signal read and lease round must answer within 100 ms.
 func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testing.T) {
+	// Not parallel: each signal read and lease round must answer within 100 ms.
 	uri := testnats.URL(t)
 	relay := startListenerRelay(t, uri)
 	handle, _ := recordingHandler()
@@ -184,8 +184,8 @@ func awaitHeldLock(t *testing.T, complaint string, read func()) {
 // connection and read up, so the holder would go on renewing a lease it received nothing on while
 // /healthz answered 503; and once it released, a pod with no term left would read up and take
 // the lease back, only to subscribe on the closed connection.
-// It must not run in parallel: the release must come within 2 s past the round it falls due in.
 func TestAReplacedConnectionBehindAFailingHookReadsDownAndReleasesTheLease(t *testing.T) {
+	// Not parallel: the release must come within 2 s past the round it falls due in.
 	uri := testnats.URL(t)
 	const machineID = "box-replaced-behind-a-failing-hook"
 	handle, _ := recordingHandler()

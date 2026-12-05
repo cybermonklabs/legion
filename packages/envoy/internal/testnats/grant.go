@@ -22,10 +22,12 @@ const MachinePlaceholder = "__MACHINE_ID__"
 
 // The grant fixtures, in testdata/: the grants envoy-infra's core.ListenerPermissions and
 // core.HostPermissions render for MachinePlaceholder, so a test here can run a process under
-// exactly the grant a deployment gives it. This module cannot import envoy-infra, so the infra
-// module's TestTheTestGrantFixturesAreTheRenderedGrants (packages/envoy/infra/core) renders each
-// grant and fails unless its fixture holds the same bytes (EncodeGrant). After a change to a grant,
-// rewrite them from packages/envoy/infra with
+// exactly the grant a deployment gives it. This package cannot import natsgrant, which builds
+// those grants: natsgrant imports internal/bus, whose own in-package tests import this package.
+// This module cannot import envoy-infra, so the infra module's
+// TestTheTestGrantFixturesAreTheRenderedGrants (packages/envoy/infra/core) renders each grant and
+// fails unless its fixture holds the same bytes (EncodeGrant). After a change to a grant, rewrite
+// them from packages/envoy/infra with
 //
 //	go test ./core -run TestTheTestGrantFixturesAreTheRenderedGrants -update
 const (
@@ -53,8 +55,6 @@ type GrantRules struct {
 	Deny  []string `json:"deny,omitempty"`
 }
 
-// EncodeGrant is the bytes of the grant fixture holding grant: indented JSON, its subjects'
-// characters unescaped, and a final newline.
 func EncodeGrant(grant Grant) ([]byte, error) {
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
@@ -66,8 +66,6 @@ func EncodeGrant(grant Grant) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// ListenerGrant is envoy-listener's grant as machine machineID (core.ListenerPermissions), read
-// from its fixture.
 func ListenerGrant(t testing.TB, machineID string) Grant {
 	t.Helper()
 	return fixtureGrant(t, ListenerGrantFixture, listenerGrantFixture, machineID)
@@ -80,8 +78,6 @@ func HostGrant(t testing.TB, machineID string) Grant {
 	return fixtureGrant(t, HostGrantFixture, hostGrantFixture, machineID)
 }
 
-// fixtureGrant decodes the fixture name holds as data, with machineID in place of
-// MachinePlaceholder in every subject.
 func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Grant {
 	t.Helper()
 	var grant Grant
@@ -101,15 +97,11 @@ func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Gran
 	return grant
 }
 
-// GrantedUser is one nkey user of a server StartGranted runs: its public key (User) and the grant
-// it holds.
 type GrantedUser struct {
 	Public string
 	Grant  Grant
 }
 
-// grantedAdmin is the name and the password of the one user of a StartGranted server that holds
-// every permission.
 const grantedAdmin = "admin"
 
 // Granted is a NATS test server StartGranted runs. Its URL names no user: a granted user dials it
@@ -120,9 +112,6 @@ type Granted struct {
 	AdminURL string
 }
 
-// StartGranted runs a NATS server with JetStream whose users are each of users, holding exactly
-// its grant, and the admin, shut down when the test ends, and returns it once it refuses a client
-// with no credential.
 func StartGranted(t testing.TB, users ...GrantedUser) *Granted {
 	t.Helper()
 	server, uri := StartConfig(t, grantedConfig(users), []string{"-js"}, false)
@@ -145,7 +134,6 @@ func (g *Granted) Regrant(t testing.TB, users ...GrantedUser) {
 	}
 }
 
-// grantedConfig is the configuration of a StartGranted server whose users are users and the admin.
 func grantedConfig(users []GrantedUser) string {
 	entries := []string{fmt.Sprintf("{ user: %q, password: %q }", grantedAdmin, grantedAdmin)}
 	for _, user := range users {
@@ -155,7 +143,6 @@ func grantedConfig(users []GrantedUser) string {
 	return nkeyConfig(strings.Join(entries, ", "))
 }
 
-// grantRulesConfig is rules as a nats-server configuration's permissions of one direction.
 func grantRulesConfig(rules GrantRules) string {
 	config := "{ allow: " + quotedList(rules.Allow)
 	if len(rules.Deny) > 0 {

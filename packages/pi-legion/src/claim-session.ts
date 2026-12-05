@@ -7,7 +7,7 @@ import {
   paneAttributionOptions,
   sessionIdFromTranscript,
 } from "@legion/pi-shared/jj-attribution";
-import { bootLegionClaim } from "@legion/pi-shared/legion-claim-core";
+import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
@@ -51,8 +51,8 @@ export interface ClaimSession {
  * What this pane's jj attribution overlay is written from
  * (`exportJjSessionAttribution`, `@legion/pi-shared/jj-attribution`): the Oh My Pi session id read
  * off the transcript (undefined for a subagent's, which owns no claim), the state directory the
- * daemon names, and the pane's own key, workspace and role (`paneAttributionOptions`, which holds
- * the rule both harnesses read those three variables by).
+ * daemon names, and the pane's own key, the repository of its workspace and its role
+ * (`paneAttributionOptions`, which holds the rule both harnesses read those three variables by).
  */
 export function attributionInputs(
   sessionFile: string,
@@ -164,6 +164,9 @@ export function createClaimSession(
       // The pane's own bound, read from its environment as both watches of this entry read
       // theirs (`stallLimits` in `extensions/legion.ts`).
       firstTurnBoundMs: claimFirstTurnBoundMs(process.env, logger),
+      // The tests' record of when the bound was armed and which path took the name, written only
+      // where LEGION_CLAIM_RECORD_FILE names a file.
+      recordClaimStep: claimStepRecord(process.env),
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,

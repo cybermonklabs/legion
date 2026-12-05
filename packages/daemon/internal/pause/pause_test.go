@@ -235,6 +235,21 @@ func count(t *testing.T, st *store.Store, sql string, args ...any) int {
 	return n
 }
 
+// superviseRow reads the one supervise row the where clause finds and decodes its SuperviseRequest.
+func superviseRow(t *testing.T, st *store.Store, where string, args ...any) record.SuperviseRequest {
+	t.Helper()
+	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
+	if err := st.Pool().QueryRow(context.Background(), `select issue, payload from outbox where kind = 'supervise' and `+where, args...).
+		Scan(&row.Issue, &row.Payload); err != nil {
+		t.Fatalf("read the supervise row where %s: %v", where, err)
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decode the supervise row where %s: %v", where, err)
+	}
+	return payload.(record.SuperviseRequest)
+}
+
 // actors is who paused pause and who ended it, as project_pauses holds them.
 func actors(t *testing.T, st *store.Store, pause int64) (by, ended store.PauseActor) {
 	t.Helper()
@@ -525,16 +540,7 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	if got := count(t, r.st, `select count(*) from outbox where issue = 'INFRA-5'`); got != 0 {
 		t.Fatalf("outbox rows keyed by INFRA-5 = %d, want none: the outbox runs only LEGION's keys", got)
 	}
-	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
-	if err := r.st.Pool().QueryRow(ctx, `select issue, payload from outbox where kind = 'supervise' and issue = 'LEGION'`).
-		Scan(&row.Issue, &row.Payload); err != nil {
-		t.Fatalf("read the stop row keyed by LEGION: %v", err)
-	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("decode the stop row of %s: %v", foreign, err)
-	}
-	if request := payload.(record.SuperviseRequest); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
+	if request := superviseRow(t, r.st, "issue = 'LEGION'"); request.Op != "pause_stop" || request.Issue != "INFRA-5" || request.Tree != "INFRA-5" ||
 		request.Role != claim.RoleImplementer || request.Pause != pause.ID {
 		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)
 	}
@@ -545,6 +551,32 @@ func TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey(t *testi
 	}
 	if got := count(t, r.st, `select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-208' and not payload ? 'issue'`); got != 1 {
 		t.Fatalf("stop rows of LEGION-208 keyed by their issue and naming none = %d, want the implementer's", got)
+	}
+}
+
+// A live claim whose token is not its role's own — `…-checker` on the tester's step, beside the
+// tester's own `…-tester` — gets a `pause_stop` row that names it (StopRow over
+// record.SuperviseClaimNamed), where a claim that is its role's own names no claim key. This checks
+// the row's shape; the daemon's TestAPauseStopEndsTheStopOfTheClaimItsRowNames runs pauseStop on
+// such a row. The control is StopRow without Claim, which leaves the keyed row naming none.
+func TestAPauseStopsAKeyedClaimNamesItInItsRow(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	seedClaims(t, r.st)
+	const keyed claim.Token = "legion-legion-legion-208-checker"
+	if err := r.st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+		Role: claim.RoleTester, Generation: 1, State: supervise.StateIdle}); err != nil {
+		t.Fatalf("seed the keyed claim: %v", err)
+	}
+	pause, err := r.svc.Pause(ctx, operator, "the model provider is down")
+	if err != nil {
+		t.Fatalf("pause with a keyed claim: %v", err)
+	}
+	if request := superviseRow(t, r.st, "issue = 'LEGION-208' and payload->>'claim' = $1", string(keyed)); request.Op != "pause_stop" || request.Claim != keyed || request.Role != claim.RoleTester || request.Pause != pause.ID {
+		t.Fatalf("the stop row of %s = %+v, want it to name that claim on the tester's step for pause %d", keyed, request, pause.ID)
+	}
+	if got := count(t, r.st, `select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-208' and payload->>'role' = 'implementer' and not payload ? 'claim'`); got != 1 {
+		t.Fatalf("the implementer's own stop row of LEGION-208 naming no claim = %d, want one: a role's own claim names none", got)
 	}
 }
 
@@ -677,10 +709,11 @@ func TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting(t *testing.T) {
 }
 
 // Load at boot and Refresh at each sweep set the flag from the store, so a pause made or ended by
-// another daemon on the same database (a rolling restart) reaches this daemon's flag; until this
-// daemon reads it, its flag holds what it last read. A refusal reads the store too: a pause
-// refused because one stands sets the flag to it, and a resume refused because none is open clears
-// it.
+// another daemon on the same database (a daemon of an earlier release during an upgrade, which
+// takes no project hold; the test's two services take none either) reaches this daemon's flag;
+// until this daemon reads it, its flag holds what it last read. A refusal reads the store too: a
+// pause refused because one stands sets the flag to it, and a resume refused because none is open
+// clears it.
 func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 	ctx := context.Background()
 	url := testpg.Clone(t, "legion_pause")
@@ -766,9 +799,10 @@ func TestLoadAndRefreshFollowAPauseAnotherDaemonMade(t *testing.T) {
 	}
 }
 
-// A pause and a resume another daemon made are no acts of this one. Its Refresh, and its own acts
-// the store refuses for them, move its flag and run none of its Effects: the daemon that made each
-// act runs its own, and this daemon's machines meet the flag at their next decision.
+// A pause and a resume another daemon made — a daemon of an earlier release during an upgrade,
+// which takes no project hold — are no acts of this one. Its Refresh, and its own acts the store
+// refuses for them, move its flag and run none of its Effects: the daemon that made each act runs
+// its own, and this daemon's machines meet the flag at their next decision.
 // Only an act of this daemon's own whose outcome the store could not say is owed its Effects
 // (TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork).
 func TestARefreshOfAnotherDaemonsPauseAndResumeRunsNoEffects(t *testing.T) {

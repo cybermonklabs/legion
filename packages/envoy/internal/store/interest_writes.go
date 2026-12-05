@@ -267,10 +267,11 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 		return InterestPlan{}, err
 	}
 	return InterestPlan{
-		Roles:    roles,
-		Topics:   MergedTopics(sessionID, roles, cur.Topics, requested),
-		Revision: revision,
-		read:     read,
+		Roles:      roles,
+		Topics:     MergedTopics(sessionID, roles, cur.Topics, requested),
+		Revision:   revision,
+		WasStopped: cur.Stopped,
+		read:       read,
 	}, nil
 }
 
@@ -460,6 +461,10 @@ func (r *Registry) recordInterest(stored storedRow, revision, epoch uint64, getE
 // session runs, so for it the stored value stands: a role claim carries the claiming listener's
 // machine id and no directory (SetRoleWithPrevious), and claiming a role must not clear the
 // row's Cwd.
+//
+// A stopped row (Interest.Stopped) is merged into as any other, so a session that resumes gets
+// its subscriptions back without naming them. The row names the listener the write came
+// through again and clears the mark, since a session that registers or claims is no longer stopped.
 func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan InterestPlan) (Interest, error) {
 	if getErr != nil && !errors.Is(getErr, nats.ErrKeyNotFound) && !errors.Is(getErr, ErrMalformedInterest) {
 		return Interest{}, getErr
@@ -471,6 +476,7 @@ func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan I
 	item.MachineID = first(requested.MachineID, cur.MachineID)
 	item.Dir = first(requested.Dir, cur.Dir)
 	item.UpdatedAt = now
+	item.Stopped = false
 	item.SessionID = requested.SessionID
 	stored := item.Topics
 	if len(plan.Withheld) > 0 {
@@ -791,17 +797,18 @@ const interestWriteAttempts = 3
 // wrote it under that row's revision, and another writer stored the row in between every time.
 // Nothing is stored for a refused write, so the record holds what the writer that won it stored,
 // the topics this unsubscribe asked to remove among them, and its session keeps receiving them.
-// The listener's unsubscribe route answers the bus-unavailable 503 for it, as it does for a
-// registration whose plans run out (ErrInterestPlanConflict, cmd/listener's writeStoreError),
-// and the plugin's retry removes the topics from the row that won.
+// The listener's unsubscribe route answers it with a 503 and Retry-After: 1 naming this error
+// (cmd/listener's writeStoreError, which hands it to writeNATSError), and the plugin's retry
+// removes the topics from the row that won.
 var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under every attempt to remove topics from it")
 
 // ErrInterestTopicsNotMerged is the same for a write that merges topics in (UpsertWithin): every
 // attempt built the row from the newest row the bucket held and was refused it. Nothing is
 // stored, so the record holds what the writer that won it stored and none of the topics this
 // call asked to add. Its one production caller is a role claim (SetRoleWithPrevious), which
-// writes no claim after it, so POST /v1/roles/set answers the bus-unavailable 503 for it
-// (cmd/listener's writeStoreError) and the role stays where the writer that won it left it.
+// writes no claim after it, so POST /v1/roles/set answers it with a 503 and Retry-After: 1 naming
+// this error (cmd/listener's writeStoreError, which hands it to writeNATSError), and the role
+// stays where the writer that won it left it.
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
 // removeInterestTopics removes topics from sessionID's interest record, deleting it when none is
@@ -862,7 +869,10 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 			}
 			continue
 		}
-		item.UpdatedAt = r.now().UnixMilli()
+		// A partial unsubscribe does not extend the life of a stopped row.
+		if !item.Stopped {
+			item.UpdatedAt = r.now().UnixMilli()
+		}
 		buf, err := encodeInterest(item)
 		if err != nil {
 			return err

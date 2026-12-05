@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -18,7 +19,8 @@ import (
 // or delete anything (packages/envoy/infra/core/permissions.go, ListenerPermissions).
 const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
-// storedMessageWait bounds a stored-message read whose caller set no deadline of its own.
+// storedMessageWait bounds a requestConfirmed whose ctx has no deadline, on a client that set no
+// WithRequestWait (confirmedWait). It also bounds a RequestCore whose ctx has none.
 const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete
@@ -54,6 +56,11 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 	}{Seq: seq, NextFor: subject})
 }
 
+type lastStoredMessageRequest struct {
+	LastFor  string `json:"last_by_subj"`
+	NoHeader bool   `json:"no_hdr,omitempty"`
+}
+
 // LastStoredMessage reads the newest message the notification stream holds on a subject that
 // subject matches (wildcards allowed), with STREAM.MSG.GET and last_by_subj. The listener's kept
 // lanes are read this way: a role's kept subject and its drain cursor each hold the one message
@@ -70,9 +77,58 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 // publish could not be confirmed, which then answers the error wrapping ErrPublishUnconfirmed; and
 // ErrReconnecting while NATS is reconnecting (requestConfirmed).
 func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		LastFor string `json:"last_by_subj"`
-	}{LastFor: subject})
+	return c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
+}
+
+// LastStoredSequence returns the newest stored sequence on subject (wildcards allowed), or zero
+// when it holds no messages. Filtered stream info distinguishes an empty subject from a failed
+// read without sending a message request that JetStream would count as an error.
+func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
+	// The server reports the total number of matching subjects even past the last page.
+	// Skip the subject list, which can otherwise hold up to 100,000 entries in one reply.
+	request := struct {
+		Filter string `json:"subjects_filter"`
+		Offset int    `json:"offset"`
+	}{Filter: subject, Offset: math.MaxInt32}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return 0, err
+	}
+	reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
+	if err != nil {
+		return 0, err
+	}
+	var info struct {
+		Total *int           `json:"total"`
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+	}
+	if info.Error != nil {
+		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+	}
+	if info.Total == nil || *info.Total < 0 {
+		return 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	if *info.Total == 0 {
+		return 0, nil
+	}
+	type sequenceOnly struct {
+		Sequence uint64 `json:"seq"`
+	}
+	last, err := requestStoredMessage[sequenceOnly](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		// Retention can remove the last matching message after the info read.
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if last.Sequence == 0 {
+		return 0, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
+	}
+	return last.Sequence, nil
 }
 
 // KeptRoleClaimWindow is how long one walk's claim of a kept copy holds that role's kept lane
@@ -106,7 +162,8 @@ const KeptRoleClaimWindow = 60 * time.Second
 // none is outstanding: a walk writes it before it forwards that copy and clears it with the same
 // write that moves Kept past the copy, so a walk that ends between the two leaves Kept short of
 // the copy and the next walk reads that copy again. A claim is also the lane's lock while it is
-// outstanding (ClaimOutstanding).
+// outstanding (ClaimOutstanding). ForwardUnconfirmed names, beside a Claiming of 0, the copy after
+// Kept as one whose forward a walk began and no walk confirmed (below).
 //
 // The listener's drain is its only writer, which writes it with Client.PublishCursorAt as this
 // small body rather than an envelope (cmd/listener/role_keep.go). It lives here because
@@ -118,24 +175,10 @@ const KeptRoleClaimWindow = 60 * time.Second
 type KeptRoleCursor struct {
 	Kept     uint64 `json:"kept"`
 	Claiming uint64 `json:"claiming"`
-	// DeadLetter names why the claim is a walk's claim of a copy it is ending with a dead letter
-	// to that copy's sender, rather than a forward's. It is one of four values, a reason with or
-	// without one qualifier: "delivery_mode" for a copy the role's live holder does not take for
-	// its delivery mode, and "expired" for a copy whose hour ended; "delivery_mode_unconfirmed"
-	// and "expired_unconfirmed" for the same two drops of a copy that a walk had claimed to
-	// forward and whose forward no walk confirmed, so the copy may have reached the session that
-	// held the role then. The listener writes and reads them in one place each
-	// (cmd/listener/role_keep.go: keptRoleDrop.claimReason, keptCopyClaimOf). A walk that takes
-	// such a claim over once it is no longer outstanding sends that dead letter again under the
-	// same message id, for the reason and with the qualifier named here, whatever the copy's age
-	// and whoever holds the role, where it judges a forward's claimed copy as any copy and writes
-	// the qualifier into the claim of a dead letter that copy turns out to be owed. Both are
-	// written into the claim because nothing else the walk that takes it over reads can tell
-	// them: the copy's age is measured on that walk's own clock, the holder that refused the
-	// copy's mode may hold the role no longer, and the forward's claim that showed the copy may
-	// have reached the holder is replaced by the dead letter's. The two values of one reason
-	// send the dead letter whose own reason is that reason, "expired" or "delivery_mode"; only
-	// the claim tells the two apart.
+	// DeadLetter names the terminal claim's reason: "delivery_mode", "expired" or "key_conflict".
+	// The optional "_unconfirmed" suffix means an earlier forward may have reached a holder.
+	// An older listener treats an unknown reason as expiry. See keptRoleDrop.claimReason and
+	// keptCopyClaimOf in cmd/listener/role_keep.go.
 	//
 	// An empty value is a forward's claim where Claiming names a copy, and no claim at all where
 	// it is 0, and it is left out of the body then, so those bodies are written exactly as before
@@ -143,6 +186,22 @@ type KeptRoleCursor struct {
 	// it reads only Kept and Claiming; an earlier listener's struct has no such field, and
 	// encoding/json drops it when that listener decodes the body.
 	DeadLetter string `json:"dead_letter,omitempty"`
+	// ForwardUnconfirmed is the copy after Kept, by its stream sequence, whose forward a walk
+	// began and no walk confirmed, once the claim that showed it was given up: a walk whose
+	// forward failed releases its claim with Claiming 0 so the next walk reads the copy at once,
+	// and writes this where the stream may hold a forward of the copy - the walk took over a
+	// forward's claim, or its own forward may have stored the copy - so the next walk still
+	// judges the copy as one under a forward's claim, and the dead letter or the expiry notice
+	// the copy turns out to be owed says that it may have reached the session that held the role
+	// then (cmd/listener/role_keep.go: roleKeepLaneCursor.release, keptCopyClaimOf). Every write
+	// that moves Kept past the copy, or claims it, leaves it out. It is no claim: ClaimOutstanding
+	// reads Claiming alone, so the lane is not held by it.
+	//
+	// 0 names no copy, and it is left out of the body then, so every other body is written
+	// exactly as before the field existed. Dispatch's outbox reads only Kept and Claiming; an
+	// earlier listener's struct has no such field and drops it, and a walk of that listener judges
+	// the copy as one no walk claimed.
+	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
 }
 
 // ClaimOutstanding reports whether the copy this cursor claims is still one walk's to forward: a
@@ -195,95 +254,63 @@ func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKep
 	return read, nil
 }
 
-// KeptRoleLanes reports the role of every kept lane the notification stream still holds a copy on
-// (KeptRoleSubject), sorted, so each is read once and two passes over an unchanged stream read the
-// same list. It is the listener's backstop over the lanes nobody is draining: a role whose kept
-// copies were stranded by a listener that ended mid-drain is on it, and a role whose lane the
-// stream holds nothing on is not, whatever its drain cursor says.
-//
-// It is one STREAM.INFO of the stream with the kept role subjects as its filter, which answers
-// every such subject and how many messages it holds; the listener already holds that grant for the
-// stream it owns (infra/core/permissions.go), and nats.go pages the answer itself, so a sweep
-// costs one round trip whatever the deployment holds. A stream that holds no kept copy at all
-// answers an empty list: the state carries a subject only while a message is stored on it.
-//
-// Its errors are the stream's own: nats.ErrStreamNotFound when the stream is gone,
-// nats.ErrNoResponders when no JetStream answers, and ctx's error when ctx ends first. A read
-// nats.go refuses while it reconnects the connection is ErrReconnecting (Client.JS). The
-// STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), since
-// nats.go fails no request whose connection drops: a read whose answer was lost with its
-// connection fails at the reconnect with ErrRequestLostWithConnection, and the sweep reads again
-// at its next pass, rather than holding the sweep's pass to ctx's end.
-func (c *Client) KeptRoleLanes(ctx context.Context) ([]string, error) {
-	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, err
-	}
-	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
-		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleSubject(">")}, nats.Context(ctx))
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read %s's kept role lanes: %w", Stream, err)
-	}
-	roles := make([]string, 0, len(info.State.Subjects))
-	for subject, held := range info.State.Subjects {
-		role, ok := strings.CutPrefix(subject, KeptRoleSubjectPrefix)
-		if !ok || role == "" || held == 0 {
-			continue
-		}
-		roles = append(roles, role)
-	}
-	slices.Sort(roles)
-	return roles, nil
-}
-
-// storedMessage makes one stored-message read of the notification stream and reads its answer, for
-// NextStoredMessage and LastStoredMessage alike: request is the body each builds, naming the
-// message it wants. The stream's error answer comes back as the *nats.APIError it is, and an
-// answer that names neither a message nor an error is this package's own error.
+// storedMessage reads the full message for NextStoredMessage, LastStoredMessage,
+// and FirstStoredMessageSince.
 func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage, error) {
-	body, err := json.Marshal(request)
+	type fullMessage struct {
+		Subject  string    `json:"subject"`
+		Sequence uint64    `json:"seq"`
+		Header   []byte    `json:"hdrs"`
+		Data     []byte    `json:"data"`
+		Time     time.Time `json:"time"`
+	}
+	message, err := requestStoredMessage[fullMessage](ctx, c, request)
 	if err != nil {
 		return StoredMessage{}, err
-	}
-	reply, err := c.requestConfirmed(ctx, storedMessageAPI, body)
-	if err != nil {
-		return StoredMessage{}, err
-	}
-	var response struct {
-		Message *struct {
-			Subject  string    `json:"subject"`
-			Sequence uint64    `json:"seq"`
-			Header   []byte    `json:"hdrs"`
-			Data     []byte    `json:"data"`
-			Time     time.Time `json:"time"`
-		} `json:"message"`
-		Error *nats.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return StoredMessage{}, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
-	}
-	if response.Error != nil {
-		return StoredMessage{}, response.Error
-	}
-	if response.Message == nil {
-		return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s holds no message", Stream)
 	}
 	stored := StoredMessage{
-		Sequence: response.Message.Sequence,
-		Subject:  response.Message.Subject,
-		Time:     response.Message.Time,
-		Data:     response.Message.Data,
+		Sequence: message.Sequence,
+		Subject:  message.Subject,
+		Time:     message.Time,
+		Data:     message.Data,
 	}
 	// A header that does not decode leaves the message id empty, as a message published under
 	// none has it. The id of a takeover's copy names the key of the frame it was taken from, and
 	// the only reader is cmd/listener's walk, which names the message by that key in an exception
 	// about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or dead letter by it.
-	if len(response.Message.Header) > 0 {
-		if header, err := nats.DecodeHeadersMsg(response.Message.Header); err == nil {
+	if len(message.Header) > 0 {
+		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
 		}
 	}
 	return stored, nil
+}
+
+// requestStoredMessage decodes the fields the caller needs from a stored-message reply.
+// It returns the stream's API error as-is and rejects a reply with neither a message nor an error.
+func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*T, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := c.requestConfirmed(ctx, storedMessageAPI, body)
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Message *T             `json:"message"`
+		Error   *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &response); err != nil {
+		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
+	}
+	if response.Error != nil {
+		return nil, response.Error
+	}
+	if response.Message == nil {
+		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", Stream)
+	}
+	return response.Message, nil
 }
 
 // requestConfirmed sends data to subject as a request and returns its one reply. The publish is
@@ -312,11 +339,12 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 // connection's state within ctx (readWithin), and ends at ctx's end. Any error the request returns
 // once it is made, while the connection reports that state, or while a read of that state within
 // ctx has not answered, is `bus: NATS is reconnecting` (namedOn), with nats.go's error kept in the
-// chain; a request lost with its connection still wraps ErrRequestLostWithConnection there.
+// chain; a request lost with its connection still wraps ErrRequestLostWithConnection there. A
+// ctx with no deadline waits the client's confirmedWait: WithRequestWait's, or storedMessageWait.
 func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
+		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
 	if err := c.ensureConnWithContext(ctx); err != nil {

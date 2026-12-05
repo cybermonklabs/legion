@@ -18,9 +18,10 @@ import (
 // does not compile) is registered through this build's listener with no warning, and the session's
 // consumer filters on it, so a message stored on it while the two builds run is the consumer's to
 // deliver. A topic no stream captures is registered and filtered on too, with the warning that
-// nothing is delivered on it until a stream subject captures it: neither the registration route
-// nor the consumer filter asks the stream's subjects, so the filter carries both topics the route
-// stored, and the consumer delivers what the stream stores on a topic once a subject captures it.
+// nothing is delivered on it until a stream subject captures it: the registration route asks the
+// stream's subjects for that warning alone, and the consumer filter asks them not at all, so the
+// filter carries both topics the route stored, and the consumer delivers what the stream stores on
+// a topic once a subject captures it.
 func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.T) {
 	t.Parallel()
 	const (

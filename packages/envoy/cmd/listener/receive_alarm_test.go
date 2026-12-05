@@ -44,8 +44,8 @@ func durableAlarmRecords(logs *cmdtest.LockedBuffer) []map[string]any {
 // nats.Bind refuses a durable whose filter is not its own), receives nothing while the old build
 // holds the durable (a message published then goes to the old build alone), and receives as soon
 // as the old build lets go, correcting the policy then.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAPreLeaseBindingIsWaitedOutAndAlarmedOn(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	const machineID = "box-pre-lease"
 	consumer := bus.ListenerDurable(machineID)
@@ -116,8 +116,8 @@ func durableReads(t *testing.T, uri, consumer string) *atomic.Int64 {
 // (durableReads); then the old build exits, and the pod receives within 500 ms of that. A
 // receive.go whose wait between reads doubles from bindPoll fails the row: its seventh read comes
 // 3.2 s after its sixth.
-// It must not run in parallel: the pod must receive within 500 ms of the old build's exit.
 func TestAHeldDurableIsTakenWithinOnePollOfItsRelease(t *testing.T) {
+	// Not parallel: the pod must receive within 500 ms of the old build's exit.
 	uri := testnats.URL(t)
 	const machineID = "box-poll-release"
 	consumer := bus.ListenerDurable(machineID)
@@ -156,8 +156,8 @@ func TestAHeldDurableIsTakenWithinOnePollOfItsRelease(t *testing.T) {
 // keeps its binding. At a 2 s poll Stop returns within 500 ms of its call. A receive.go whose wait
 // between reads is a plain time.Sleep(bindPoll), deaf to the stop, fails the row: Stop returns
 // only once that wait is out.
-// It must not run in parallel: Stop must return within 500 ms of its call.
 func TestAStopEndsTheWaitForAHeldDurableAtOnce(t *testing.T) {
+	// Not parallel: Stop must return within 500 ms of its call.
 	uri := testnats.URL(t)
 	const machineID = "box-stop-waiting"
 	consumer := bus.ListenerDurable(machineID)
@@ -237,8 +237,8 @@ func refusedDurableHolder(t *testing.T, machineID, step string, deny ...string) 
 // naming the refusal at ERROR at each try as the server's answer arrives. #4343 ended the start
 // at this refusal, exit 1 within 0.03 s; before #4343 the refusal was read only after the
 // create's own 10 s wait.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAHolderWhoseDurableCreateTheGrantRefusesNamesItAtOnceAndTriesAgain(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-create-refused"
 	consumer := bus.ListenerDurable(machineID)
 	create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
@@ -248,8 +248,8 @@ func TestAHolderWhoseDurableCreateTheGrantRefusesNamesItAtOnceAndTriesAgain(t *t
 // A lease holder whose read of its durable the NATS grant refuses stays up and tries again,
 // naming the refusal at ERROR at each try as the server's answer arrives. #4343 ended a rebuild's
 // wait for the durable at this refusal; before #4343 the read waited out its own 10 s.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAHolderWhoseDurableReadTheGrantRefusesNamesItAtOnceAndTriesAgain(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-read-refused"
 	refusedDurableHolder(t, machineID, "read the durable consumer", "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.ListenerDurable(machineID))
 }
@@ -261,8 +261,8 @@ func TestAHolderWhoseDurableReadTheGrantRefusesNamesItAtOnceAndTriesAgain(t *tes
 // what was published meanwhile, and the stuck pod, a standby again, does not take it back from a
 // pod that receives. Before, the holder retried forever and renewed its lease, so no standby ever
 // tried, /healthz answered 200 healthy and no alarm fired.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-stuck"
 	granted, denied := consumerInfoUnansweredNATS(t, machineID)
 	// The machine's durable is deployed before either pod starts. pod-stuck cannot read it, so
@@ -341,8 +341,8 @@ func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T
 // message before the newer one. A give-up that left pod-x counting the binding it had waited out
 // as its own would keep the term from settling, and pod-x would deliver the newer message first,
 // the dead pod's one ack wait later.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-gave-up"
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
@@ -437,8 +437,8 @@ func TestAPodThatGaveTheLeaseUpWhileWaitingOutABindingSettlesAHardTakeoverAfterI
 // and delivering that before the newer one. A flag that outlived a term ended by losing the
 // lease would keep the term from settling, and pod-x would deliver the newer message first, the
 // dead pod's one ack wait later.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	const machineID = "box-lost-lease"
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
@@ -528,8 +528,8 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 // settles beside that binding, for the 7 s cap, and the message the lost binding was pushed
 // reaches its session before a newer one. A release that cleared unsettled would have the next
 // holder wait the binding out as a pre-lease build's, delivering nothing while it stands.
-// It must not run in parallel: its test lease lapses if one renewal is 300 ms late.
 func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
+	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	for _, row := range []struct {
 		name, machineID string
 		giveUp          bool

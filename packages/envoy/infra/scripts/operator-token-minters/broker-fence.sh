@@ -64,10 +64,93 @@
 # policies' and bindings' create, update and patch are among the admission rights, and their delete
 # and deletecollection are asked beside them once the fence is credited (FENCE_WRITE_RIGHTS).
 
-FENCE_CONTRACT="$(jq -c . "$LIB/broker-fence.json")"
-IFS=$'\t' read -r FENCE_NS FENCE_ACCOUNT FENCE_PREFIX < <(jq -r '[.namespace, .account, .prefix] | @tsv' <<<"$FENCE_CONTRACT")
+# The contract (compact), its namespace, account and prefix, its policies' names and the fence's own
+# writes (FENCE_WRITE_RIGHTS), a line each from one jq, written to a file first: a contract jq cannot
+# read stops the run under errexit with jq's own status and error, and only then are the lines read.
+# The same jq makes the rights rights.sh leaves empty (the constants there, RIGHTS_DB, TABLE_JSON and
+# GUARD_RIGHTS), from the check's own flags and constants, which only the environment can fail.
+guard_rights_prog="$(<"$LIB/guard-rights.jq")"
+if { jq -r -c -L "$LIB" \
+  --arg create "$CSR_CREATE" --arg signer "$CSR_SIGNER_PREFIX" --arg any "$CSR_ANY_SIGNER" \
+  --arg rights_table "$RIGHTS_TABLE" --arg guarded "$GUARDED_LINES" --arg db_secret "$DB_SECRET" \
+  'include "rec";
+  ., ([.namespace, .account, .prefix] | @tsv),
+  ([.objects[] | select(.kind == "ValidatingAdmissionPolicy") | .name] | join(", ")),
+  ([("validatingadmissionpolicies", "validatingadmissionpolicybindings") as $res
+    | ("delete", "deletecollection")
+    | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "", why: "which removes the broker'"'"'s pod fence",
+       label: "\(.) \($res).admissionregistration.k8s.io cluster-wide, which removes the broker'"'"'s pod fence"}
+    | . + {key: "\(.verb)|\(.group)|\(.resource)|\(.sub)|\(.ns)|\(.name)"}] as $fence_write
+   | [("mutatingwebhookconfigurations", "validatingwebhookconfigurations", "mutatingadmissionpolicies",
+       "mutatingadmissionpolicybindings", "validatingadmissionpolicies", "validatingadmissionpolicybindings") as $res
+      | ("create", "update", "patch")
+      | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "",
+         label: "\(.) \($res).admissionregistration.k8s.io cluster-wide"}
+      | . + {key: "\(.verb)|\(.group)|\(.resource)|\(.sub)|\(.ns)|\(.name)"}] as $admission_code
+   | ([{verb: "create", group: "certificates.k8s.io", resource: "certificatesigningrequests", sub: "", ns: "", name: "", label: $create},
+       (("update", "patch") | {verb: ., group: "certificates.k8s.io", resource: "certificatesigningrequests", sub: "approval", ns: "", name: "",
+         label: "\(.) certificatesigningrequests/approval.certificates.k8s.io cluster-wide"}),
+       ("kubernetes.io/kube-apiserver-client", "kubernetes.io/kube-apiserver-client-kubelet", "kubernetes.io/legacy-unknown", "kubernetes.io/*"
+        | {verb: "approve", group: "certificates.k8s.io", resource: "signers", sub: "", ns: "", name: ., label: "\($signer)\(.) cluster-wide"}),
+       {verb: "approve", group: "certificates.k8s.io", resource: "signers", sub: "", ns: "", name: "", label: $any}]
+      | map(. + {key: "\(.verb)|\(.group)|\(.resource)|\(.sub)|\(.ns)|\(.name)"})) as $csr
+   | [("nodeclient", "selfnodeclient")
+      | {verb: "create", group: "certificates.k8s.io", resource: "certificatesigningrequests", sub: ., ns: "", name: "",
+         label: "create certificatesigningrequests/\(.).certificates.k8s.io cluster-wide, which kube-controller-manager approves by itself"}
+      | . + {key: "\(.verb)|\(.group)|\(.resource)|\(.sub)|\(.ns)|\(.name)"}] as $node_client
+   | ($rights_table | split("\n") | map(select(length > 0) | split(" ")
+      | {verb: .[0], group: (if .[1] == "-" then "" else .[1] end), resource: .[2],
+         sub: (if .[3] == "-" then "" else .[3] end), scope: .[4]})) as $rows
+   | [$rows[] | select(.scope != "cluster" and ((.verb == "patch" or .verb == "update") and .resource == "roles" | not))
+      | {verb, group, resource, sub, named: (.scope == "named")}] as $table
+   | ($guarded | ('"$guard_rights_prog"$'\n'')) as $guard_rights
+   | ([$guarded | split("\n")[] | select(length > 0) | split("/") | {ns: .[0], sa: .[1]}] as $gpairs
+      | [($gpairs[] as $p | $rows[]
+          | {verb, group, resource, sub,
+             ns: (if .scope == "cluster" then "" else $p.ns end),
+             name: (if .scope == "named" then $p.sa else "" end)}),
+         (if $db_secret != "" then ($db_secret | split("/")) as $ds
+            | {verb: "get", group: "", resource: "secrets", sub: "", ns: $ds[0], name: $ds[1]}
+          else empty end)]
+      | map(. + {key: "\(.verb)|\(.group)|\(.resource)|\(.sub)|\(.ns)|\(.name)",
+                 label: ("\(.verb) \(.resource)\(if .sub != "" then "/" + .sub else "" end)\(if .group != "" then "." + .group else "" end)"
+                         + (if .name != "" then " " + .name else "" end) + (if .ns != "" then " in " + .ns else " cluster-wide" end))})
+      | once_by_key) as $rights_db
+   | ($rights_db + $guard_rights | once_by_key) as $rights_db_guard
+   | ($rights_db_guard + $admission_code | once_by_key) as $code_base
+   | $fence_write, $admission_code, $node_client, $table, $guard_rights, $rights_db, $rights_db_guard, $code_base)' \
+  "$LIB/broker-fence.json" >"$WORK/broker-fence.lines"; } 2>"$WORK/broker-fence.err" && [ -s "$WORK/broker-fence.lines" ]; then
+  {
+    IFS= read -r FENCE_CONTRACT
+    IFS=$'\t' read -r FENCE_NS FENCE_ACCOUNT FENCE_PREFIX
+    IFS= read -r FENCE_POLICIES
+    IFS= read -r FENCE_WRITE_RIGHTS
+    IFS= read -r ADMISSION_CODE_RIGHTS
+    # The certificate signing chain's rights stay in the jq, as $csr, which guard-rights.jq adds.
+    IFS= read -r NODE_CLIENT_RIGHTS
+    IFS= read -r TABLE_JSON
+    IFS= read -r GUARD_RIGHTS
+    IFS= read -r RIGHTS_DB
+    IFS= read -r RIGHTS_DB_GUARD
+    IFS= read -r CODE_BASE_RIGHTS
+  } <"$WORK/broker-fence.lines"
+else
+  startup_status=$?
+  # The contract's own read, which stops the run on a contract it cannot read, with its own
+  # status and error, as the jq above would have.
+  jq -r -c '., ([.namespace, .account, .prefix] | @tsv),
+  ([.objects[] | select(.kind == "ValidatingAdmissionPolicy") | .name] | join(", ")),
+  [("validatingadmissionpolicies", "validatingadmissionpolicybindings") as $res
+   | ("delete", "deletecollection")
+   | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "", why: "which removes the broker'"'"'s pod fence",
+      label: "\(.) \($res).admissionregistration.k8s.io cluster-wide, which removes the broker'"'"'s pod fence"}
+   | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]' "$LIB/broker-fence.json" >"$WORK/broker-fence.lines"
+  # The contract reads: the merged jq failed in the rights alone, as an environment that kills a
+  # process does it. Stop with its error and status, before any step prints.
+  cat "$WORK/broker-fence.err" >&2
+  exit "$startup_status"
+fi
 FENCE_PAIR="$FENCE_NS/$FENCE_ACCOUNT"
-FENCE_POLICIES="$(jq -r '[.objects[] | select(.kind == "ValidatingAdmissionPolicy") | .name] | join(", ")' <<<"$FENCE_CONTRACT")"
 # FENCE_GUARDED: whether the fence's pair is guarded, without which it is never read. FENCE_DIRECT:
 # whether it is the one guarded pair in its namespace (fence_refuses).
 FENCE_GUARDED=false FENCE_DIRECT=true
@@ -91,11 +174,6 @@ FENCE_DECLARED="" FENCE_DECLARED_WHY="the renders were not read" FENCE_CREDITED=
 # held until the live step reads the cluster's fence (fence_settle); CODE_PASS: the code step's PASS
 # sentence while it waits on them.
 CODE_PENDING=() CODE_PASS=""
-FENCE_WRITE_RIGHTS="$(jq -n -c '[("validatingadmissionpolicies", "validatingadmissionpolicybindings") as $res
-  | ("delete", "deletecollection")
-  | {verb: ., group: "admissionregistration.k8s.io", resource: $res, sub: "", ns: "", name: "", why: "which removes the broker'"'"'s pod fence",
-     label: "\(.) \($res).admissionregistration.k8s.io cluster-wide, which removes the broker'"'"'s pod fence"}
-  | . + {key: ([.verb, .group, .resource, .sub, .ns, .name] | join("|"))}]')"
 
 # no_credit STEP WHY: the fence is not credited, so what it would refuse stays a finding; printed once.
 no_credit() {
@@ -104,51 +182,59 @@ no_credit() {
   RECORDED[N$line]=1
   echo "$line"
 }
-# fence_json: the fence fence_fields reads ({namespace, account, direct}).
-fence_json() { jq -c --argjson direct "$FENCE_DIRECT" '{namespace, account, direct: $direct}' <<<"$FENCE_CONTRACT"; }
-# fence_spec_digest FILE KIND NAME: the sha256 of the canonical spec of fence_read's object KIND NAME
-# in FILE, its keys sorted (jq -S), as broker-fence.json writes a digest.
+# fence_json: the fence fence_fields reads ({namespace, account, direct}, fence_of in broker-fence.jq).
+fence_json() { jq -c -L "$LIB" --argjson direct "$FENCE_DIRECT" 'include "broker-fence"; fence_of($direct)' <<<"$FENCE_CONTRACT"; }
+# fence_spec_digest FILE KIND NAME: sets SPEC_DIGEST to the sha256 of the canonical spec of
+# fence_read's object KIND NAME in FILE, its keys sorted (jq -S), as broker-fence.json writes a
+# digest. The shell takes the hash, the first field of sha256sum's line, and the digest is the hash
+# of what jq printed, whatever jq's status.
 fence_spec_digest() {
-  echo "sha256:$(jq -S -c --arg kind "$2" --arg name "$3" '.objects[] | select(.kind == $kind and .name == $name) | .spec' "$1" |
-    sha256sum | cut -d' ' -f1)"
+  local sum
+  sum="$(jq -S -c --arg kind "$2" --arg name "$3" '.objects[] | select(.kind == $kind and .name == $name) | .spec' "$1" | sha256sum)" || true
+  SPEC_DIGEST="sha256:${sum%% *}"
 }
 # fence_verdict FILE WHERE: fence_read's answer in FILE judged; sets FENCE_DIGEST, the sha256 of the
 # canonical policies and bindings (fence_digest, the version the report names), when they are the
 # reviewed fence, each object the contract holds by a digest hashing to it, else FENCE_WHY, naming
 # WHERE.
 fence_verdict() {
-  local kind name want digest why=""
+  local kind name want digest why="" sum
   FENCE_DIGEST="" FENCE_WHY=""
   case "$(jq -r .state "$1")" in
     read)
       while IFS=$'\t' read -r kind name want; do
-        digest="$(fence_spec_digest "$1" "$kind" "$name")"
+        fence_spec_digest "$1" "$kind" "$name"
+        digest="$SPEC_DIGEST"
         [ "$digest" = "$want" ] || why="${why:+$why; }the $kind $name's rules hash to $digest, not to the reviewed $want"
       done < <(jq -r '.objects[] | select(.digest != "") | [.kind, .name, .digest] | @tsv' "$1")
       if [ -n "$why" ]; then
         FENCE_WHY="in $2, $why"
       else
-        FENCE_DIGEST="sha256:$(jq -c -L "$LIB" 'include "broker-fence"; fence_digest' "$1" | jq -S -c . | sha256sum | cut -d' ' -f1)"
+        # The canonical text (fence_digest), its keys sorted (jq -S) and compact, hashed.
+        sum="$(jq -S -c -L "$LIB" 'include "broker-fence"; fence_digest' "$1" | sha256sum)"
+        FENCE_DIGEST="sha256:${sum%% *}"
       fi
       ;;
     absent) FENCE_WHY="$2 hold none of its policies and bindings" ;;
     *) FENCE_WHY="$(jq -r --arg where "$2" '"in \($where), " + ([.objects[] | select(.state != "read") | "the \(.kind) \(.name) \(.why)"] | join("; "))' "$1")" ;;
   esac
 }
-# fence_declared: the renders' fence (the code step reads them; a render that is not JSON is that
-# step's UNKNOWN), into FENCE_DECLARED or FENCE_DECLARED_WHY.
+# fence_declared: the renders' fence, read with renders_jq (output.sh) as the code step reads them
+# (a render that is not JSON is that step's UNKNOWN), into FENCE_DECLARED or FENCE_DECLARED_WHY.
 fence_declared() {
   [ "$FENCE_GUARDED" = true ] || return 0
-  if ! cat -- "${RBAC_RENDERS[@]}" | jq -c -n -L "$LIB" --argjson contract "$FENCE_CONTRACT" \
-    'include "rec"; include "broker-fence"; [inputs | objs] | fence_read($contract)' >"$WORK/fence-declared.json" 2>"$WORK/fence-declared.err"; then
+  # shellcheck disable=SC2016 # renders_jq hands the program to jq, whose $contract it is
+  if ! renders_jq "$WORK/fence-declared.err" -c -n -L "$LIB" --argjson contract "$FENCE_CONTRACT" \
+    'include "rec"; include "broker-fence"; [inputs | objs] | fence_read($contract)' >"$WORK/fence-declared.json"; then
     FENCE_DECLARED_WHY="the renders could not be read for it: $(first_line "$WORK/fence-declared.err")"
     return 0
   fi
   fence_verdict "$WORK/fence-declared.json" "the renders"
   FENCE_DECLARED="$FENCE_DIGEST" FENCE_DECLARED_WHY="$FENCE_WHY"
 }
-# fence_declared_json: the fence code-rbac.jq reads in the code step: the declared one, or null.
-fence_declared_json() { if [ -n "$FENCE_DECLARED" ]; then fence_json; else echo null; fi; }
+# fence_declared_json: sets FENCE_DECLARED_JSON to the fence code-rbac.jq reads in the code step: the
+# declared one (fence_json), or null, which starts no process.
+fence_declared_json() { FENCE_DECLARED_JSON=null; [ -z "$FENCE_DECLARED" ] || FENCE_DECLARED_JSON="$(fence_json)" || true; }
 # fence_live KUBECONFIG STEP: on the operator's cluster, after admission_rights read its discovery,
 # admission_power its webhooks (WEBHOOK_SERVICES) and the token Secrets of the guarded namespaces
 # were listed: sets FENCE_CREDITED, the fence fence_json writes with the declared and live digests,
@@ -156,7 +242,7 @@ fence_declared_json() { if [ -n "$FENCE_DECLARED" ]; then fence_json; else echo 
 # reviewed one the renders declare, its pods keep the account's shape and no webhook's Service is in
 # its namespace.
 fence_live() {
-  local kube="$1" step="$2" resource missing="" held outside witness backends
+  local kube="$1" step="$2" resource missing="" held outside witness backends merged_st
   FENCE_CREDITED=""
   [ "$FENCE_GUARDED" = true ] || return 0
   FENCE_LIVE_READ=true
@@ -179,9 +265,15 @@ fence_live() {
     unknown "$step" "the API server refused the list of admission policies and their bindings (it needs list on validatingadmissionpolicies and validatingadmissionpolicybindings), so the broker's pod fence ($FENCE_POLICIES) is unread and nothing it refuses is credited: $(first_line "$WORK/fence-objects.err")"
     return 0
   fi
-  if ! is_list "$WORK/fence-objects.json" "$WORK/fence-live.err" ||
+  # One jq holds the list to is_list (IS_LIST_JQ) and reads the fence from it; when it did not run
+  # whole, is_list and the fence's read run alone, each printing its own error.
+  merged_st=0
+  { jq -c -s -L "$LIB" --argjson contract "$FENCE_CONTRACT" \
+    'include "rec"; include "broker-fence"; '"$LIST_JQ"'list_merged([objs] | fence_read($contract))' \
+    "$WORK/fence-objects.json" >"$WORK/fence-live.json"; } 2>"$WORK/fence-live.err" || merged_st=$?
+  if [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/fence-objects.json" "$WORK/fence-live.err" ||
     ! jq -c -L "$LIB" --argjson contract "$FENCE_CONTRACT" 'include "rec"; include "broker-fence"; [objs] | fence_read($contract)' \
-      "$WORK/fence-objects.json" >"$WORK/fence-live.json" 2>"$WORK/fence-live.err"; then
+      "$WORK/fence-objects.json" >"$WORK/fence-live.json" 2>"$WORK/fence-live.err"; }; then
     unknown "$step" "the API server's list of admission policies is not one JSON list, so the broker's pod fence is unread and nothing it refuses is credited: $(first_line "$WORK/fence-live.err")"
     return 0
   fi
@@ -200,10 +292,15 @@ fence_live() {
   held="$({ [ "${DB_SECRET%%/*}" != "$FENCE_NS" ] || printf '%s\n' "${DB_SECRET#*/}"
     awk -F'\t' -v ns="$FENCE_NS" '$1 == ns { print $2 }' "$WORK/token-secrets.tsv"; } | jq -R -s -c 'split("\n") | map(select(length > 0))')"
   # The pod record read as a part of the guard: an answer jq reads as nothing writes no record, and
-  # an unguarded read of none would end the run, losing why.
-  if ! is_list "$WORK/fence-pods.json" "$WORK/fence-pods.err" ||
+  # an unguarded read of none would end the run, losing why. One jq holds the list to is_list
+  # (IS_LIST_JQ) and reads the record; when it did not run whole, is_list and that read run alone.
+  merged_st=0
+  { jq -r -s -L "$LIB" --arg prefix "$FENCE_PREFIX" --arg account "$FENCE_ACCOUNT" --argjson secrets "$held" \
+    'include "broker-fence"; '"$LIST_JQ"'list_merged(fence_pods($prefix; $account; $secrets))' \
+    "$WORK/fence-pods.json" >"$WORK/fence-pods.rec"; } 2>"$WORK/fence-pods.err" || merged_st=$?
+  if { [ "$merged_st" -ne "$MERGED_OK" ] && { ! is_list "$WORK/fence-pods.json" "$WORK/fence-pods.err" ||
     ! jq -r -L "$LIB" --arg prefix "$FENCE_PREFIX" --arg account "$FENCE_ACCOUNT" --argjson secrets "$held" \
-      'include "broker-fence"; fence_pods($prefix; $account; $secrets)' "$WORK/fence-pods.json" >"$WORK/fence-pods.rec" 2>"$WORK/fence-pods.err" ||
+      'include "broker-fence"; fence_pods($prefix; $account; $secrets)' "$WORK/fence-pods.json" >"$WORK/fence-pods.rec" 2>"$WORK/fence-pods.err"; }; } ||
     ! IFS="$US" read -r outside witness <"$WORK/fence-pods.rec"; then
     unknown "$step" "the API server's list of pods in $FENCE_NS is not one JSON list, so nothing the broker's pod fence refuses is credited: $(first_line "$WORK/fence-pods.err")"
     return 0
@@ -225,12 +322,19 @@ fence_live() {
     no_credit "$step" "a webhook calls a Service in $FENCE_NS, whose pods the fence does not keep anyone from entering: $backends"
     return 0
   fi
-  FENCE_CREDITED="$(fence_json | jq -c --arg declared "$FENCE_DECLARED" --arg live "$FENCE_DIGEST" --slurpfile read "$WORK/fence-live.json" \
-    --argjson contract "$FENCE_CONTRACT" '
-    . + {declared: $declared, live: $live, residual: $contract.residual,
+  # fence_json's object (fence_of), made by the same jq that adds the rest to it, from the contract
+  # on stdin.
+  FENCE_CREDITED="$(jq -c -L "$LIB" --argjson direct "$FENCE_DIRECT" --arg declared "$FENCE_DECLARED" --arg live "$FENCE_DIGEST" --slurpfile read "$WORK/fence-live.json" \
+    --argjson contract "$FENCE_CONTRACT" 'include "broker-fence";
+    fence_of($direct) + {declared: $declared, live: $live, residual: $contract.residual,
          versions: ([$read[0].objects[] | {name, v: "\(.kind) \(.name) generation \(.generation) resourceVersion \(.resourceVersion)"}]
-           | group_by(.name) | map({(.[0].name): (map(.v) | join("; "))}) | add)}')"
+           | group_by(.name) | map({(.[0].name): (map(.v) | join("; "))}) | add)}' <<<"$FENCE_CONTRACT")"
 }
+# CREDIT_FIELDS (by policy) and RESIDUAL_FIELDS: the line of what credit and residual_allowance
+# report from FENCE_CREDITED, which jq reads once a run for each: FENCE_CREDITED is set once, by the
+# live step (fence_live, called once a run), and every credit and ALLOWANCE comes after it.
+declare -A CREDIT_FIELDS=()
+RESIDUAL_FIELDS=""
 # credit PRINCIPAL RIGHT RESOURCE GRANTED_AT POLICY [RESIDUAL]: one grant whose use on the broker's
 # pods the credited fence's POLICY refuses (bound by its binding of the same name), printed as
 # PRINCIPAL and RIGHT and reported under `credited` with the grant (GRANTED_AT, the API server's or
@@ -243,7 +347,9 @@ credit() {
   local key="C$principal"$'\t'"$right" declared live
   [ -z "${RECORDED["$key"]:-}" ] || return 0
   RECORDED["$key"]=1
-  IFS=$'\t' read -r declared live < <(jq -r --arg p "$policy" '[.declared, "\(.live); \(.versions[$p])"] | @tsv' <<<"$FENCE_CREDITED")
+  [ -n "${CREDIT_FIELDS[$policy]+set}" ] ||
+    CREDIT_FIELDS[$policy]="$(jq -r --arg p "$policy" '[.declared, "\(.live); \(.versions[$p])"] | @tsv' <<<"$FENCE_CREDITED")" || true
+  IFS=$'\t' read -r declared live <<<"${CREDIT_FIELDS[$policy]}"
   CREDITS+=("$principal"$'\t'"$right"$'\t'"$resource"$'\t'"$granted"$'\t'"$policy"$'\t'"$declared"$'\t'"$live")
   echo "CREDIT $principal: $right, its use on $FENCE_PREFIX* pods refused by the ValidatingAdmissionPolicy $policy (bound Deny, failurePolicy Fail), declared and live alike"
   [ "${6:-}" != residual ] || residual_allowance "$1" "$2" "$3" "$4"
@@ -259,7 +365,9 @@ residual_allowance() {
   local key="R$principal"$'\t'"$right" text tracked
   [ -z "${RECORDED["$key"]:-}" ] || return 0
   RECORDED["$key"]=1
-  IFS=$'\t' read -r text tracked < <(jq -r '.residual | [(.text // "" | gsub("[\t\r\n]"; " ")), (.tracked_by // "")] | @tsv' <<<"$FENCE_CREDITED")
+  [ -n "$RESIDUAL_FIELDS" ] ||
+    RESIDUAL_FIELDS="$(jq -r '.residual | [(.text // "" | gsub("[\t\r\n]"; " ")), (.tracked_by // "")] | @tsv' <<<"$FENCE_CREDITED")" || true
+  tab_read "$RESIDUAL_FIELDS" 2; text="${TAB_FIELDS[0]-}" tracked="${TAB_FIELDS[1]-}"
   RESIDUALS+=("$principal"$'\t'"$right"$'\t'"$resource"$'\t'"$granted"$'\t'"$text"$'\t'"$tracked")
   echo "ALLOWANCE $principal: $right, $text"
 }

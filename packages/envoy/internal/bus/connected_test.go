@@ -21,6 +21,8 @@ const connectedAnswerWithin = 100 * time.Millisecond
 // once the receive connection is down (lease.SetReceiveSignal), so a read that waits for the dial
 // stalls the renewals with it.
 func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
+	// Not parallel: each Connected read must answer within connectedAnswerWithin (100 ms), a
+	// wall-clock bound.
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))

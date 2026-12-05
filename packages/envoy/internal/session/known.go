@@ -25,8 +25,9 @@ import (
 // change or clean stop: the envoy_known_sessions bucket's TTL, and the window a record's own
 // last_seen is read against (KnownSessions.Get). It is well past the 72 hours Envoy keeps a
 // session's messages, so a suspended Legion session that resumes under the same id is still known
-// when its queued messages are delivered.
-const KnownSessionRetention = 30 * 24 * time.Hour
+// when its queued messages are delivered. It is the same retention interval the interest reaper
+// uses for a stopped session's subscriptions (store.StoppedInterestRetention).
+const KnownSessionRetention = store.StoppedInterestRetention
 
 // KnownSessionRefreshAge is how young a stored record must be for a write of the same content to
 // be skipped (KnownSessions.RecordWithin): a session heartbeats every 90 seconds, so an unchanged
@@ -205,7 +206,7 @@ type KnownSessions struct {
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
-	// kept or dropped, through its rows (newKnownSessions) and the write-through (writeWithin), and
+	// kept or dropped, through its rows (newKnownSessions) and the write-through (writeRecord), and
 	// the sweep removes from records, topics and unknown alike. chunks is the copy of the bucket's
 	// chunks (kvchunk.Chunks), fed and swept by the same reads as records: the copy joins a record
 	// stored in chunks from it, and the sweep collects from it the chunks no record names. markers
@@ -862,10 +863,12 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		return nil
 	}
 	now := s.now()
-	// The record a write replaces is this listener's copy of it (cachedKeeping), and the keys of it
-	// this build does not know - a newer build's fields (unknown) - are carried onto the write, so
-	// neither a registration's record nor a clean stop's drops them: they are the session's, not
-	// this write's. A record the copy does not hold yet carries none, as in the throttle below.
+	// The keys this write carries that this build does not know - a newer build's fields
+	// (unknown) - come from this listener's copy of the record (cachedKeeping), while the revision
+	// the write lands at is not the copy's: it is the admission's, or the one the bucket's leader
+	// answered. A copy behind another listener's write that added such keys carries none of them,
+	// and this write drops them. A record the copy does not hold yet carries none, as in the
+	// throttle below.
 	held, unknown, holds := s.cachedKeeping(record.SessionID)
 	if admission == nil && holds {
 		record.Principal, record.PrincipalRecorded = held.Principal, held.PrincipalRecorded

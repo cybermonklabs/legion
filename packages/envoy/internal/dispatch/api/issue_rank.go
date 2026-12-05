@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 )
 
@@ -42,7 +42,7 @@ func (s *server) rankForInput(ctx context.Context, q queryer, project, issueKey 
 		}
 	}
 	if previous != "" && next != "" && previous >= next {
-		return "", errorf(http.StatusBadRequest, "RANK_INPUT", "rank neighbors are not ordered")
+		return "", errorf(apicode.RankInput, "rank neighbors are not ordered")
 	}
 	if previous != "" {
 		next, err = nextProjectRank(ctx, q, project, issueKey, previous, next)
@@ -99,11 +99,41 @@ func lastProjectRank(ctx context.Context, q queryer, project, issueKey string) (
 	return rank, err
 }
 
+// Keep this read to one statement: it runs inside create's xid window, which
+// TestXidWindowsUnderTheParentStatusRule bounds at 12 statements.
+func (s *server) newIssueRank(ctx context.Context, q queryer, project, parent string) (string, error) {
+	if parent == "" {
+		return s.rankForInput(ctx, q, project, "", rankInput{})
+	}
+	var after, next string
+	if err := q.QueryRow(ctx, `
+		with recursive under (key, project_key, rank) as (
+			select key, project_key, rank from issues where parent_key = $1
+			union
+			select i.key, i.project_key, i.rank from issues i join under u on i.parent_key = u.key
+		), anchor (rank) as materialized (
+			select coalesce((select max(u.rank) from under u where u.project_key = $2), p.rank)
+			from issues p
+			where p.key = $1 and p.project_key = $2
+		)
+		select a.rank, coalesce((
+			select n.rank from issues n
+			where n.project_key = $2 and n.rank > a.rank
+			order by n.rank
+			limit 1
+		), '')
+		from anchor a
+	`, parent, project).Scan(&after, &next); err != nil {
+		return "", fmt.Errorf("read the rank under parent %s and of the issue after it: %w", parent, err)
+	}
+	return rank.Between(after, next), nil
+}
+
 // rankBoundary reads a rank neighbour the PATCH already locked under this same trimmed key
 // (lockPatchOwners), so it takes no lock of its own.
 func rankBoundary(ctx context.Context, q queryer, project, issueKey, key string) (string, error) {
 	if key == "" || key == issueKey {
-		return "", errorf(http.StatusBadRequest, "RANK_INPUT", "rank neighbor must name another issue")
+		return "", errorf(apicode.RankInput, "rank neighbor must name another issue")
 	}
 	var (
 		neighborProject string
@@ -111,12 +141,12 @@ func rankBoundary(ctx context.Context, q queryer, project, issueKey, key string)
 	)
 	if err := q.QueryRow(ctx, `select project_key, rank from issues where key = $1`, key).Scan(&neighborProject, &neighborRank); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", errorf(http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
+			return "", errorf(apicode.RankInput, "rank neighbor does not exist")
 		}
 		return "", err
 	}
 	if neighborProject != project {
-		return "", errorf(http.StatusBadRequest, "RANK_INPUT", "rank neighbor must be in the same project")
+		return "", errorf(apicode.RankInput, "rank neighbor must be in the same project")
 	}
 	return neighborRank, nil
 }

@@ -21,13 +21,13 @@ import (
 // file reads the copy and not the guide.
 const planNeedsWayBackExtract = "plan_needs_way_back_extract.txt"
 
-// planNeedsWayBackFor is the copy's statement as an operator who rolls project back runs it: the
-// copy's body under its `#` header, with project's key in place of rollingBackProject.
-func planNeedsWayBackFor(t *testing.T, project string) string {
+// wayBackExtractFor reads the SQL below file's `#` header and fills in the project key,
+// as an operator who rolls that project back would do.
+func wayBackExtractFor(t *testing.T, file, project string) string {
 	t.Helper()
-	text, err := os.ReadFile(planNeedsWayBackExtract)
+	text, err := os.ReadFile(file)
 	if err != nil {
-		t.Fatalf("read %s: %v", planNeedsWayBackExtract, err)
+		t.Fatalf("read %s: %v", file, err)
 	}
 	body := string(text)
 	for strings.HasPrefix(body, "#") {
@@ -35,7 +35,7 @@ func planNeedsWayBackFor(t *testing.T, project string) string {
 	}
 	body = strings.Trim(body, "\n")
 	if !strings.Contains(body, rollingBackProject) {
-		t.Fatalf("%s holds no %s to name the project by: %q", planNeedsWayBackExtract, rollingBackProject, body)
+		t.Fatalf("%s holds no %s to name the project by: %q", file, rollingBackProject, body)
 	}
 	return strings.ReplaceAll(body, rollingBackProject, project)
 }
@@ -150,7 +150,7 @@ func TestThePlanNeedsWayBackLetsTheReleaseBeforeDecodeItsProjectsPlanRecords(t *
 	}
 
 	for run := 1; run <= 2; run++ {
-		if _, err := store.Pool().Exec(ctx, planNeedsWayBackFor(t, "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		if _, err := store.Pool().Exec(ctx, wayBackExtractFor(t, planNeedsWayBackExtract, "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run %d of the way back: %v", run, err)
 		}
 		after := payloads()

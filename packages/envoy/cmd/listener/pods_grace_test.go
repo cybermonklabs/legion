@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -231,7 +232,7 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	answered := make(chan passAnswer, 1)
 	go func() {
 		sweep, err := a.deps.registry.ReapRoleClaims(loopCtx, func(sessionID string) bool {
-			return roleHolderMayBeLive(logging.New("test"), a.deps.sessions, sessionID)
+			return roleHolderMayBeLive(logging.New("test"), clock.Real(), a.deps.sessions, sessionID)
 		}, live, live)
 		answered <- passAnswer{sweep: sweep, err: err}
 	}()

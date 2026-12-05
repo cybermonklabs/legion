@@ -52,6 +52,7 @@ func mpSignedCall(t *testing.T, p *mpPod, caller *ciphertokentest.Caller, token,
 // standby serves /v1 before it holds the machine's delivery lease, so the signed-in caller is
 // answered within 10 s of the kill, long before the lease's own take-over bound.
 func TestTwoPodsAMachineSignInIsAnsweredByTheActivePodAndTheStandby(t *testing.T) {
+	// Not parallel: the standby must answer the signed-in caller within 10 s of the kill.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	broker := ciphertokentest.NewStubBroker(t)

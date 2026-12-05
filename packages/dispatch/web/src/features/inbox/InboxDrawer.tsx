@@ -1,16 +1,10 @@
 import { type ReactNode, useRef, useState } from "react";
 
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  textMutedOnSurface,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import type { InboxRoute } from "../refs/routes";
+import { backdrop50, borderDefault, card } from "../../theme/shell-classes";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
+import type { InboxRoute } from "./inbox-route";
 
 /**
  * The Inbox as a peek over whatever page is open (LEGION-547): the same list, cards and actions
@@ -54,19 +48,9 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
         ref={dialog.containerRef}
         role="dialog"
       >
-        <div className={`mb-4 flex items-center justify-between border-b pb-3 ${borderDefault}`}>
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Inbox</h2>
-          <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
-            onClick={onClose}
-            ref={closeButtonRef}
-            type="button"
-          >
-            Close
-          </button>
-        </div>
         <Inbox
           filter={filter}
+          header={{ closeRef: closeButtonRef, kind: "drawer", onClose }}
           keymapScope={DIALOG_SCOPE}
           onFilterChange={setFilter}
           pane={false}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -27,13 +26,10 @@ import (
 // role is told its App reaches no owner.
 func noAppOwners(claim.Role) []string { return nil }
 
-// A tree's root architect is told the design-gate steps its deployment gates after its
-// addressing, the "Design gate steps" line its shared role prompt reads, and its composed role
-// prompt carries what those steps ask of it: one registration for each step, on that step's own
-// document, with the approval request first where a person must approve it. No other claim is
-// told the steps: a child's spec is never gated. A two-step deployment and one on `root-issues`
-// give their root architects different prompts, so what a launch is told follows the
-// configuration rather than a policy word that says nothing about which steps hold its tree.
+// A tree's root architect is told which steps its deployment gates in the "Design gate steps"
+// line of its addressing (DesignGateFragment). No other claim is told the steps: a child's spec
+// is never gated. A two-step deployment and one on `root-issues` give their root architects
+// different addressing, so the steps a launch is told follow its deployment's configuration.
 // Every architect's addressing then ends with the project's production check
 // (ProductionCheckFragment), the root's after the steps, which
 // TestEveryArchitectIsToldTheProjectsProductionCheck reads for both settings.
@@ -43,12 +39,6 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	instructions := []string{
-		"the tree's work starts only once every step your `Design gate steps` line names holds a registration of its own",
-		"the `spec` step the issue's primary document",
-		"Where the line says `none`, request no approval and wait for no `design-approved`",
-	}
-	composed := map[string]string{}
 	for _, deployment := range []struct {
 		name  string
 		steps []record.DesignStep
@@ -87,38 +77,16 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 				if architect := tc.role == claim.RoleArchitect; strings.HasSuffix(spec.Prompt.Addressing, check) != architect {
 					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, check, architect)
 				}
-				if !tc.root {
-					return
-				}
-				var prompt strings.Builder
-				prompt.WriteString(spec.Prompt.Addressing)
-				for _, path := range spec.Prompt.RolePromptPaths {
-					part, err := os.ReadFile(path)
-					if err != nil {
-						t.Fatalf("read role prompt part %s: %v", path, err)
-					}
-					prompt.Write(part)
-				}
-				for _, want := range instructions {
-					if !strings.Contains(prompt.String(), want) {
-						t.Errorf("the root architect's composed prompt does not say %q", want)
-					}
-				}
-				composed[deployment.name] = prompt.String()
 			})
 		}
-	}
-	if composed["two steps"] == composed["root-issues"] {
-		t.Error("a two-step deployment's root architect is told exactly what a root-issues deployment's is; nothing in its prompt says which steps hold its tree")
 	}
 }
 
 // Every architect, the root's and a sub-architect's, is told the project's `production_check`
 // last in its addressing: `Production check: tester.` where the project gives the check to the
-// tester, and `Production check: off.` where it opens none, which is the line its composed prompt
-// reads to decide whether it writes an `after_merge` check for the production check
-// (dispatch://INFRA-175 R7). No phase worker is told it: none of them writes a Verification
-// document.
+// tester, and `Production check: off.` where it opens none, from which it decides whether it
+// writes an `after_merge` check for the production check (dispatch://INFRA-175 R7). No phase
+// worker is told it: none of them writes a Verification document.
 func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -158,20 +126,6 @@ func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 				}
 				if told := strings.HasSuffix(spec.Prompt.Addressing, " "+setting.line); told != tc.told || !tc.told && strings.Contains(spec.Prompt.Addressing, "Production check") {
 					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, setting.line, tc.told)
-				}
-				if !tc.told {
-					return
-				}
-				var prompt strings.Builder
-				for _, path := range spec.Prompt.RolePromptPaths {
-					part, err := os.ReadFile(path)
-					if err != nil {
-						t.Fatalf("read role prompt part %s: %v", path, err)
-					}
-					prompt.Write(part)
-				}
-				if want := "`Production check` line"; !strings.Contains(prompt.String(), want) {
-					t.Errorf("the %s's composed prompt never names the %s its addressing ends with", tc.name, want)
 				}
 			})
 		}
@@ -228,15 +182,6 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 				t.Errorf("role prompts = %q, want %q", spec.Prompt.RolePromptPaths, want)
 			}
 		})
-	}
-	body, err := os.ReadFile(composer.Part(runtime.Backends[runtime.BackendClaude].PromptPart))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"`Read`, `Write` and `Edit`", "There is no `grep`, `glob` or `find` tool", "`Agent` tool", "`mcp__legion__legion`", "`Skill` tool"} {
-		if !strings.Contains(string(body), want) {
-			t.Errorf("the Claude Code part does not say %q", want)
-		}
 	}
 }
 
@@ -304,7 +249,13 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	// The owners named are the role's own App's: an implementer's and a reviewer's addressing
 	// differ where their Apps' installations do, which is what the clause promises and what the
 	// owners of the repositories the project's records name could not say (INFRA-2543 R6).
-	s.appOwners = func(role claim.Role) []string { return []string{string(appauth.AppRoleFor(role)) + "-owner"} }
+	s.appOwners = func(role claim.Role) []string {
+		app, err := appauth.AppRoleFor(role, nil)
+		if err != nil {
+			t.Fatalf("the App of %s: %v", role, err)
+		}
+		return []string{string(app) + "-owner"}
+	}
 	if got, want := launch(), own+"your role's GitHub App is installed on the owner implement-owner, and its token reaches every repository of that owner."; !strings.HasSuffix(got, want) {
 		t.Fatalf("the implementer's addressing = %q, want it to end with %q", got, want)
 	}
@@ -487,6 +438,64 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	if none := launch(nil); none.Prompt.Addressing != "Design gate steps: `spec`. A root that registers its Verification document as `criteria` "+
 		"is held on that step too. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository." {
 		t.Errorf("with no channel: addressing %q, want no Slack line", none.Prompt.Addressing)
+	}
+}
+
+// The daemon's controller is told the project's watched workflows after its Slack channels: each
+// entry as `<owner>/<repo>/<file>` with its events, the runs its session hears while it holds the
+// controller role, and the skill reference that says what a run asks of it. The system prompt is
+// what a turn an Envoy card starts still reads after a compaction, so the line is there rather
+// than in a message. A project that watches none gets no line. No variable of the spec carries
+// the list: the plugin reads it from its registration's answer.
+func TestTheControllersLaunchNamesTheProjectsWatchedWorkflows(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	launch := func(channels []string, watched []config.WatchedWorkflow) runtime.SpawnSpec {
+		t.Helper()
+		s := specs{
+			stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
+			slackChannels: channels, watchedWorkflows: watched, appOwners: noAppOwners,
+		}
+		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		return spec
+	}
+	const reach = "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
+	const line = "Watched workflows: `acme/widgets/x.yaml` (`schedule`, `push`), `Acme/Gadgets/nightly.yml` (`schedule`): " +
+		"your session hears each one's completed runs on its repository's default branch, of the events named, " +
+		"while it holds the controller role. Read skill://legion-controller/references/watched-workflows.md at every start and on each delivered run."
+	watched := []config.WatchedWorkflow{
+		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
+		{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly.yml", Events: []string{"schedule"}},
+	}
+	for _, tc := range []struct {
+		name     string
+		channels []string
+		watched  []config.WatchedWorkflow
+		want     string
+	}{
+		{"two workflows, after the Slack channels", []string{"C00000000"}, watched,
+			reach + " Slack channels: `C00000000`: your session hears each one's app mentions while it holds the controller role; " +
+				"answer each in its thread, and nothing from any other channel (skill://legion-controller/references/slack-mentions.md). " + line},
+		{"two workflows and no channel", nil, watched, reach + " " + line},
+		{"no workflow", nil, nil, reach},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := launch(tc.channels, tc.watched)
+			if spec.Prompt.Addressing != tc.want {
+				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, tc.want)
+			}
+			for name, value := range spec.Env {
+				if strings.Contains(value, "x.yaml") || strings.Contains(value, "nightly.yml") {
+					t.Errorf("the spec's %s carries the watched workflows (%q); only the registration's answer does", name, value)
+				}
+			}
+		})
 	}
 }
 
@@ -780,15 +789,14 @@ func TestSpawnSpecPluginsCoversTheDaemonsControllerToo(t *testing.T) {
 	}
 }
 
-// A launch carries the passthrough variables the daemon's own environment holds — the seven stall
-// limits and the two refusal cooldowns — merged into the git identity's variables and the table of
-// every role's identity rather than replacing them or being replaced by them, and carries no
-// variable the two lists do not hold: a session told none of one runs on the default its plugin
-// holds (packages/pi-shared/src/stall-limits.ts, packages/pi-shared/src/fallback-cooldown.ts). The
-// stall limits are merged after SpawnSpec's fork, so the controller's launch is told them as a
-// phase worker's is, and the cooldowns reach the controller from its own spec
-// (controllerSpawnSpec). Both runtimes forward Env verbatim, so this is where they reach a pane
-// and a pod alike.
+// A launch carries the stall limits the daemon's own environment holds, merged into the git
+// identity's variables and the table of every role's identity rather than replacing them or being
+// replaced by them, and carries no variable the list does not hold: a session told none of them
+// runs on the default its plugin holds (packages/pi-shared/src/stall-limits.ts). The stall limits
+// are merged after SpawnSpec's fork, so the controller's launch is told them as a phase worker's
+// is. Both runtimes forward Env verbatim, so this is where they reach a pane and a pod alike. The
+// plugin keeps no model cooldown of its own (Oh My Pi's router keeps every one), so the
+// LEGION_REFUSAL_COOLDOWN_* variables an earlier plugin read reach no launch either.
 func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it unsets environment variables of the whole process (Unset).
 	composer, err := prompts.New(t.TempDir())
@@ -802,23 +810,23 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		"LEGION_STALL_RESUME_MS":     "15000",
 		"LEGION_STALL_STEP_MS":       "120000",
 		"LEGION_STALL_WAITING_MS":    "900000",
-		"LEGION_REFUSAL_COOLDOWN_MS": "5000",
 	}
 	for name, value := range held {
 		t.Setenv(name, value)
 	}
-	// A name neither list holds reaches no launch, whatever the daemon's own environment says.
+	// A name the list does not hold reaches no launch, whatever the daemon's own environment says.
 	t.Setenv("LEGION_STALL_NOT_A_LIMIT_MS", "7")
-	// The seventh stall limit and the second cooldown are ones this daemon does not hold:
-	// fixtureenv.Unset takes them out of this process and puts the shell's own values, if it had
-	// them, back after the test.
-	fixtureenv.Unset(t, "LEGION_STALL_ARCHITECT_AFTER", "LEGION_REFUSAL_COOLDOWN_MAX_MS")
+	t.Setenv("LEGION_REFUSAL_COOLDOWN_MS", "5000")
+	t.Setenv("LEGION_REFUSAL_COOLDOWN_MAX_MS", "20000")
+	// The seventh stall limit is one this daemon does not hold: fixtureenv.Unset takes it out of
+	// this process and puts the shell's own value, if it had one, back after the test.
+	fixtureenv.Unset(t, "LEGION_STALL_ARCHITECT_AFTER")
 
 	bot := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "9+legion-implement[bot]@users.noreply.github.com"}
 	var asked []appauth.AppRole
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
 		identity: func(_ context.Context, role claim.Role, _ ghrepo.Repository) (runtime.GitIdentity, error) {
-			asked = append(asked, appauth.AppRoleFor(role))
+			asked = append(asked, appOf(role))
 			return bot, nil
 		}}
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
@@ -838,7 +846,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		claim.RoleTester: bot, claim.RoleReviewer: bot, claim.RoleMerger: bot,
 	})
 	if !maps.Equal(spec.Env, want) {
-		t.Errorf("the worker's Env = %v, want the seven passthrough variables the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
+		t.Errorf("the worker's Env = %v, want the six stall limits the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
 	}
 	// One identity per App, the claim's own first: the implement App's, then the review App's for
 	// its four roles (specs.roleIdentities).
@@ -846,15 +854,14 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Errorf("identity asked for the Apps %q, want %q: the claim's own App, then the other App", asked, want)
 	}
 
-	// The controller's launch is told the same seven — the stall limits after the fork, the
-	// cooldowns from its own spec — and nothing of a worker's git identity: it works no repository
-	// and commits nothing (controllerSpawnSpec).
+	// The controller's launch is told the same six, after the fork, and nothing of a worker's git
+	// identity: it works no repository and commits nothing (controllerSpawnSpec).
 	controller, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
 	if err != nil {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
 	}
 	if !maps.Equal(controller.Env, held) {
-		t.Errorf("the controller's Env = %v, want the seven passthrough variables the daemon holds, %v", controller.Env, held)
+		t.Errorf("the controller's Env = %v, want the six stall limits the daemon holds, %v", controller.Env, held)
 	}
 
 	// A daemon with no GitHub Apps builds no identity, and the variables still reach the launch.
@@ -863,7 +870,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Fatalf("SpawnSpec with no identity: %v", err)
 	}
 	if !maps.Equal(spec.Env, held) {
-		t.Errorf("the worker's Env with no identity = %v, want the seven passthrough variables the daemon holds, %v", spec.Env, held)
+		t.Errorf("the worker's Env with no identity = %v, want the six stall limits the daemon holds, %v", spec.Env, held)
 	}
 }
 

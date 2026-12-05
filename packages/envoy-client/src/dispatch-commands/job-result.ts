@@ -5,14 +5,13 @@
 // parses it and runs the local checks of its text, as for every command, and then hands it here
 // (`isJobResult`, `jobResultCommand`).
 
-import { sleep } from "@legion/contracts";
+import { SPEC_CHECK_RESULT_BOUND_MS, sleep } from "@legion/contracts";
 import type { ParsedCommand } from "../dispatch-command";
 import { ownIdentityDispatch } from "../dispatch-config";
 import { checkDispatchCall, dispatchServerUrls } from "../dispatch-execute";
 import {
   AirlockRefusedError,
   AirlockTunnelRefusedError,
-  DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchWriteLandedError,
@@ -31,6 +30,8 @@ export interface JobResultIo {
   readonly cwd: string;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly resultBound?: ResultBound | undefined;
+  /** The `User-Agent` every Dispatch request of the call sends (`dispatchCommandUserAgent`). */
+  readonly userAgent?: string | undefined;
 }
 
 /**
@@ -57,6 +58,19 @@ function outcomeCode(error: unknown): string {
   return last instanceof Error ? last.name : String(last);
 }
 
+/** The line `{"airlock_refused": {"status", "code", "said"}}` that `jobResultCommand` prints for a
+ *  refusal of the airlock proxy before the write left it: the answer's status, 0 where it named
+ *  none; its code, the answer's `Cipher-Proxy-Code`, which where it named none is null at the
+ *  CONNECT (`AirlockTunnelRefusedError`, where a code not of the proxy's form counts as none) and
+ *  `HTTP_<status>` inside the tunnel (`AirlockRefusedError`, `proxyOwnAnswer`); and `said`, the
+ *  words a person reads, as a `printableLine`. A program reads the status and the code, and never
+ *  the words. */
+function airlockRefused(status: number, code: string | undefined, said: string): string {
+  return printableJson(
+    JSON.stringify({ airlock_refused: { status, code: code ?? null, said: printableLine(said) } })
+  );
+}
+
 /**
  * `dispatch result --project`, a CI job's record of its result of a check of the spec files. The
  * job runs it under `agent-secrets result-grant`, and writes with the proxy placeholder of its
@@ -70,26 +84,32 @@ function outcomeCode(error: unknown): string {
  * and exits 0: the result is stored, and a results token reads nothing back. A write that may
  * have reached Dispatch while no answer says whether it stored the result (`writeOutcomeUnknown`)
  * prints `{"write_outcome_unknown": <code>}` and exits 1, as the write is not confirmed: the
- * result may be stored, and a second run is safe, since Dispatch keeps each result. A tunnel the
- * airlock proxy refused prints `AIRLOCK_TUNNEL_REFUSED: …` with its status, and an answer the proxy
- * gave itself before the write left it (`Cipher-Proxy-Forwarded: false`) prints its
- * `Cipher-Proxy-Code` and its words as the client's excerpt quotes them (`AirlockRefusedError`),
- * each saying that nothing reached Dispatch, and exits 1; a 5xx of either is asked again within
- * the bound first, as a connection that never opened is. An answer the proxy gave itself after the
- * write may have left it (`Cipher-Proxy-Forwarded: unknown`) is asked again under the same key, as
- * a reset is, and ends `{"write_outcome_unknown": <code>}` with exit 1 if no answer settles it. A
- * call Dispatch's check of the run's token turns away before anything is stored (`notNow`) is
- * asked again inside the call's one bound (`ResultBound`), and ends with the last such answer, its
- * code named, and exit 1. No credential reaches what it prints: the proxy's and Dispatch's words
- * name none, and the placeholder is named by its variable.
+ * result may be stored, and a second run is safe, since Dispatch keeps each result. A refusal of
+ * the airlock proxy before the write left it prints `{"airlock_refused": {"status": <status>,
+ * "code": <code>, "said": <line>}}` (`airlockRefused`) and exits 1, so a program reads its status
+ * and its code and never its words: a tunnel it refused at the CONNECT
+ * (`AirlockTunnelRefusedError`), with the tunnel's status and the answer's `Cipher-Proxy-Code`,
+ * null where it named none, and an answer it gave itself inside an open connection
+ * (`Cipher-Proxy-Forwarded: false`, `AirlockRefusedError`), with its status and its
+ * `Cipher-Proxy-Code`, `HTTP_<status>` where it named none. `said`
+ * is the line a person reads, saying that nothing reached Dispatch: `AIRLOCK_TUNNEL_REFUSED: …`
+ * with the tunnel's status, or the answer's code and its words as the client's excerpt quotes
+ * them. A 5xx of either is asked again within the bound first, as a connection that never opened
+ * is. An answer the proxy gave itself after the write may have left it
+ * (`Cipher-Proxy-Forwarded: unknown`) is asked again under the same key, as a reset is, and ends
+ * `{"write_outcome_unknown": <code>}` with exit 1 if no answer settles it. A call Dispatch's check
+ * of the run's token turns away before anything is stored (`notNow`) is asked again inside the
+ * call's one bound (`ResultBound`), and ends with the last such answer, its code named, and exit
+ * 1. No credential reaches what it prints: the proxy's and Dispatch's words name none, and the
+ * placeholder is named by its variable.
  *
  * What it prints goes into a GitHub Actions runner's log, which reads workflow commands from it,
  * so each text it did not write (an argument, a variable, an answer of the airlock proxy or of
  * Dispatch) is printed by runnerlog.Printable's rule (runner-log.ts): a problem of its arguments
- * as `printable` text, Dispatch's and the proxy's refusals as a `printableLine`, and the dry run,
- * the stored result and the outcome line as `printableJson`. No value starts a line of its own,
- * and no line is a workflow command. The landed line holds no such text: its code is one of the
- * client's three constants.
+ * as `printable` text, Dispatch's refusals and the airlock's `said` as a `printableLine`, and the
+ * dry run, the stored result and each JSON line as `printableJson`. No value starts a line of its
+ * own, and no line is a workflow command. The landed line holds no such text: its code is one of
+ * the client's three constants.
  */
 export async function jobResultCommand(
   parsed: Extract<ParsedCommand, { readonly kind: "call" }>,
@@ -139,6 +159,7 @@ export async function jobResultCommand(
       withinMs: Math.min(DISPATCH_WRITE_RETRY.withinMs, bound.totalMs - bound.reserveMs),
       inFlightWithinMs: bound.totalMs - bound.reserveMs,
     },
+    userAgent: io.userAgent,
   });
   for (;;) {
     try {
@@ -161,13 +182,22 @@ export async function jobResultCommand(
         );
       }
       // The airlock proxy refused the tunnel, or answered the request itself: nothing reached
-      // Dispatch, and its line says so. Its words come from outside this command.
+      // Dispatch, and its line says so, with the status and the code a program reads. Its words
+      // come from outside this command.
       if (error instanceof AirlockTunnelRefusedError) {
-        return refuse(printableLine(`${error.code}: ${error.message}`), REFUSED, parsed.tool);
+        return refuse(
+          airlockRefused(error.status, error.proxyCode, `${error.code}: ${error.message}`),
+          REFUSED,
+          parsed.tool
+        );
       }
       if (error instanceof AirlockRefusedError) {
         return refuse(
-          printableLine(`${error.code}: ${error.body}; nothing was stored`),
+          airlockRefused(
+            error.status,
+            error.code,
+            `${error.code}: ${error.body}; nothing was stored`
+          ),
           REFUSED,
           parsed.tool
         );
@@ -231,15 +261,15 @@ const RESERVE_MARGIN_MS = 2_000;
  *  packages/envoy/internal/ciphertoken/introspect.go, which a test holds this copy to. */
 export const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
 /**
- * 60 s in all, the write client's own deadline (DISPATCH_TOOL_DEADLINE_MS). The reserve must be
- * greater than the slowest answer Dispatch gives before any handler runs, its check of the token
- * waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`): a last ask sent at the edge of a
- * reserve no longer than that wait can be answered "not checked" only after the bound, which then
- * ends it as an attempt that may have reached a handler, though none ran. So it is that wait and
- * a margin, 7 s.
+ * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all.
+ * The reserve must be greater than the slowest answer Dispatch gives before any handler runs, its
+ * check of the token waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`): a last ask sent at
+ * the edge of a reserve no longer than that wait can be answered "not checked" only after the
+ * bound, which then ends it as an attempt that may have reached a handler, though none ran. So it
+ * is that wait and a margin, 7 s.
  */
 const RESULT_BOUND: ResultBound = {
-  totalMs: DISPATCH_TOOL_DEADLINE_MS,
+  totalMs: SPEC_CHECK_RESULT_BOUND_MS,
   reserveMs: DISPATCH_TOKEN_CHECK_WAIT_MS + RESERVE_MARGIN_MS,
 };
 

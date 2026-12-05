@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -35,6 +36,7 @@ func withheldCount(t *testing.T, m *Machine, id string) int {
 // control is a second box of another session of the same person: a withhold binds a session, so
 // that box gets nothing, and its request is granted at once.
 func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name         string
 		secondName   string
@@ -83,7 +85,7 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 
 // TestARevokeWaitsForAnAdoptionOfTheSessionInFlight: box A ended its own AUTO_TOKEN grant and
 // holds nothing live. Box N of the same session name and principal is being enrolled: its
-// transaction holds the session's lock (store.LockSession, as enroll.adopt takes it before it
+// transaction holds the session's lock (store.LockSession, as enroll.Service.adopt takes it before it
 // reads its predecessors), has written N's session, and found nothing on A to take, since A holds
 // nothing live and no withheld name yet. It has not committed. The operator then revokes the ended
 // grant, which withholds AUTO_TOKEN. The revoke must wait for N, so its lock statement finds N
@@ -92,6 +94,7 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 // it commits without N, and N, which read its predecessors before the name was withheld, is
 // granted at once.
 func TestARevokeWaitsForAnAdoptionOfTheSessionInFlight(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	principal := exchange.PersonPrincipal(fixtureOperator)
 	nameTheSession(t, m, enr, "sess-in-flight", principal)
@@ -142,9 +145,10 @@ func TestARevokeWaitsForAnAdoptionOfTheSessionInFlight(t *testing.T) {
 // row names him as the operator. That the revoke answers the same is
 // TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant's.
 func TestAnUnmappedPersonsPodsAutomaticGrantNamesNoOperatorOnLiveGrants(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	dave := personPod{person: "dave@example.com", service: "person-dave", account: "system:serviceaccount:people:dave"}
-	set, err := exchange.NewSet([]exchange.AccountEntry{{Account: dave.account, Project: teamProject, Person: insider}}, nil, nil, nil, nil, "")
+	set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: dave.account, Project: teamProject, Person: insider}})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
@@ -188,6 +192,7 @@ func TestAnUnmappedPersonsPodsAutomaticGrantNamesNoOperatorOnLiveGrants(t *testi
 // withholds nothing. Each case has its control: operatorOf giving no pod a person fails the
 // mapped case alone, and operatorOf ignoring the setting fails the unmapped case alone.
 func TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant(t *testing.T) {
+	t.Parallel()
 	for _, mapped := range []bool{true, false} {
 		name := "the setting maps the pod to dave"
 		if !mapped {
@@ -197,7 +202,7 @@ func TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant(t *testing.T) {
 			const dave = "dave@example.com"
 			m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 			p := personPod{person: dave, service: "person-dave", account: "system:serviceaccount:people:dave"}
-			set, err := exchange.NewSet([]exchange.AccountEntry{{Account: p.account, Project: teamProject, Person: insider}}, nil, nil, nil, nil, "")
+			set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: p.account, Project: teamProject, Person: insider}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -239,6 +244,7 @@ func TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant(t *testing.T) {
 // runs on, carries no live grant of the withheld name. The row fails when the revoke takes live
 // boxes only: D withholds nothing and G2 stays live.
 func TestAnOperatorsRevokeEndsADormantBoxsAutomaticGrantOfTheName(t *testing.T) {
+	t.Parallel()
 	m, a, keyA, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	principal := exchange.PersonPrincipal(fixtureOperator)
 	nameTheSession(t, m, a, "sess-dormant", principal)
@@ -282,6 +288,7 @@ var siblingProfiles = policytest.ProfilesFile(
 // otherwise carry live to the box it runs on. The row fails when the withhold is written on box A
 // alone: B withholds nothing and its GITHUB_WRITE grant stays live.
 func TestWithholdingAReadProfileEndsItsWriteSiblingsAutomaticGrantOnEveryBoxOfTheSession(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		dormant bool

@@ -1,6 +1,10 @@
 package benchtime
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +113,107 @@ func TestElevenRunsDecideTheMedian(t *testing.T) {
 func TestTheGateIsTheBenchDatabaseURL(t *testing.T) {
 	if !strings.HasPrefix(DatabaseURLEnv, "DISPATCH_BENCH_") {
 		t.Fatalf("the gate is %q, which is not the bench database variable CI leaves unset", DatabaseURLEnv)
+	}
+}
+
+// A service level's timing row runs only where TimingEnv is set: unset, the gate skips the row,
+// and set, it lets the row run.
+func TestTheTimingGateSkipsUnlessTheTimingVariableIsSet(t *testing.T) {
+	if !strings.HasPrefix(TimingEnv, "DISPATCH_BENCH_") {
+		t.Fatalf("the timing gate is %q, which is not a bench variable CI leaves unset", TimingEnv)
+	}
+	ran, skipped := map[string]bool{}, map[string]bool{}
+	for _, value := range []string{"", "1"} {
+		t.Run(fmt.Sprintf("%s=%q", TimingEnv, value), func(t *testing.T) {
+			defer func() { skipped[value] = t.Skipped() }()
+			Timing(t, value)
+			ran[value] = true
+		})
+	}
+	if ran[""] || !skipped[""] || !ran["1"] || skipped["1"] {
+		t.Fatalf("the timing gate, unset, ran the row: %t, skipped it: %t; set, ran it: %t, skipped it: %t; want it skipped unset and run set",
+			ran[""], skipped[""], ran["1"], skipped["1"])
+	}
+}
+
+// A row's twin in the timing lane runs only where TimingEnv is set, and runs the row on the clock:
+// unset, TimedRow skips it, and set, it runs the row with OnTheClock.
+func TestATimedRowRunsOnTheClockOnlyWhereTheTimingVariableIsSet(t *testing.T) {
+	ran, skipped := map[string]Lane{}, map[string]bool{}
+	for _, value := range []string{"", "1"} {
+		t.Run(fmt.Sprintf("%s=%q", TimingEnv, value), func(t *testing.T) {
+			defer func() { skipped[value] = t.Skipped() }()
+			TimedRow(t, value, func(_ *testing.T, lane Lane) { ran[value] = lane })
+		})
+	}
+	if _, unset := ran[""]; unset || !skipped[""] || skipped["1"] || ran["1"] != OnTheClock {
+		t.Fatalf("the timed row's lanes by the timing variable: %v, skipped: %v; want the row skipped unset and run on the clock (%v) only where it is set",
+			ran, skipped, OnTheClock)
+	}
+}
+
+// missedFigureChildEnv names the lane a child run of TestAFigureTheRowMissesFailsOnlyItsTimedTwin
+// runs its scene in: set, the test runs that one row instead of starting children.
+const missedFigureChildEnv = "BENCHTIME_TEST_MISSED_FIGURE_ROW"
+
+// The two rows of missedFigure's scene a child run makes, by the value of missedFigureChildEnv.
+const (
+	everyRunRow = "every run"
+	timedTwin   = "timed twin"
+)
+
+// missedFigure is a scene whose reading misses the figure it is held to. The reading is planted at
+// twice the figure rather than read off a clock, so the row's verdict turns on its lane alone:
+// every run logs it, and only on the clock (OnTheClock) is it held to the figure.
+func missedFigure(t *testing.T, lane Lane) {
+	const figure, reading = time.Second, 2 * time.Second
+	t.Logf("the planted reading is %v against a figure of %v", reading, figure)
+	if lane == OnTheClock && reading > figure {
+		t.Errorf("the planted reading is %v, past its figure of %v", reading, figure)
+	}
+}
+
+// A figure the row misses fails the row's twin in the timing lane alone. The row every run makes
+// passes whether TimingEnv is unset or set; its twin (TimedRow) skips while TimingEnv is unset and
+// fails on the figure once it is set. Each run is a child: the test binary again, running this one
+// test in the row missedFigureChildEnv names with TimingEnv as the run sets it, so go test's own
+// verdict on the child is the row's, and the twin's failure does not fail this test.
+func TestAFigureTheRowMissesFailsOnlyItsTimedTwin(t *testing.T) {
+	switch os.Getenv(missedFigureChildEnv) {
+	case everyRunRow:
+		missedFigure(t, EveryRun)
+		return
+	case timedTwin:
+		TimedRow(t, os.Getenv(TimingEnv), missedFigure)
+		return
+	}
+	name := t.Name()
+	environment := slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		return strings.HasPrefix(variable, TimingEnv+"=") || strings.HasPrefix(variable, missedFigureChildEnv+"=")
+	})
+	for _, run := range []struct {
+		row, timing, verdict string
+	}{
+		{everyRunRow, "", "PASS"},
+		{everyRunRow, "1", "PASS"},
+		{timedTwin, "", "SKIP"},
+		{timedTwin, "1", "FAIL"},
+	} {
+		t.Run(fmt.Sprintf("%s, %s=%q", run.row, TimingEnv, run.timing), func(t *testing.T) {
+			child := exec.Command(os.Args[0], "-test.run=^"+name+"$", "-test.count=1", "-test.v")
+			child.Env = append(slices.Clone(environment), missedFigureChildEnv+"="+run.row)
+			if run.timing != "" {
+				child.Env = append(child.Env, TimingEnv+"="+run.timing)
+			}
+			output, err := child.CombinedOutput()
+			ended := strings.Contains(string(output), "--- "+run.verdict+": "+name+" (")
+			if !ended || (err != nil) != (run.verdict == "FAIL") {
+				t.Fatalf("the %s row with %s=%q exited %v, want go test's %s of %s:\n%s", run.row, TimingEnv, run.timing, err, run.verdict, name, output)
+			}
+			if run.verdict == "FAIL" && !strings.Contains(string(output), "past its figure") {
+				t.Fatalf("the %s row with %s=%q failed on something other than its figure:\n%s", run.row, TimingEnv, run.timing, output)
+			}
+		})
 	}
 }
 

@@ -20,8 +20,8 @@ import (
 // JSON. On production's profiles of 2026-11-19 and 2026-11-20 the trees alone held 63.9 MB at the
 // window's start and 73.9 MB at its end, and the cache's entries 6.9 MB and 5.4 MB more, against
 // a bound of 67.1 MB. Half the trees go in each way a tree enters the cache: read here
-// (DisplayJSONOf), and handed over as a stored tree, copied by append as texttrees.Read copies a
-// row (PutStoredDisplayTree).
+// (DisplayJSONOf), and handed over as a stored tree, copied by append as texttrees.Table.ReadKeys
+// copies a row (PutStoredDisplayTree).
 func TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 	useEmptyDisplayCache(t, DisplayCacheBytes)
 
@@ -87,7 +87,7 @@ func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *test
 			before := liveHeap()
 			puts := 0
 			put := func() int64 {
-				// Copied by append, as texttrees.Read copies a stored row.
+				// Copied by append, as texttrees.Table.ReadKeys copies a stored row.
 				tree := append(json.RawMessage(nil), source[:length+puts%200]...)
 				PutStoredDisplayTree(TextSum(strconv.Itoa(puts)), DisplayLatest, tree)
 				charge := displayCacheEntrySize(tree)

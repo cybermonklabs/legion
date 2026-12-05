@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // mpTakeoverHolder waits until one of pods logs that it took the machine's expired lease, and
@@ -51,6 +52,8 @@ func mpTakeoverHolder(t *testing.T, within time.Duration, first, second *mpPod) 
 // 2.10.29), while the server redelivers each message to that connection every ack wait until
 // MaxDeliver is spent, so a message published meanwhile is never delivered at all.
 func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
+	// Not parallel: every message published after the SIGTERM must reach its session within
+	// mpGracefulBound (10 s) of it.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -90,6 +93,9 @@ func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 // the second standby delivering at once and without the hold, would let messages published
 // before the take-over reach their session after newer ones.
 func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
+	// Not parallel: the stop must land inside the new holder's settle hold of one 6 s ack wait and
+	// a second, which it times by a 2 s time.Sleep after the kill, and every message must arrive
+	// within mpHardBound (15 s) and 5 s more.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -131,6 +137,8 @@ func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 // later, behind them. Without the delay the same happens under load: at a message every 2 ms one
 // message in about three stops arrived 6 s late and out of order.
 func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
+	// Not parallel: every message must reach its session within mpGracefulBound (10 s) of its
+	// publish.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -163,6 +171,7 @@ func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
 // repeat with the same id is allowed). TestTwoPodsSIGKILLHandsOverInOrderWithin15s leaves the
 // message in flight out of what it checks.
 func TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound (15 s) of the kill.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -334,10 +343,11 @@ func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving
 		return strings.Count(a.Output.String(), `"session_id":"`+parked+`"`) >= mpParkedMessages
 	})
 	failed := `"msg":"listener delivery failed"`
+	metricsCtx := testwait.Context(t)
 	mpEventually(t, 30*time.Second, a.instance+" to NAK every parked message for durableRetryDelay", func() bool {
 		failures := linesWith(a.Output.String(), failed, `"session_id":"`+parked+`"`)
 		return failures >= mpParkedMessages &&
-			metricValue(t, &listenerProcess{Process: a.Process, port: a.port}, "envoy_messages_naked_total") >= mpParkedMessages
+			metricValue(metricsCtx, t, &listenerProcess{Process: a.Process, port: a.port}, "envoy_messages_naked_total") >= mpParkedMessages
 	})
 
 	// The direct reading: the durable still holds every parked message, and delivers none again,
@@ -395,6 +405,8 @@ func mpTo(messages []mpMessage, sessions ...string) []mpMessage {
 // session published after the kill reaches it within 15 s, each session's in order. A hold that
 // ran to its 13 s cap instead would let those messages arrive about 19 s after the kill.
 func TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s(t *testing.T) {
+	// Not parallel: every healthy message published after the kill must reach its session within
+	// mpHardBound (15 s) of it.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)

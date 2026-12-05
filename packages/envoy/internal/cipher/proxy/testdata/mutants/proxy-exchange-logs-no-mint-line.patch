@@ -7,7 +7,7 @@
 +++ b/packages/envoy/internal/cipher/proxy/azure.go
 @@ -325,7 +325,7 @@
  	}
- 	token, expires := accessTokenOf(fields, s.now())
+ 	token, expires := accessTokenOf(fields, s.clock.Now())
  	slot := azureAccessSlot(x)
 -	s.logExchanged(info, chosen.name, slot, secret.Type, token)
 +	// MUTANT: the exchange writes no line of the token it got.
@@ -17,7 +17,7 @@
 @@ -396,7 +396,7 @@
  		return "", errors.New("the token endpoint's answer to this exchange " + err.Error())
  	}
- 	token, expires := accessTokenOf(fields, s.now())
+ 	token, expires := accessTokenOf(fields, s.clock.Now())
 -	s.logExchanged(info, chosen.name, chosen.slot, secret.Type, token)
 +	// MUTANT: the second pod's exchange writes no line of the token it got either.
  	held.keep(token, expires)

@@ -15,8 +15,6 @@ import {
   stopProcess,
 } from "./envoy-stack";
 
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const {
   LEGION_E2E_DISPATCH_STACK,
   DISPATCH_TEST_DATABASE_URL,

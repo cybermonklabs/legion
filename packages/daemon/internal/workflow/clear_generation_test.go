@@ -196,7 +196,7 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 			return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue, time.Now().UTC())
 		}},
 		{name: "a re-admission of the tree", key: "LEGION-292", clear: func(tx pgx.Tx, issue record.Issue) error {
-			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, time.Now().UTC())
+			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now().UTC())
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,7 +286,7 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 		clear func(ctx context.Context, tx pgx.Tx, tree string) error
 	}{
 		{name: "the clear of the tree", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
-			return engine.ClearTreeGeneration(ctx, tx, tree, engine.now())
+			return engine.ClearTreeGeneration(ctx, tx, tree, 1, engine.now())
 		}},
 		{name: "the clear of each issue", clear: func(ctx context.Context, tx pgx.Tx, tree string) error {
 			for _, key := range []string{superseded.Issue, stands.Issue} {
